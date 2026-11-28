@@ -42,7 +42,7 @@ from girlframe.engine.bonds import (
 from girlframe.engine.creation import CreationDraft, official_frame
 from girlframe.engine.creation_catalog import CATALOG
 from girlframe.engine.creation_details import InitialConditions
-from girlframe.engine.creation_review import CreationRulings
+from girlframe.engine.creation_review import CreationRulings, selected_starting_bonds
 from girlframe.engine.drafts import DraftInput
 from girlframe.engine.frame_classes import FRAME_CLASSES
 from girlframe.engine.handler_setup import PilotRef
@@ -109,6 +109,20 @@ def cadre_relationships(state, roster):
     return {
         uid: sorted(items, key=lambda item: item["callsign"].casefold())
         for uid, items in links.items()
+    }
+
+
+def starting_bond_choices(sheet):
+    candidates = selected_starting_bonds(sheet.creation, sheet.bonds, sheet.mentor_id)
+    primary = candidates[0] if len(candidates) == 1 else None
+    return {
+        "primary": primary.id if primary else None,
+        "second": sheet.creation.additional_starting_bond_id,
+        "second_required": sheet.required_starting_bonds == 2,
+        "second_options": [
+            bond.id for bond in sheet.bonds
+            if primary and bond.counterpart != primary.counterpart and bond.depth == "Personal"
+        ],
     }
 
 
@@ -1015,15 +1029,77 @@ class PlayerSetup:
                 c, viewer, state, identity=identity, include_options=False
             )["requests"]
 
+    def starting_bonds_on_profile(self, c, viewer, state, sheet, result):
+        own = str(viewer.user_id)
+        primary = sheet.review.primary_starting_bond
+        second_id = sheet.review.creation.additional_starting_bond_id
+        second = next((bond for bond in sheet.review.bonds if bond.id == second_id), None)
+        starters = {}
+        if primary:
+            starters[str(primary.counterpart)] = "Starting Bond"
+        if second:
+            starters[str(second.counterpart)] = "Second starting Bond"
+        approved = {}
+        for bond in self.bonds._open(c, own):
+            if bond["state"] != "accepted":
+                continue
+            peer = bond["target_id"] if bond["source_id"] == own else bond["source_id"]
+            approved[peer] = starting_kind(bond["girl_playbook"])
+        # Older enrollments could countersign a second agreement after activation.
+        # Only label it as the additional slot when the approved peer is unambiguous.
+        extra = [
+            peer for peer, level in approved.items()
+            if peer not in starters and level == "Personal"
+        ]
+        if primary and "Second starting Bond" not in starters.values() and len(extra) == 1:
+            starters[extra[0]] = "Second starting Bond"
+        for option in result["options"]:
+            if option["pilot"] in starters:
+                option["origin"] = starters[option["pilot"]]
+        waiting = []
+        for peer, level in approved.items():
+            if peer in state.sheets or awaiting_replacement(state, int(peer)):
+                continue
+            profile = self.bonds._profile(c, peer)
+            if not profile:
+                continue
+            waiting.append({
+                "callsign": json.loads(profile["public_json"])["callsign"],
+                "depth": 1 if level == "Personal" else 2,
+                "origin": starters.get(peer, "Starting Bond agreement"),
+                "status": "Awaiting activation",
+            })
+        result["starting_waiting"] = sorted(waiting, key=lambda row: row["callsign"].casefold())
+
     def profile_bonds(self, c, viewer, state):
         result = self.live_bonds.view(c, viewer, state)
-        result["other_bonds"] = []
+        result.update(other_bonds=[], npc_bonds=[], starting_waiting=[])
+        if not result["actor"]:
+            return result
+        sheet = state.sheets[str(viewer.user_id)]
+        self.starting_bonds_on_profile(c, viewer, state, sheet, result)
+        actor = current_ref(state, viewer.user_id)
+        links = {
+            link.slot: link.npc for link in state.world.starting_npc_links
+            if link.owner == viewer.user_id and link.character_id == actor.incarnation
+        } if state.world else {}
+        draft = sheet.review.creation
+        roles = NPC_ROLES.get(draft.girl_playbook, ())
+        for entry in draft.npc_bonds:
+            if entry.slot in links:
+                continue
+            role = roles[entry.slot] if entry.slot < len(roles) else "Starting NPC"
+            result["npc_bonds"].append({
+                "callsign": entry.name.strip() or role,
+                "depth": 1,
+                "origin": "Starting NPC Bond",
+                "status": "Awaiting NPC assignment",
+            })
         handler_bond = state.handler not in (None, viewer.user_id) and state.bonds.get(
             pair_key(viewer.user_id, state.handler)
         )
-        if not result["actor"] or not (state.world or state.actor_bonds or handler_bond):
+        if not (state.world or state.actor_bonds or handler_bond):
             return result
-        actor = current_ref(state, viewer.user_id)
         try:
             known = ActorService(MissionService(self.store)).known(
                 viewer, actor, require_current_profile=False
@@ -1039,7 +1115,12 @@ class PlayerSetup:
             except ValueError:
                 continue
             if level in (1, 2):
-                result["other_bonds"].append({"callsign": entry["label"], "depth": level})
+                bucket = "npc_bonds" if peer.kind == "npc" else "other_bonds"
+                bond = {"callsign": entry["label"], "depth": level}
+                if peer.kind == "npc" and peer.entity in links.values():
+                    bond["origin"] = "Starting NPC Bond"
+                result[bucket].append(bond)
+        result["npc_bonds"].sort(key=lambda row: row["callsign"].casefold())
         return result
 
     def view(self, viewer, *, pilot_mode=False, scene_id=None):
@@ -1506,6 +1587,9 @@ class PlayerSetup:
                 "fingerprint": review.fingerprint,
                 "status": review.sheet.status,
                 "identities": review.sheet.creation.identities,
+                "starting_bonds": (
+                    starting_bond_choices(review.sheet) if self.bound_roster else None
+                ),
                 "issues": [
                     item.message
                     for item in review.sheet.issues
@@ -1908,14 +1992,20 @@ class PlayerSetup:
         if (
             self.bound_roster
             and step == "select-bond"
-            and data.keys() == {"id", "revision", "character_revision"}
+            and data.keys() - {"additional"} == {"id", "revision", "character_revision"}
         ):
             if (
-                not isinstance(data["id"], str)
+                (data["id"] is not None and not isinstance(data["id"], str))
                 or type(data["revision"]) is not int
                 or type(data["character_revision"]) is not int
+                or type(data.get("additional", False)) is not bool
             ):
                 raise ValueError
+            additional = data.get("additional", False)
+            if additional and data["id"] is not None:
+                choices = starting_bond_choices(self.review.get(viewer).sheet)
+                if data["id"] not in choices["second_options"]:
+                    raise WorkflowError("Choose a countersigned Personal Bond with another pilot.")
             current = self.creation.get(viewer)
             return self.review.select_bond(
                 viewer,
@@ -1924,6 +2014,7 @@ class PlayerSetup:
                 data["character_revision"],
                 current.draft,
                 data["id"],
+                additional=additional,
             )
         if step == "bond" and data.keys() == {
             "source_revision",

@@ -387,6 +387,54 @@ def test_cadre_uses_current_bond_depth_and_mentor_roles(ledger):
     }
 
 
+def test_bonds_panel_recovers_late_starting_agreement_and_shows_actual_npc(ledger):
+    from player_setup import PlayerSetup
+    from test_m2_game import setup_game
+    from test_world import initial
+
+    from girlframe.engine.m3_actor_bonds import current_ref, set_depth
+    from girlframe.engine.m3_actor_state import ActorRef
+    from girlframe.engine.m3_world import update
+    from girlframe.engine.m3_world_state import Npc, StartingNpcLink
+
+    game, *_ = setup_game(ledger)
+    setup = PlayerSetup(ledger, ADMIN, PLAYER, OTHER, bound_roster=True)
+    late = GuildViewer(6, PLAYER.guild_id, True, False)
+    seed(ledger, late, callsign="LATE PILOT")
+    offer = setup.bonds.propose(
+        PLAYER, "late-bond", 2, 1, BondProposal(target_id=late.user_id, prompt=0)
+    )
+    setup.bonds.decide(late, "late-accept", offer["id"], 1, "accept")
+    with ledger.transaction() as c:
+        state = load_state(c, ledger.campaign_id)
+        own = current_ref(state, PLAYER.user_id)
+        npc = Npc(
+            id="owned-link", name="Workshop NPC", detail="Synthetic minor cast",
+            jobs=("guard",), cell=(0, 0), controller=OTHER.user_id,
+            bonds={"pilot:" + own.entity: 2},
+        )
+        state.world = update(
+            initial(), npcs=(npc,),
+            starting_npc_links=(StartingNpcLink(
+                owner=PLAYER.user_id, character_id=own.incarnation, slot=0, npc=npc.id,
+            ),),
+        )
+        game.event(c, PLAYER.user_id, "visible-bond", "synthetic.npc_bond", state)
+    with ledger.engine.connect() as c:
+        state = load_state(c, ledger.campaign_id)
+        view = setup.profile_bonds(c, PLAYER, state)
+    assert view["starting_waiting"][0]["origin"] == "Second starting Bond"
+    assert view["starting_waiting"][0]["callsign"] == "LATE PILOT"
+    assert view["npc_bonds"] == [{
+        "callsign": "Workshop NPC", "depth": 2, "origin": "Starting NPC Bond",
+    }]
+    with ledger.transaction() as c:
+        changed = set_depth(state, own, ActorRef(kind="npc", entity=npc.id), 0, "synthetic-removal")
+        game.event(c, PLAYER.user_id, "removed-bond", "synthetic.npc_bond", changed)
+    with ledger.engine.connect() as c:
+        assert not setup.profile_bonds(c, PLAYER, load_state(c, ledger.campaign_id))["npc_bonds"]
+
+
 def test_frame_court_and_missing_owner_approval_are_not_fabricated(ledger):
     bot = prepare(ledger, frame="THE RED QUEEN")
     ledger.policy = ledger.policy.model_copy(

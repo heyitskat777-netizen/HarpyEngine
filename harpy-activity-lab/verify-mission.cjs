@@ -776,7 +776,11 @@ async function openPilot(browser, server, role, failFirstMissionPost = false, ca
       player.cadre.push({...own, id:"extra-pilot", callsign:peer, own:false,
         relationships:[{callsign:own.callsign, depth:"Personal", roles:["Mentor for"]}]});
       player.live_bonds = {
-        revision:4, actor:"pilot-file", options:[{token:"reserve-file", callsign:peer, depth:1}],
+        revision:4, actor:"pilot-file",
+        options:[{token:"reserve-file", callsign:peer, depth:1, origin:"Starting Bond"},
+          ...Array.from({length:4}, (_, i) => ({token:"pilot-" + i, callsign:"PILOT " + i, depth:2}))],
+        starting_waiting:[{callsign:"NEW PILOT", depth:1, origin:"Second starting Bond", status:"Awaiting activation"}],
+        npc_bonds:[{callsign:"WORKSHOP NPC", depth:1, origin:"Starting NPC Bond"}],
         requests:[], other_bonds:[],
       };
       return route.fulfill({json:player});
@@ -1138,7 +1142,12 @@ async function verifyResponsiveHud(browser, server) {
             const dialog = view.getByRole("dialog", {name:"Bonds", exact:true});
             await buttons.getByText("Bonds", {exact:true}).click();
             await checkPanel(dialog, "Live Bonds", true);
-            await dialog.locator(".live-bond-list").getByText("Personal", {exact:true}).waitFor();
+            const pilots = dialog.locator(".live-bond-list").first();
+            assert.equal(await pilots.getByRole("listitem").count(), 6);
+            await pilots.getByText("Second starting Bond", {exact:true}).waitFor();
+            await pilots.getByText("Awaiting activation", {exact:true}).waitFor();
+            await dialog.getByRole("heading", {name:"NPC Bonds", exact:true}).waitFor();
+            await dialog.getByText("WORKSHOP NPC", {exact:true}).waitFor();
             const depth = dialog.getByLabel("Proposed depth", {exact:true});
             await dialog.getByLabel("Pilot", {exact:true}).selectOption("reserve-file");
             assert(await depth.locator('option[value="1"]').isDisabled());

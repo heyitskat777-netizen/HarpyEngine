@@ -1825,7 +1825,7 @@ export function createEnrollment(dialog, trigger, artwork, send, refresh) {
     const heading = name => element("h3", name);
     sections.callsign.append(heading("Register callsign"));
     sections.dossier.append(heading("Pilot and Frame dossier"));
-    sections.bond.append(heading("Starting Bond"));
+    sections.bond.append(heading("Starting Bonds"));
     const file = element("div", undefined, "enrollment-identity");
     const personnel = element("div");
     personnel.append(element("h2", state.callsign || "Create pilot"));
@@ -1887,7 +1887,7 @@ export function createEnrollment(dialog, trigger, artwork, send, refresh) {
   function saved(command) {
     if (command === "profile") pendingStep = "dossier";
     if (command === "build" && dossierComplete()) pendingStep = "bond";
-    if (command === "select-bond") pendingStep = "review";
+    if (command === "select-bond") pendingStep = "bond";
   }
 
   return {update, saved, open, clearErrors, showErrors};
@@ -2037,7 +2037,7 @@ export function renderPlayerSetup(target, state, send, bondTarget = target, wiza
 
       if (wizard) renderStartingBonds(bondPanel, state, send, true);
       if (state.bond_setup) {
-        renderBondComposer(bondPanel, state.bond_setup, send);
+        renderBondComposer(bondPanel, state.bond_setup, send, review.starting_bonds);
       } else if (state.bond_target && !state.bonds.some(bond => !bond.incoming)) {
         const bond = form(bondPanel, "Propose starting Bond", values => send("bond", {
           source_revision: state.bond_target.source_revision,
@@ -2048,6 +2048,11 @@ export function renderPlayerSetup(target, state, send, bondTarget = target, wiza
         field(bond, "prompt", "Bond with invited pilot", "0",
           options.bond_prompts.map((value, index) => [index, value]));
         input(bond, "context", "Bond context", "", 500, false);
+      }
+      if (review.starting_bonds?.second) {
+        bondPanel.append(action("Clear second starting Bond", () => send("select-bond", {
+          id:null, revision:state.revision, character_revision:state.character_revision, additional:true,
+        })));
       }
       if (state.bot_enrollment) {
         const bot = state.bot_enrollment;
@@ -2127,16 +2132,24 @@ function renderStartingBonds(bondTarget, state, send, emphasize = false) {
         id:bond.id, revision:bond.revision, decision:"withdraw",
       })));
     }
-    if (state.select_starting_bond && bond.state === "accepted" && bond.primary_eligible !== false) {
-      if (state.draft.starting_bond_id === bond.id
-        || (state.bond_setup?.role === "Mentor" && !state.draft.starting_bond_id)) {
+    if (state.select_starting_bond && bond.state === "accepted") {
+      const choices = state.review?.starting_bonds;
+      const primary = choices ? choices.primary : state.draft.starting_bond_id;
+      if (primary === bond.id) {
         record.append(element("p", "Primary Bond on file", "eyebrow"));
-      } else {
+      } else if (choices?.second === bond.id) {
+        record.append(element("p", "Second starting Bond on file", "eyebrow"));
+      } else if (bond.primary_eligible !== false) {
         const use = action("Use as starting Bond", () => send("select-bond", {
           id:bond.id, revision:state.revision, character_revision:state.character_revision,
         }));
         controls.append(use);
-        if (bond.incoming && !state.draft.starting_bond_id) next ??= use;
+        if (bond.incoming && !primary) next ??= use;
+      }
+      if (choices?.second !== bond.id && choices?.second_options?.includes(bond.id)) {
+        controls.append(action("Use as second starting Bond", () => send("select-bond", {
+          id:bond.id, revision:state.revision, character_revision:state.character_revision, additional:true,
+        })));
       }
     }
     if (controls.children.length) record.append(controls);
@@ -2146,12 +2159,15 @@ function renderStartingBonds(bondTarget, state, send, emphasize = false) {
   bondTarget.append(records);
 }
 
-function renderBondComposer(target, setup, send) {
+function renderBondComposer(target, setup, send, choices) {
   const count = element("p", `Starting Bond slots · ${2 - setup.slots} / 2 in use`);
   count.className = "eyebrow";
   target.append(count, element("p", setup.role === "Mentor"
-    ? "A countersigned Bond with the assigned Mentor counts for enrollment. Track it under Mentor Bonds in Campaign Setup."
-    : "Activation requires one confirmed starting Bond. A second Bond is optional."));
+    ? "A countersigned Bond with the assigned Mentor counts for the primary slot."
+    : "File a countersigned primary starting Bond."));
+  target.append(element("p", choices?.second_required
+    ? "House rule · A second Personal Bond with a different pilot is required."
+    : "House rule · You can file a second Personal Bond with a different pilot."));
   if (!setup.slots) return;
   if (!setup.targets.length) {
     if (setup.role !== "Mentor") target.append(element("p", "No eligible pilots. A recipient must have a saved callsign, an available slot, and an unfinished enrollment."));
@@ -2223,22 +2239,34 @@ export function renderLiveBondMail(target, records, respond) {
   }
 }
 
+function renderBondList(panel, title, bonds, empty) {
+  panel.append(element("h3", title));
+  if (!bonds.length) {
+    panel.append(element("p", empty));
+    return;
+  }
+  const records = element("ul", undefined, "records live-bond-list");
+  for (const bond of bonds) {
+    const row = element("li");
+    const stamps = element("span", undefined, "file-stamps");
+    for (const label of [bond.origin, liveBondDepth[bond.depth], bond.status].filter(Boolean)) {
+      stamps.append(element("span", label, "file-stamp"));
+    }
+    row.append(element("strong", bond.callsign), stamps);
+    records.append(row);
+  }
+  panel.append(records);
+}
+
 export function renderPilotBondSetup(target, state, send, synchronize) {
   const bonds = state.live_bonds;
   if (!bonds?.actor) return;
   const panel = element("section");
   panel.className = "pilot-bond-panel live-bonds";
-  panel.append(element("h3", "Bonds on file"));
-  const existing = [...bonds.options.filter(peer => peer.depth), ...(bonds.other_bonds ?? [])];
-  if (existing.length) {
-    const records = element("ul", undefined, "records live-bond-list");
-    for (const peer of existing) {
-      const row = element("li");
-      row.append(element("strong", peer.callsign), element("span", liveBondDepth[peer.depth], "file-stamp"));
-      records.append(row);
-    }
-    panel.append(records);
-  } else panel.append(element("p", "No Bonds on file."));
+  const pilots = [...bonds.options.filter(peer => peer.depth), ...(bonds.starting_waiting ?? [])];
+  renderBondList(panel, "Pilot Bonds", pilots, "No Pilot Bonds on file.");
+  renderBondList(panel, "NPC Bonds", bonds.npc_bonds ?? [], "No NPC Bonds on file.");
+  if (bonds.other_bonds?.length) renderBondList(panel, "Other Bonds", bonds.other_bonds);
   const pending = bonds.requests.filter(record => record.status === "pending");
   if (pending.length) {
     const requests = element("ul", undefined, "records live-bond-list");

@@ -216,6 +216,88 @@ def test_declined_bond_is_filed_privately_after_restart(tmp_path):
         assert PRIVATE_BOND not in json.dumps(outsider)
 
 
+def test_optional_second_starting_bond_follows_enrollment_into_profile(tmp_path):
+    path = "/api/player-setup"
+    with role_activity(tmp_path, PILOT, bot_handler=True) as host:
+        first, second, third = [login(host, code) for code in ("role-pilot", "invited", "other")]
+        campaign = request(host, "/api/campaigns", first)["campaigns"][0]["id"]
+        query = "?campaign=" + campaign
+        primary = prepare_bond(host, first, second, query)
+        brief = request(host, path + query, third)
+        request(host, path + "/profile" + query, third, {
+            "revision": brief["revision"], "callsign": "RELAY TWO",
+        })
+        state = request(host, path + query, first)
+        peer, = state["bond_setup"]["targets"]
+        extra = request(host, path + "/bond" + query, first, {
+            "target": peer["id"], "source_revision": state["bond_setup"]["source_revision"],
+            "target_revision": peer["revision"], "prompt": 0, "context": "",
+        })
+        for token, offer in ((second, primary), (third, extra)):
+            request(host, path + "/bond-decision" + query, token, {
+                "id": offer["id"], "revision": offer["revision"], "decision": "accept",
+            })
+
+        def choose(bond_id, *, additional=False, status=HTTPStatus.OK):
+            current = request(host, path + query, first)
+            payload = {
+                "id": bond_id, "revision": current["revision"],
+                "character_revision": current["character_revision"],
+            }
+            if additional:
+                payload["additional"] = True
+            return request(host, path + "/select-bond" + query, first, payload, status)
+
+        choose(primary["id"])
+        slots = request(host, path + query, first)["review"]["starting_bonds"]
+        assert slots == {
+            "primary": primary["id"], "second": None,
+            "second_required": False, "second_options": [extra["id"]],
+        }
+        choose(primary["id"], additional=True, status=HTTPStatus.CONFLICT)
+        choose(extra["id"], additional=True)
+        filed = request(host, path + query, first)["draft"]
+        assert filed["additional_starting_bond_id"] == extra["id"]
+        choose(None, additional=True)
+        assert request(host, path + query, first)["review"]["starting_bonds"]["second"] is None
+        choose(extra["id"], additional=True)
+        activate(host, first, second, query, primary["id"])
+
+    with role_activity(tmp_path, PILOT, bot_handler=True) as host:
+        first = login(host, "role-pilot")
+        live = request(host, path + query, first)["live_bonds"]
+        assert live["starting_waiting"] == [{
+            "callsign": "RELAY TWO", "depth": 1,
+            "origin": "Second starting Bond", "status": "Awaiting activation",
+        }]
+        pilot, = [row for row in live["options"] if row["depth"]]
+        assert pilot["callsign"] == "RELAY ONE" and pilot["origin"] == "Starting Bond"
+        assert live["npc_bonds"][0]["status"] == "Awaiting NPC assignment"
+        third = login(host, "other")
+        current = request(host, path + query, third)
+        draft = selected("MOCKINGBIRD", "JANUS").model_dump(mode="json")
+        request(host, path + "/build" + query, third, {
+            "revision": current["revision"], "character_revision": current["character_revision"],
+            "draft": {key: value for key, value in draft.items() if key in OWNER_CREATION_FIELDS},
+        })
+        current = request(host, path + query, third)
+        request(host, path + "/select-bond" + query, third, {
+            "id": extra["id"], "revision": current["revision"],
+            "character_revision": current["character_revision"],
+        })
+        review = request(host, path + query, third)["review"]
+        assert review["ready"]
+        request(host, path + "/review" + query, third, {
+            "revision": review["revision"], "fingerprint": review["fingerprint"],
+        })
+        request(host, path + "/activate" + query, third, {"fingerprint": review["fingerprint"]})
+        live = request(host, path + query, first)["live_bonds"]
+        assert not live["starting_waiting"]
+        assert {(row["callsign"], row["origin"], row["depth"]) for row in live["options"]} == {
+            ("RELAY ONE", "Starting Bond", 1), ("RELAY TWO", "Second starting Bond", 1),
+        }
+
+
 def test_profile_bond_change_is_private_and_survives_reopening(tmp_path):
     path = "/api/player-setup"
     with role_activity(tmp_path, PILOT, bot_handler=True, inbox=True) as host:
