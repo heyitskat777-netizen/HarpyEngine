@@ -2175,14 +2175,112 @@ function renderBondComposer(target, setup, send) {
   input(outgoing, "context", "Bond context (optional)", "", 500, false);
 }
 
-export function renderPilotBondSetup(target, state, send) {
-  if (!state.bond_setup) return;
+const liveBondDepth = ["No Bond", "Personal", "Intense"];
+const liveBondStatus = {
+  pending:"Awaiting response", accepted:"Countersigned", declined:"Declined",
+  withdrawn:"Withdrawn", superseded:"Superseded",
+};
+
+export function renderLiveBondMail(target, records, respond) {
+  for (const record of records) {
+    const file = element("article", undefined, "starting-bond-record");
+    file.dataset.mailFile = "live-bond:" + record.id;
+    file.tabIndex = -1;
+    file.hidden = true;
+    const line = element("div", undefined, "terminal-line");
+    line.append(element("span", "Foundation / Personnel records"),
+      element("span", liveBondStatus[record.status], "terminal-state"));
+    file.append(line, element("h3", record.sender + " / " + record.recipient));
+    const levels = element("p", liveBondDepth[record.before] + " → " + liveBondDepth[record.after]);
+    levels.className = "file-stamp";
+    file.append(levels);
+    if (record.status === "superseded") {
+      file.append(element("p", "The Bond or its personnel records changed after this proposal was filed."));
+    }
+    if (record.status === "pending") {
+      const actions = element("div", undefined, "actions");
+      const feedback = element("p", undefined, "terminal-feedback");
+      feedback.setAttribute("role", "status");
+      for (const decision of record.incoming ? ["accept", "decline"] : ["withdraw"]) {
+        const label = {accept:"Countersign change", decline:"Decline", withdraw:"Withdraw proposal"}[decision];
+        const control = action(label, async () => {
+          for (const item of actions.children) item.disabled = true;
+          feedback.textContent = "Filing response…";
+          try {
+            await respond({id:record.id, decision});
+          } catch (error) {
+            feedback.textContent = error.message;
+          } finally {
+            for (const item of actions.children) item.disabled = false;
+          }
+        });
+        if (decision === "accept") control.className = "primary";
+        actions.append(control);
+      }
+      file.append(actions, feedback);
+    }
+    target.append(file);
+  }
+}
+
+export function renderPilotBondSetup(target, state, send, synchronize) {
+  const bonds = state.live_bonds;
+  if (!bonds?.actor) return;
   const panel = element("section");
-  panel.className = "pilot-bond-panel";
-  panel.append(element("h3", "Starting Bonds"));
-  renderBondComposer(panel, state.bond_setup, send);
-  renderStartingBonds(panel, state, send);
-  target.append(popupAction("Starting Bonds",panel,"starting-bonds:" + state.mailbox));
+  panel.className = "pilot-bond-panel live-bonds";
+  panel.append(element("h3", "Bonds on file"));
+  const existing = [...bonds.options.filter(peer => peer.depth), ...(bonds.other_bonds ?? [])];
+  if (existing.length) {
+    const records = element("ul", undefined, "records live-bond-list");
+    for (const peer of existing) {
+      const row = element("li");
+      row.append(element("strong", peer.callsign), element("span", liveBondDepth[peer.depth], "file-stamp"));
+      records.append(row);
+    }
+    panel.append(records);
+  } else panel.append(element("p", "No Bonds on file."));
+  const pending = bonds.requests.filter(record => record.status === "pending");
+  if (pending.length) {
+    const requests = element("ul", undefined, "records live-bond-list");
+    for (const record of pending) {
+      const row = element("li");
+      row.append(element("span", (record.incoming ? record.sender : record.recipient) + " · "
+        + liveBondDepth[record.before] + " → " + liveBondDepth[record.after]),
+      element("span", record.incoming ? "Review in Inbox" : "Awaiting " + record.recipient, "file-stamp"));
+      requests.append(row);
+    }
+    panel.append(element("h3", "Pending changes"), requests);
+  }
+  if (bonds.options.length) {
+    panel.append(element("h3", "File a Bond change"));
+    const editor = form(panel, "Send for countersignature", values => send("live-bond", {
+      actor:bonds.actor, peer:values.get("peer"), after:Number(values.get("after")), revision:bonds.revision,
+    }));
+    const peer = field(editor, "peer", "Pilot", "", [
+      ["", "Select pilot"], ...bonds.options.map(item => [item.token, item.callsign]),
+    ]);
+    peer.required = true;
+    const after = field(editor, "after", "Proposed depth", "", [
+      ["", "Select depth"], ...liveBondDepth.map((name, level) => [String(level), name]),
+    ]);
+    after.required = true;
+    const filter = () => {
+      const current = bonds.options.find(item => item.token === peer.value)?.depth;
+      for (const option of after.options) {
+        option.disabled = option.value !== "" && (current === undefined || Number(option.value) === current);
+      }
+      if (after.selectedOptions[0]?.disabled) after.value = "";
+    };
+    peer.addEventListener("change", filter);
+    filter();
+  }
+  const trigger = popupAction("Bonds", panel, "live-bonds:" + state.mailbox);
+  trigger.addEventListener("click", () => {
+    synchronize().catch(error => {
+      if (panel.isConnected) document.getElementById("utility-feedback").textContent = error.message;
+    });
+  });
+  target.append(trigger);
 }
 
 const setupLabels = {

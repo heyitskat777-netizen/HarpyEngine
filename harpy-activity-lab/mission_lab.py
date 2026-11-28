@@ -2383,7 +2383,7 @@ def serve(
                             "bond-decision",
                         ):
                             setup.bot_enrollment.reconcile(owner=session[1].user_id)
-                    if step in ("bond", "scene-invite"):
+                    if step in ("bond", "live-bond", "scene-invite"):
                         receipt = self.queue_notice(
                             step.replace("-", "_"), setup, session[1], receipt
                         )

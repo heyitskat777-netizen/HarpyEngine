@@ -46,9 +46,10 @@ from girlframe.engine.creation_review import CreationRulings
 from girlframe.engine.drafts import DraftInput
 from girlframe.engine.frame_classes import FRAME_CLASSES
 from girlframe.engine.handler_setup import PilotRef
-from girlframe.engine.m2 import PLAY_IDS, ReleaseApproval
+from girlframe.engine.m2 import PLAY_IDS, ReleaseApproval, pair_key
 from girlframe.engine.m2_registry import REGISTRY, registry_digest
 from girlframe.engine.m3_actor_bonds import current_ref, depth
+from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.engine.m3_bonded import pair as original_pair
 from girlframe.engine.m3_mentorship import active_mentors
 from girlframe.engine.playbooks import FRAME_TYPES, GIRL_TYPES, canonical_frame
@@ -57,6 +58,7 @@ from girlframe.services.bonds import BondService
 from girlframe.services.creation import CreationService
 from girlframe.services.creation_review import CreationReviewService
 from girlframe.services.handler_setup import HandlerService
+from girlframe.services.live_bonds import LiveBondService
 from girlframe.services.m2_game import GameService
 from girlframe.services.m2_state import load_state, public_sheet
 from girlframe.services.m3_access import load_registry
@@ -275,6 +277,7 @@ class PlayerSetup:
         self.bot_enrollment = BotEnrollment(store, handler)
         self.creation = CreationService(store)
         self.bonds = BondService(store, enrollment=bound_roster)
+        self.live_bonds = LiveBondService(self.game)
         self.enrollment_choices = EnrollmentChoices(self.game)
         self.review = CreationReviewService(store)
         self.play_registry = load_registry()
@@ -1005,11 +1008,49 @@ class PlayerSetup:
             key=lambda person: (not person["enrolled"], person["name"].casefold()),
         )
 
+    def live_bond_requests(self, viewer, identity=None):
+        with self.store.engine.connect() as c:
+            state = load_state(c, self.store.campaign_id)
+            return self.live_bonds.view(
+                c, viewer, state, identity=identity, include_options=False
+            )["requests"]
+
+    def profile_bonds(self, c, viewer, state):
+        result = self.live_bonds.view(c, viewer, state)
+        result["other_bonds"] = []
+        handler_bond = state.handler not in (None, viewer.user_id) and state.bonds.get(
+            pair_key(viewer.user_id, state.handler)
+        )
+        if not result["actor"] or not (state.world or state.actor_bonds or handler_bond):
+            return result
+        actor = current_ref(state, viewer.user_id)
+        try:
+            known = ActorService(MissionService(self.store)).known(
+                viewer, actor, require_current_profile=False
+            )["actors"]
+        except WorkflowError:
+            return result
+        for entry in known:
+            if entry["kind"] == "pilot":
+                continue
+            peer = ActorRef.model_validate(entry["ref"])
+            try:
+                level = depth(state, actor, peer)
+            except ValueError:
+                continue
+            if level in (1, 2):
+                result["other_bonds"].append({"callsign": entry["label"], "depth": level})
+        return result
+
     def view(self, viewer, *, pilot_mode=False, scene_id=None):
         if viewer == self.handler and not (self.bound_roster and pilot_mode):
             with self.store.engine.connect() as connection:
                 self.game.authorize(connection, viewer, game=False)
                 state = load_state(connection, self.store.campaign_id)
+                live_bonds = (
+                    self.live_bonds.view(connection, viewer, state, include_options=False)
+                    if self.bound_roster else None
+                )
             record = {
                 "stage": "handler",
                 "off_duty": self.off_duty.view(viewer),
@@ -1022,6 +1063,7 @@ class PlayerSetup:
                 "callsign": (self.store.draft(viewer) or {}).get("callsign") or "Handler",
                 "communications": self.communication_view(viewer, state),
                 "bonds": [],
+                "live_bonds": live_bonds,
             }
             if self.records:
                 pilot_callsigns = {identity: sheet.callsign for identity, sheet in state.sheets.items()}
@@ -1148,6 +1190,10 @@ class PlayerSetup:
                 intel_pilots = self.intel_pilots(connection, game_state)
                 relationships = cadre_relationships(
                     game_state, self.handler_setup._roster(connection)
+                )
+                live_bonds = (
+                    self.profile_bonds(connection, viewer, game_state)
+                    if self.bound_roster else None
                 )
             pilot_callsigns = {actor: sheet.callsign for actor, sheet in game_state.sheets.items()}
         else:
@@ -1300,6 +1346,7 @@ class PlayerSetup:
                 "bond_history": bond_history,
                 "creation_choices": creation_choices,
                 "bond_setup": bond_setup,
+                "live_bonds": live_bonds,
                 "scene": relay,
                 "scene_invites": scene_invites,
                 "scene_invite_targets": self.scene_invite_targets(viewer) if self.records else [],
@@ -1688,6 +1735,24 @@ class PlayerSetup:
             if step == "scene-safety":
                 return adapter.safety(viewer, key, data)
             return adapter.perform_scene(viewer, key, step, data)
+        if self.bound_roster and step == "live-bond":
+            if (
+                data.keys() != {"actor", "peer", "revision", "after"}
+                or not all(isinstance(data[name], str) for name in ("actor", "peer"))
+                or type(data["revision"]) is not int
+                or type(data["after"]) is not int
+                or data["after"] not in (0, 1, 2)
+            ):
+                raise ValueError("Use the fields from the current Bond record.")
+            return self.live_bonds.propose(viewer, key, **data)
+        if self.bound_roster and step == "live-bond-decision":
+            if (
+                data.keys() != {"id", "decision"}
+                or not isinstance(data["id"], str)
+                or data["decision"] not in ("accept", "decline", "withdraw")
+            ):
+                raise ValueError("Use the decision from the current Bond record.")
+            return self.live_bonds.decide(viewer, key, data["id"], data["decision"])
         if step == "bond-decision" and data.keys() == {"id", "revision", "decision"}:
             decisions = (
                 ("accept", "decline", "withdraw") if self.bound_roster else ("accept", "decline")

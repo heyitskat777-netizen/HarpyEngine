@@ -775,6 +775,10 @@ async function openPilot(browser, server, role, failFirstMissionPost = false, ca
       own.relationships = [{callsign:peer, depth:"Personal", roles:["Mentored by"]}];
       player.cadre.push({...own, id:"extra-pilot", callsign:peer, own:false,
         relationships:[{callsign:own.callsign, depth:"Personal", roles:["Mentor for"]}]});
+      player.live_bonds = {
+        revision:4, actor:"pilot-file", options:[{token:"reserve-file", callsign:peer, depth:1}],
+        requests:[], other_bonds:[],
+      };
       return route.fulfill({json:player});
     }
     return route.fulfill({
@@ -1117,7 +1121,7 @@ async function verifyResponsiveHud(browser, server) {
           if (id === "profile") {
             const actions = current.getByRole("group", {name:"Pilot file actions"});
             const buttons = actions.getByRole("button");
-            assert.deepEqual(await buttons.allTextContents(), ["Starting Bonds", "Restart character"]);
+            assert.deepEqual(await buttons.allTextContents(), ["Bonds", "Restart character"]);
             const row = await actions.evaluate(group => {
               const outer = group.getBoundingClientRect();
               return [...group.children].map(button => {
@@ -1131,6 +1135,15 @@ async function verifyResponsiveHud(browser, server) {
             if (row.some(button => !button.fits || button.lines !== 1 || button.height < 44 || !closeEnough(button.top,row[0].top))) {
               issues.push({context, name:"Pilot file action row", row});
             }
+            const dialog = view.getByRole("dialog", {name:"Bonds", exact:true});
+            await buttons.getByText("Bonds", {exact:true}).click();
+            await checkPanel(dialog, "Live Bonds", true);
+            await dialog.locator(".live-bond-list").getByText("Personal", {exact:true}).waitFor();
+            const depth = dialog.getByLabel("Proposed depth", {exact:true});
+            await dialog.getByLabel("Pilot", {exact:true}).selectOption("reserve-file");
+            assert(await depth.locator('option[value="1"]').isDisabled());
+            await depth.selectOption("2");
+            await dialog.locator(".record-heading button").click();
             await modal(current.getByRole("button", {name:"Personnel records",exact:true}), "#character-files-dialog", "Close Personnel records", "Personnel records");
           }
           if (id === "profile" || id === "frame") {

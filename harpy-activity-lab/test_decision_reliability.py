@@ -216,6 +216,52 @@ def test_declined_bond_is_filed_privately_after_restart(tmp_path):
         assert PRIVATE_BOND not in json.dumps(outsider)
 
 
+def test_profile_bond_change_is_private_and_survives_reopening(tmp_path):
+    path = "/api/player-setup"
+    with role_activity(tmp_path, PILOT, bot_handler=True, inbox=True) as host:
+        first, second, outsider = [login(host, code) for code in ("role-pilot", "invited", "other")]
+        campaign = request(host, "/api/campaigns", first)["campaigns"][0]["id"]
+        query = "?campaign=" + campaign
+        bond = prepare_bond(host, first, second, query)
+        request(host, path + "/bond-decision" + query, second, {
+            "id": bond["id"], "revision": bond["revision"], "decision": "accept",
+        })
+        activate(host, first, second, query, bond["id"])
+        live = request(host, path + query, first)["live_bonds"]
+        peer, = live["options"]
+        assert peer["depth"] == 1
+        offer = request(host, path + "/live-bond" + query, first, {
+            "actor": live["actor"], "peer": peer["token"], "revision": live["revision"],
+            "after": 2,
+        })
+        assert offer["dm_receipt"]
+        payload = {"id": offer["id"], "decision": "accept"}
+        request(host, path + "/live-bond-decision" + query, outsider, payload, HTTPStatus.CONFLICT)
+    with role_activity(tmp_path, PILOT, bot_handler=True, inbox=True) as host:
+        first, second = [login(host, code) for code in ("role-pilot", "invited")]
+        before = request(host, path + query, second)["live_bonds"]
+        waiting, = before["requests"]
+        assert waiting["id"] == offer["id"] and waiting["incoming"]
+        assert waiting["status"] == "pending" and before["options"][0]["depth"] == 1
+        filed = request(
+            host, path + "/live-bond-decision" + query, second, payload, key="file-depth"
+        )
+        assert request(
+            host, path + "/live-bond-decision" + query, second, payload, key="file-depth"
+        ) == filed
+    with role_activity(tmp_path, PILOT, bot_handler=True) as host:
+        for code in ("role-pilot", "invited"):
+            token = login(host, code)
+            saved = request(host, path + query, token)
+            new_peer, = saved["live_bonds"]["options"]
+            record, = saved["live_bonds"]["requests"]
+            assert new_peer["depth"] == 2 and record["status"] == "accepted"
+            assert record["id"] == offer["id"] and saved["bonds"][0]["id"] == bond["id"]
+            assert all(
+                pilot["relationships"][0]["depth"] == "Intense" for pilot in saved["cadre"]
+            )
+
+
 def test_mission_decisions_are_private_and_revision_checked_across_restarts(tmp_path):
     relay(tmp_path, 1000)
     path = "/api/mission-offers"

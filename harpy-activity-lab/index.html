@@ -94,7 +94,7 @@
   <div class="terminal-panel">
     <div class="terminal-line"><span>Foundation / Mail spool</span><span class="terminal-state">AUTHORIZED RECIPIENT</span></div>
     <div id="offers" aria-label="Mission offers"></div>
-    <div id="inbox-bonds" aria-label="Starting Bonds"></div>
+    <div id="inbox-bonds" aria-label="Bond records"></div>
     <div id="inbox-intel" aria-label="Shared intel"></div>
     <div id="handler-notices"></div>
     <div id="off-duty-mail-records"></div>
@@ -453,7 +453,7 @@ function startupFailed(error) {
   status.textContent = "Personnel terminal unavailable. " + (error?.message ?? "Reload the terminal to retry.");
   retryActivity.hidden = false;
 }
-const [{createEnrollment, renderPlayerSetup, renderScenePlays, renderOffDuty, renderHandlerPlaybook, renderHandlerSceneChoices, renderHandlerPunishments, renderVoidOperations, punishmentActions, renderPilotBondSetup, renderEnrollmentChoices, startingBondStatus}, {foundationUI, playName, decisionName, focusDecision, renderRecordMetadata}, {tacticalUI}, {communicationsUI}, {artworkUI}, {mailSpool}, {renderMissions, missionStatus}] = await Promise.all([
+const [{createEnrollment, renderPlayerSetup, renderScenePlays, renderOffDuty, renderHandlerPlaybook, renderHandlerSceneChoices, renderHandlerPunishments, renderVoidOperations, punishmentActions, renderPilotBondSetup, renderLiveBondMail, renderEnrollmentChoices, startingBondStatus}, {foundationUI, playName, decisionName, focusDecision, renderRecordMetadata}, {tacticalUI}, {communicationsUI}, {artworkUI}, {mailSpool}, {renderMissions, missionStatus}] = await Promise.all([
   import("/player-setup.js"),
   import("/foundation-ui.js"),
   import("/battlefield-ui.js"),
@@ -644,7 +644,7 @@ const ui = foundationUI(sendRecord, readTranscript, open => {
   open: tactical.openPlay,
   openFrame: tactical.openFramePlay,
   enabled: () => battlefieldEnabled,
-}, renderRoomPlays, refreshScene, artwork, (target, player) => renderPilotBondSetup(target, player, saveSetup), enrollment.open, openSheetReset, requestPlayCancellation);
+}, renderRoomPlays, refreshScene, artwork, (target, player) => renderPilotBondSetup(target, player, saveSetup, refreshScene), enrollment.open, openSheetReset, requestPlayCancellation);
 const inbox = document.getElementById("inbox");
 const activityHeader = inbox.closest(".activity-header");
 function sizeInbox() {
@@ -1240,7 +1240,7 @@ async function responseData(response) {
 const dmDelivery = document.getElementById("dm-delivery");
 const dmDeliveryRecords = document.getElementById("dm-delivery-records");
 const dmSubjects = {
-  bond:"Starting Bond", mission:"Mission dispatch", scene_invite:"Scene invitation",
+  bond:"Starting Bond", live_bond:"Bond update", mission:"Mission dispatch", scene_invite:"Scene invitation",
   communication:"Private transmission",
 };
 const dmStates = {queued:"Queued", skipped:"Skipped", unavailable:"Unavailable", unconfirmed:"Unconfirmed"};
@@ -1583,6 +1583,11 @@ async function refreshScene() {
   const inboxBonds = document.getElementById("inbox-bonds");
   if (enrollment.update(player, inboxBonds)) setup.replaceChildren();
   else renderPlayerSetup(setup, player, saveSetup, inboxBonds);
+  const liveBondMail = player.live_bonds?.requests ?? [];
+  renderLiveBondMail(inboxBonds, liveBondMail, payload => {
+    const key = intentKey({id:"live-bond-" + payload.id, revision:1}, payload.decision);
+    return sendRecord("live-bond-decision", payload, key);
+  });
   if (player.handler_pilot_notice) {
     const notice = document.createElement("p");
     notice.className = "terminal-notice";
@@ -1644,6 +1649,15 @@ async function refreshScene() {
     status:startingBondStatus(bond, player.stage === "active"),
     required:bond.incoming && bond.state === "pending",
     waiting:!bond.incoming && bond.state === "pending",
+  })));
+  spool.replace("live-bonds", liveBondMail.map(bond => ({
+    id:"live-bond:" + bond.id, file:"live-bond:" + bond.id,
+    title:"Bond update", actionLabel:"Review change", sender:bond.sender, recipient:bond.recipient,
+    created:bond.created, deliveryKey:bond.incoming ? undefined : "live_bond:" + bond.id,
+    required:bond.incoming && bond.status === "pending",
+    waiting:!bond.incoming && bond.status === "pending",
+    owner:bond.status === "pending" ? bond.recipient : undefined,
+    status:{accepted:"Countersigned", declined:"Declined", withdrawn:"Withdrawn", superseded:"Superseded"}[bond.status],
   })));
   spool.replace("scene-invites", (player.scene_invites ?? []).map(record => ({
     id:"scene-invite:" + record.id, sender:"Scene operations", title:"Scene invitation",

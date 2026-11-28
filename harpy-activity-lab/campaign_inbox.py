@@ -20,6 +20,7 @@ DELIVERY_WINDOW = 120
 CLEANUP_INTERVAL = 30
 NOTICES = {
     "bond": "A pilot filed a starting Bond proposal for your response.",
+    "live_bond": "A pilot filed a Bond change for your response.",
     "mission": "The Handler filed a mission offer for your response.",
     "mission_review": "A mission is ready for your Handler review.",
     "scene_invite": "A scene host invited you to join a scene.",
@@ -228,6 +229,13 @@ class InboxNotices:
         if record["state"] == "pending" and not record["stale"]:
             self.file(setup.store.campaign_id, "bond", record["id"], [record["target_id"]])
 
+    def live_bond(self, setup, sender, receipt):
+        for record in setup.live_bond_requests(sender, receipt["id"]):
+            if record["status"] == "pending" and not record["incoming"]:
+                self.file(
+                    setup.store.campaign_id, "live_bond", record["id"], [record["recipient_id"]]
+                )
+
     def scene_invite(self, setup, sender, receipt):
         self.file(setup.store.campaign_id, "scene_invite", receipt["id"], [receipt["recipient"]])
 
@@ -299,6 +307,12 @@ def pending_interactions(setup, missions, battlefield, viewer, *, lookup=None):
                 and not row["stale"]
             ):
                 add("bond", row["id"])
+
+    if wants("live_bond") and getattr(setup, "bound_roster", False):
+        requests = read(lambda: setup.live_bond_requests(viewer, lookup[1] if lookup else None))
+        for record in requests or ():
+            if record["incoming"] and record["status"] == "pending":
+                add("live_bond", record["id"])
 
     if wants("mission"):
         for row in read(lambda: missions.list(viewer)) or ():
