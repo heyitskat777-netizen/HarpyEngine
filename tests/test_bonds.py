@@ -178,6 +178,33 @@ def test_enrollment_finished_targets_are_ineligible(ledger):
         )
 
 
+def test_active_assigned_mentor_can_countersign_newgirl_enrollment(ledger):
+    from test_m2_game import setup_game
+
+    from girlframe.engine.handler_setup import PilotRef
+    from girlframe.services.handler_setup import HandlerService
+
+    setup_game(ledger)
+    learner = GuildViewer(6, PLAYER.guild_id, True, False)
+    seed(ledger, learner, callsign="LEARNER", girl="NEWGIRL")
+    setup = HandlerService(ledger)
+    setup.mentor(
+        ADMIN, "mentor-assign", setup.roster(ADMIN)["revision"],
+        PilotRef(user_id=learner.user_id, character_revision=1),
+        PilotRef(user_id=OTHER.user_id, character_revision=1),
+    )
+    bonds = BondService(ledger, enrollment=True)
+    options = bonds.enrollment_options(learner)
+    assert [target["id"] for target in options["targets"]] == [str(OTHER.user_id)]
+    proposal = BondProposal(target_id=OTHER.user_id, prompt=0)
+    receipt = bonds.propose(learner, "newgirl-offer", 1, 1, proposal)
+    with pytest.raises(WorkflowError, match="not available"):
+        bonds.decide(learner, "proxy-countersign", receipt["id"], 1, "accept")
+    accepted = bonds.decide(OTHER, "mentor-countersigns", receipt["id"], 1, "accept")
+    assert accepted["state"] == "accepted"
+    assert bonds.decide(OTHER, "mentor-countersigns", receipt["id"], 1, "accept") == accepted
+
+
 def test_profile_staleness_revocation_and_isolation(ledger):
     service = ready(ledger)
     result = propose(service)

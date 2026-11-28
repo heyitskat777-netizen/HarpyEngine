@@ -21,16 +21,16 @@ class SharedSetupService:
 
     def mentor_bond(
         self, connection: Connection, newgirl: int, mentor: int
-    ) -> dict[str, Any] | None:
+    ) -> tuple[dict[str, Any], str] | None:
+        assignment = HandlerService(self.store).mentor_for(connection, newgirl)
+        if assignment is None or assignment.mentor.user_id != mentor:
+            return None
         return next(
             (
-                row
-                for row in self.bonds._latest(connection, str(newgirl))
-                if row["girl_playbook"] == "NEWGIRL"
-                and row["source_id"] == str(newgirl)
-                and row["target_id"] == str(mentor)
-                and row["state"] == "accepted"
-                and not self.bonds._stale(connection, row)
+                (row, assignment.assignment_id)
+                for row in self.bonds._open(connection, str(newgirl))
+                if row["state"] == "accepted"
+                and {row["source_id"], row["target_id"]} == {str(newgirl), str(mentor)}
             ),
             None,
         )
@@ -44,12 +44,13 @@ class SharedSetupService:
             if json.loads(first["public_json"])["frame_playbook"] != "THE RED QUEEN":
                 raise WorkflowError("Only a Red Queen pilot proposes a starting Court assignment.")
         elif kind == "callsign":
-            bond = self.mentor_bond(connection, target, source)
-            if bond is None:
+            relationship = self.mentor_bond(connection, target, source)
+            if relationship is None:
                 raise WorkflowError(
                     "Only the current mutually accepted Mentor chooses this Newgirl callsign."
                 )
-            token = bond["id"] + ":" + str(bond["revision"]) + ":" + bond["mentor_assignment_id"]
+            bond, assignment_id = relationship
+            token = f"{bond['id']}:{bond['revision']}:{assignment_id}"
         else:
             raise WorkflowError("Unsupported setup choice.")
         return {

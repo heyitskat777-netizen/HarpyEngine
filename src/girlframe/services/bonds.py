@@ -11,7 +11,8 @@ import sqlalchemy as sa
 from sqlalchemy import Connection
 
 from girlframe.database import tables as t
-from girlframe.engine.bonds import PROMPTS, BondProposal
+from girlframe.engine.bonds import PROMPTS, BondProposal, starting_role
+from girlframe.engine.m2 import GameState
 from girlframe.services.handler_setup import HandlerService
 from girlframe.services.m2_state import load_state
 from girlframe.services.onboarding import OnboardingStore, WorkflowError
@@ -159,6 +160,36 @@ class BondService:
             if row["state"] in ("pending", "accepted") and not self._stale(connection, row)
         ]
 
+    @staticmethod
+    def _counterparts(rows: builtins.list[dict[str, Any]], source: str) -> set[str]:
+        return {
+            row["target_id"] if row["source_id"] == source else row["source_id"] for row in rows
+        }
+
+    def _enrollment_blocker(
+        self,
+        connection: Connection,
+        state: GameState,
+        source: str,
+        target: str,
+        open_bonds: builtins.list[dict[str, Any]],
+        *,
+        mentor: bool,
+    ) -> str | None:
+        if mentor and source in state.sheets:
+            return "Mentor Bond intake belongs to a Newgirl still in enrollment."
+        if not mentor and target in state.sheets:
+            return "Choose a pilot who is still completing enrollment."
+        peers = self._counterparts(open_bonds, source)
+        if target in peers:
+            return "An active starting proposal exists; review or withdraw it first."
+        if len(peers) >= 2 or (
+            target not in state.sheets
+            and len(self._counterparts(self._open(connection, target), target) - {source}) >= 2
+        ):
+            return "Both pilots need an available starting Bond slot."
+        return None
+
     def enrollment_options(self, viewer: GuildViewer) -> dict[str, Any]:
         with self.store.engine.connect() as connection:
             self._authorize(connection, viewer)
@@ -169,11 +200,7 @@ class BondService:
             if own is None:
                 return {"slots": 0, "targets": [], "prompts": []}
             open_bonds = self._open(connection, source)
-            slots = max(0, 2 - len(open_bonds))
-            existing = {
-                row["target_id"] if row["source_id"] == source else row["source_id"]
-                for row in open_bonds
-            }
+            slots = max(0, 2 - len(self._counterparts(open_bonds, source)))
             state = load_state(connection, self.store.campaign_id)
             girl = own["girl_playbook"]
             assignment = (
@@ -182,21 +209,21 @@ class BondService:
             targets = [
                 {"id": str(uid), "callsign": profile["callsign"], "revision": profile["revision"]}
                 for uid, profile in profiles.items()
-                if slots
-                and uid != viewer.user_id
-                and str(uid) not in state.sheets
-                and str(uid) not in existing
+                if uid != viewer.user_id
                 and (
                     girl != "NEWGIRL"
                     or (assignment is not None and uid == assignment.mentor.user_id)
                 )
-                and len(self._open(connection, str(uid))) < 2
+                and self._enrollment_blocker(
+                    connection, state, source, str(uid), open_bonds, mentor=assignment is not None
+                ) is None
             ]
             targets.sort(key=lambda entry: (entry["callsign"].casefold(), entry["id"]))
             return {
                 "slots": slots,
                 "targets": targets,
                 "prompts": PROMPTS[girl],
+                "role": starting_role(girl),
                 "source_revision": own["revision"],
             }
 
@@ -233,21 +260,21 @@ class BondService:
             source, target = str(viewer.user_id), str(proposal.target_id)
             open_bonds = self._open(connection, source)
             if self.enrollment:
-                if target in load_state(connection, self.store.campaign_id).sheets:
-                    raise WorkflowError("Choose a pilot who is still completing enrollment.")
-                if len(open_bonds) >= 2 or len(self._open(connection, target)) >= 2:
-                    raise WorkflowError("Both pilots need an available starting Bond slot.")
-            outgoing_count = 0
-            for row in self._latest(connection, str(viewer.user_id)):
-                if row["state"] in ("pending", "accepted") and not self._stale(connection, row):
-                    outgoing_count += row["source_id"] == source
-                    if {row["source_id"], row["target_id"]} == {
-                        source,
-                        target,
-                    }:
-                        raise WorkflowError(
-                            "An active starting proposal exists; review or withdraw it first."
-                        )
+                error = self._enrollment_blocker(
+                    connection,
+                    load_state(connection, self.store.campaign_id),
+                    source,
+                    target,
+                    open_bonds,
+                    mentor=assignment is not None,
+                )
+                if error:
+                    raise WorkflowError(error)
+            elif target in self._counterparts(open_bonds, source):
+                raise WorkflowError(
+                    "An active starting proposal exists; review or withdraw it first."
+                )
+            outgoing_count = sum(row["source_id"] == source for row in open_bonds)
             outgoing_limit = (
                 2
                 if self.enrollment
@@ -308,13 +335,15 @@ class BondService:
             if decision == "accept" and target and state == "pending":
                 if self._stale(connection, row):
                     raise WorkflowError("STALE_PROFILE: profiles changed; request a new proposal.")
-                if (
-                    self.enrollment
-                    and str(viewer.user_id) in load_state(connection, self.store.campaign_id).sheets
-                ):
-                    raise WorkflowError(
-                        "Starting Bond acceptance belongs to a pilot still in enrollment."
+                if self.enrollment:
+                    sheets = load_state(connection, self.store.campaign_id).sheets
+                    enrolling = (
+                        row["source_id"] if row["girl_playbook"] == "NEWGIRL" else row["target_id"]
                     )
+                    if enrolling in sheets:
+                        raise WorkflowError(
+                            "Starting Bond acceptance belongs to a pilot still in enrollment."
+                        )
                 new_state = "accepted"
             elif decision == "decline" and target and state == "pending":
                 new_state = "declined"

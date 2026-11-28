@@ -15,7 +15,6 @@ from girlframe.discord_adapter.member_names import (
     render_member_view,
 )
 from girlframe.discord_adapter.onboarding import SavedCallback, action_gate, reply
-from girlframe.engine.bonds import starting_kind
 from girlframe.engine.creation_details import BODY_PARTS, MAXIMS
 from girlframe.engine.npc_bonds import NPC_ROLES
 from girlframe.services.creation_review import CreationReviewService, CurrentReview
@@ -218,7 +217,6 @@ class StartingBondSelect(discord.ui.Select["ReviewView"]):
     def __init__(self, parent: "ReviewView", current: CurrentReview, *, additional: bool = False):
         self.parent_view, self.snapshot = parent, current
         self.additional = additional
-        girl = current.sheet.creation.girl_playbook
         primary = current.sheet.primary_starting_bond
         options = [
             x
@@ -226,8 +224,7 @@ class StartingBondSelect(discord.ui.Select["ReviewView"]):
             if (
                 x.depth == "Personal" and (primary is None or x.counterpart != primary.counterpart)
                 if additional
-                else x.depth == starting_kind(girl)
-                and (girl not in ("NEWGIRL", "BONDED") or x.outgoing)
+                else current.sheet.can_use_starting_bond(x)
             )
         ]
         selected = (
@@ -244,7 +241,7 @@ class StartingBondSelect(discord.ui.Select["ReviewView"]):
                 discord.SelectOption(
                     label="Clear second Bond"
                     if additional
-                    else "Clear explicit choice; use own proposal if eligible",
+                    else "Clear explicit choice",
                     value="clear",
                 )
             ]
@@ -400,9 +397,8 @@ class ReviewView(discord.ui.View):
             if isinstance(child, discord.ui.Select):
                 self.remove_item(child)
         self.add_item(SectionSelect(self))
-        girl = self.current.sheet.creation.girl_playbook
         if self.current.sheet.creation.starting_bond_id is not None or any(
-            x.depth == starting_kind(girl) and (girl not in ("NEWGIRL", "BONDED") or x.outgoing)
+            self.current.sheet.can_use_starting_bond(x)
             for x in self.current.sheet.bonds
         ):
             self.add_item(StartingBondSelect(self, self.current))

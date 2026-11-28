@@ -2105,13 +2105,16 @@ function renderStartingBonds(bondTarget, state, send, emphasize = false) {
     record.tabIndex = -1;
     const header = element("header");
     const controls = element("div", undefined, "actions");
-    const direction = bond.incoming ? "Incoming starting Bond" : "Outgoing starting Bond";
+    const direction = (bond.incoming ? "Incoming " : "Outgoing ")
+      + (bond.role === "Mentor" ? "Mentor Bond" : "starting Bond");
     header.append(element("h3", bond.counterpart ? direction + " / " + bond.counterpart : direction),
       element("p", startingBondStatus(bond, state.stage === "active"), "eyebrow"));
     record.append(header);
+    if (bond.depth) record.append(element("span", bond.depth + " Bond", "file-stamp"));
     record.append(element("p", bond.prompt + (bond.context ? " · " + bond.context : "")));
     if (bond.incoming && bond.state === "pending") {
-      const decisions = state.bond_setup && state.stage === "active" ? ["decline"] : ["accept", "decline"];
+      const decisions = state.bond_setup && state.stage === "active" && bond.role !== "Mentor"
+        ? ["decline"] : ["accept", "decline"];
       for (const decision of decisions) {
         const control = action(decision === "accept" ? "Accept Bond" : "Decline Bond",
           () => send("bond-decision", {id: bond.id, revision: bond.revision, decision}));
@@ -2124,8 +2127,9 @@ function renderStartingBonds(bondTarget, state, send, emphasize = false) {
         id:bond.id, revision:bond.revision, decision:"withdraw",
       })));
     }
-    if (state.select_starting_bond && bond.state === "accepted") {
-      if (state.draft.starting_bond_id === bond.id) {
+    if (state.select_starting_bond && bond.state === "accepted" && bond.primary_eligible !== false) {
+      if (state.draft.starting_bond_id === bond.id
+        || (state.bond_setup?.role === "Mentor" && !state.draft.starting_bond_id)) {
         record.append(element("p", "Primary Bond on file", "eyebrow"));
       } else {
         const use = action("Use as starting Bond", () => send("select-bond", {
@@ -2145,10 +2149,12 @@ function renderStartingBonds(bondTarget, state, send, emphasize = false) {
 function renderBondComposer(target, setup, send) {
   const count = element("p", `Starting Bond slots · ${2 - setup.slots} / 2 in use`);
   count.className = "eyebrow";
-  target.append(count, element("p", "Activation requires one confirmed starting Bond. A second Bond is optional."));
+  target.append(count, element("p", setup.role === "Mentor"
+    ? "A countersigned Bond with the assigned Mentor counts for enrollment. Track it under Mentor Bonds in Campaign Setup."
+    : "Activation requires one confirmed starting Bond. A second Bond is optional."));
   if (!setup.slots) return;
   if (!setup.targets.length) {
-    target.append(element("p", "No eligible pilots. A recipient must have a saved callsign, an available slot, and an unfinished enrollment."));
+    if (setup.role !== "Mentor") target.append(element("p", "No eligible pilots. A recipient must have a saved callsign, an available slot, and an unfinished enrollment."));
     return;
   }
   const outgoing = form(target, "Propose starting Bond", values => {

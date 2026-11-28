@@ -69,7 +69,7 @@ async function startServer() {
         ...(directorDiscordCheck ? ["--p2-trial", directorName] : []),
         ...(rehearsalCheck || (p2BattlefieldCheck && process.argv.includes("--rehearsal-copy")) ? ["--copy-p2-rehearsal"] : []),
         ...(boundRosterCheck ? ["--bound-roster"] : []),
-        ...(campaignSwitchCheck || campaignDmCheck ? ["--managed-campaigns"] : []),
+        ...(campaignSwitchCheck || campaignDmCheck || campaignSetupMobileCheck ? ["--managed-campaigns"] : []),
         ...(campaignDmCheck ? ["--allow-dm"] : []),
         ...(tacticalTier ? ["--tactical-tier", tacticalTier] : []),
         ...(handlerPlaysCheck ? ["--scene-tier","high"] : relayPlaysCheck || roomPlaysCheck ? ["--scene-tier", relayTier] : []),
@@ -771,7 +771,10 @@ async function openPilot(browser, server, role, failFirstMissionPost = false, ca
       const own = player.cadre.find(pilot => pilot.own);
       own.artwork = "pilot-sorrow";
       own.frame_artwork = "frame-janus";
-      player.cadre.push({...own, id:"extra-pilot", callsign:"RESERVE", own:false});
+      const peer = "RESERVE WITH A LONG RECORD";
+      own.relationships = [{callsign:peer, depth:"Personal", roles:["Mentored by"]}];
+      player.cadre.push({...own, id:"extra-pilot", callsign:peer, own:false,
+        relationships:[{callsign:own.callsign, depth:"Personal", roles:["Mentor for"]}]});
       return route.fulfill({json:player});
     }
     return route.fulfill({
@@ -1103,6 +1106,11 @@ async function verifyResponsiveHud(browser, server) {
           await checkFolderBar(label);
           const current = pane(id);
           await checkPanel(current, label);
+          if (id === "cadre") {
+            assert.equal(await current.getByText("Personal Bond", {exact:true}).count(), 2);
+            assert(await current.getByText("Mentor for", {exact:true}).isVisible());
+            assert(await current.getByText("Mentored by", {exact:true}).isVisible());
+          }
           assert(await view.locator(".masthead #communications-toggle").isVisible());
           assert.equal(await view.locator(".layout > aside, #pilot-footer").count(), 0);
           assert.equal(await view.getByRole("button", {name:"Personnel records",exact:true}).count(), id === "profile" ? 1 : 0);
@@ -2590,7 +2598,7 @@ async function mainTest() {
       return;
     }
     if (campaignSetupMobileCheck) {
-      const {page, view} = await openPilot(browser, server, "invited");
+      const {page, view} = await openPilot(browser, server, "invited", false, undefined, "888888888888888891");
       const closeEnrollment = view.getByRole("button", {name:"Close pilot enrollment", exact:true});
       if (await closeEnrollment.isVisible()) await closeEnrollment.click();
       const closeInbox = view.getByRole("button", {name:"Close inbox", exact:true});
@@ -2626,6 +2634,21 @@ async function mainTest() {
       await page.route(/\/api\/activity\/review-scenes(?:\?.*)?$/, route => route.fulfill({json:{
         scenes:state.opening ? [{id:reviewedScene, label:"Relay handover", speaker:"pilot"}] : [],
       }}));
+      const mentor = {
+        newgirl:{id:viewer, callsign:"RELAY ONE"}, mentor:{id:discordUsers.other, callsign:"RELAY TWO"},
+        state:"pending", waiting_on:"RELAY ONE", depth:"Personal",
+        prompt:"A synthetic incoming recruitment Bond.", context:"Only the participants see this.",
+        record:{id:randomUUID(), revision:1}, decisions:["accept", "decline"],
+      };
+      await page.route(/\/api\/campaign-opening\/mentor-bonds(?:\?.*)?$/, route =>
+        route.fulfill({json:{records:[mentor]}}));
+      await page.route(/\/api\/player-setup\/bond-decision(?:\?.*)?$/, route => {
+        assert.deepEqual(route.request().postDataJSON(), {...mentor.record, decision:"accept"});
+        mentor.state = "accepted";
+        mentor.record.revision++;
+        delete mentor.decisions;
+        return route.fulfill({json:mentor.record});
+      });
       await view.getByRole("button", {name:"Campaign Setup", exact:true}).click();
       const pane = view.locator('[data-pane="campaign-setup"]');
       await pane.getByRole("heading", {name:"Session Zero", exact:true}).waitFor();
@@ -2634,6 +2657,17 @@ async function mainTest() {
       assert(await pane.getByRole("heading", {name:"Session Zero", exact:true}).evaluate(node => node === document.activeElement));
       await pane.getByText("No open reviewed scenes are available to you.").waitFor();
       await pane.getByText("gpt-6.1-sol", {exact:true}).waitFor();
+      await pane.getByRole("link", {name:"Mentor Bonds", exact:true}).click();
+      const mentorPanel = pane.locator("#campaign-setup-mentor");
+      await mentorPanel.getByText("Awaiting RELAY ONE", {exact:true}).waitFor();
+      assert.equal(await mentorPanel.getByText(mentor.context, {exact:true}).count(), 0);
+      await mentorPanel.getByRole("button", {name:"Review Bond", exact:true}).click();
+      const mentorDialog = view.getByRole("dialog", {name:"Mentor Bond", exact:true});
+      await mentorDialog.getByText(mentor.prompt, {exact:true}).waitFor();
+      await mentorDialog.getByText(mentor.context, {exact:true}).waitFor();
+      await mentorDialog.getByRole("button", {name:"Countersign Bond", exact:true}).click();
+      await mentorPanel.getByText("Countersigned", {exact:true}).waitFor();
+      assert.equal(await mentorPanel.getByRole("button", {name:"File Mentor Bond", exact:true}).count(), 0);
       assert.equal(await pane.locator("details, summary").count(), 0);
       assert.equal(await pane.getByText("Sheet missing", {exact:true}).count(), 1);
       await pane.getByRole("checkbox", {name:/RELAY THREE/}).uncheck();

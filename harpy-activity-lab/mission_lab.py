@@ -1557,6 +1557,29 @@ def serve(
                     self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid review or scene."})
                 except WorkflowError as error:
                     self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
+            elif campaign.managed and path == "/api/campaign-opening/mentor-bonds":
+                try:
+                    _, viewer = self.session()
+                    with setup.store.engine.connect() as connection:
+                        may_observe = self.may_preview_setup(campaign, viewer) or (
+                            activity_facilitator(connection, setup.store) == viewer.user_id
+                        )
+                        record = setup.enrollment_choices.mentor_bonds(
+                            connection, viewer, may_observe=may_observe
+                        )
+                    for row in record["records"]:
+                        if row.pop("request_assignment", False):
+                            bot = setup.bot_enrollment.view(viewer)
+                            if bot and bot["can_request"]:
+                                row["request"] = {
+                                    "character_revision": bot["character_revision"],
+                                    "context": bot["context"],
+                                }
+                    self.send_json(HTTPStatus.OK, record)
+                except SignInError as error:
+                    self.send_access_error(error)
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
             elif (
                 campaign.managed
                 and (match := SETUP_ROUTE.fullmatch(path))

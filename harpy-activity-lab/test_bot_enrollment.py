@@ -307,6 +307,86 @@ def test_newgirl_mentor_is_bot_owned_callsign_remains_player_owned(ledger):
     assert count(ledger, tables.creation_drafts) == 0
 
 
+def test_mentor_desk_uses_incoming_approved_bond_after_reopening(tmp_path):
+    from http import HTTPStatus
+
+    from test_campaign_role_access import request, role_activity
+    from test_handler_pilot_view import login
+
+    setup = "/api/player-setup"
+    desk = "/api/campaign-opening/mentor-bonds"
+    private_context = "Shared privately with the recruited pilot."
+    with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as host:
+        learner = login(host, "role-pilot")
+        mentor = login(host, "invited")
+        observer = login(host, "handler")
+        query = "?campaign=" + request(host, "/api/campaigns", learner)["campaigns"][0]["id"]
+        for token, callsign, girl in ((learner, "LEARNER", "NEWGIRL"), (mentor, "MENTOR", "AM")):
+            profile = request(host, setup + query, token)
+            request(host, setup + "/profile" + query, token, {
+                "revision": profile["revision"], "callsign": callsign,
+                "girl_playbook": girl, "frame_playbook": "JANUS",
+            })
+        entry, = request(host, desk + query, learner)["records"]
+        if "request" in entry:  # A learner who registered first can request its assignment.
+            assert entry["state"] == "unassigned"
+            request(host, setup + "/bot-enrollment" + query, learner, entry["request"])
+        entry, = request(host, desk + query, learner)["records"]
+        assert entry["state"] == "unfiled" and entry["mentor"]["callsign"] == "MENTOR"
+        assert entry["offer"]["target"] == entry["mentor"]["id"]
+        sender = request(host, setup + query, mentor)["bond_setup"]
+        receipt = request(host, setup + "/bond" + query, mentor, {
+            "target": entry["newgirl"]["id"], "source_revision": sender["source_revision"],
+            "target_revision": entry["newgirl"]["revision"], "prompt": 1,
+            "context": private_context,
+        })
+        pending, = request(host, desk + query, learner)["records"]
+        assert pending["state"] == "pending" and pending["waiting_on"] == "LEARNER"
+        assert pending["decisions"] == ["accept", "decline"] and "offer" not in pending
+        owner_view, = request(host, desk + query, observer)["records"]
+        assert owner_view["state"] == "pending"
+        assert not {"prompt", "context", "decisions", "record"} & owner_view.keys()
+        decision = {"id": receipt["id"], "revision": receipt["revision"], "decision": "accept"}
+        request(host, setup + "/bond-decision" + query, mentor, decision, HTTPStatus.CONFLICT)
+        request(host, setup + "/bond-decision" + query, learner, decision)
+        enrollment = request(host, setup + query, learner)
+        assert len(enrollment["bonds"]) == 1
+        assert enrollment["bonds"][0]["primary_eligible"]
+        assert all("countersigned Bond" not in issue for issue in enrollment["review"]["issues"])
+        mentor_choices = request(host, setup + query, mentor)["creation_choices"]["proposals"]
+        assert any(
+            choice["kind"] == "callsign" and choice["target"] == entry["newgirl"]["id"]
+            for choice in mentor_choices
+        )
+    with role_activity(tmp_path, bot_handler=True) as host:
+        learner = login(host, "role-pilot")
+        accepted, = request(host, desk + query, learner)["records"]
+        assert accepted["state"] == "accepted" and accepted["depth"] == "Personal"
+        assert accepted["record"] == {"id": receipt["id"], "revision": receipt["revision"] + 1}
+        assert accepted["context"] == private_context
+
+
+def test_cadre_uses_current_bond_depth_and_mentor_roles(ledger):
+    from player_setup import cadre_relationships
+    from test_m2_game import setup_game
+
+    setup_game(ledger, "NEWGIRL", incoming_bond=True)
+    with ledger.engine.connect() as c:
+        state = load_state(c, ledger.campaign_id)
+        roster = HandlerService(ledger)._roster(c)
+    learner, mentor = str(PLAYER.user_id), str(OTHER.user_id)
+    state.bonds[f"{learner}:{mentor}"] = 2
+    relationships = cadre_relationships(state, roster)
+    assert relationships == {
+        learner: [{
+            "callsign": state.sheets[mentor].callsign, "depth": "Intense", "roles": ["Mentored by"],
+        }],
+        mentor: [{
+            "callsign": state.sheets[learner].callsign, "depth": "Intense", "roles": ["Mentor for"],
+        }],
+    }
+
+
 def test_frame_court_and_missing_owner_approval_are_not_fabricated(ledger):
     bot = prepare(ledger, frame="THE RED QUEEN")
     ledger.policy = ledger.policy.model_copy(

@@ -758,9 +758,22 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const portrait = element("span", initials, "dialogue-portrait presence-portrait");
     portrait.setAttribute("aria-hidden", "true");
     if (pilot.artwork) artwork.picture(portrait, pilot.artwork, {decorative:true, fallback:initials});
-    const details = element("span");
+    const details = element("span", undefined, "presence-details");
     details.append(element("strong", compact ? pilot.callsign : title));
-    if (!compact) details.append(element("small", pilot.frame_name || pilot.frame));
+    if (!compact) {
+      details.append(element("small", pilot.frame_name || pilot.frame));
+      if (pilot.relationships?.length) {
+        const relationships = element("span", undefined, "cadre-relationships");
+        for (const link of pilot.relationships) {
+          const row = element("span", undefined, "file-stamps");
+          for (const role of link.roles) row.append(element("span", role, "file-stamp"));
+          row.append(element("span", link.callsign, "cadre-bond-peer"));
+          if (link.depth) row.append(element("span", link.depth + " Bond", "file-stamp"));
+          relationships.append(row);
+        }
+        details.append(relationships);
+      }
+    }
     card.replaceChildren(portrait, details);
     return card;
   }
@@ -769,7 +782,10 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const current = new Map([...list.querySelectorAll("button[data-pilot]")].map(card => [card.dataset.pilot, card]));
     const focused = list.contains(document.activeElement) ? document.activeElement.dataset.pilot : null;
     list.replaceChildren(...pilots.map(pilot => {
-      const signature = JSON.stringify([pilot.callsign, pilot.status, pilot.frame_name, pilot.frame, pilot.artwork]);
+      const signature = JSON.stringify([
+        pilot.callsign, pilot.status, pilot.frame_name, pilot.frame, pilot.artwork,
+        compact ? null : pilot.relationships,
+      ]);
       const previous = current.get(pilot.id);
       if (previous?.dataset.record === signature) return previous.parentElement;
       const row = element("li");

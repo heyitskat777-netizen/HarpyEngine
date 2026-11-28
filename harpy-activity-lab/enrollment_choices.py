@@ -2,8 +2,9 @@
 
 import json
 
-from rulebook_text import DESIRES, STANDARDS
+from rulebook_text import BOND_PROMPTS, DESIRES, STANDARDS
 
+from girlframe.engine.bonds import starting_kind
 from girlframe.engine.creation_catalog import CATALOG
 from girlframe.engine.creation_details import (
     DesireChoice,
@@ -12,11 +13,13 @@ from girlframe.engine.creation_details import (
 from girlframe.engine.handler_setup import PilotRef
 from girlframe.engine.pair_assets import PairNames
 from girlframe.engine.shared_setup import AM_ROLES, CallsignChoice, CourtChoice
+from girlframe.services.bonds import BondService
 from girlframe.services.creation_coordination import CoordinationService
 from girlframe.services.handler_setup import HandlerService
 from girlframe.services.m2_state import load_state
 from girlframe.services.onboarding import WorkflowError
 from girlframe.services.pair_assets import PairService
+from girlframe.services.player_reset import awaiting_replacement
 from girlframe.services.shared_setup import SharedSetupService
 
 
@@ -28,6 +31,91 @@ class EnrollmentChoices:
         self.coordination = CoordinationService(self.store)
         self.pair = PairService(self.store)
         self.handler = HandlerService(self.store)
+        self.bonds = BondService(self.store, enrollment=True)
+
+    def mentor_bonds(self, connection, viewer, *, may_observe):
+        self.game.authorize(connection, viewer, game=False)
+        state = load_state(connection, self.store.campaign_id)
+        revision, setup = self.handler.current(connection)
+        is_handler = setup.handler_id == viewer.user_id
+        roster = {
+            uid: {
+                "id": str(uid),
+                "callsign": row["callsign"],
+                "revision": row["revision"],
+                "newgirl": row["girl_playbook"] == "NEWGIRL",
+            }
+            for uid, row in self.handler._roster(connection).items()
+            if row["callsign"] != "RECRUIT"
+        }
+        rows = []
+        for owner, pilot in sorted(roster.items(), key=lambda item: item[1]["callsign"].casefold()):
+            if (
+                not pilot["newgirl"] or str(owner) in state.sheets
+                or awaiting_replacement(state, owner)
+            ):
+                continue
+            assignment = self.handler.mentor_for(connection, owner)
+            mentor_id = assignment.mentor.user_id if assignment else None
+            owns_proposal = viewer.user_id == owner
+            owns_decision = viewer.user_id == mentor_id
+            if not (owns_proposal or owns_decision or is_handler or may_observe):
+                continue
+            row = {
+                "newgirl": pilot,
+                "mentor": roster.get(mentor_id),
+                "depth": starting_kind("NEWGIRL"),
+                "state": "unassigned",
+            }
+            if row["mentor"] is None:
+                if is_handler:
+                    row["assignment"] = {
+                        "revision": revision,
+                        "options": [peer for uid, peer in roster.items() if uid != owner],
+                    }
+                if owns_proposal and len(roster) > 1:
+                    row["request_assignment"] = True
+                rows.append(row)
+                continue
+            open_bonds = self.bonds._open(connection, str(owner))
+            current = next(
+                (
+                    bond for bond in open_bonds
+                    if {bond["source_id"], bond["target_id"]} == {str(owner), str(mentor_id)}
+                ),
+                None,
+            )
+            row["state"] = current["state"] if current else "unfiled"
+            if not current and owns_proposal:
+                blocker = self.bonds._enrollment_blocker(
+                    connection, state, str(owner), str(mentor_id), open_bonds, mentor=True
+                )
+                if blocker:
+                    row["blocker"] = blocker
+                else:
+                    row["offer"] = {
+                        "target": str(mentor_id),
+                        "source_revision": assignment.newgirl.character_revision,
+                        "target_revision": assignment.mentor.character_revision,
+                        "prompt": 0,
+                    }
+                    row["prompt"] = BOND_PROMPTS["NEWGIRL"][0]
+            elif current:
+                girl = current["girl_playbook"]
+                row["depth"] = starting_kind(girl)
+                if current["state"] == "pending":
+                    row["waiting_on"] = roster[int(current["target_id"])]["callsign"]
+                if owns_proposal or owns_decision:
+                    row["prompt"] = BOND_PROMPTS[girl][current["prompt"]]
+                    row["context"] = current["context"]
+                    row["record"] = {"id": current["id"], "revision": current["revision"]}
+                    if current["state"] == "pending":
+                        row["decisions"] = (
+                            ["accept", "decline"] if str(viewer.user_id) == current["target_id"]
+                            else ["withdraw"]
+                        )
+            rows.append(row)
+        return {"records": rows}
 
     def view(self, viewer, bonds):
         with self.store.engine.connect() as c:

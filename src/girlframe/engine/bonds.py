@@ -34,3 +34,11 @@ def starting_kind(girl: str) -> Literal["Personal", "Intense"]:
 
 def starting_role(girl: str) -> str:
     return {"BONDED": "Pair", "NEWGIRL": "Mentor"}.get(girl, "Girl")
+
+
+def starting_bond_eligible(
+    girl: str, depth: str, *, outgoing: bool, is_assigned_mentor: bool | None = None
+) -> bool:
+    if girl == "NEWGIRL" and is_assigned_mentor is not None:
+        return is_assigned_mentor
+    return depth == starting_kind(girl) and (girl not in ("NEWGIRL", "BONDED") or outgoing)

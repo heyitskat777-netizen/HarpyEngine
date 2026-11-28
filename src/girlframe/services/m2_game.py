@@ -789,7 +789,7 @@ class GameService:
                 )
                 for i, name in enumerate(review.creation.intrinsic_frame_assets)
             )
-            outgoing = review.primary_starting_bond
+            primary_bond = review.primary_starting_bond
             character_id = c.scalar(
                 sa.select(t.characters.c.id).where(
                     t.characters.c.campaign_id == self.store.campaign_id,
@@ -815,11 +815,11 @@ class GameService:
                 identities=identities,
                 assets=assets,
                 heat=review.rulings.starting_heat if review.rulings else 0,
-                mentor=outgoing.counterpart
-                if outgoing and review.creation.girl_playbook == "NEWGIRL"
+                mentor=primary_bond.counterpart
+                if primary_bond and review.creation.girl_playbook == "NEWGIRL"
                 else None,
-                pair=outgoing.counterpart
-                if outgoing and review.creation.girl_playbook == "BONDED"
+                pair=primary_bond.counterpart
+                if primary_bond and review.creation.girl_playbook == "BONDED"
                 else None,
                 public_fields=public_fields,
             )

@@ -6,6 +6,7 @@ import sqlalchemy as sa
 from sqlalchemy import Connection
 
 from girlframe.database import tables as t
+from girlframe.engine.handler_setup import HandlerSetup
 from girlframe.engine.m2 import GameState
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.engine.m3_girl_runtime_state import has_rule
@@ -40,15 +41,16 @@ def _creation_mentor(
             raise WorkflowError("Recover the immutable source-owned Mentor assignment")
         mentor, source = setup.mentor, setup.source_event
     else:
-        outgoing = sheet.review.primary_starting_bond if sheet.review else None
-        if outgoing is None or outgoing.counterpart != sheet.mentor:
+        review = sheet.review
+        primary = review.primary_starting_bond
+        if primary is None or primary.counterpart != sheet.mentor:
             raise WorkflowError("Recover the original reviewed Mentor Bond and assignment")
         bond = (
             c.execute(
                 sa.select(t.bond_revisions).where(
                     t.bond_revisions.c.campaign_id == game.store.campaign_id,
-                    t.bond_revisions.c.id == outgoing.id,
-                    t.bond_revisions.c.revision == outgoing.revision,
+                    t.bond_revisions.c.id == primary.id,
+                    t.bond_revisions.c.revision == primary.revision,
                 )
             )
             .mappings()
@@ -57,11 +59,32 @@ def _creation_mentor(
         if (
             bond is None
             or bond["state"] != "accepted"
-            or bond["source_id"] != learner.entity
-            or bond["target_id"] != str(sheet.mentor)
-            or not bond["mentor_assignment_id"]
+            or {bond["source_id"], bond["target_id"]} != {learner.entity, str(sheet.mentor)}
         ):
             raise WorkflowError("Recover the genuine accepted original Mentor source")
+        learner_is_source = bond["source_id"] == learner.entity
+        learner_revision = bond["source_revision" if learner_is_source else "target_revision"]
+        mentor_revision = bond["target_revision" if learner_is_source else "source_revision"]
+        if review.mentor_id is None:
+            if not learner_is_source or not bond["mentor_assignment_id"]:
+                raise WorkflowError("Recover the genuine accepted original Mentor source")
+        else:
+            body = c.scalar(
+                sa.select(t.setup_revisions.c.body_json).where(
+                    t.setup_revisions.c.campaign_id == game.store.campaign_id,
+                    t.setup_revisions.c.revision == review.setup_revision,
+                )
+            )
+            if not body or not any(
+                assignment.newgirl.user_id == sheet.owner
+                and assignment.newgirl.character_revision
+                == learner_revision
+                == review.character_revision
+                and assignment.mentor.user_id == review.mentor_id == sheet.mentor
+                and assignment.mentor.character_revision == mentor_revision
+                for assignment in HandlerSetup.model_validate_json(body).mentors
+            ):
+                raise WorkflowError("Recover the genuine accepted original Mentor source")
         histories = c.execute(
             sa.select(t.m2["m2_state_history"].c.body_json)
             .join(
@@ -84,7 +107,7 @@ def _creation_mentor(
                 for body in histories
                 if (s := GameState.model_validate_json(body).sheets.get(str(sheet.mentor)))
                 is not None
-                and s.source_profile_revision == bond["target_revision"]
+                and s.source_profile_revision == mentor_revision
             ),
             None,
         )

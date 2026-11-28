@@ -199,6 +199,10 @@ button.play-card:hover, button.play-card:focus-visible { background: var(--rail)
 #cadre-data { display: grid; gap: 6px; }
 #cadre-data .presence-file { min-block-size: 52px; }
 #cadre-data .presence-portrait { inline-size: 42px; block-size: 42px; }
+#cadre-data .presence-details { min-inline-size: 0; }
+.cadre-relationships { display: grid; gap: 4px; margin-block-start: 6px; }
+.cadre-relationships > .file-stamps { align-items: center; }
+.cadre-bond-peer { font: 500 12px/1.4 var(--mono); overflow-wrap: anywhere; }
 #tactical-grid, #battlefield-map { outline: 1px solid var(--line); outline-offset: 2px; }
 
 .inbox, .activity-dialog, #invite-dialog {
@@ -233,6 +237,7 @@ dialog::backdrop { background: #0a0c0bd1; }
   text-underline-offset: 4px;
 }
 [data-pane="campaign-setup"]:has(#campaign-setup-session-zero) a[href="#campaign-setup-session-zero"],
+[data-pane="campaign-setup"]:has(#campaign-setup-mentor:not([hidden])) a[href="#campaign-setup-mentor"],
 [data-pane="campaign-setup"]:has(#campaign-setup-input) a[href="#campaign-setup-input"],
 [data-pane="campaign-setup"]:has(#campaign-setup-plan) a[href="#campaign-setup-plan"],
 [data-pane="campaign-setup"]:has(#campaign-setup-ai:not([hidden])) a[href="#campaign-setup-ai"] { display: inline-flex; }
@@ -252,6 +257,11 @@ dialog::backdrop { background: #0a0c0bd1; }
   scroll-margin-block-start: 8rem;
 }
 #campaign-setup-panels .campaign-setup-section > h3 { font-size: 19px; }
+#campaign-setup-mentor .mentor-bond-record { flex-wrap: wrap; gap: 8px 12px; }
+.mentor-bond-record .file-stamps { margin-block-start: 5px; }
+.mentor-bond-editor form { display: grid; gap: 8px; margin-block-start: 12px; }
+.mentor-bond-editor label { display: grid; gap: 5px; }
+.mentor-bond-editor :is(select, textarea) { inline-size: 100%; }
 #campaign-setup-panels :is(.campaign-setup-flow, .campaign-setup-section) :is(h3, h4, p, dl, dd) { margin: 0; }
 #campaign-setup-panels :is(.campaign-setup-flow, .campaign-setup-section) :is(section, form, fieldset, .campaign-setup-reference, .campaign-setup-facts, .campaign-setup-roster, .campaign-setup-fact) {
   min-inline-size: 0;

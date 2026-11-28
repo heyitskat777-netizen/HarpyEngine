@@ -8,7 +8,7 @@ import sqlalchemy as sa
 from sqlalchemy import Connection
 
 from girlframe.database import tables as t
-from girlframe.engine.bonds import starting_kind
+from girlframe.engine.bonds import starting_bond_eligible, starting_kind
 from girlframe.engine.creation import CreationDraft
 from girlframe.engine.frame_setup import frame_setup
 from girlframe.engine.pair_assets import PairChoice
@@ -211,9 +211,17 @@ class CreationService:
             )
             if row is None or row["state"] != "accepted" or bonds._stale(connection, row):
                 raise WorkflowError("STALE_BOND: choose a current accepted starting Bond.")
-            if starting_kind(row["girl_playbook"]) != starting_kind(draft.girl_playbook) or (
-                draft.girl_playbook in ("NEWGIRL", "BONDED")
-                and row["source_id"] != str(viewer.user_id)
+            outgoing = row["source_id"] == str(viewer.user_id)
+            is_mentor = None
+            if draft.girl_playbook == "NEWGIRL":
+                assignment = HandlerService(self.store).mentor_for(connection, viewer.user_id)
+                peer = row["target_id"] if outgoing else row["source_id"]
+                is_mentor = assignment is not None and peer == str(assignment.mentor.user_id)
+            if not starting_bond_eligible(
+                draft.girl_playbook,
+                starting_kind(row["girl_playbook"]),
+                outgoing=outgoing,
+                is_assigned_mentor=is_mentor,
             ):
                 raise WorkflowError("This Bond does not meet your playbook's starting role/depth.")
         if draft.additional_starting_bond_id:

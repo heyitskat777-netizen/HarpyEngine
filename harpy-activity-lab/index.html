@@ -209,6 +209,7 @@
       <h2 id="campaign-setup-title">Campaign Setup</h2>
       <nav id="campaign-setup-links" aria-label="Jump to campaign setup section">
         <a href="#campaign-setup-session-zero">Session Zero</a>
+        <a href="#campaign-setup-mentor">Mentor Bonds</a>
         <a href="#campaign-setup-input">My input</a>
         <a href="#campaign-setup-plan">Plan</a>
         <a href="#campaign-setup-ai">AI setup</a>
@@ -477,6 +478,7 @@ const intentKeys = new Map();
 let session = null;
 let enableAssistedTrial;
 let refreshAiSetup;
+let refreshMentorBonds;
 let discordUserId;
 let savingSetup = false;
 let playPoll;
@@ -746,6 +748,154 @@ function reviewDialog(title, opener) {
   document.body.append(dialog);
   dialog.showModal();
   return {dialog, contents, feedback};
+}
+
+function mountMentorBonds(parent) {
+  const panel = reviewElement("section");
+  panel.id = "campaign-setup-mentor";
+  panel.className = "campaign-setup-section";
+  panel.hidden = true;
+  const records = reviewElement("div");
+  records.className = "campaign-setup-facts";
+  panel.append(reviewElement("h3", "Mentor Bonds"), records);
+  parent.append(panel);
+  let request = 0;
+
+  function openRecord(row, botRequest, opener) {
+    const {dialog, contents, feedback} = reviewDialog("Mentor Bond", opener);
+    feedback.textContent = "";
+    contents.className = "terminal-panel mentor-bond-editor";
+    const header = reviewElement("div");
+    header.className = "terminal-line";
+    header.append(reviewElement("span", "Foundation / Personnel intake"),
+      reviewElement("span", row.depth.toUpperCase() + " BOND"));
+    contents.append(header, reviewElement("p", row.newgirl.callsign
+      + (row.mentor ? " / " + row.mentor.callsign : "")));
+    if (row.prompt) contents.append(reviewElement("p", row.prompt));
+    if (row.context) contents.append(reviewElement("p", row.context));
+    if (row.state === "accepted") {
+      contents.append(reviewElement("p", "Countersigned. This Bond is on file for enrollment."));
+      return;
+    }
+    const form = reviewElement("form");
+    const actions = reviewElement("div");
+    actions.className = "actions";
+    const buttons = [];
+    let savedBody, key;
+    const perspective = perspectiveKey();
+    const add = (label, step, payload, primary) => {
+      const button = reviewElement("button", label);
+      button.type = "submit";
+      if (primary) button.className = "primary";
+      buttons.push(button);
+      actions.append(button);
+      button.addEventListener("click", async event => {
+        event.preventDefault();
+        if (!form.reportValidity() || button.disabled || perspective !== perspectiveKey()) return;
+        const data = payload();
+        const body = JSON.stringify(data);
+        if (body !== savedBody) { savedBody = body; key = crypto.randomUUID(); }
+        for (const action of buttons) action.disabled = true;
+        feedback.textContent = "Filing record…";
+        try {
+          await sendRecord(step, data, key, false);
+          dialog.close();
+          await Promise.all([refreshScene(), refresh()]);
+        } catch (error) {
+          feedback.textContent = error.message;
+        } finally {
+          for (const action of buttons) action.disabled = false;
+        }
+      });
+    };
+    form.addEventListener("submit", event => event.preventDefault());
+    if (row.offer) {
+      const field = reviewElement("label", "Bond context (optional)");
+      const notes = reviewElement("textarea");
+      notes.maxLength = 500;
+      field.append(notes);
+      form.append(field);
+      add("File proposal", "bond", () => ({...row.offer, context:notes.value}), true);
+    } else if (row.assignment?.options.length) {
+      const field = reviewElement("label", "Assigned Mentor");
+      const mentor = reviewElement("select");
+      mentor.required = true;
+      const option = reviewElement("option", "Select pilot");
+      option.value = "";
+      mentor.append(option);
+      for (const peer of row.assignment.options) {
+        const choice = reviewElement("option", peer.callsign);
+        choice.value = peer.id;
+        mentor.append(choice);
+      }
+      field.append(mentor);
+      form.append(field);
+      const ref = pilot => ({user_id:pilot.id, character_revision:pilot.revision});
+      add("File assignment", "creation-choice", () => ({
+        operation:"mentor", revision:row.assignment.revision, newgirl:ref(row.newgirl),
+        mentor:ref(row.assignment.options.find(peer => peer.id === mentor.value)),
+      }), true);
+    } else if (botRequest) {
+      add("Request Handler setup", "bot-enrollment", () => botRequest, true);
+    } else {
+      const labels = {accept:"Countersign Bond", decline:"Decline Bond", withdraw:"Withdraw proposal"};
+      for (const decision of row.decisions ?? []) {
+        add(labels[decision], "bond-decision", () => ({...row.record, decision}), decision === "accept");
+      }
+    }
+    if (buttons.length) {
+      form.append(actions);
+      contents.append(form);
+    }
+  }
+
+  async function refresh() {
+    const next = ++request;
+    const perspective = perspectiveKey();
+    try {
+      const view = await responseData(await activityFetch("/api/campaign-opening/mentor-bonds"));
+      if (next !== request || perspective !== perspectiveKey()) return;
+      panel.hidden = !view.records.length;
+      records.replaceChildren(...view.records.map(row => {
+        const entry = reviewElement("div");
+        entry.className = "campaign-setup-fact mentor-bond-record";
+        const detail = reviewElement("div");
+        detail.append(reviewElement("strong", row.newgirl.callsign),
+          reviewElement("p", row.mentor ? "Mentor · " + row.mentor.callsign : "Mentor assignment pending"));
+        const status = reviewElement("span", {
+          unassigned:"Awaiting Handler", unfiled:"Awaiting " + row.newgirl.callsign,
+          pending:"Awaiting " + row.waiting_on, accepted:"Countersigned",
+        }[row.state]);
+        status.className = "file-stamp";
+        const stamp = reviewElement("span", row.depth + " Bond");
+        stamp.className = "file-stamp";
+        const stamps = reviewElement("div");
+        stamps.className = "file-stamps";
+        stamps.append(stamp, status);
+        detail.append(stamps);
+        if (row.blocker) detail.append(reviewElement("p", row.blocker));
+        entry.append(detail);
+        const label = row.offer ? "File Mentor Bond"
+          : row.decisions?.includes("accept") ? "Review Bond"
+          : row.record ? "Open Bond record"
+          : row.assignment?.options.length ? "Assign Mentor"
+          : row.request ? "Request Handler setup" : "";
+        if (label) {
+          const button = reviewElement("button", label);
+          button.type = "button";
+          button.setAttribute("aria-haspopup", "dialog");
+          button.addEventListener("click", () => openRecord(row, row.request, button));
+          entry.append(button);
+        }
+        return entry;
+      }));
+    } catch (error) {
+      if (next !== request || perspective !== perspectiveKey()) return;
+      panel.hidden = false;
+      records.replaceChildren(reviewElement("p", error.message));
+    }
+  }
+  return refresh;
 }
 
 const specialistWorkButton = document.getElementById("specialist-work");
@@ -1381,6 +1531,9 @@ async function refresh() {
   }
   await refreshOffers();
   await refreshFacilitatorReviews().catch(() => {});
+  if (document.documentElement.dataset.activityFolder === "campaign-setup") {
+    await refreshMentorBonds?.();
+  }
   refreshDmDelivery();
 }
 
@@ -1484,7 +1637,7 @@ async function refreshScene() {
   pilot.dataset.ready = "";
   spool.replace("bonds", [...player.bonds, ...(player.bond_history ?? [])].map(bond => ({
     id:`bond:${bond.id}:${bond.revision}`, file:"bond:" + bond.id,
-    title:"Starting Bond", actionLabel:"Review Bond",
+    title:bond.role === "Mentor" ? "Mentor Bond" : "Starting Bond", actionLabel:"Review Bond",
     sender:bond.incoming ? bond.counterpart ?? "Personnel intake" : player.callsign || "You",
     recipient:bond.incoming ? undefined : bond.counterpart,
     deliveryKey:bond.incoming ? undefined : "bond:" + bond.id,
@@ -2324,6 +2477,7 @@ async function start() {
     if (config.director_scene) mountDirectorDesk(workbench, config.director_scene, activityFetch, config.activity_shadow);
     if (config.campaign_setup) {
       const pane = document.getElementById("campaign-setup-panels");
+      if (campaignSwitcher) refreshMentorBonds = mountMentorBonds(pane);
       const showSetup = mountDirectorDesk(pane, null, activityFetch, false, false, false, undefined, artwork.picture);
       let review;
       if (campaignSwitcher) {
@@ -2344,6 +2498,7 @@ async function start() {
         section.scrollIntoView({block:"start"});
       });
       ui.setCampaignSetup(() => {
+        refreshMentorBonds?.();
         showSetup();
         refreshAiSetup?.();
         review?.refresh();

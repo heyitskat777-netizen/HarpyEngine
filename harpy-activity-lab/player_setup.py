@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import replace
+from itertools import combinations
 
 import sqlalchemy as sa
 from activity_artwork import KINDS, frame_subject, validate_selection
@@ -32,7 +33,12 @@ from snoop_play import SNOOP, snoop_targets
 from specialist_scene import SpecialistScene
 
 from girlframe.database import tables
-from girlframe.engine.bonds import BondProposal
+from girlframe.engine.bonds import (
+    BondProposal,
+    starting_bond_eligible,
+    starting_kind,
+    starting_role,
+)
 from girlframe.engine.creation import CreationDraft, official_frame
 from girlframe.engine.creation_catalog import CATALOG
 from girlframe.engine.creation_details import InitialConditions
@@ -42,6 +48,9 @@ from girlframe.engine.frame_classes import FRAME_CLASSES
 from girlframe.engine.handler_setup import PilotRef
 from girlframe.engine.m2 import PLAY_IDS, ReleaseApproval
 from girlframe.engine.m2_registry import REGISTRY, registry_digest
+from girlframe.engine.m3_actor_bonds import current_ref, depth
+from girlframe.engine.m3_bonded import pair as original_pair
+from girlframe.engine.m3_mentorship import active_mentors
 from girlframe.engine.playbooks import FRAME_TYPES, GIRL_TYPES, canonical_frame
 from girlframe.services.activity_timing import _snowflake
 from girlframe.services.bonds import BondService
@@ -56,6 +65,50 @@ from girlframe.services.m3_careers import CareerService
 from girlframe.services.m3_cast import CastService
 from girlframe.services.m3_missions import MissionService
 from girlframe.services.onboarding import WorkflowError
+
+
+def cadre_relationships(state, roster):
+    pilots = {
+        uid: current_ref(state, sheet.owner)
+        for uid, sheet in state.sheets.items()
+        if sheet.character_id and sheet.owner in roster
+    }
+    roles = {}
+    for uid, ref in pilots.items():
+        for mentor in active_mentors(state, ref):
+            if mentor.entity in pilots:
+                roles.setdefault((uid, mentor.entity), []).append("Mentored by")
+                roles.setdefault((mentor.entity, uid), []).append("Mentor for")
+        if state.sheets[uid].girl == "BONDED":
+            try:
+                counterpart = original_pair(state, ref)
+            except ValueError:
+                continue
+            if counterpart.entity in pilots:
+                for peers in ((uid, counterpart.entity), (counterpart.entity, uid)):
+                    labels = roles.setdefault(peers, [])
+                    if "Pair" not in labels:
+                        labels.append("Pair")
+
+    links = {uid: [] for uid in pilots}
+    levels = {1: "Personal", 2: "Intense"}
+    for first, second in combinations(pilots, 2):
+        try:
+            level = levels.get(depth(state, pilots[first], pilots[second]))
+        except ValueError:
+            # Conflicting legacy evidence requires engine review before showing a depth.
+            level = None
+        for own, other in ((first, second), (second, first)):
+            labels = roles.get((own, other), [])
+            if level or labels:
+                links[own].append({
+                    "callsign": state.sheets[other].callsign, "depth": level, "roles": labels,
+                })
+    return {
+        uid: sorted(items, key=lambda item: item["callsign"].casefold())
+        for uid, items in links.items()
+    }
+
 
 SCENE = 900
 GIRL = "MOCKINGBIRD"
@@ -1039,6 +1092,11 @@ class PlayerSetup:
         profile = self.store.draft(viewer)
         bonds = []
         bond_history = []
+        girl = profile["girl_playbook"] if profile else None
+        mentor = None
+        if self.bound_roster and girl == "NEWGIRL":
+            with self.store.engine.connect() as connection:
+                mentor = self.handler_setup.mentor_for(connection, viewer.user_id)
         for item in self.bonds.list(viewer):
             if item["stale"] or item["state"] not in ("pending", "accepted", "declined", "withdrawn"):
                 continue
@@ -1053,11 +1111,24 @@ class PlayerSetup:
                 "revision": item["revision"],
                 "state": item["state"],
                 "incoming": incoming,
+                "depth": starting_kind(item["girl_playbook"]),
+                "role": starting_role(item["girl_playbook"]),
                 "prompt": PROMPTS[item["girl_playbook"]][item["prompt"]],
                 "context": item["context"],
             }
             if self.bound_roster:
                 counterpart = int(item["source_id"] if incoming else item["target_id"])
+                if girl:
+                    bond["primary_eligible"] = starting_bond_eligible(
+                        girl,
+                        bond["depth"],
+                        outgoing=not incoming,
+                        is_assigned_mentor=(
+                            bool(mentor and counterpart == mentor.mentor.user_id)
+                            if girl == "NEWGIRL"
+                            else None
+                        ),
+                    )
                 peer = self.store.draft(viewer, counterpart)
                 bond["counterpart"] = peer["callsign"] if peer else None
             records = bonds if item["state"] in ("pending", "accepted") else bond_history
@@ -1075,6 +1146,9 @@ class PlayerSetup:
             with self.store.engine.connect() as connection:
                 game_state = load_state(connection, self.store.campaign_id)
                 intel_pilots = self.intel_pilots(connection, game_state)
+                relationships = cadre_relationships(
+                    game_state, self.handler_setup._roster(connection)
+                )
             pilot_callsigns = {actor: sheet.callsign for actor, sheet in game_state.sheets.items()}
         else:
             pilot_callsigns = {}
@@ -1132,6 +1206,7 @@ class PlayerSetup:
                             )
                         ),
                         "girl": public["girl_playbook"],
+                        "relationships": relationships.get(str(sheet.owner), []),
                         "plays": character_plays(
                             self.play_registry,
                             sheet,

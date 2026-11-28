@@ -12,7 +12,12 @@ from girlframe.database import tables as t
 from girlframe.engine.bonds import starting_kind
 from girlframe.engine.creation import CreationDraft
 from girlframe.engine.creation_details import GirlDetails, PsychStringAnchor
-from girlframe.engine.creation_review import ReviewIssue, ReviewSheet, SheetBond
+from girlframe.engine.creation_review import (
+    ReviewIssue,
+    ReviewSheet,
+    SheetBond,
+    selected_starting_bonds,
+)
 from girlframe.engine.playbooks import normalize_frame_fields
 from girlframe.services.bonds import BondService
 from girlframe.services.creation import CreationService
@@ -208,21 +213,21 @@ class CreationReviewService:
             for x in bonds._latest(connection, str(owner))
             if x["state"] == "accepted" and not bonds._stale(connection, x)
         ]
-        chosen = [
-            x
-            for x in current_bonds
-            if (
-                x["id"] == progress.draft.starting_bond_id
-                if progress.draft.starting_bond_id
-                else x["source_id"] == str(owner)
-                and x["id"] != progress.draft.additional_starting_bond_id
+        accepted = tuple(
+            SheetBond(
+                id=x["id"],
+                revision=x["revision"],
+                counterpart=int(x["target_id"] if x["source_id"] == str(owner) else x["source_id"]),
+                outgoing=x["source_id"] == str(owner),
+                depth=starting_kind(x["girl_playbook"]),
+                context=x["context"],
             )
-            and starting_kind(x["girl_playbook"]) == starting_kind(progress.draft.girl_playbook)
-            and (
-                progress.draft.girl_playbook not in ("NEWGIRL", "BONDED")
-                or x["source_id"] == str(owner)
-            )
-        ]
+            for x in sorted(current_bonds, key=lambda x: x["id"])
+        )
+        newgirl = progress.draft.girl_playbook == "NEWGIRL"
+        assignment = handler.mentor_for(connection, owner) if newgirl else None
+        mentor_id = assignment.mentor.user_id if assignment else None
+        chosen = selected_starting_bonds(progress.draft, accepted, mentor_id)
         optional_second = (
             self.store.policy.owner_starting_bond_count == 2
             and self.store.policy.owner_second_starting_bond_optional
@@ -236,23 +241,24 @@ class CreationReviewService:
             issues.append(
                 ReviewIssue(
                     code="starting_bond",
-                    message="Choose an accepted starting Bond with your required role and depth.",
+                    message=(
+                        "File a countersigned Bond with your assigned Mentor."
+                        if newgirl
+                        else "Choose an accepted starting Bond with your required role and depth."
+                    ),
                 )
             )
         if (required_bonds == 2 or progress.draft.additional_starting_bond_id) and not test_bypass:
             extra = next(
-                (x for x in current_bonds if x["id"] == progress.draft.additional_starting_bond_id),
+                (x for x in accepted if x.id == progress.draft.additional_starting_bond_id),
                 None,
             )
 
-            def counterpart(row: dict[str, Any]) -> str:
-                return str(row["target_id"] if row["source_id"] == str(owner) else row["source_id"])
-
             if (
                 extra is None
-                or starting_kind(extra["girl_playbook"]) != "Personal"
+                or extra.depth != "Personal"
                 or len(chosen) != 1
-                or counterpart(extra) == counterpart(chosen[0])
+                or extra.counterpart == chosen[0].counterpart
             ):
                 issues.append(
                     ReviewIssue(
@@ -334,19 +340,8 @@ class CreationReviewService:
             required_starting_bonds=required_bonds,
             optional_second_starting_bond=optional_second,
             starting_bond_test_bypass=test_bypass,
-            bonds=tuple(
-                SheetBond(
-                    id=x["id"],
-                    revision=x["revision"],
-                    counterpart=int(
-                        x["target_id"] if x["source_id"] == str(owner) else x["source_id"]
-                    ),
-                    outgoing=x["source_id"] == str(owner),
-                    depth=starting_kind(x["girl_playbook"]),
-                    context=x["context"],
-                )
-                for x in sorted(current_bonds, key=lambda x: x["id"])
-            ),
+            bonds=accepted,
+            mentor_id=mentor_id,
             shared=progress.shared_choices,
             received_court=SharedSetupService(self.store).received_court(connection, owner),
             coordination=coordination,

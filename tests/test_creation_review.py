@@ -56,6 +56,7 @@ def ready(
     *,
     other_frame="JANUS",
     other_girl="MOCKINGBIRD",
+    incoming_bond=False,
 ):
     store.policy = store.policy.model_copy(update={"owner_initial_conditions": InitialConditions()})
     seed(store)
@@ -88,10 +89,14 @@ def ready(
             PilotRef(user_id=3, character_revision=1),
         )
     bonds = BondService(store)
-    row = bonds.propose(
-        PLAYER, "bond", 2, 1, BondProposal(target_id=3, prompt=0, context="SHARED_BOND_CONTEXT")
+    source, target, source_rev, target_rev = (
+        (OTHER, PLAYER, 1, 2) if incoming_bond else (PLAYER, OTHER, 2, 1)
     )
-    bonds.decide(OTHER, "accept-bond", row["id"], 1, "accept")
+    row = bonds.propose(
+        source, "bond", source_rev, target_rev,
+        BondProposal(target_id=target.user_id, prompt=0, context="SHARED_BOND_CONTEXT"),
+    )
+    bonds.decide(target, "accept-bond", row["id"], 1, "accept")
     shared = SharedSetupService(store)
     if girl == "NEWGIRL":
         choice = shared.propose(
@@ -558,6 +563,28 @@ def test_starting_bond_selection_rejects_wrong_depth_unknown_and_stale_version(l
         service.select_bond(PLAYER, "unknown", 1, 2, own.sheet.creation, str(uuid4()))
     with pytest.raises(WorkflowError, match="STALE_REVISION"):
         service.select_bond(PLAYER, "old-version", 0, 2, own.sheet.creation, intense.id)
+
+
+def test_intense_incoming_bond_with_assigned_mentor_counts_for_newgirl(ledger):
+    service, _, handler = ready(ledger, "NEWGIRL", other_girl="BONDED", incoming_bond=True)
+    current = service.get(PLAYER).sheet
+    bond = current.primary_starting_bond
+    assert current.ready_for_rules_review
+    assert bond and not bond.outgoing and bond.depth == "Intense"
+    service.select_bond(
+        PLAYER, "choose-mentor-bond", current.creation_revision, current.character_revision,
+        current.creation, bond.id,
+    )
+    peer = GuildViewer(6, PLAYER.guild_id, True, False)
+    seed(ledger, peer, callsign="NEW MENTOR")
+    handler.mentor(
+        ADMIN, "reassign", handler.roster(ADMIN)["revision"],
+        PilotRef(user_id=PLAYER.user_id, character_revision=2),
+        PilotRef(user_id=peer.user_id, character_revision=1),
+    )
+    updated = service.get(PLAYER).sheet
+    assert updated.primary_starting_bond is None
+    assert "starting_bond" in {issue.code for issue in updated.issues}
 
 
 def test_owner_approved_defaults_are_trusted_policy_not_synthetic_handler_consent(ledger):
