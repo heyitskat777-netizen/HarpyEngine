@@ -9,6 +9,12 @@ on:
         description: Final candidate — run engine and Activity regression and global static checks
         type: boolean
         default: false
+  workflow_call:
+    inputs:
+      full_suite:
+        description: Run the full engine and Activity regression
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -36,7 +42,7 @@ jobs:
         id: scope
         env:
           COMPARE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          FINAL_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && inputs.full_suite }}
+          FINAL_CANDIDATE: ${{ inputs.full_suite }}
         run: |
           python - <<'PY'
           import os
@@ -137,7 +143,7 @@ jobs:
             var/pytest.xml
 
   offline-activity:
-    if: github.event_name == 'workflow_dispatch' && inputs.full_suite
+    if: inputs.full_suite
     runs-on: ubuntu-latest
     env:
       HARPY_ACTIVITY_ENGINE_ROOT: ${{ github.workspace }}
