@@ -80,8 +80,12 @@ class Gateway:
         return {1: ADMIN, 2: PLAYER, 3: OTHER}[identity]
 
 
-def setup_game(store, girl="MOCKINGBIRD", frame="JANUS", faces=(4, 5)):
-    review, creation, _ = ready(store, girl, frame)
+def setup_game(store, girl="MOCKINGBIRD", frame="JANUS", faces=(4, 5), *, incoming_bond=False):
+    # Rule-specific fixtures wrap the original three-argument setup for ordinary enrollment.
+    if incoming_bond:
+        review, creation, _ = ready(store, girl, frame, incoming_bond=True)
+    else:
+        review, creation, _ = ready(store, girl, frame)
     store.policy = store.policy.model_copy(
         update={
             "owner_intense_tag_bonus": 2,
@@ -92,17 +96,19 @@ def setup_game(store, girl="MOCKINGBIRD", frame="JANUS", faces=(4, 5)):
             ),
         }
     )
-    # Both players choose the same mutual starting agreement explicitly.
+    # An ordinary Pilot uses either its own offer or an explicitly selected incoming Bond.
     current = creation.get(OTHER)
     draft = selected("MOCKINGBIRD", "JANUS").model_copy(
         update={"shared_tokens": current.draft.shared_tokens}
     )
     creation.save(OTHER, "other-build", 0, 1, draft)
-    other_review = CreationReviewService(store)
-    current_review = other_review.get(OTHER)
-    incoming = next(x for x in current_review.sheet.bonds if not x.outgoing)
-    current = creation.get(OTHER)
-    other_review.select_bond(OTHER, "other-bond", current.revision, 1, current.draft, incoming.id)
+    if not incoming_bond:
+        current_review = CreationReviewService(store)
+        incoming = next(x for x in current_review.get(OTHER).sheet.bonds if not x.outgoing)
+        current = creation.get(OTHER)
+        current_review.select_bond(
+            OTHER, "other-bond", current.revision, 1, current.draft, incoming.id
+        )
     dice = Dice(faces)
     game = GameService(store, dice=dice)
     for viewer in (PLAYER, OTHER):
@@ -120,6 +126,20 @@ def setup_game(store, girl="MOCKINGBIRD", frame="JANUS", faces=(4, 5)):
     for viewer in (PLAYER, OTHER, ADMIN):
         game.join_scene(viewer, "join-scene-" + str(viewer.user_id), 900)
     return game, GameWorker(game), Gateway(), dice
+
+
+def test_incoming_mentor_bond_activates_and_proves_original_mentor(ledger):
+    from girlframe.engine.m3_actor_bonds import current_ref, depth
+    from girlframe.services.m3_mentorship import original_mentors
+
+    game, _, _, _ = setup_game(ledger, "NEWGIRL", incoming_bond=True)
+    with ledger.engine.connect() as c:
+        active = load_state(c, ledger.campaign_id)
+        learner, mentor = current_ref(active, PLAYER.user_id), current_ref(active, OTHER.user_id)
+        approved, source = original_mentors(game, c, active, learner)
+        assert approved == (mentor,) and source
+        assert depth(active, learner, mentor) == 1
+        assert active.sheets[learner.entity].review.primary_starting_bond.outgoing is False
 
 
 def state(game):

@@ -128,6 +128,8 @@ Before starting turns, the Handler can use **Enemy deployment** to introduce an 
 
 **Campaign Roster** lists bound members even when they are away or have enrollment pending. Online presence reflects a recent check-in from a visible Activity session. Campaign access uses Discord sign-in and the saved tester settings. Invitation codes apply to scenes.
 
+The approved facilitator can open **Campaign Dossiers** for the selected campaign. Search by name, Girl, Frame, or job, or filter by record type. Pilot records respect their sheet's sharing settings. The campaign cast includes NPCs, Harpies, Gorgons, and the current Handler when they have a canonical record. Dossiers are read-only.
+
 Run `node harpy-activity-lab/verify-mission.cjs --private-battlefield-check --tactical-tier=mid` for the isolated two-pilot and Handler check, including restart recovery.
 
 Run `node harpy-activity-lab/verify-mission.cjs --bound-roster-check` from `app` for the isolated browser and engine scenario. Real Discord testers still need application test access and active membership in the configured test server.
@@ -145,6 +147,7 @@ The Windows Activity task also enables the DM version of `/activity-campaign lau
 Open **Safety** in the Activity header or **Campaign safety** in the enrollment window. It works before character creation and without joining a scene. It pauses the same campaign as the scene safety controls. Anyone signed into that campaign can pause without a reason, and each person can clear only their own pause. If the Activity cannot confirm a pause, stop play and tell the group out of character.
 
 Discord DM notifications use the bot's own Discord requests. Before sending a queued notice, the bot checks that the recipient still holds the campaign role. Checking the Activity Inbox uses the signed-in Activity session.
+The bot records the Discord message reference for each new reminder. It clears the exact reminder once the assigned decision closes. The Activity keeps the underlying Inbox and delivery records. Reminders sent before this version have no saved Discord message reference.
 
 Run `node harpy-activity-lab/verify-mission.cjs --campaign-switch-check` to switch between two active sheets in separate role-bound campaigns.
 Run `node harpy-activity-lab/verify-mission.cjs --campaign-dm-check` to check both DM selection paths with synthetic accounts.

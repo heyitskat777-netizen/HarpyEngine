@@ -11,7 +11,7 @@
 <link rel="stylesheet" href="/foundation.css">
 <link rel="stylesheet" href="/artwork.css">
 <style>
-  :root { color-scheme: light dark; font: 15px/1.5 "Inter", system-ui, sans-serif; color: var(--ink); background: var(--screen); }
+  :root { color-scheme: light dark; font: 15px/1.5 var(--ui-font); color: var(--ink); background: var(--screen); }
   * { box-sizing: border-box; }
   body { margin:0; }
   [hidden] { display:none !important; }
@@ -22,7 +22,7 @@
   p { margin:0 0 9px; overflow-wrap:anywhere; }
   article { margin:11px 0; padding:11px; background:light-dark(#f6f8f8,#202c33); border:1px solid light-dark(#9cadb4,#536872); }
   .actions { display:flex; flex-wrap:wrap; gap:7px; }
-  button { color:inherit; font:inherit; font-weight:650; padding:5px 10px; min-height:39px; border:1px solid var(--line); background:var(--control); border-radius:2px; }
+  button { color:inherit; font:inherit; font-family:var(--ui-font); font-weight:650; padding:5px 10px; min-height:39px; border:1px solid var(--line); background:var(--control); border-radius:2px; }
   button.primary { color:var(--key-ink); background:var(--key); }
   button:disabled { opacity:.6; }
   #status:empty { display:none; }
@@ -30,6 +30,7 @@
   form { display:grid; gap:8px; margin:12px 0; padding-bottom:12px; border-bottom:1px solid #758d98; }
   .field { display:grid; gap:2px; }
   input, select { min-height:35px; font:inherit; color:inherit; }
+  input, select, textarea { font-family:var(--ui-font); }
   input[type=checkbox] { min-height:0; width:20px; height:20px; }
   form button { justify-self:start; }
   details { padding:4px 0; }
@@ -46,8 +47,8 @@
   <div class="tools">
     <button id="campaign-safety" data-campaign-safety type="button" aria-label="Campaign safety" aria-haspopup="dialog" hidden>Safety</button>
     <button id="handler-pilot-toggle" type="button" aria-pressed="false" hidden>Pilot mode</button>
-    <button id="assignments-toggle" type="button" aria-expanded="false" aria-controls="inbox" hidden>Assignments <span id="assignments-count" aria-live="polite"></span></button>
     <button id="inbox-toggle" type="button" aria-label="Inbox" aria-expanded="false" aria-controls="inbox"><span class="mail-mark" aria-hidden="true"></span><span class="tool-label">Inbox</span><span id="inbox-count" aria-live="polite"></span></button>
+    <button id="communications-toggle" type="button" aria-haspopup="dialog" aria-controls="communications-desk" hidden>Comms<span id="communications-unread" aria-hidden="true" hidden></span></button>
     <button id="theme-toggle" type="button" aria-label="Toggle light and dark mode"><span class="theme-mark" aria-hidden="true"></span><span id="theme-label">Dark mode</span></button>
   </div>
 </header>
@@ -60,15 +61,21 @@
   <button type="button" data-folder="cadre">Cadre Status</button>
   <button type="button" data-folder="frame">Frame Status</button>
   <button type="button" data-folder="campaign-setup" hidden>Campaign Setup</button>
+  <button type="button" data-folder="dossiers" hidden>Campaign Dossiers</button>
 </nav>
 <section id="inbox" class="inbox" aria-label="Inbox" hidden>
   <header class="inbox-title"><h2>Foundation mail spool</h2><button type="button" id="close-inbox" aria-label="Close inbox">×</button></header>
   <div class="inbox-body">
-    <div class="ledger-filters" role="group" aria-label="Dispatch filters">
-      <button type="button" id="dispatch-all" aria-pressed="true">All dispatches</button>
-      <button type="button" id="dispatch-decisions" aria-pressed="false">Assigned responses <span id="decision-count" aria-live="polite">0</span></button>
+    <div class="ledger-filters" role="group" aria-label="Dispatch folders">
+      <button type="button" id="dispatch-decisions" data-dispatch-folder="assigned" aria-pressed="true">Assigned <span id="decision-count" aria-live="polite">0</span></button>
+      <button type="button" data-dispatch-folder="waiting" aria-pressed="false">Waiting <span id="waiting-count">0</span></button>
+      <button type="button" data-dispatch-folder="history" aria-pressed="false">History</button>
     </div>
     <ul class="records" id="mail-entries" aria-label="Mail records"></ul>
+    <section id="dm-delivery" aria-labelledby="dm-delivery-title" hidden>
+      <h3 id="dm-delivery-title">Discord delivery</h3>
+      <ul id="dm-delivery-records" class="records" aria-live="polite"></ul>
+    </section>
   </div>
 </section>
 </div>
@@ -85,34 +92,26 @@
 <dialog id="mail-reader" class="activity-dialog terminal-dialog" aria-labelledby="mail-reader-title">
   <header class="record-heading"><h2 id="mail-reader-title">Dispatch record</h2><form method="dialog"><button aria-label="Close dispatch record">×</button></form></header>
   <div class="terminal-panel">
-    <div class="terminal-line"><span>Foundation / Mail spool</span><span class="terminal-state">AUTHORIZED RECIPIENT</span></div>
+    <div class="terminal-line"><span>Foundation / Mail spool</span><span class="terminal-state">AUTHORIZED</span></div>
     <div id="offers" aria-label="Mission offers"></div>
-    <div id="inbox-bonds" aria-label="Starting Bonds"></div>
+    <div id="inbox-bonds" aria-label="Bond records"></div>
     <div id="inbox-intel" aria-label="Shared intel"></div>
     <div id="handler-notices"></div>
     <div id="off-duty-mail-records"></div>
   </div>
 </dialog>
 <div class="layout">
-  <aside class="locations" aria-label="Locations">
-    <div class="ova-rail-toggles">
-      <button id="locations-toggle" type="button" aria-expanded="false" aria-controls="location-list">Locations</button>
-      <button id="roster-toggle" type="button" aria-expanded="false" aria-controls="desk-rail">Roster &amp; Comms</button>
-    </div>
-    <strong id="pilot-footer"></strong>
-    <span class="eyebrow">Locations</span>
-    <div id="location-list"></div>
-    <button id="presence-jump" type="button" aria-controls="present-pilots" hidden>Present Pilots</button>
-    <div class="notice"><div class="notice-header"><i class="insignia notice-insignia" aria-hidden="true"></i><span class="eyebrow">Foundation notice</span><button id="next-notice" type="button" aria-label="Next Foundation notice">›</button></div><p id="notice">Record all deviations before shift handover.</p></div>
-  </aside>
   <main>
     <div class="workbench">
       <button id="back" class="workbench-action" type="button" hidden><span aria-hidden="true">←</span> Back</button>
       <p id="desk-context" class="eyebrow" hidden></p>
       <div class="local-tools">
+        <div class="rail-shortcuts">
+          <button id="locations-toggle" class="workbench-action" type="button" aria-haspopup="dialog" aria-controls="mobile-locations" hidden>Locations</button>
+        </div>
         <button id="refresh" class="workbench-action" type="button" aria-label="Synchronize terminal" hidden><span aria-hidden="true">↻</span> <span class="tool-label">Synchronize terminal</span></button>
         <button id="enrollment-trigger" class="workbench-action" type="button" aria-haspopup="dialog" hidden>Create pilot</button>
-        <button id="character-files" class="workbench-action" type="button" aria-haspopup="dialog">Personnel records</button>
+        <button id="specialist-work" class="workbench-action" type="button" aria-haspopup="dialog" hidden>Specialist work</button>
         <div class="campaign-menu">
           <div class="campaign-actions">
             <select id="campaign-switch" aria-label="Switch campaign" hidden></select>
@@ -122,7 +121,6 @@
       </div>
     </div>
     <p id="status" role="status">Mounting campaign file…</p>
-    <div id="dm-status" class="terminal-feedback" role="status"></div>
     <button class="primary" id="retry-activity" type="button" hidden>Reload terminal</button>
     <button class="primary" id="open-auth" type="button" hidden>Open access terminal</button>
     <button id="open-off-duty" type="button" aria-haspopup="dialog" hidden>Off-Duty assignments</button>
@@ -143,21 +141,37 @@
           <dl id="room-record" class="record-register" aria-label="Scene record"></dl>
           <div id="room-actions" class="actions scene-room-tools"></div>
         </header>
-        <div id="room-artwork"></div>
-        <p id="scene-intel-status" class="terminal-feedback" role="status"></p>
-        <div id="scene-assigned-controls" class="assigned-work actions"></div>
-        <div id="scene-composer-host"></div>
-        <section id="scene-play-panel" class="transcript" aria-labelledby="scene-play-title" hidden>
-          <h3 id="scene-play-title" tabindex="-1">Scene Plays</h3>
-          <p id="scene-play-feedback" role="status" hidden></p>
-          <div id="scene-play-options"></div>
-          <div id="enter-scene-controls"></div>
-        </section>
-        <section id="room-dialogue" class="transcript" aria-label="Scene dialogue" hidden></section>
+        <div class="scene-room-content">
+          <div class="scene-room-reference">
+            <div id="room-artwork"></div>
+            <section id="present-pilots" class="scene-personnel" aria-labelledby="present-pilots-title" hidden>
+              <h3 id="present-pilots-title">Present Pilots</h3>
+              <ul id="present-pilot-list" class="records"></ul>
+            </section>
+            <section id="scene-cast" class="scene-personnel" aria-labelledby="scene-cast-title" hidden>
+              <h3 id="scene-cast-title">Scene Cast</h3>
+              <ul id="scene-cast-list" class="records"></ul>
+            </section>
+          </div>
+          <div class="scene-room-work">
+            <p id="scene-intel-status" class="terminal-feedback" role="status"></p>
+            <p id="scene-direct-feedback" class="terminal-feedback" role="status" hidden></p>
+            <div id="scene-assigned-controls" class="assigned-work actions"></div>
+            <div id="scene-composer-host"></div>
+            <div id="scene-command-rail" role="group" aria-label="Scene Play commands" hidden></div>
+            <section id="room-dialogue" class="transcript" aria-label="Scene dialogue" hidden></section>
+          </div>
+        </div>
       </section>
       <section id="setup" aria-label="Character and scene"></section>
     </section>
-    <section data-pane="profile" id="profile-pane" class="record-card" hidden><h2>Pilot Profile</h2><div id="profile-data"></div></section>
+    <section data-pane="profile" id="profile-pane" class="record-card" aria-labelledby="pilot-profile-title" hidden>
+      <div class="record-heading">
+        <h2 id="pilot-profile-title">Pilot Profile</h2>
+        <button id="character-files" type="button" aria-haspopup="dialog" aria-controls="character-files-dialog">Personnel records</button>
+      </div>
+      <div id="profile-data"></div>
+    </section>
     <section data-pane="battlefield" class="record-card" hidden>
       <div class="record-heading"><h2>Battlefield</h2></div>
       <div id="briefing-panel">
@@ -171,7 +185,7 @@
       </div>
       <div id="tactical-panel" hidden>
         <div class="record-heading"><h3 id="tactical-title">Relay perimeter drill</h3><div class="actions" id="tactical-toolbar" aria-label="Battlefield commands"></div></div>
-        <dl id="tactical-turn-strip" class="record-register" aria-label="Battlefield record" aria-live="polite" hidden></dl>
+        <p id="tactical-turn-strip" class="tactical-turn-strip stamped-row" aria-live="polite" hidden></p>
         <div id="tactical-grid" role="group" aria-label="Tactical board"></div>
         <ul id="tactical-map-key" class="map-key" aria-label="Tactical map legend" hidden>
           <li><span class="map-swatch terrain" data-tile="w" aria-hidden="true"></span>Walls</li>
@@ -185,7 +199,7 @@
     </section>
     <section data-pane="missions" class="record-card" aria-labelledby="mission-title" hidden>
       <h2 id="mission-title">Dispatch desk</h2>
-      <div class="terminal-line"><span>Foundation / Mission ledger</span><span class="terminal-state">AUTHORIZED ASSIGNMENTS</span></div>
+      <div class="terminal-line"><span>Foundation / Mission ledger</span><span class="terminal-state">ASSIGNMENTS</span></div>
       <p id="mission-result" role="status"></p>
       <div id="mission-desk"></div>
     </section>
@@ -193,7 +207,25 @@
     <section data-pane="frame" class="record-card" hidden><h2>Frame Status</h2><div id="frame-data"></div></section>
     <section data-pane="campaign-setup" class="record-card" aria-labelledby="campaign-setup-title" hidden>
       <h2 id="campaign-setup-title">Campaign Setup</h2>
+      <nav id="campaign-setup-links" aria-label="Jump to campaign setup section">
+        <a href="#campaign-setup-session-zero">Session Zero</a>
+        <a href="#campaign-setup-mentor">Mentor Bonds</a>
+        <a href="#campaign-setup-input">My input</a>
+        <a href="#campaign-setup-plan">Plan</a>
+        <a href="#campaign-setup-ai">AI setup</a>
+      </nav>
       <div id="campaign-setup-panels"></div>
+    </section>
+    <section data-pane="dossiers" class="record-card" aria-labelledby="dossier-page-title" hidden>
+      <h2 id="dossier-page-title">Campaign Dossiers</h2>
+      <div class="terminal-line"><span>Foundation / Campaign records</span><span class="terminal-state">FACILITATOR ACCESS</span></div>
+      <div class="actions dossier-filters">
+        <label class="field">Search dossiers<input id="dossier-search" type="search" autocomplete="off" disabled></label>
+        <label class="field">Record type<select id="dossier-kind" disabled><option value="">All record types</option></select></label>
+        <button type="button" id="dossier-refresh" disabled>Refresh dossiers</button>
+      </div>
+      <p id="dossier-feedback" role="status"></p>
+      <ul id="dossier-list" class="records"></ul>
     </section>
     <section id="handler-desk" hidden>
       <p>Select a character in Communications to open a private thread.</p>
@@ -213,30 +245,25 @@
       </div>
     </dialog>
   </main>
-  <aside id="desk-rail" aria-label="Pilot roster and communications" tabindex="-1">
-    <section id="present-pilots" aria-labelledby="present-pilots-title" hidden>
-      <h2 id="present-pilots-title" tabindex="-1">Present Pilots</h2>
-      <p id="presence-context" class="eyebrow"></p>
-      <ul class="records" id="present-pilot-list"></ul>
-      <p id="present-pilot-empty"></p>
-    </section>
-    <section id="scene-cast" aria-labelledby="scene-cast-title" hidden>
-      <h2 id="scene-cast-title">Scene Cast</h2>
-      <ul id="scene-cast-list" class="records"></ul>
-    </section>
-    <section id="campaign-roster" aria-labelledby="campaign-roster-title" hidden>
-      <h2 id="campaign-roster-title">Cadre register</h2>
-      <ul class="records" id="campaign-roster-list"></ul>
-    </section>
-    <section id="communications" aria-labelledby="communications-title" hidden>
-      <h2 id="communications-title">Communications</h2>
+</div>
+<dialog id="communications-desk" class="activity-dialog terminal-dialog" aria-labelledby="communications-title">
+  <header class="record-heading"><h2 id="communications-title">Communications</h2><form method="dialog"><button aria-label="Close Communications">×</button></form></header>
+  <div class="terminal-panel">
+    <section id="communications" aria-label="Direct channels" hidden>
       <p class="communications-notice">Foundation networks are monitored. The Handler may respond to transmissions.</p>
       <ul class="records" id="communications-contacts"></ul>
     </section>
-  </aside>
-</div>
+    <section id="communications-scenes" aria-labelledby="communications-scenes-title">
+      <h3 id="communications-scenes-title">Active scenes</h3>
+      <ul class="records" id="communications-scene-list"></ul>
+    </section>
+  </div>
+</dialog>
 <dialog id="communication-dialog" class="activity-dialog terminal-dialog" aria-labelledby="communication-title">
-  <header class="record-heading"><h2 id="communication-title">Direct channel</h2><form method="dialog"><button aria-label="Close private communication">×</button></form></header>
+  <header class="record-heading">
+    <div class="communication-heading"><button id="communication-back" type="button" aria-label="Back to Comms" hidden>←</button><h2 id="communication-title">Direct channel</h2></div>
+    <form method="dialog"><button aria-label="Close private communication">×</button></form>
+  </header>
   <div class="terminal-panel">
     <div class="terminal-line"><span>Foundation / Communications</span></div>
     <div id="communication-participants" class="communication-participants" aria-label="Transmission participants"></div>
@@ -257,12 +284,10 @@
 </dialog>
 <dialog id="mobile-locations" class="activity-dialog terminal-dialog" aria-labelledby="mobile-locations-title">
   <header class="record-heading"><h2 id="mobile-locations-title">Locations</h2><form method="dialog"><button aria-label="Close Locations">×</button></form></header>
-  <div class="terminal-panel"></div>
-  <div class="notice mobile-foundation-notice"><div class="notice-header"><i class="insignia notice-insignia" aria-hidden="true"></i><span class="eyebrow">Foundation notice</span></div><p id="mobile-notice">Record all deviations before shift handover.</p></div>
-</dialog>
-<dialog id="mobile-roster" class="activity-dialog terminal-dialog" aria-labelledby="mobile-roster-title">
-  <header class="record-heading"><h2 id="mobile-roster-title">Pilots and Communications</h2><form method="dialog"><button aria-label="Close Pilots and Communications">×</button></form></header>
-  <div class="terminal-panel"></div>
+  <div class="terminal-panel">
+    <div id="location-list"></div>
+    <div class="notice"><div class="notice-header"><i class="insignia notice-insignia" aria-hidden="true"></i><span class="eyebrow">Foundation notice</span><button id="next-notice" type="button" aria-label="Next Foundation notice">›</button></div><p id="notice">Record all deviations before shift handover.</p></div>
+  </div>
 </dialog>
 <dialog id="enrollment-dialog" class="activity-dialog terminal-dialog" aria-labelledby="enrollment-title">
   <header class="record-heading"><h2 id="enrollment-title">Pilot enrollment</h2><form method="dialog"><button aria-label="Close pilot enrollment">×</button></form></header>
@@ -283,7 +308,6 @@
     <div class="enrollment-footer-status">
       <p id="enrollment-feedback" role="status"></p>
       <ul id="enrollment-errors" aria-live="polite" aria-label="Enrollment errors"></ul>
-      <p id="enrollment-dm-status" class="terminal-feedback" role="status"></p>
     </div>
     <div id="enrollment-submit"></div>
   </footer>
@@ -307,6 +331,13 @@
     <div class="terminal-line"><span>Foundation / Personnel archive</span></div>
     <p id="character-files-status" role="status" hidden></p>
     <div id="character-files-content"></div>
+  </div>
+</dialog>
+<dialog id="dossier-dialog" class="activity-dialog terminal-dialog" aria-labelledby="dossier-title">
+  <header class="record-heading"><h2 id="dossier-title">Campaign dossier</h2><form method="dialog"><button aria-label="Close dossier">×</button></form></header>
+  <div class="terminal-panel">
+    <div class="terminal-line"><span>Foundation / Campaign dossier</span><span class="terminal-state">READ ONLY</span></div>
+    <div id="dossier-sheet"></div>
   </div>
 </dialog>
 <dialog id="artwork-dialog" class="activity-dialog terminal-dialog" aria-labelledby="artwork-title">
@@ -378,6 +409,15 @@
     <div id="profile-play-context"></div>
   </div>
 </dialog>
+<dialog id="scene-play-panel" class="activity-dialog terminal-dialog" aria-labelledby="scene-play-title">
+  <header class="record-heading"><h2 id="scene-play-title" tabindex="-1">Scene Plays</h2><form method="dialog"><button aria-label="Close Scene Plays">×</button></form></header>
+  <div class="terminal-panel">
+    <div class="terminal-line"><span id="scene-play-location"></span><span class="terminal-state">SCENE PLAYS</span></div>
+    <p id="scene-play-feedback" role="status" hidden></p>
+    <div id="scene-play-options"></div>
+    <div id="enter-scene-controls"></div>
+  </div>
+</dialog>
 <dialog id="scene-action-dialog" class="activity-dialog terminal-dialog" aria-labelledby="scene-action-title">
   <header class="record-heading"><h2 id="scene-action-title">Scene Play</h2><form method="dialog"><button aria-label="Close scene Play">×</button></form></header>
   <div class="terminal-line"><span>Foundation / Scene record</span><span class="terminal-state">ASSIGNED RESPONSE</span></div>
@@ -400,7 +440,8 @@
   <p id="creation-choices-feedback" role="status"></p>
 </dialog>
 <script type="module">
-import {popupAction, popupContext, renderDraftDialog} from "/popup-ui.js";
+import {popupAction, popupContext, recordStatus, renderDraftDialog} from "/popup-ui.js";
+import {intakeUI} from "/intake-ui.js";
 const status = document.getElementById("status");
 const retryActivity = document.getElementById("retry-activity");
 retryActivity.addEventListener("click", () => location.reload());
@@ -413,7 +454,7 @@ function startupFailed(error) {
   status.textContent = "Personnel terminal unavailable. " + (error?.message ?? "Reload the terminal to retry.");
   retryActivity.hidden = false;
 }
-const [{createEnrollment, renderPlayerSetup, renderScenePlays, renderOffDuty, renderHandlerPlaybook, renderHandlerSceneChoices, renderHandlerPunishments, punishmentActions, renderPilotBondSetup, renderEnrollmentChoices, startingBondStatus}, {foundationUI, playName, decisionName, focusDecision, renderRecordMetadata}, {tacticalUI}, {communicationsUI}, {artworkUI}, {mailSpool}, {renderMissions, missionStatus}] = await Promise.all([
+const [{createEnrollment, renderPlayerSetup, renderScenePlays, renderOffDuty, renderHandlerPlaybook, renderHandlerSceneChoices, renderHandlerPunishments, renderVoidOperations, punishmentActions, renderPilotBondSetup, renderLiveBondMail, renderEnrollmentChoices, startingBondStatus}, {foundationUI, playName, decisionName, focusDecision, renderRecordMetadata}, {tacticalUI}, {communicationsUI}, {artworkUI}, {mailSpool}, {renderMissions, missionStatus}] = await Promise.all([
   import("/player-setup.js"),
   import("/foundation-ui.js"),
   import("/battlefield-ui.js"),
@@ -438,6 +479,8 @@ const intentKeys = new Map();
 let session = null;
 let enableAssistedTrial;
 let refreshAiSetup;
+let refreshMentorBonds;
+let refreshIntakeRulings;
 let discordUserId;
 let savingSetup = false;
 let playPoll;
@@ -570,7 +613,9 @@ document.getElementById("character-files").addEventListener("click", async event
     trigger.disabled = false;
   }
 });
-const readBattlefield = async () => responseData(await activityFetch("/api/battlefield"));
+const readBattlefield = async (destinations = false) => responseData(await activityFetch(
+  "/api/battlefield" + (destinations ? "?destinations=1" : "")
+));
 const tactical = tacticalUI(
   readBattlefield,
   async (action, body, key) => responseData(await activityFetch("/api/battlefield/" + action, {
@@ -578,7 +623,7 @@ const tactical = tacticalUI(
     headers:{"Content-Type":"application/json","Idempotency-Key":key},
     body:JSON.stringify(body),
   })),
-  (roster, title) => ui.updateTacticalRoster(roster, title),
+  roster => ui.updateTacticalRoster(roster),
   id => ui.openTacticalPilot(id),
   renderHandlerPunishments,
 );
@@ -601,8 +646,16 @@ const ui = foundationUI(sendRecord, readTranscript, open => {
   open: tactical.openPlay,
   openFrame: tactical.openFramePlay,
   enabled: () => battlefieldEnabled,
-}, renderRoomPlays, refreshScene, artwork, (target, player) => renderPilotBondSetup(target, player, saveSetup), enrollment.open, openSheetReset, requestPlayCancellation);
+}, renderRoomPlays, refreshScene, artwork, (target, player) => renderPilotBondSetup(target, player, saveSetup, refreshScene), enrollment.open, openSheetReset, requestPlayCancellation,
+  opener => intake.openCore(null, opener));
 const inbox = document.getElementById("inbox");
+const activityHeader = inbox.closest(".activity-header");
+function sizeInbox() {
+  if (inbox.hidden) return;
+  const top = Math.max(0, Math.ceil(activityHeader.getBoundingClientRect().bottom));
+  inbox.style.setProperty("--inbox-top", top + "px");
+}
+const inboxLayout = new ResizeObserver(sizeInbox);
 document.getElementById("scene-action-refresh").addEventListener("click", () => {
   refreshScene().catch(error => {
     const feedback = document.getElementById("scene-action-feedback");
@@ -611,10 +664,9 @@ document.getElementById("scene-action-refresh").addEventListener("click", () => 
   });
 });
 const inboxToggle = document.getElementById("inbox-toggle");
-const assignmentsToggle = document.getElementById("assignments-toggle");
+const historyDispatches = inbox.querySelector('[data-dispatch-folder="history"]');
 const spool = mailSpool(inbox, document.getElementById("mail-entries"),
-  document.getElementById("mail-reader"), document.getElementById("inbox-count"),
-  document.getElementById("assignments-count"), entry => {
+  document.getElementById("mail-reader"), document.getElementById("inbox-count"), entry => {
     const art = entry.portrait ?? currentPlayer?.cadre?.find(pilot => pilot.callsign === entry.sender)?.artwork;
     if (!art) return;
     const portrait = document.createElement("span");
@@ -622,13 +674,26 @@ const spool = mailSpool(inbox, document.getElementById("mail-entries"),
     portrait.setAttribute("aria-hidden", "true");
     artwork.picture(portrait, art, {decorative:true, fallback:Array.from(entry.sender ?? "").slice(0,2).join("")});
     return portrait;
-  });
-function openInbox(open, assigned = false) {
+  }, ui.updateHandoverAssignments);
+for (const folder of inbox.querySelectorAll("[data-dispatch-folder]")) {
+  folder.addEventListener("click", updateDmDeliveryVisibility);
+}
+function openInbox(open) {
   if (!open && document.getElementById("mail-reader").open) document.getElementById("mail-reader").close();
   inbox.hidden = !open;
-  inboxToggle.setAttribute("aria-expanded", String(open && !assigned));
-  assignmentsToggle.setAttribute("aria-expanded", String(open && assigned));
-  if (open) spool.opened(assigned);
+  inboxToggle.setAttribute("aria-expanded", String(open));
+  if (open) {
+    sizeInbox();
+    inboxLayout.observe(activityHeader);
+    window.addEventListener("scroll", sizeInbox, {passive:true});
+    spool.opened();
+    refreshCoreMail().catch(() => {});
+    refreshSpecialistMail().catch(() => {});
+  } else {
+    inboxLayout.disconnect();
+    window.removeEventListener("scroll", sizeInbox);
+  }
+  refreshDmDelivery();
 }
 const facilitatorReviewPath = "/api/facilitator-reviews";
 const reviewStatus = {
@@ -648,7 +713,9 @@ async function refreshFacilitatorReviews() {
   spool.replace("facilitator-reviews", reviews.map(review => ({
     id:"review:" + review.id + ":" + review.revision, title:"Facilitator review",
     sender:review.own ? "You" : "Scene participant", status:reviewStatus[review.status],
-    required:review.pending, owner:review.can_rule ? "Facilitator" : "You",
+    required:review.pending,
+    waiting:!["resolved", "declined"].includes(review.status),
+    owner:review.can_rule ? "Facilitator" : review.pending ? "You" : undefined,
     open() {
       openInbox(false);
       openFacilitatorReview(review.id);
@@ -668,17 +735,342 @@ function reviewDialog(title, opener) {
   dialog.setAttribute("aria-label", title);
   const contents = reviewElement("section");
   const feedback = reviewElement("p", "Retrieving record…");
+  feedback.className = "terminal-panel terminal-feedback";
   feedback.setAttribute("role", "status");
-  const close = reviewElement("button", "Close");
+  const heading = reviewElement("header");
+  heading.className = "record-heading";
+  const close = reviewElement("button", "×");
+  close.type = "button";
+  close.setAttribute("aria-label", "Close " + title.toLowerCase());
+  heading.append(reviewElement("h2", title), close);
   close.addEventListener("click", () => dialog.close());
   dialog.addEventListener("close", () => {
     dialog.remove();
     if (opener?.isConnected) opener.focus();
   }, {once:true});
-  dialog.append(reviewElement("h2", title), contents, feedback, close);
+  dialog.append(heading, contents, feedback);
   document.body.append(dialog);
   dialog.showModal();
   return {dialog, contents, feedback};
+}
+
+const intake = intakeUI(
+  async path => responseData(await activityFetch(path)),
+  async (path, body, key) => responseData(await activityFetch(path, {
+    method:"POST", headers:{"Content-Type":"application/json","Idempotency-Key":key}, body,
+  })),
+  reviewElement, reviewDialog, refresh, perspectiveKey, () => discordUserId,
+);
+async function refreshCoreMail() {
+  if (!rosterEnabled || !session || !currentPlayer) return;
+  const campaign = perspectiveKey();
+  const mailbox = currentPlayer.mailbox;
+  const {tasks} = await intake.coreMenu();
+  if (campaign !== perspectiveKey() || mailbox !== currentPlayer?.mailbox) return;
+  spool.replace("original-cores", tasks.filter(task => task.actionable).map(task => ({
+    id:"janus-core:" + task.id, title:"Harpy Core registration", sender:"HarpyEngine",
+    status:intake.coreStatus[task.phase], required:true, owner:"You",
+    open() {
+      openInbox(false);
+      intake.openCore(task.id, inboxToggle);
+    },
+  })));
+}
+
+function mountMentorBonds(parent) {
+  const panel = reviewElement("section");
+  panel.id = "campaign-setup-mentor";
+  panel.className = "campaign-setup-section";
+  panel.hidden = true;
+  const records = reviewElement("div");
+  records.className = "campaign-setup-facts";
+  panel.append(reviewElement("h3", "Mentor Bonds"), records);
+  parent.append(panel);
+  let request = 0;
+
+  function assignmentEditor(row) {
+    const form = reviewElement("form");
+    form.className = "mentor-assignment";
+    const field = reviewElement("label", "Mentor");
+    const select = reviewElement("select");
+    select.required = true;
+    select.setAttribute("aria-label", "Mentor for " + row.newgirl.callsign);
+    select.append(new Option("Select pilot", ""));
+    for (const peer of row.assignment.options) select.append(new Option(peer.callsign, peer.id));
+    select.value = row.mentor?.id ?? "";
+    field.append(select);
+    const submit = reviewElement("button", "File assignment");
+    submit.type = "submit";
+    submit.className = "primary";
+    const feedback = reviewElement("p");
+    feedback.setAttribute("role", "status");
+    feedback.hidden = true;
+    form.append(field, submit, feedback);
+    const syncSelection = () => { submit.disabled = !select.value || select.value === row.mentor?.id; };
+    select.addEventListener("change", syncSelection);
+    syncSelection();
+    const perspective = perspectiveKey();
+    let previous, key;
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (submit.disabled || perspective !== perspectiveKey()) return;
+      const peer = row.assignment.options.find(item => item.id === select.value);
+      if (!peer) return;
+      if (previous !== peer.id) { previous = peer.id; key = crypto.randomUUID(); }
+      const ref = pilot => ({user_id:pilot.id, character_revision:pilot.revision});
+      submit.disabled = select.disabled = true;
+      feedback.hidden = false;
+      feedback.textContent = "Filing assignment…";
+      try {
+        await sendRecord("creation-choice", {
+          operation:"mentor", revision:row.assignment.revision, newgirl:ref(row.newgirl), mentor:ref(peer),
+        }, key, false);
+        await Promise.all([refreshScene(), refresh()]);
+      } catch (error) {
+        feedback.textContent = error.message;
+      } finally {
+        select.disabled = false;
+        syncSelection();
+      }
+    });
+    return form;
+  }
+
+  function openRecord(row, botRequest, opener) {
+    const {dialog, contents, feedback} = reviewDialog("Mentor Bond", opener);
+    feedback.textContent = "";
+    contents.className = "terminal-panel mentor-bond-editor";
+    const header = reviewElement("div");
+    header.className = "terminal-line";
+    header.append(reviewElement("span", "Foundation / Personnel intake"),
+      reviewElement("span", row.depth.toUpperCase() + " BOND"));
+    contents.append(header, reviewElement("p", row.newgirl.callsign
+      + (row.mentor ? " / " + row.mentor.callsign : "")));
+    if (row.prompt) contents.append(reviewElement("p", row.prompt));
+    if (row.context) contents.append(reviewElement("p", row.context));
+    if (row.state === "accepted") {
+      contents.append(reviewElement("p", "Countersigned. This Bond is on file for enrollment."));
+      return;
+    }
+    const form = reviewElement("form");
+    const actions = reviewElement("div");
+    actions.className = "actions";
+    const buttons = [];
+    let savedBody, key;
+    const perspective = perspectiveKey();
+    const add = (label, step, payload, primary) => {
+      const button = reviewElement("button", label);
+      button.type = "submit";
+      if (primary) button.className = "primary";
+      buttons.push(button);
+      actions.append(button);
+      button.addEventListener("click", async event => {
+        event.preventDefault();
+        if (!form.reportValidity() || button.disabled || perspective !== perspectiveKey()) return;
+        const data = payload();
+        const body = JSON.stringify(data);
+        if (body !== savedBody) { savedBody = body; key = crypto.randomUUID(); }
+        for (const action of buttons) action.disabled = true;
+        feedback.textContent = "Filing record…";
+        try {
+          await sendRecord(step, data, key, false);
+          dialog.close();
+          await Promise.all([refreshScene(), refresh()]);
+        } catch (error) {
+          feedback.textContent = error.message;
+        } finally {
+          for (const action of buttons) action.disabled = false;
+        }
+      });
+    };
+    form.addEventListener("submit", event => event.preventDefault());
+    if (row.offer) {
+      const field = reviewElement("label", "Bond context (optional)");
+      const notes = reviewElement("textarea");
+      notes.maxLength = 500;
+      field.append(notes);
+      form.append(field);
+      add("File proposal", "bond", () => ({...row.offer, context:notes.value}), true);
+    } else if (botRequest) {
+      add("Request Handler setup", "bot-enrollment", () => botRequest, true);
+    } else {
+      const labels = {accept:"Countersign Bond", decline:"Decline Bond", withdraw:"Withdraw proposal"};
+      for (const decision of row.decisions ?? []) {
+        add(labels[decision], "bond-decision", () => ({...row.record, decision}), decision === "accept");
+      }
+    }
+    if (buttons.length) {
+      form.append(actions);
+      contents.append(form);
+    }
+  }
+
+  async function refresh() {
+    const next = ++request;
+    const perspective = perspectiveKey();
+    try {
+      const view = await responseData(await activityFetch("/api/campaign-opening/mentor-bonds"));
+      if (next !== request || perspective !== perspectiveKey()) return;
+      panel.hidden = !view.records.length;
+      records.replaceChildren(...view.records.map(row => {
+        const entry = reviewElement("div");
+        entry.className = "campaign-setup-fact mentor-bond-record stamped-row";
+        const detail = reviewElement("div");
+        detail.append(reviewElement("strong", row.newgirl.callsign),
+          reviewElement("p", row.mentor ? "Mentor · " + row.mentor.callsign : "Mentor assignment pending"));
+        const status = {
+          unassigned:"Awaiting Handler", unfiled:"Awaiting " + row.newgirl.callsign,
+          pending:"Awaiting " + row.waiting_on, accepted:"Countersigned",
+        }[row.state];
+        entry.append(detail, recordStatus(row.depth, {stamp:true, detail:status}));
+        if (row.blocker) {
+          const blocker = reviewElement("p", row.blocker);
+          blocker.className = "mentor-blocker";
+          entry.append(blocker);
+        }
+        const label = row.offer ? "File Mentor Bond"
+          : row.decisions?.includes("accept") ? "Review Bond"
+          : row.record ? "Open Bond record"
+          : row.request ? "Request Handler setup" : "";
+        if (label) {
+          const button = reviewElement("button", label);
+          button.type = "button";
+          button.setAttribute("aria-haspopup", "dialog");
+          button.addEventListener("click", () => openRecord(row, row.request, button));
+          entry.append(button);
+        }
+        if (row.assignment) entry.append(assignmentEditor(row));
+        return entry;
+      }));
+    } catch (error) {
+      if (next !== request || perspective !== perspectiveKey()) return;
+      panel.hidden = false;
+      records.replaceChildren(reviewElement("p", error.message));
+    }
+  }
+  return refresh;
+}
+
+const specialistWorkButton = document.getElementById("specialist-work");
+const specialistWorkPath = "/api/specialist-work";
+specialistWorkButton.addEventListener("click", () => openSpecialistWork());
+
+async function refreshSpecialistMail() {
+  if (!campaignSwitcher || !session || !currentPlayer) return;
+  const mailbox = currentPlayer.mailbox;
+  const {work} = await activityFetch(specialistWorkPath).then(responseData);
+  if (mailbox !== currentPlayer?.mailbox) return;
+  const assigned = new Set([
+    "advancement_song", "advancement_gaze", "advancement_rewrite", "advancement_visions",
+    "advancement_reinstall", "advancement_reconditioning", "advancement_mask",
+    "advancement_kiss", "advancement_private",
+    "leviathan_choice", "defeat_choice",
+    "gorgon_counter", "gorgon_choice", "npc_flirt", "npc_guard",
+    "harpy_help", "harpy_physical",
+  ]);
+  spool.replace("specialist-work", work.filter(item => assigned.has(item.kind) || item.assigned)
+    .map(item => ({
+      id:"specialist:" + item.kind + ":" + item.id, title:item.title, sender:"HarpyEngine",
+      status:"Specialist record", required:true, owner:"You",
+      open() {
+        openInbox(false);
+        openSpecialistWork(item, inboxToggle);
+      },
+    })));
+}
+
+function openSpecialistWork(initialItem, opener = specialistWorkButton) {
+  const {dialog, contents, feedback} = reviewDialog("Specialist work", opener);
+  contents.classList.add("terminal-panel");
+  const source = reviewElement("p", "Foundation / Specialist assignments");
+  source.className = "terminal-line";
+  const panel = reviewElement("div");
+  contents.append(source, panel);
+  let request = 0;
+
+  async function read(suffix, render) {
+    const pending = ++request;
+    panel.replaceChildren();
+    feedback.textContent = "Retrieving record…";
+    try {
+      const data = await responseData(await activityFetch(specialistWorkPath + suffix));
+      if (!dialog.open || pending !== request) return;
+      render(data);
+      feedback.textContent = "";
+    } catch (error) {
+      if (dialog.open && pending === request) {
+        feedback.textContent = error.message;
+        if (suffix) backButton();
+      }
+    }
+  }
+
+  function backButton() {
+    const back = reviewElement("button", "← Back to assignments");
+    back.type = "button";
+    back.addEventListener("click", list);
+    panel.prepend(back);
+  }
+
+  function list() {
+    return read("", ({work}) => {
+      if (!work.length) panel.append(reviewElement("p", "No specialist work assigned."));
+      const buttons = reviewElement("div");
+      buttons.className = "actions";
+      for (const item of work) {
+        const button = reviewElement("button", item.title);
+        button.type = "button";
+        button.addEventListener("click", () => open(item));
+        buttons.append(button);
+      }
+      panel.append(buttons);
+      panel.querySelector("button")?.focus();
+    });
+  }
+
+  function open(item) {
+    const query = new URLSearchParams({kind:item.kind,id:item.id});
+    return read("?" + query, record => {
+      panel.append(reviewElement("h3", record.title));
+      if (record.text) {
+        const narrative = reviewElement("p", record.text);
+        narrative.style.whiteSpace = "pre-wrap";
+        panel.append(narrative);
+      }
+      const forms = record.operations.map(operation => ({...operation, fields:operation.fields.map(
+        field => ({...field, options:field.options.length ? field.options : null, multiple:field.maximum > 1})
+      )}));
+      let filing = false;
+      renderVoidOperations(panel, forms, async ({operation, values}) => {
+        if (filing) return;
+        filing = true;
+        const submit = panel.querySelector('form button[type="submit"]');
+        if (submit) submit.disabled = true;
+        feedback.textContent = "Filing decision…";
+        try {
+          await responseData(await activityFetch(specialistWorkPath, {
+            method:"POST", headers:{"Content-Type":"application/json", "Idempotency-Key":crypto.randomUUID()},
+            body:JSON.stringify({kind:record.kind, id:record.id, revision:record.revision, operation, values}),
+          }));
+          if (!dialog.open) return;
+          await list();
+          if (dialog.open) feedback.textContent = "Decision filed.";
+          refreshScene().catch(() => {});
+          refreshSpecialistMail().catch(() => {});
+        } catch (error) {
+          if (dialog.open) feedback.textContent = error.message;
+        } finally {
+          filing = false;
+          if (submit?.isConnected) submit.disabled = false;
+        }
+      });
+      backButton();
+      (panel.querySelector("select,input,textarea") || panel.querySelector("button"))?.focus();
+    });
+  }
+
+  if (initialItem) open(initialItem);
+  else list();
 }
 
 function reviewField(parent, label, control) {
@@ -806,6 +1198,7 @@ const communications = communicationsUI(
     })));
   },
   artwork,
+  refreshDmDelivery,
 );
 
 function requestPlayCancellation(source, room) {
@@ -824,16 +1217,9 @@ inboxToggle.addEventListener("click", () => {
     status.textContent = "Synchronize terminal to refresh Inbox mail.";
   });
 });
-assignmentsToggle.addEventListener("click", () => {
-  openInbox(inbox.hidden || assignmentsToggle.getAttribute("aria-expanded") !== "true", true);
-  if (!inbox.hidden && session) Promise.all([refreshScene(), refreshFacilitatorReviews()]).catch(() => {
-    status.textContent = "Synchronize terminal to retrieve assignments.";
-  });
-});
 document.getElementById("close-inbox").addEventListener("click", () => {
-  const opener = assignmentsToggle.getAttribute("aria-expanded") === "true" ? assignmentsToggle : inboxToggle;
   openInbox(false);
-  opener.focus();
+  inboxToggle.focus();
 });
 
 const themeToggle = document.getElementById("theme-toggle");
@@ -904,57 +1290,85 @@ async function responseData(response) {
   return data;
 }
 
-function formatDmReceipt({name, status, online}) {
-  if (status === "sent") return `Discord DM sent to ${name}${online ? "" : " (offline in the Activity)"}.`;
-  if (status === "queued") return `Discord DM queued for ${name}.`;
-  if (status === "skipped") return `Discord DM skipped for ${name}.`;
-  if (status === "unavailable") return `The bot could not send a Discord DM to ${name}.`;
-  return `Discord did not confirm a DM to ${name}.`;
+const dmDelivery = document.getElementById("dm-delivery");
+const dmDeliveryRecords = document.getElementById("dm-delivery-records");
+const dmSubjects = {
+  bond:"Starting Bond", live_bond:"Bond update", mission:"Mission dispatch", scene_invite:"Scene invitation",
+  communication:"Private transmission",
+};
+const dmStates = {queued:"Queued", skipped:"Skipped", unavailable:"Unavailable", unconfirmed:"Unconfirmed"};
+let dmDeliveryRequest = 0;
+let dmDeliveryPoll;
+let displayedDmDelivery;
+function updateDmDeliveryVisibility() {
+  dmDelivery.hidden = inbox.hidden || historyDispatches.getAttribute("aria-pressed") !== "true"
+    || !dmDeliveryRecords.childElementCount;
 }
 
-const watchedDmReceipts = new Map();
-function watchDmReceipt(receipt, local) {
-  const id = receipt.dm_receipt;
-  if (!id) return;
-  const existing = watchedDmReceipts.get(id);
-  if (existing) {
-    if (local) {
-      existing.local = local;
-      local.textContent = existing.line.textContent;
-    }
+async function refreshDmDelivery() {
+  clearTimeout(dmDeliveryPoll);
+  const request = ++dmDeliveryRequest;
+  const mailbox = currentPlayer?.mailbox;
+  const active = () => (!inbox.hidden || communications.reading()) &&
+    request === dmDeliveryRequest && currentPlayer?.mailbox === mailbox;
+  updateDmDeliveryVisibility();
+  if (!mailbox || !session || !rosterEnabled || !active()) {
+    dmDelivery.hidden = true;
     return;
   }
-  const target = document.getElementById("dm-status");
-  const line = document.createElement("p");
-  target.append(line);
-  if (target.children.length > 3) target.firstElementChild.remove();
-  const entry = {line, local};
-  watchedDmReceipts.set(id, entry);
-  const report = text => {
-    line.textContent = text;
-    if (entry.local?.isConnected) entry.local.textContent = text;
-  };
-  report("Checking Discord DM status…");
-  void (async () => {
-    let latest;
-    try {
-      for (let attempt = 0; attempt <= 75; attempt++) {
-        if (attempt) await new Promise(resolve => setTimeout(resolve, 2000));
-        const response = await activityFetch("/api/dm-receipts/" + encodeURIComponent(id));
-        if (response.status >= 500) continue;
-        const {recipients} = await responseData(response);
-        latest = recipients;
-        report(recipients.map(formatDmReceipt).join(" "));
-        if (recipients.every(recipient => recipient.status !== "queued")) return;
-      }
-      report(latest?.map(recipient => formatDmReceipt(recipient.status === "queued"
-        ? {...recipient, status:"unconfirmed"} : recipient)).join(" ") || "Discord DM status is unavailable.");
-    } catch {
-      report("Discord DM status is unavailable.");
-    } finally {
-      watchedDmReceipts.delete(id);
+  try {
+    const {deliveries} = await responseData(await activityFetch("/api/dm-receipts?view=delivery"));
+    if (!active()) return;
+    communications.setDeliveries(deliveries.filter(receipt => receipt.kind === "communication"));
+    const matched = new Map();
+    const otherReceipts = deliveries.flatMap(receipt => {
+      if (receipt.kind === "communication") return [];
+      const key = receipt.kind + ":" + receipt.record;
+      const confirmed = new Set();
+      const recipients = receipt.recipients.filter(row => {
+        if (row.status !== "sent" || !spool.hasDeliveryTarget(key, row.name)) return true;
+        confirmed.add(row.name);
+        return false;
+      });
+      if (confirmed.size) matched.set(key, confirmed);
+      return recipients.length ? [{...receipt, recipients}] : [];
+    });
+    const snapshot = JSON.stringify([mailbox, deliveries, otherReceipts]);
+    if (snapshot !== displayedDmDelivery) {
+      spool.setDeliveries(matched);
+      dmDeliveryRecords.replaceChildren(...otherReceipts.map(receipt => {
+        const row = document.createElement("li");
+        const subject = document.createElement("strong");
+        subject.textContent = dmSubjects[receipt.kind] ?? "Inbox reminder";
+        row.append(subject);
+        for (const {name, status} of receipt.recipients) {
+          const recipient = document.createElement("span");
+          recipient.className = "dm-delivery-recipient";
+          const mark = document.createElement("span");
+          mark.className = "dm-delivery-mark";
+          if (status === "sent") {
+            mark.dataset.confirmed = "true";
+            mark.setAttribute("role", "img");
+            mark.setAttribute("aria-label", "Discord confirmed send");
+            mark.title = "Discord confirmed send";
+            mark.textContent = "✓";
+          } else {
+            mark.textContent = dmStates[status] ?? dmStates.unconfirmed;
+          }
+          recipient.append(name + " ", mark);
+          row.append(recipient);
+        }
+        return row;
+      }));
+      displayedDmDelivery = snapshot;
     }
-  })();
+    updateDmDeliveryVisibility();
+    if (deliveries.some(receipt => receipt.recipients.some(recipient => recipient.status === "queued"))) {
+      dmDeliveryPoll = setTimeout(refreshDmDelivery, 2500);
+    }
+  } catch {
+    if (active()) dmDeliveryPoll = setTimeout(refreshDmDelivery, 5000);
+  }
 }
 
 async function saveSetup(step, payload) {
@@ -984,7 +1398,7 @@ async function saveSetup(step, payload) {
     : punishment ? document.getElementById("punishment-work")
     : enrolling && enrollmentDialog.open ? enrollmentDialog : setup;
   const playFeedback = document.getElementById(sceneDialog.open
-    ? "scene-action-feedback" : "scene-play-feedback");
+    ? "scene-action-feedback" : scenePlayOptions.closest("dialog").open ? "scene-play-feedback" : "scene-direct-feedback");
   if (playCommand) {
     playFeedback.textContent = "Saving…";
     playFeedback.hidden = false;
@@ -1008,13 +1422,7 @@ async function saveSetup(step, payload) {
       headers:{"Content-Type":"application/json","Idempotency-Key":key},
       body,
     }));
-    if (receipt.dm_receipt && controls === enrollmentDialog) {
-      const delivery = document.createElement("span");
-      document.getElementById("enrollment-dm-status").replaceChildren(delivery);
-      watchDmReceipt(receipt, delivery);
-    } else {
-      watchDmReceipt(receipt);
-    }
+    if (receipt.dm_receipt) refreshDmDelivery();
     if (creating) {
       await refreshScene();
       feedback.textContent = "Enrollment choice filed.";
@@ -1149,14 +1557,13 @@ function intentKey(offer, choice) {
   return key;
 }
 
-async function sendRecord(step, data, key = crypto.randomUUID(), refresh = true, dmFeedback) {
+async function sendRecord(step, data, key = crypto.randomUUID(), refresh = true) {
   const result = await responseData(await activityFetch("/api/player-setup/" + step, {
     method:"POST",
     headers:{"Content-Type":"application/json","Idempotency-Key":key},
     body:JSON.stringify(data),
   }));
-  watchDmReceipt(result, dmFeedback);
-  for (const invite of result.invitations ?? []) watchDmReceipt(invite);
+  if (result.dm_receipt || result.invitations?.some(invite => invite.dm_receipt)) refreshDmDelivery();
   if (refresh && step !== "invite-issue" && step !== "room-post") await refreshScene();
   return result;
 }
@@ -1176,20 +1583,12 @@ async function refresh() {
     setup.replaceChildren(message);
   }
   await refreshOffers();
+  await refreshCoreMail().catch(() => {});
   await refreshFacilitatorReviews().catch(() => {});
-  restoreDmReceipts();
-}
-
-let dmReceiptsLoaded = false;
-async function restoreDmReceipts() {
-  if (dmReceiptsLoaded || !session || !rosterEnabled) return;
-  dmReceiptsLoaded = true;
-  try {
-    const {receipts} = await responseData(await activityFetch("/api/dm-receipts"));
-    for (const id of receipts) watchDmReceipt({dm_receipt:id});
-  } catch {
-    dmReceiptsLoaded = false;
+  if (document.documentElement.dataset.activityFolder === "campaign-setup") {
+    await refreshMentorBonds?.();
   }
+  refreshDmDelivery();
 }
 
 function playerSetupRequest(room) {
@@ -1213,12 +1612,17 @@ async function refreshScene() {
   const player = await responseData(response);
   if (stale()) return null;
   sceneRefreshApplied = request;
-  assignmentsToggle.hidden = false;
   perspectiveToggle.hidden = !player.handler_account;
   perspectiveToggle.setAttribute("aria-pressed",String(player.perspective === "pilot"));
   perspectiveToggle.textContent = player.perspective === "pilot" ? "Return to Handler desk" : "Pilot mode";
+  if (currentPlayer?.mailbox !== player.mailbox) {
+    dmDeliveryRecords.replaceChildren();
+    dmDelivery.hidden = true;
+    displayedDmDelivery = undefined;
+  }
   spool.identify(player.mailbox, player.callsign || "Handler");
   currentPlayer = player;
+  specialistWorkButton.hidden = !campaignSwitcher;
   popupContext(player.mailbox);
   const sceneDialog = document.getElementById("scene-action-dialog");
   if (sceneDialog.open && ((sceneDialog.dataset.role === "handler" && player.stage !== "handler")
@@ -1233,6 +1637,11 @@ async function refreshScene() {
   const inboxBonds = document.getElementById("inbox-bonds");
   if (enrollment.update(player, inboxBonds)) setup.replaceChildren();
   else renderPlayerSetup(setup, player, saveSetup, inboxBonds);
+  const liveBondMail = player.live_bonds?.requests ?? [];
+  renderLiveBondMail(inboxBonds, liveBondMail, payload => {
+    const key = intentKey({id:"live-bond-" + payload.id, revision:1}, payload.decision);
+    return sendRecord("live-bond-decision", payload, key);
+  });
   if (player.handler_pilot_notice) {
     const notice = document.createElement("p");
     notice.className = "terminal-notice";
@@ -1285,17 +1694,28 @@ async function refreshScene() {
   if (rosterEnabled) refreshPresence();
   communications.update(player.communications,player.mailbox);
   pilot.dataset.ready = "";
-  spool.replace("bonds", player.bonds.map(bond => ({
+  spool.replace("bonds", [...player.bonds, ...(player.bond_history ?? [])].map(bond => ({
     id:`bond:${bond.id}:${bond.revision}`, file:"bond:" + bond.id,
-    title:"Starting Bond",
+    title:bond.role === "Mentor" ? "Mentor Bond" : "Starting Bond", actionLabel:"Review Bond",
     sender:bond.incoming ? bond.counterpart ?? "Personnel intake" : player.callsign || "You",
     recipient:bond.incoming ? undefined : bond.counterpart,
+    deliveryKey:bond.incoming ? undefined : "bond:" + bond.id,
     status:startingBondStatus(bond, player.stage === "active"),
-    required:bond.incoming && bond.state === "pending" && (!player.bond_setup || player.stage !== "active"),
+    required:bond.incoming && bond.state === "pending",
+    waiting:!bond.incoming && bond.state === "pending",
+  })));
+  spool.replace("live-bonds", liveBondMail.map(bond => ({
+    id:"live-bond:" + bond.id, file:"live-bond:" + bond.id,
+    title:"Bond update", actionLabel:"Review change", sender:bond.sender, recipient:bond.recipient,
+    created:bond.created, deliveryKey:bond.incoming ? undefined : "live_bond:" + bond.id,
+    required:bond.incoming && bond.status === "pending",
+    waiting:!bond.incoming && bond.status === "pending",
+    owner:bond.status === "pending" ? bond.recipient : undefined,
+    status:{accepted:"Countersigned", declined:"Declined", withdrawn:"Withdrawn", superseded:"Superseded"}[bond.status],
   })));
   spool.replace("scene-invites", (player.scene_invites ?? []).map(record => ({
     id:"scene-invite:" + record.id, sender:"Scene operations", title:"Scene invitation",
-    location:record.name, required:true,
+    location:record.name, required:true, actionLabel:"Review invitation",
     open() { openInbox(false); ui.openSceneInvitation(record); },
   })));
   const choices = player.creation_choices;
@@ -1347,26 +1767,30 @@ async function refreshScene() {
     const letter = (choice, id, subject, received) => ({
       id, sender:"HARPYENGINE", location:originalRoom?.name,
       subject, required:Boolean(choice), status:received, created:receipt.created,
+      actionLabel:choice ? "Review Play" : undefined,
       owner:choice?.owner === "handler" ? "Handler" : undefined,
       owned:choice?.owner !== "handler",
       open() { openInbox(false); ui.openSceneReceipt(receipt.room, receipt.id, choice?.id); },
     });
     if (receipt.pending.length) return receipt.pending.map(choice => letter(choice,
       `choice:${choice.id}:${choice.revision}`, `${label} · ${decisionName(choice.kind)}`));
-    if (receipt.state === "complete") return [letter(null, "receipt:" + receipt.id,
-      label + " · Receipt", receipt.archived_at != null ? "Archived" : "Filed")];
+    if (receipt.waiting_on?.length) return [{
+      ...letter(null, "waiting:" + receipt.id, label), waiting:true, owner:receipt.waiting_on.join(", "),
+    }];
+    if (["complete", "aborted"].includes(receipt.state)) return [letter(null, "receipt:" + receipt.id,
+      label + " · Receipt", receipt.state === "aborted" ? "Cancelled" : receipt.archived_at != null ? "Archived" : "Filed")];
     return [];
   });
   spool.replace("scene", [...sceneMail, ...(player.handler_choices ?? []).map(card => ({
-    id:`choice:${card.choice.id}:${card.choice.revision}`, sender:"Scene operations", location:card.room_name,
-    subject:`${playName(card.play)} · ${decisionName(card.choice.kind)}`, required:true,
-    open() { openInbox(false); focusDecision(document.getElementById("handler-choices"), card.choice.id); },
+    id:`choice:${card.choice.id}:${card.choice.revision}`, sender:"HarpyEngine", location:card.room_name,
+    subject:`${playName(card.play)} · ${decisionName(card.choice.kind)}`, required:true, actionLabel:"Review ruling",
+    open() { openInbox(false); ui.openSceneReceipt(card.room, card.root, card.choice.id); },
   }))]);
   const sceneWork = player.scene_beneath_work ?? [];
   const specialty = new Map(sceneWork.filter(card => card.specialty).map(card => [card.id,card]));
   spool.replace("beneath-work", sceneWork.filter(card => !card.specialty).map(card => ({
     id:`${card.root}:${card.id}:${card.action ?? "filed"}`, sender:"Scene operations", location:card.room_name,
-    subject:card.instruction, required:Boolean(card.action),
+    subject:card.instruction, required:Boolean(card.action), waiting:Boolean(card.waiting),
     open() { openInbox(false); openBeneathWork(card); },
   })));
   const notices = player.handler_notices ?? [];
@@ -1403,6 +1827,7 @@ async function refreshScene() {
       title:"Handler notice",
       sender:"Handler operations",
       status:notice.state === "complete" ? "Filed" : "Follow-up pending",
+      waiting:notice.state !== "complete",
     })),
   ]);
   const closing = player.off_duty?.closing;
@@ -1484,7 +1909,6 @@ async function refreshPresence() {
   try {
     const updates = await responseData(await activityFetch("/api/presence"));
     if (updates.mailbox !== mailbox || currentPlayer?.mailbox !== mailbox) return;
-    if (rosterEnabled) ui.updatePresence(updates.members);
     communications.update(updates.communications, mailbox);
   } catch {
     // Preserve the last presence and unread state during a temporary relay outage.
@@ -1495,7 +1919,14 @@ async function refreshPresence() {
 document.addEventListener("visibilitychange", refreshPresence);
 setInterval(refreshPresence, 30000);
 
-function renderRoomPlays(scene) {
+function renderRoomPlays(scene, toolbar) {
+  if (scene?.safety) {
+    const {own, revision} = scene.safety;
+    const safety = reviewElement("button", own ? "Clear my safety pause" : "Safety pause");
+    safety.type = "button";
+    safety.addEventListener("click", () => saveSetup("scene-safety", {room:scene.id,pause:!own,revision}));
+    toolbar.append(safety);
+  }
   const playView = JSON.stringify(scene);
   if (playView === displayedScenePlays) return;
   renderScenePlays(scenePlayOptions, scene, (step, payload) => saveSetup(step, {...payload, room:scene.id}),
@@ -1545,6 +1976,21 @@ function renderReplacementStatus(records) {
   for (const record of records) {
     const form = document.createElement("form");
     form.className = "record-card";
+    if (record.late_wing) {
+      const title = "File Wing placement · " + record.callsign;
+      const detail = document.createElement("p");
+      detail.textContent = "This pilot joins as Wings after approving its own enrollment.";
+      const submit = document.createElement("button");
+      submit.textContent = "File Wing placement";
+      form.append(detail, submit);
+      form.addEventListener("submit", event => {
+        event.preventDefault();
+        saveSetup("career-status", {owner: record.owner, late_wing: true,
+          character_revision: record.character_revision, setup_revision: record.setup_revision});
+      });
+      target.append(popupAction(title, form, "late-wing:" + record.owner));
+      continue;
+    }
     const label = document.createElement("label");
     label.textContent = "Assign replacement Status · " + record.callsign;
     const ranks = document.createElement("select");
@@ -1668,7 +2114,7 @@ function updateSpecialistForm() {
     return;
   }
   renderRecordMetadata(document.getElementById("scene-action-record"), {
-    location:card.room_name ?? active?.name, state:card.waiting ? "Awaiting response" : "Action required",
+    location:card.room_name ?? active?.name, state:card.waiting ? "Awaiting response" : "Your response",
     owner:card.waiting ? undefined : currentPlayer.callsign,
   });
   document.getElementById("scene-action-title").textContent = card.instruction;
@@ -1703,7 +2149,7 @@ function updateBeneathWork() {
   if (dialog.dataset.role === "work") {
     const assigned = cards.some(card => card.action);
     renderRecordMetadata(document.getElementById("scene-action-record"), {
-      location:dialog.dataset.location, state:assigned ? "Action required" : "No decision assigned",
+      location:dialog.dataset.location, state:assigned ? "Your response" : "No decision assigned",
       owner:assigned ? currentPlayer?.callsign : undefined,
     });
   }
@@ -1781,7 +2227,7 @@ async function sendMission(payload, control) {
       headers:{"Content-Type":"application/json","Idempotency-Key":pendingMission.key},
       body,
     }));
-    watchDmReceipt(receipt);
+    if (receipt.dm_receipt) refreshDmDelivery();
     await refreshOffers();
     await refreshScene();
     try { sessionStorage.removeItem(signature); } catch {}
@@ -1892,9 +2338,10 @@ function renderOffers(data) {
   }
   spool.replace("missions", data.offers.map(offer => ({
     id:`mission:${offer.id}:${offer.revision}`, file:"mission:" + offer.id, sender:"Dispatch desk",
-    title:"Mission dispatch", required:offer.needs_response,
+    title:"Mission dispatch", required:offer.needs_response, actionLabel:"Review offer",
+    waiting:offer.waiting_on === "invitees" && !offer.response,
     created:offer.filed_at, timeStyle:"medium",
-    status:offer.response === "decline" ? "Declined" : missionStatus(offer),
+    status:offer.response === "decline" ? "Declined" : offer.response === "accept" ? "Accepted" : missionStatus(offer),
   })));
 }
 
@@ -2086,20 +2533,45 @@ async function start() {
   battlefieldEnabled = Boolean(config.battlefield);
   rosterEnabled = Boolean(config.bound_roster);
   campaignSwitcher = Boolean(config.campaign_switcher);
+  if (campaignSwitcher) {
+    const {mountFacilitatorDossiers} = await import("/facilitator-dossiers.js");
+    ui.setDossierReview(mountFacilitatorDossiers(
+      async () => responseData(await activityFetch("/api/facilitator-dossiers"))
+    ));
+  }
   if (config.director_scene || config.campaign_setup) {
-    const {mountDirectorDesk, mountActivityAISetup, mountActivityAITrial, mountStartFresh, openSheetPortrayal} = await import("/p2-desk.js");
+    const {mountDirectorDesk, mountActivityAISetup, mountActivityAITrial, mountStartFresh} = await import("/p2-desk.js");
     const workbench = document.querySelector(".workbench");
-    ui.setPortrayal(() => openSheetPortrayal({activityFetch, scene:config.director_scene, kind:"pilot"}));
     if (config.director_scene) mountDirectorDesk(workbench, config.director_scene, activityFetch, config.activity_shadow);
     if (config.campaign_setup) {
       const pane = document.getElementById("campaign-setup-panels");
-      const showSetup = mountDirectorDesk(pane, null, activityFetch);
-      const openReview = config.reviewed_ai_trial ? mountActivityAITrial(pane, activityFetch, openApprovedNativePlay) : null;
-      if (campaignSwitcher) refreshAiSetup = mountActivityAISetup(pane, activityFetch, openReview);
+      if (campaignSwitcher) refreshMentorBonds = mountMentorBonds(pane);
+      if (rosterEnabled) refreshIntakeRulings = intake.mountRulings(pane);
+      const showSetup = mountDirectorDesk(pane, null, activityFetch, false, false, false, undefined, artwork.picture);
+      let review;
+      if (campaignSwitcher) {
+        const openReview = config.reviewed_ai_trial ? () => review.open() : null;
+        refreshAiSetup = mountActivityAISetup(pane, activityFetch, openReview);
+      }
+      if (config.reviewed_ai_trial) review = mountActivityAITrial(pane, activityFetch, openApprovedNativePlay);
       const refreshStartFresh = campaignSwitcher ? mountStartFresh(pane, activityFetch, switchCampaign) : null;
+      pane.closest('[data-pane="campaign-setup"]').addEventListener("click", event => {
+        const link = event.target.closest("#campaign-setup-links a, .campaign-setup-next");
+        if (!link) return;
+        const section = document.getElementById(link.hash.slice(1));
+        if (!section) return;
+        event.preventDefault();
+        const heading = section.querySelector("h3");
+        heading.tabIndex = -1;
+        heading.focus({preventScroll:true});
+        section.scrollIntoView({block:"start"});
+      });
       ui.setCampaignSetup(() => {
+        refreshMentorBonds?.();
+        refreshIntakeRulings?.().catch(() => {});
         showSetup();
-        refreshAiSetup?.(true);
+        refreshAiSetup?.();
+        review?.refresh();
         refreshStartFresh?.();
       });
     }

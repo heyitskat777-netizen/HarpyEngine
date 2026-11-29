@@ -4,11 +4,9 @@ from collections.abc import Callable
 from typing import Any
 from uuid import uuid4
 
-import sqlalchemy as sa
 from pydantic import ValidationError
 from sqlalchemy import Connection
 
-from girlframe.database import tables as t
 from girlframe.engine import m3_world as rules
 from girlframe.engine.m2 import GameState
 from girlframe.engine.m3_actor_state import ActorRef
@@ -580,12 +578,7 @@ class WorldService:
                 or (not selected.name.strip() and not npc.revealed)
             ):
                 raise WorkflowError("Choose an actual NPC matching your own saved starting Bond.")
-            character = c.scalar(
-                sa.select(t.characters.c.id).where(
-                    t.characters.c.campaign_id == self.store.campaign_id,
-                    t.characters.c.user_id == str(viewer.user_id),
-                )
-            )
+            character = sheet.character_id if sheet else None
             if character is None or any(
                 x.owner == viewer.user_id and x.character_id == character and x.slot == slot
                 for x in world.starting_npc_links
@@ -694,12 +687,7 @@ class WorldService:
             sheet = state.sheets.get(str(viewer.user_id))
             if state.world is None or sheet is None:
                 raise WorkflowError("An active own sheet and an initialized world are required.")
-            character = c.scalar(
-                sa.select(t.characters.c.id).where(
-                    t.characters.c.campaign_id == self.store.campaign_id,
-                    t.characters.c.user_id == str(viewer.user_id),
-                )
-            )
+            character = sheet.character_id
             linked = {
                 x.slot
                 for x in state.world.starting_npc_links

@@ -27,12 +27,13 @@ from girlframe.engine.session_zero import (
     HandlerProfile,
     SessionZero,
     SheetReference,
+    StartingStatus,
 )
 from girlframe.services import campaign_time_history as calendar
 from girlframe.services import session_zero_opening as introduction
 from girlframe.services.campaign_difficulty import historical_mission, opening
 from girlframe.services.creation_review import CreationReviewService
-from girlframe.services.handler_setup import HandlerService
+from girlframe.services.handler_setup import HandlerService, princess_needs_ace
 from girlframe.services.m2_game import GameService
 from girlframe.services.m2_state import load_state
 from girlframe.services.onboarding import OnboardingStore, WorkflowError
@@ -104,6 +105,19 @@ class SessionZeroService:
 
     def _active_group(self, c: Connection, current: SessionZero) -> bool:
         return all(self.handler._member(c, person) for person in current.members)
+
+    def _status_recommendation(
+        self, c: Connection, members: tuple[Snowflake, ...]
+    ) -> list[dict[str, str | int]]:
+        from girlframe.engine.starting_status import recommendation
+
+        return recommendation(
+            {
+                uid: (profile["callsign"], profile["girl_playbook"], profile["frame_playbook"])
+                for uid, profile in self.handler._roster(c).items()
+                if uid in members and profile["callsign"].casefold() != "recruit"
+            }
+        )
 
     @staticmethod
     def _expect(current: SessionZero, expected: int) -> None:
@@ -218,6 +232,7 @@ class SessionZeroService:
                     "plan_proposal": None,
                     "plan_approvals": (),
                     "seats": None,
+                    "starting_status": None,
                     "facilitator_only": current.facilitator_only
                     and current.facilitator != profile.member,
                     "submissions": {
@@ -308,6 +323,15 @@ class SessionZeroService:
             return current.facilitator if current.plan_approved else None
         return handler
 
+    def _draft_character_id(self, c: Connection, owner: int) -> str | None:
+        identity = c.scalar(
+            sa.select(t.characters.c.id).where(
+                t.characters.c.campaign_id == self.store.campaign_id,
+                t.characters.c.user_id == str(owner),
+            )
+        )
+        return str(identity) if identity is not None else None
+
     def _sheet(self, c: Connection, game: GameState, owner: int) -> SheetReference:
         active = game.sheets.get(str(owner))
         if active is not None:
@@ -323,12 +347,7 @@ class SessionZeroService:
         review = self.reviews._current_for_owner(c, owner)
         if not review.saved_current or not review.sheet.ready_for_rules_review:
             raise WorkflowError("Finish and save your current /character review before attaching.")
-        character = c.scalar(
-            sa.select(t.characters.c.id).where(
-                t.characters.c.campaign_id == self.store.campaign_id,
-                t.characters.c.user_id == str(owner),
-            )
-        )
+        character = self._draft_character_id(c, owner)
         if character is None:
             raise WorkflowError("Save your character before attaching its review.")
         return SheetReference(
@@ -365,7 +384,11 @@ class SessionZeroService:
     def notes(
         self, viewer: GuildViewer, key: str, expected: int, notes: CharacterNotes
     ) -> dict[str, Any]:
+        includes_relationships = "relationships" in notes.model_fields_set
         notes = CharacterNotes.model_validate_json(notes.model_dump_json())
+        payload = notes.model_dump(mode="json")
+        if includes_relationships:
+            payload["relationships"] = notes.relationships
 
         def update(c: Connection, current: SessionZero) -> SessionZero:
             self._expect(current, expected)
@@ -374,14 +397,18 @@ class SessionZeroService:
             sheet = self._sheet(c, load_state(c, self.store.campaign_id), viewer.user_id)
             if submission is None or submission.sheet != sheet:
                 raise WorkflowError("Attach your current character sheet before adding input.")
-            submission.notes = notes
+            submission.notes = (
+                notes
+                if includes_relationships
+                else notes.model_copy(update={"relationships": submission.notes.relationships})
+            )
             return current
 
         return self._write(
             viewer,
             key,
             "notes",
-            {"expected": expected, "notes": notes.model_dump(mode="json")},
+            {"expected": expected, "notes": payload},
             update,
         )
 
@@ -396,6 +423,7 @@ class SessionZeroService:
         *,
         facilitator: Snowflake | None = None,
         facilitator_only: bool = False,
+        starting_status: StartingStatus | None = None,
     ) -> dict[str, Any]:
         if len(goals.strip()) > 800:
             raise WorkflowError("Use at most 800 characters for the short-term goals.")
@@ -429,6 +457,38 @@ class SessionZeroService:
                 current.facilitator_only = facilitator_only
             if not current.pilots:
                 raise WorkflowError("Keep at least one Pilot in the group.")
+            status_locked = bool(load_state(c, self.store.campaign_id).order)
+            if starting_status is not None:
+                if status_locked:
+                    raise WorkflowError("Starting Status was filed when the first pilot activated.")
+                current.starting_status = starting_status
+            if (status := current.starting_status) is not None and not status_locked:
+                ranked = self._status_recommendation(c, current.pilots)
+                order_hint = dict.fromkeys(
+                    [*(int(item["owner"]) for item in ranked), *current.pilots]
+                )
+                current.starting_status = status.model_copy(
+                    update={
+                        "wings": tuple(
+                            uid for uid in order_hint if uid not in (status.ace, status.dog)
+                        )
+                    }
+                )
+            order = current.starting_order
+            if order and (len(order) != len(set(order)) or set(order) != set(current.pilots)):
+                raise WorkflowError(
+                    "Choose distinct Ace and Dog pilots from the Session Zero group."
+                )
+            if order:
+                roster = self.handler._roster(c)
+                setup = self.handler.current(c)[1]
+                princesses = [
+                    uid for uid in order if princess_needs_ace(setup, uid, roster.get(uid))
+                ]
+                if princesses and princesses != [order[0]]:
+                    raise WorkflowError(
+                        "Princess must start as Ace. Resolve competing Princesses first."
+                    )
             proposed_seats = seats if seats is not None else current.seats
             if proposed_seats is not None and proposed_seats.player_count != current.human_players:
                 raise WorkflowError("Match the human player count to the Pilot and Handler seats.")
@@ -448,12 +508,40 @@ class SessionZeroService:
             | ({"difficulty": difficulty} if difficulty is not None else {})
             | ({"seats": seats.model_dump(mode="json")} if seats is not None else {})
             | (
+                {"starting_status": starting_status.model_dump(mode="json")}
+                if starting_status is not None
+                else {}
+            )
+            | (
                 {"facilitator": facilitator, "facilitator_only": facilitator_only}
                 if facilitator is not None
                 else {}
             ),
             update,
         )
+
+    def enrollment_order(
+        self, c: Connection, roster: dict[int, dict[str, Any]]
+    ) -> tuple[Snowflake, ...] | None:
+        """Use the approved Session Zero order for first activation when one was filed."""
+        current = self._latest(c)
+        order = current.starting_order
+        if not order:
+            return None
+        if (
+            not current.plan_approved
+            or not self._active_group(c, current)
+            or len(order) != len(set(order))
+            or set(order) != set(current.pilots)
+            or any(
+                uid not in roster or roster[uid]["callsign"].casefold() == "recruit"
+                for uid in order
+            )
+        ):
+            return ()
+        setup = self.handler.current(c)[1]
+        princesses = [uid for uid in order if princess_needs_ace(setup, uid, roster[uid])]
+        return order if not princesses or princesses == [order[0]] else ()
 
     def decide_plan(
         self, viewer: GuildViewer, key: str, proposal: str, *, approve: bool
@@ -644,6 +732,24 @@ class SessionZeroService:
                 statuses[uid] = "attached" if sheet == submission.sheet else "refresh"
         return statuses
 
+    def _input_status(self, c: Connection, current: SessionZero, game: GameState) -> dict[str, str]:
+        statuses = {}
+        for uid in current.pilots:
+            owner = str(uid)
+            statuses[owner] = "pending"
+            submission = current.submissions.get(owner)
+            if submission is None or not submission.notes.filed:
+                continue
+            active = game.sheets.get(owner)
+            character = (
+                active.character_id or active.source_fingerprint
+                if active is not None
+                else self._draft_character_id(c, uid)
+            )
+            if submission.sheet.character == character:
+                statuses[owner] = "filed"
+        return statuses
+
     def view(self, viewer: GuildViewer) -> dict[str, Any]:
         self.store.guild_member(viewer)
         admin = viewer.is_administrator and self.store.policy.allow_guild_administrators
@@ -706,9 +812,13 @@ class SessionZeroService:
                 submissions = self._submissions(c, current) if ready is not None else {}
                 own = current.submissions.get(str(viewer.user_id))
                 anchor = calendar.anchor(c, self.store.campaign_id) if record else None
+                campaign = load_state(c, self.store.campaign_id)
+                ranked = self._status_recommendation(c, current.members)
+                status_profiles = {item["owner"]: item["callsign"] for item in ranked}
                 result.update(
                     profile=proposal.model_dump() if proposal else None,
                     sheets=submissions,
+                    input_status=self._input_status(c, current, campaign),
                     own_notes=own.notes.model_dump() if own else {},
                     goals=current.goals,
                     difficulty=current.difficulty,
@@ -721,6 +831,18 @@ class SessionZeroService:
                     plan_proposal=current.plan_proposal,
                     plan_approvals=len(current.plan_approvals),
                     plan_approved=current.plan_approved,
+                    starting_status=(
+                        {
+                            "ace": str(current.starting_status.ace),
+                            "dog": str(current.starting_status.dog),
+                        }
+                        if current.starting_status
+                        else None
+                    ),
+                    starting_wings=[str(uid) for uid in current.starting_order[1:-1]],
+                    status_locked=bool(campaign.order),
+                    status_names=status_profiles,
+                    status_recommendation=ranked,
                     own_plan_approval=viewer.user_id in current.plan_approvals,
                     opening=record.model_dump(mode="json", exclude={"audience"})
                     if record
@@ -823,6 +945,7 @@ def _worksheet(
             ("Character goal", item.notes.goal),
             ("Story hook", item.notes.hook),
             ("Desired spotlight", item.notes.spotlight),
+            ("Relationships with other characters", item.notes.relationships),
         ):
             if value.strip():
                 lines.append(f"**{label}**\n\n{_text(value)}")

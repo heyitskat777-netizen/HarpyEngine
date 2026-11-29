@@ -16,7 +16,9 @@ from girlframe.engine.creation_details import InitialConditions
 from girlframe.engine.creation_review import CreationRulings
 from girlframe.engine.m2 import ReleaseApproval
 from girlframe.engine.m2_registry import registry_digest
+from girlframe.engine.session_zero import CHARACTER_NOTES_LIMIT
 from girlframe.engine.shared_setup import CallsignChoice
+from girlframe.services.activity_session_zero import SessionZeroDesk
 from girlframe.services.bonds import BondService
 from girlframe.services.creation import CreationService
 from girlframe.services.creation_coordination import CoordinationService
@@ -26,6 +28,7 @@ from girlframe.services.m2_game import GameService
 from girlframe.services.m2_state import load_state
 from girlframe.services.onboarding import WorkflowError
 from girlframe.services.read_only_bot import GuildViewer
+from girlframe.services.session_zero import SessionZeroService
 from girlframe.services.shared_setup import SharedSetupService
 
 ledger = ledger_fixture
@@ -71,7 +74,8 @@ def request(bot, owner=PLAYER, retry=False, key=None):
     return bot.request(owner, key or str(uuid4()), data), data
 
 
-def test_bot_assigns_status_and_both_owners_activate_and_reopen(ledger):
+@pytest.mark.parametrize("session_zero", [False, True])
+def test_bot_assigns_status_and_both_owners_activate_and_reopen(ledger, session_zero):
     bot = prepare(ledger)
     before = count(ledger, tables.creation_drafts)
     bot.reconcile()
@@ -106,6 +110,48 @@ def test_bot_assigns_status_and_both_owners_activate_and_reopen(ledger):
     review.select_bond(
         OTHER, "other-selects-own-primary", current.revision, 1, current.draft, row["id"]
     )
+    if session_zero:
+        desk = SessionZeroDesk(
+            SessionZeroService(ledger, group_owner=bot.bot.user_id, setup_organizer=ADMIN.user_id),
+            None,
+        )
+        group = desk.write(
+            ADMIN,
+            "status-group",
+            "session-zero-group",
+            {"revision": 0, "members": ["1", "2", "3"]},
+        )
+        view = desk.read(ADMIN, "session-zero")
+        assert {x["owner"] for x in view["status_recommendation"]} == {"2", "3"}
+        plan = {
+            "revision": group["revision"],
+            "goals": "Find the relay.",
+            "difficulty": "normal",
+            "facilitator": "1",
+            "facilitator_only": True,
+            "seats": {"player_count": 2, "ai_pilots": []},
+            "starting_status": {"ace": "3", "dog": "2"},
+        }
+        with pytest.raises(WorkflowError, match="distinct"):
+            desk.write(
+                ADMIN,
+                "ineligible-status",
+                "session-zero-plan",
+                plan | {"starting_status": {"ace": "1", "dog": "2"}},
+            )
+        desk.write(ADMIN, "manual-status-plan", "session-zero-plan", plan)
+        proposal = desk.read(ADMIN, "session-zero")["plan_proposal"]
+        assert not review.get(OTHER).sheet.ready_for_rules_review
+        for participant in (ADMIN, OTHER, PLAYER):
+            desk.write(
+                participant,
+                "approve-status:" + str(participant.user_id),
+                "session-zero-plan-vote",
+                {"proposal": proposal, "approve": True},
+            )
+        assert desk.read(OTHER, "session-zero")["starting_status"] == {"ace": "3", "dog": "2"}
+        assert review.get(OTHER).sheet.status == "Ace"
+        assert review.get(PLAYER).sheet.status == "Dog"
     bot.reconcile()
     game = GameService(ledger)
     with pytest.raises(WorkflowError):
@@ -129,11 +175,58 @@ def test_bot_assigns_status_and_both_owners_activate_and_reopen(ledger):
             str(OTHER.user_id),
         }
         frozen = state.order
+        assert frozen == (
+            (OTHER.user_id, PLAYER.user_id) if session_zero else (PLAYER.user_id, OTHER.user_id)
+        )
     before = count(ledger, tables.events)
     bot.reconcile()
     assert count(ledger, tables.events) == before
     with ledger.engine.connect() as c:
         assert load_state(c, ledger.campaign_id).order == frozen
+
+    late = GuildViewer(4, ledger.policy.guild_id, True, False)
+    peer = GuildViewer(5, ledger.policy.guild_id, True, False)
+    seed(ledger, late, callsign="Synthetic late pilot")
+    seed(ledger, peer, callsign="Synthetic late peer")
+    requests = handler.late_wing_requests(bot.bot)
+    assert {item["owner"] for item in requests} == {"4", "5"}
+    assert bot.reconcile(owner=late.user_id)["actions"] == ["WING PLACEMENT FILED"]
+    with ledger.engine.connect() as c:
+        assert load_state(c, ledger.campaign_id).order == frozen
+    assert bot.reconcile(owner=late.user_id)["actions"] == []
+    pending = bonds.propose(
+        late,
+        "late-starting-bond",
+        1,
+        1,
+        BondProposal(target_id=peer.user_id, prompt=0, context="Filed together after launch."),
+    )
+    bonds.decide(peer, "late-peer-accepts", pending["id"], 1, "accept")
+    creation.save(late, "late-pilot-build", 0, 1, selected("MOCKINGBIRD", "JANUS"))
+    draft = review.get(late)
+    assert draft.sheet.status == "Wings" and draft.sheet.ready_for_rules_review
+    review.save(late, "late-pilot-approves-review", draft.saved_revision, draft.fingerprint)
+    game.activate(late, "late-pilot-activates-own-sheet", draft.fingerprint)
+    ledger.engine.dispose()
+    with ledger.engine.connect() as c:
+        assert load_state(c, ledger.campaign_id).order == (frozen[0], late.user_id, frozen[-1])
+
+
+def test_status_recommendation_weights_both_playbooks_and_keeps_princess_first():
+    from girlframe.engine.playbooks import FRAME_TYPES, GIRL_TYPES
+    from girlframe.engine.starting_status import FRAME_WEIGHTS, GIRL_WEIGHTS, recommendation
+
+    assert GIRL_WEIGHTS.keys() == GIRL_TYPES.keys() and FRAME_WEIGHTS.keys() == FRAME_TYPES.keys()
+    ranked = recommendation(
+        {
+            3: ("Model Pilot", "OLDGEN", "THE PRINCE"),
+            4: ("Foundation Prototype", "AM", "PROJECT ANKOU"),
+            5: ("Model Pilot with Void equipment", "OLDGEN", "CHANGELING"),
+            6: ("Public face", "PRINCESS", "JANUS"),
+        }
+    )
+    assert [row["owner"] for row in ranked] == ["6", "3", "5", "4"]
+    assert ranked[1]["score"] == ranked[1]["girl_weight"] + ranked[1]["frame_weight"]
 
 
 @pytest.mark.parametrize(
@@ -214,6 +307,267 @@ def test_newgirl_mentor_is_bot_owned_callsign_remains_player_owned(ledger):
     assert count(ledger, tables.creation_drafts) == 0
 
 
+def test_mentor_desk_uses_incoming_approved_bond_after_reopening(tmp_path):
+    from http import HTTPStatus
+
+    from test_campaign_role_access import request, role_activity
+    from test_handler_pilot_view import login
+
+    setup = "/api/player-setup"
+    desk = "/api/campaign-opening/mentor-bonds"
+    private_context = "Shared privately with the recruited pilot."
+    with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as host:
+        learner = login(host, "role-pilot")
+        mentor = login(host, "invited")
+        observer = login(host, "handler")
+        query = "?campaign=" + request(host, "/api/campaigns", learner)["campaigns"][0]["id"]
+        for token, callsign, girl in ((learner, "LEARNER", "NEWGIRL"), (mentor, "MENTOR", "AM")):
+            profile = request(host, setup + query, token)
+            request(
+                host,
+                setup + "/profile" + query,
+                token,
+                {
+                    "revision": profile["revision"],
+                    "callsign": callsign,
+                    "girl_playbook": girl,
+                    "frame_playbook": "JANUS",
+                },
+            )
+        (entry,) = request(host, desk + query, learner)["records"]
+        if "request" in entry:  # A learner who registered first can request its assignment.
+            assert entry["state"] == "unassigned"
+            request(host, setup + "/bot-enrollment" + query, learner, entry["request"])
+        (entry,) = request(host, desk + query, learner)["records"]
+        assert entry["state"] == "unfiled" and entry["mentor"]["callsign"] == "MENTOR"
+        assert entry["offer"]["target"] == entry["mentor"]["id"]
+        sender = request(host, setup + query, mentor)["bond_setup"]
+        receipt = request(
+            host,
+            setup + "/bond" + query,
+            mentor,
+            {
+                "target": entry["newgirl"]["id"],
+                "source_revision": sender["source_revision"],
+                "target_revision": entry["newgirl"]["revision"],
+                "prompt": 1,
+                "context": private_context,
+            },
+        )
+        (pending,) = request(host, desk + query, learner)["records"]
+        assert pending["state"] == "pending" and pending["waiting_on"] == "LEARNER"
+        assert pending["decisions"] == ["accept", "decline"] and "offer" not in pending
+        (owner_view,) = request(host, desk + query, observer)["records"]
+        assert owner_view["state"] == "pending"
+        assert not {"prompt", "context", "decisions", "record"} & owner_view.keys()
+        decision = {"id": receipt["id"], "revision": receipt["revision"], "decision": "accept"}
+        request(host, setup + "/bond-decision" + query, mentor, decision, HTTPStatus.CONFLICT)
+        request(host, setup + "/bond-decision" + query, learner, decision)
+        enrollment = request(host, setup + query, learner)
+        assert len(enrollment["bonds"]) == 1
+        assert enrollment["bonds"][0]["primary_eligible"]
+        assert all("countersigned Bond" not in issue for issue in enrollment["review"]["issues"])
+        mentor_choices = request(host, setup + query, mentor)["creation_choices"]["proposals"]
+        assert any(
+            choice["kind"] == "callsign" and choice["target"] == entry["newgirl"]["id"]
+            for choice in mentor_choices
+        )
+    with role_activity(tmp_path, bot_handler=True) as host:
+        learner = login(host, "role-pilot")
+        (accepted,) = request(host, desk + query, learner)["records"]
+        assert accepted["state"] == "accepted" and accepted["depth"] == "Personal"
+        assert accepted["record"] == {"id": receipt["id"], "revision": receipt["revision"] + 1}
+        assert accepted["context"] == private_context
+
+
+def test_cadre_uses_current_bond_depth_and_mentor_roles(ledger):
+    from player_setup import cadre_relationships
+    from test_m2_game import setup_game
+
+    setup_game(ledger, "NEWGIRL", incoming_bond=True)
+    with ledger.engine.connect() as c:
+        state = load_state(c, ledger.campaign_id)
+        roster = HandlerService(ledger)._roster(c)
+    learner, mentor = str(PLAYER.user_id), str(OTHER.user_id)
+    state.bonds[f"{learner}:{mentor}"] = 2
+    relationships = cadre_relationships(state, roster)
+    assert relationships == {
+        learner: [
+            {
+                "callsign": state.sheets[mentor].callsign,
+                "depth": "Intense",
+                "roles": ["Mentored by"],
+            }
+        ],
+        mentor: [
+            {
+                "callsign": state.sheets[learner].callsign,
+                "depth": "Intense",
+                "roles": ["Mentor for"],
+            }
+        ],
+    }
+
+
+def test_campaign_organizer_can_file_mentor_selection_without_answering_bond(tmp_path):
+    from http import HTTPStatus
+
+    from test_campaign_role_access import request, role_activity
+    from test_handler_pilot_view import login
+
+    setup = "/api/player-setup"
+    desk = "/api/campaign-opening/mentor-bonds"
+    with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as host:
+        organizer = login(host, "handler")
+        learner = login(host, "role-pilot")
+        first = login(host, "invited")
+        second = login(host, "other")
+        query = "?campaign=" + request(host, "/api/campaigns", learner)["campaigns"][0]["id"]
+        for token, name, girl in (
+            (first, "FIRST", "AM"),
+            (second, "SECOND", "AM"),
+            (learner, "LEARNER", "NEWGIRL"),
+            (organizer, "CADET", "NEWGIRL"),
+        ):
+            profile = request(host, setup + query, token)
+            request(
+                host,
+                setup + "/profile" + query,
+                token,
+                {
+                    "revision": profile["revision"],
+                    "callsign": name,
+                    "girl_playbook": girl,
+                    "frame_playbook": "JANUS",
+                },
+            )
+        rows = request(host, desk + query, organizer)["records"]
+        assert [row["newgirl"]["callsign"] for row in rows] == ["CADET", "LEARNER"]
+        _, row = rows
+        assert row["mentor"]["callsign"] == "FIRST"
+        assert "assignment" not in request(host, desk + query, learner)["records"][0]
+
+        def ref(pilot):
+            return {"user_id": pilot["id"], "character_revision": pilot["revision"]}
+
+        options = {pilot["callsign"]: pilot for pilot in row["assignment"]["options"]}
+        assert set(options) == {"CADET", "FIRST", "SECOND"}
+        path = setup + "/creation-choice" + query
+        choice = {
+            "operation": "mentor",
+            "revision": row["assignment"]["revision"],
+            "newgirl": ref(row["newgirl"]),
+            "mentor": ref(options["SECOND"]),
+        }
+        key = str(uuid4())
+        request(host, path, learner, choice, HTTPStatus.CONFLICT, key=key)
+        request(
+            host,
+            path,
+            organizer,
+            choice
+            | {
+                "mentor": choice["mentor"] | {"user_id": int(choice["mentor"]["user_id"])},
+            },
+            HTTPStatus.BAD_REQUEST,
+        )
+        receipt = request(host, path, organizer, choice, key=key)
+        assert request(host, path, organizer, choice, key=key) == receipt
+
+        (selected,) = request(host, desk + query, learner)["records"]
+        assert selected["state"] == "unfiled" and selected["mentor"]["callsign"] == "SECOND"
+        (current,) = [
+            item
+            for item in request(host, desk + query, organizer)["records"]
+            if item["newgirl"]["callsign"] == "LEARNER"
+        ]
+        offer = request(host, setup + "/bond" + query, learner, selected["offer"] | {"context": ""})
+        request(
+            host,
+            path,
+            organizer,
+            choice
+            | {
+                "revision": current["assignment"]["revision"],
+                "mentor": ref(options["FIRST"]),
+            },
+            HTTPStatus.CONFLICT,
+        )
+        bond_path = setup + "/bond-decision" + query
+        decision = {"id": offer["id"], "revision": offer["revision"], "decision": "accept"}
+        request(host, bond_path, organizer, decision, HTTPStatus.CONFLICT)
+        request(host, bond_path, second, decision)
+
+    with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as host:
+        organizer = login(host, "handler")
+        rows = request(host, desk + query, organizer)["records"]
+        (selected,) = [row for row in rows if row["newgirl"]["callsign"] == "LEARNER"]
+        assert selected["mentor"]["callsign"] == "SECOND" and selected["state"] == "accepted"
+        assert "assignment" not in selected
+
+
+def test_bonds_panel_recovers_late_starting_agreement_and_shows_actual_npc(ledger):
+    from player_setup import PlayerSetup
+    from test_m2_game import setup_game
+    from test_world import initial
+
+    from girlframe.engine.m3_actor_bonds import current_ref, set_depth
+    from girlframe.engine.m3_actor_state import ActorRef
+    from girlframe.engine.m3_world import update
+    from girlframe.engine.m3_world_state import Npc, StartingNpcLink
+
+    game, *_ = setup_game(ledger)
+    setup = PlayerSetup(ledger, ADMIN, PLAYER, OTHER, bound_roster=True)
+    late = GuildViewer(6, PLAYER.guild_id, True, False)
+    seed(ledger, late, callsign="LATE PILOT")
+    offer = setup.bonds.propose(
+        PLAYER, "late-bond", 2, 1, BondProposal(target_id=late.user_id, prompt=0)
+    )
+    setup.bonds.decide(late, "late-accept", offer["id"], 1, "accept")
+    with ledger.transaction() as c:
+        state = load_state(c, ledger.campaign_id)
+        own = current_ref(state, PLAYER.user_id)
+        npc = Npc(
+            id="owned-link",
+            name="Workshop NPC",
+            detail="Synthetic minor cast",
+            jobs=("guard",),
+            cell=(0, 0),
+            controller=OTHER.user_id,
+            bonds={"pilot:" + own.entity: 2},
+        )
+        state.world = update(
+            initial(),
+            npcs=(npc,),
+            starting_npc_links=(
+                StartingNpcLink(
+                    owner=PLAYER.user_id,
+                    character_id=own.incarnation,
+                    slot=0,
+                    npc=npc.id,
+                ),
+            ),
+        )
+        game.event(c, PLAYER.user_id, "visible-bond", "synthetic.npc_bond", state)
+    with ledger.engine.connect() as c:
+        state = load_state(c, ledger.campaign_id)
+        view = setup.profile_bonds(c, PLAYER, state)
+    assert view["starting_waiting"][0]["origin"] == "Second starting Bond"
+    assert view["starting_waiting"][0]["callsign"] == "LATE PILOT"
+    assert view["npc_bonds"] == [
+        {
+            "callsign": "Workshop NPC",
+            "depth": 2,
+            "origin": "Starting NPC Bond",
+        }
+    ]
+    with ledger.transaction() as c:
+        changed = set_depth(state, own, ActorRef(kind="npc", entity=npc.id), 0, "synthetic-removal")
+        game.event(c, PLAYER.user_id, "removed-bond", "synthetic.npc_bond", changed)
+    with ledger.engine.connect() as c:
+        assert not setup.profile_bonds(c, PLAYER, load_state(c, ledger.campaign_id))["npc_bonds"]
+
+
 def test_frame_court_and_missing_owner_approval_are_not_fabricated(ledger):
     bot = prepare(ledger, frame="THE RED QUEEN")
     ledger.policy = ledger.policy.model_copy(
@@ -229,11 +583,23 @@ def test_frame_court_and_missing_owner_approval_are_not_fabricated(ledger):
 
 
 def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_restart(tmp_path):
+    from http import HTTPStatus
+
     from player_setup import OWNER_CREATION_FIELDS
-    from test_campaign_role_access import CONFIG, request, role_activity
+    from test_campaign_role_access import CONFIG, TESTER, request, role_activity
     from test_handler_pilot_view import login
 
-    with role_activity(tmp_path, bot_handler=True) as host:
+    zero = "/api/campaign-opening/session-zero"
+    unfiled = {TESTER: "pending", CONFIG.invited_user_id: "pending"}
+    filed = unfiled | {TESTER: "filed"}
+    # Four full fields of supplementary characters exercise the escaped JSON byte limit.
+    notes = {
+        "goal": "🧭" * CHARACTER_NOTES_LIMIT,
+        "hook": "🔧" * CHARACTER_NOTES_LIMIT,
+        "spotlight": "📝" * CHARACTER_NOTES_LIMIT,
+        "relationships": "🤝" * CHARACTER_NOTES_LIMIT,
+    }
+    with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as host:
         first = login(host, "role-pilot")
         second = login(host, "invited")
         campaign = request(host, "/api/campaigns", first)["campaigns"][0]["id"]
@@ -324,6 +690,46 @@ def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_rest
             )
         assert request(host, "/api/player-setup" + query, first)["callsign"] == "BOT ZERO"
         assert request(host, "/api/player-setup" + query, second)["callsign"] == "BOT ONE"
+        organizer = login(host, "handler")
+        request(host, "/api/player-setup" + query, organizer)
+        state = request(host, zero + query, organizer)
+        request(
+            host,
+            zero + "-group" + query,
+            organizer,
+            {"revision": state["revision"], "members": [CONFIG.handler_user_id, *unfiled]},
+        )
+        state = request(host, zero + query, organizer)
+        request(
+            host,
+            zero + "-plan" + query,
+            organizer,
+            {
+                "revision": state["revision"],
+                "difficulty": "normal",
+                "goals": "Make contact with the relay.",
+                "facilitator": CONFIG.handler_user_id,
+                "facilitator_only": True,
+                "seats": {"player_count": 2},
+            },
+        )
+        state = request(host, zero + query, first)
+        assert state["input_status"] == unfiled
+        assert state["character_notes_limit"] == CHARACTER_NOTES_LIMIT
+        request(host, zero + "-attach" + query, first, {"revision": state["revision"]})
+        state = request(host, zero + query, first)
+        payload = {"revision": state["revision"], "notes": notes}
+        request(
+            host,
+            zero + "-notes" + query,
+            first,
+            payload | {"notes": notes | {"goal": notes["goal"] + "x"}},
+            HTTPStatus.BAD_REQUEST,
+        )
+        request(host, zero + "-notes" + query, first, payload)
+        assert request(host, zero + query, first)["own_notes"] == notes
+        peer = request(host, zero + query, second)
+        assert peer["input_status"] == filed and peer["own_notes"] == {}
     with role_activity(tmp_path, bot_handler=True) as reopened:
         for code, callsign in (("role-pilot", "BOT ZERO"), ("invited", "BOT ONE")):
             token = login(reopened, code)
@@ -332,6 +738,9 @@ def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_rest
             own = next(pilot for pilot in record["cadre"] if pilot["own"])
             assert (own["frame"], own["frame_class"]) == ("JANUS", "priestess")
             assert not record["bot_enrollment"]["can_request"]
+            session_zero = request(reopened, zero + query, token)
+            assert session_zero["input_status"] == filed
+            assert session_zero["own_notes"] == (notes if code == "role-pilot" else {})
 
 
 def test_native_princess_priority_and_conflict_are_preserved(ledger):
@@ -360,6 +769,23 @@ def test_native_princess_priority_and_conflict_are_preserved(ledger):
         in report["blocked"]
     )
     assert "STARTING STATUS FILED" not in report["actions"]
+
+    from girlframe.engine.handler_setup import PilotRef
+
+    handler = HandlerService(ledger)
+    with ledger.engine.connect() as c:
+        revision = handler.current(c)[0]
+    handler.rule_princess_status(
+        bot.bot,
+        "competing-princess-ruling",
+        revision,
+        PilotRef(user_id=PLAYER.user_id, character_revision=2),
+        "Both pilots have a claim. Preserve the prior Ace appointment.",
+    )
+    report = bot.reconcile()
+    assert not any("competing Princess files" in reason for reason in report["blocked"])
+    with ledger.engine.connect() as c:
+        assert handler.current(c)[1].status_order[0].user_id == OTHER.user_id
 
 
 def test_context_is_owner_bound_and_human_handler_is_not_automated(ledger):

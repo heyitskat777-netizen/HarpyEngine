@@ -137,6 +137,7 @@ def role_activity(
     inbox=False,
     local=False,
     rolls=None,
+    session_zero_setup=False,
 ):
     candidate = Path(__file__).resolve().parent
     runtime = tmp_path / "role-runtime"
@@ -151,7 +152,7 @@ from dataclasses import replace
 from pathlib import Path
 candidate, runtime = map(Path, sys.argv[1:3])
 tester = sys.argv[3]
-bot_mode, decisions, inbox, local, rolls = sys.argv[4:]
+bot_mode, decisions, inbox, local, rolls, session_zero_setup = sys.argv[4:]
 sys.argv = [str(candidate / 'mission_lab.py')]
 sys.path.insert(0, str(candidate))
 import mission_lab as mission
@@ -174,6 +175,11 @@ if bot_mode == 'bot-handler' and binding.handler_id != CONFIG.client_id:
     from bot_handler_assignment import assign_bot_handler
     binding = catalog.bindings(CONFIG.client_id, CONFIG.guild_id)[0]
     assign_bot_handler(service,catalog,binding,bot_id=binding.application_id,expected_handler=binding.handler_id,actor_id=binding.handler_id,key='synthetic-bot-handler')
+if session_zero_setup:
+    (runtime / "activity-owner-setup-preview.json").write_text(
+        json.dumps({"campaign_id": binding.id, "owner_id": CONFIG.handler_user_id}),
+        encoding="utf-8"
+    )
 config = replace(
     CONFIG, invited_user_id=None, other_user_id=None, handler_user_id=None, allow_dm=True
 )
@@ -214,7 +220,14 @@ bot_token = None
 if inbox:
     from contextlib import nullcontext
     import campaign_bot
-    campaign_bot.serve_commands = lambda *_, **__: nullcontext()
+
+    def offline_commands(*_, notice_pending, **__):
+        bound = catalog.bindings(CONFIG.client_id, CONFIG.guild_id)[1]
+        item = (bound.id, 'scene_invite', 'unused-invite', bound.handler_id)
+        assert notice_pending(bound, item) is False
+        return nullcontext()
+
+    campaign_bot.serve_commands = offline_commands
     bot_token = 'synthetic-bot-token'
 mission.serve(service, 0, True, DiscordSessions(config, provider),
               bound_roster=True, campaign_registry=catalog, campaign_roles_only=True,
@@ -234,6 +247,7 @@ mission.serve(service, 0, True, DiscordSessions(config, provider),
             "notices" if inbox else "",
             "local" if local else "",
             json.dumps(rolls) if rolls else "",
+            "session-zero" if session_zero_setup else "",
         ],
         cwd=candidate,
         stdin=subprocess.PIPE,
@@ -258,8 +272,72 @@ mission.serve(service, 0, True, DiscordSessions(config, provider),
             child.communicate()
 
 
+def test_role_authorized_pilot_files_its_profile_after_starting_status(tmp_path, monkeypatch):
+    import mission_lab
+    from campaign_registry import CampaignRegistry
+
+    from girlframe.services.m2_state import load_state
+
+    with role_activity(tmp_path, bot_handler=True) as host:
+        runtime = tmp_path / "role-runtime"
+        catalog = CampaignRegistry(
+            runtime
+            / "playtest-campaigns"
+            / "discord-offline-single-role"
+            / "managed-fixture.sqlite3"
+        )
+        first = catalog.bindings(CONFIG.client_id, CONFIG.guild_id)[0]
+        monkeypatch.setattr(mission_lab, "RUNTIME", runtime)
+        service = mission_lab.open_managed_campaign(first, initialize=False)
+        try:
+            with service.store.transaction() as connection:
+                state = load_state(connection, service.store.campaign_id)
+                state.order = int(CONFIG.invited_user_id), int(CONFIG.other_user_id)
+                state.handler = int(first.handler_id)
+                service.game.event(
+                    connection,
+                    int(first.handler_id),
+                    "fixture-existing-order",
+                    "synthetic.starting_status",
+                    state,
+                )
+        finally:
+            service.store.engine.dispose()
+        nonce = request(host, "/api/discord/challenge", data={})["nonce"]
+        token = request(
+            host,
+            "/api/discord/session",
+            data={
+                "code": "role-pilot",
+                "nonce": nonce,
+                "guild_id": CONFIG.guild_id,
+            },
+        )["session"]
+        setup = "/api/player-setup"
+        selection = "?campaign=" + first.id
+        profile = request(host, setup + selection, token)
+        assert profile["stage"] == "profile"
+        request(
+            host,
+            setup + "/profile" + selection,
+            token,
+            {
+                "revision": profile["revision"],
+                "callsign": "HALCYON",
+                "girl_playbook": "AM",
+                "frame_playbook": "PROJECT ANKOU",
+            },
+        )
+        reopened = request(host, setup + selection, token)
+        assert reopened["callsign"] == "HALCYON"
+        assert reopened["options"]["girl"] == "AM"
+        assert reopened["options"]["frame"] == "PROJECT ANKOU"
+        assert "Wing placement filed" in " ".join(reopened["bot_enrollment"]["notes"])
+
+
 def test_actual_tester_id_enrolls_its_own_sheet_in_only_its_role_campaign(tmp_path):
     with role_activity(tmp_path) as host:
+        assert request(host, "/api/activity/config")["director_trial"] is False
 
         def sign_in(code, status=HTTPStatus.OK, guild_id=CONFIG.guild_id):
             nonce = request(host, "/api/discord/challenge", data={})["nonce"]

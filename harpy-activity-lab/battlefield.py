@@ -4,6 +4,7 @@ import json
 from dataclasses import asdict
 
 import sqlalchemy as sa
+from activity_records import profile_assets
 from battery_play import BATTERY, BATTERY_CHOICES, battery_choice, ready_batteries
 from battlefield_frame_work import (
     INTERCEPT,
@@ -174,8 +175,10 @@ class Battlefield:
         shared=False,
         channel=CHANNEL,
         private=False,
+        records=None,
     ):
         self.store = missions.store
+        self.records = records
         self.game = GameService(self.store, dice=dice)
         self.movement = MovementService(self.game)
         self.combat = BattleService(self.store)
@@ -250,7 +253,7 @@ class Battlefield:
             .limit(11)
         ).all()
 
-    def view(self, viewer):
+    def view(self, viewer, *, destinations=False):
         self.authorize(viewer)
         world = self.world.get(viewer)
         with self.store.engine.connect() as connection:
@@ -289,6 +292,10 @@ class Battlefield:
                     incarnation=sheet.character_id,
                 )
                 actions = self.actions(connection, viewer, state, scene, pilot_ref, moves, combat)
+            if destinations:
+                self.project_destinations(
+                    connection, viewer, state, actions, world["world"]["board"]
+                )
             declarations = (
                 self.declarations(viewer, state, bound, combat) if sheet and not busy else {}
             )
@@ -325,6 +332,11 @@ class Battlefield:
                     profile = None
                     if row["owned"]:
                         runtime = roster_sheet.frame_runtime
+                        descriptions = (
+                            self.records.asset_descriptions(viewer, roster_sheet.character_id)
+                            if self.records and roster_sheet.owner == viewer.user_id
+                            else {}
+                        )
                         profile = {
                             "frame": roster_sheet.frame,
                             "frame_name": runtime.frame_name
@@ -332,20 +344,20 @@ class Battlefield:
                             else roster_sheet.review.creation.frame_name,
                             "heat": roster_sheet.heat,
                             "tags": [tag.label for tag in roster_sheet.tags],
+                            "tag_states": [
+                                {"name": tag.label, "marked": tag.marked}
+                                for tag in roster_sheet.tags
+                            ],
+                            "identities": [
+                                {"name": identity.name, "marked": identity.marked}
+                                for identity in roster_sheet.identities
+                            ],
                             "upgrades": frame_upgrades(
                                 self.registry, runtime.model_dump() if runtime else None
                             ),
-                            "assets": [
-                                {
-                                    "id": asset.id,
-                                    "name": asset.name,
-                                    "damaged": asset.damaged,
-                                    "void": asset.void,
-                                    "description": asset.description,
-                                }
-                                for asset in roster_sheet.assets
-                                if asset.family == "frame"
-                            ],
+                            **profile_assets(
+                                (asset.model_dump() for asset in roster_sheet.assets), descriptions
+                            ),
                         }
                     roster.append(
                         {
@@ -466,6 +478,34 @@ class Battlefield:
             "target_ended": target_ended,
             "busy": busy,
         }
+
+    def project_destinations(self, connection, viewer, state, actions, board, accessible=None):
+        move = next((action for action in actions if action["id"] == "move"), None)
+        if not move:
+            return
+        actor = ActorRef.model_validate(move["actor"])
+        minimum, maximum = board["minimum"], board["maximum"]
+        cells = []
+        for y in range(minimum[1], maximum[1] + 1):
+            for x in range(minimum[0], maximum[0] + 1):
+                if accessible and not accessible((x, y)):
+                    continue
+                try:
+                    proposal_context(
+                        self.game,
+                        connection,
+                        viewer,
+                        state,
+                        self.channel,
+                        actor,
+                        (x, y),
+                        move["frame"],
+                        "Preview movement destination.",
+                    )
+                except (WorkflowError, ValueError):
+                    continue
+                cells.append([x, y])
+        move["range"]["cells"] = cells
 
     def actions(self, connection, viewer, state, scene, pilot, movement, battle):
         available = []

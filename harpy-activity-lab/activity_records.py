@@ -50,6 +50,52 @@ def scene_locations(rooms):
     return sorted(locations.values(), key=lambda location: location["name"].casefold())
 
 
+def scene_activity(rooms, pilot_callsigns, relay_pilots=()):
+    """Project open scene locations and current pilot participants."""
+    rooms = [
+        RELAY | {"pilot_ids": relay_pilots},
+        *(room for room in rooms if room["id"] != RELAY["id"]),
+    ]
+    active = []
+    for room in rooms:
+        if room.get("archived_at") is not None:
+            continue
+        pilots = [
+            pilot_callsigns[identity]
+            for identity in room.get("pilot_ids", ())
+            if identity in pilot_callsigns
+        ]
+        if pilots:
+            active.append(
+                {
+                    "id": room["id"],
+                    "name": room["name"],
+                    "location_name": room["location_name"],
+                    "pilots": pilots,
+                }
+            )
+    return active
+
+
+def profile_assets(assets, descriptions):
+    files = {"girl": [], "frame": []}
+    for asset in assets:
+        if asset["family"] not in files:
+            continue
+        description, revision = descriptions.get(asset["id"], (asset["description"], 0))
+        files[asset["family"]].append(
+            {
+                "id": asset["id"],
+                "name": asset["name"],
+                "damaged": asset["damaged"],
+                "void": asset["void"],
+                "description": description,
+                "description_revision": revision,
+            }
+        )
+    return {"girl_assets": files["girl"], "assets": files["frame"]}
+
+
 class ActivityRecords:
     def __init__(self, path, owner, *, campaign_codes=True):
         self.path = path
@@ -495,6 +541,18 @@ class ActivityRecords:
                 (*actors, *peers, *peers, *actors),
             ).fetchall()
         return {"entries": [dict(row) for row in reversed(rows)]}
+
+    def private_message_for(self, entry, recipients, *, since):
+        placeholders = ",".join("?" for _ in recipients)
+        with closing(sqlite3.connect(self.path)) as db:
+            return (
+                db.execute(
+                    f"""SELECT 1 FROM private_messages
+                    WHERE id = ? AND recipient IN ({placeholders}) AND created >= ?""",
+                    (entry, *recipients, since),
+                ).fetchone()
+                is not None
+            )
 
     def send_private(self, key, sender, contact, text):
         if not isinstance(text, str) or not 1 <= len(text.strip()) <= 1200:

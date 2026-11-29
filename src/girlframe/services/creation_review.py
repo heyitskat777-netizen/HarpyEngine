@@ -12,7 +12,12 @@ from girlframe.database import tables as t
 from girlframe.engine.bonds import starting_kind
 from girlframe.engine.creation import CreationDraft
 from girlframe.engine.creation_details import GirlDetails, PsychStringAnchor
-from girlframe.engine.creation_review import ReviewIssue, ReviewSheet, SheetBond
+from girlframe.engine.creation_review import (
+    ReviewIssue,
+    ReviewSheet,
+    SheetBond,
+    selected_starting_bonds,
+)
 from girlframe.engine.playbooks import normalize_frame_fields
 from girlframe.services.bonds import BondService
 from girlframe.services.creation import CreationService
@@ -146,7 +151,18 @@ class CreationReviewService:
 
         canonical = load_state(connection, self.store.campaign_id)
         career = binding(canonical, owner)
-        if career and career.previous_archive and str(owner) not in canonical.sheets:
+        from girlframe.services.handler_setup import assigned_late_wing, princess_needs_ace
+        from girlframe.services.session_zero import SessionZeroService
+
+        planned_order = (
+            SessionZeroService(self.store).enrollment_order(connection, roster)
+            if not canonical.order and not canonical.career_archives
+            else None
+        )
+        if active_handler and planned_order is not None:
+            rank_ids = list(planned_order)
+            status_dependencies = ("session_zero_status:" + ",".join(map(str, rank_ids)),)
+        elif career and career.previous_archive and str(owner) not in canonical.sheets:
             rank_ids = []
             if (
                 active_handler
@@ -162,6 +178,9 @@ class CreationReviewService:
                     "replacement_status:" + career.status_event,
                     "canonical_status_order:" + ",".join(map(str, rank_ids)),
                 )
+        elif active_handler and assigned_late_wing(canonical, setup, owner, roster.get(owner)):
+            rank_ids = [*canonical.order[:-1], owner, canonical.order[-1]]
+            status_dependencies = ("late_wing:" + str(owner),)
         elif (
             not rank_fresh
             and active_handler
@@ -170,7 +189,7 @@ class CreationReviewService:
         ):
             rank_ids = list(canonical.order)
             status_dependencies = ("canonical_status_order:" + ",".join(map(str, rank_ids)),)
-        elif not rank_fresh:
+        elif not rank_fresh or canonical.order and owner not in canonical.order:
             rank_ids = []
         if owner in rank_ids:
             position = rank_ids.index(owner)
@@ -178,32 +197,45 @@ class CreationReviewService:
         if status is None:
             issues.append(
                 ReviewIssue(
-                    code="status", message="Handler must confirm a current complete Status order."
+                    code="status",
+                    message=(
+                        "Approve the current Session Zero Status plan and file the pilot profiles."
+                        if planned_order is not None
+                        else "Handler must confirm a current complete Status order."
+                    ),
                 )
             )
-        if progress.draft.girl_playbook == "PRINCESS" and status != "Ace":
-            issues.append(ReviewIssue(code="princess_ace", message="Princess must start as Ace."))
+        if status != "Ace" and princess_needs_ace(setup, owner, roster.get(owner)):
+            issues.append(
+                ReviewIssue(
+                    code="princess_ace",
+                    message=(
+                        "Princess starts as Ace. If that slot is contested, "
+                        "request a Status ruling in Campaign Setup."
+                    ),
+                )
+            )
         bonds = BondService(self.store)
         current_bonds = [
             x
             for x in bonds._latest(connection, str(owner))
             if x["state"] == "accepted" and not bonds._stale(connection, x)
         ]
-        chosen = [
-            x
-            for x in current_bonds
-            if (
-                x["id"] == progress.draft.starting_bond_id
-                if progress.draft.starting_bond_id
-                else x["source_id"] == str(owner)
-                and x["id"] != progress.draft.additional_starting_bond_id
+        accepted = tuple(
+            SheetBond(
+                id=x["id"],
+                revision=x["revision"],
+                counterpart=int(x["target_id"] if x["source_id"] == str(owner) else x["source_id"]),
+                outgoing=x["source_id"] == str(owner),
+                depth=starting_kind(x["girl_playbook"]),
+                context=x["context"],
             )
-            and starting_kind(x["girl_playbook"]) == starting_kind(progress.draft.girl_playbook)
-            and (
-                progress.draft.girl_playbook not in ("NEWGIRL", "BONDED")
-                or x["source_id"] == str(owner)
-            )
-        ]
+            for x in sorted(current_bonds, key=lambda x: x["id"])
+        )
+        newgirl = progress.draft.girl_playbook == "NEWGIRL"
+        assignment = handler.mentor_for(connection, owner) if newgirl else None
+        mentor_id = assignment.mentor.user_id if assignment else None
+        chosen = selected_starting_bonds(progress.draft, accepted, mentor_id)
         optional_second = (
             self.store.policy.owner_starting_bond_count == 2
             and self.store.policy.owner_second_starting_bond_optional
@@ -217,23 +249,24 @@ class CreationReviewService:
             issues.append(
                 ReviewIssue(
                     code="starting_bond",
-                    message="Choose an accepted starting Bond with your required role and depth.",
+                    message=(
+                        "File a countersigned Bond with your assigned Mentor."
+                        if newgirl
+                        else "Choose an accepted starting Bond with your required role and depth."
+                    ),
                 )
             )
         if (required_bonds == 2 or progress.draft.additional_starting_bond_id) and not test_bypass:
             extra = next(
-                (x for x in current_bonds if x["id"] == progress.draft.additional_starting_bond_id),
+                (x for x in accepted if x.id == progress.draft.additional_starting_bond_id),
                 None,
             )
 
-            def counterpart(row: dict[str, Any]) -> str:
-                return str(row["target_id"] if row["source_id"] == str(owner) else row["source_id"])
-
             if (
                 extra is None
-                or starting_kind(extra["girl_playbook"]) != "Personal"
+                or extra.depth != "Personal"
                 or len(chosen) != 1
-                or counterpart(extra) == counterpart(chosen[0])
+                or extra.counterpart == chosen[0].counterpart
             ):
                 issues.append(
                     ReviewIssue(
@@ -273,7 +306,12 @@ class CreationReviewService:
                     message="Starting Heat/hunger/obsolescence require explicit campaign rulings.",
                 )
             )
-        elif rulings.requisition_mode != "long_game":
+        elif rulings.requisition_mode == "short_game":
+            from girlframe.services.starting_requisitions import issue as requisition_issue
+
+            if message := requisition_issue(progress.draft):
+                issues.append(ReviewIssue(code="starting_requisition", message=message))
+        elif rulings.requisition_mode == "short_game_unimplemented":
             issues.append(
                 ReviewIssue(
                     code="starting_requisition",
@@ -315,19 +353,8 @@ class CreationReviewService:
             required_starting_bonds=required_bonds,
             optional_second_starting_bond=optional_second,
             starting_bond_test_bypass=test_bypass,
-            bonds=tuple(
-                SheetBond(
-                    id=x["id"],
-                    revision=x["revision"],
-                    counterpart=int(
-                        x["target_id"] if x["source_id"] == str(owner) else x["source_id"]
-                    ),
-                    outgoing=x["source_id"] == str(owner),
-                    depth=starting_kind(x["girl_playbook"]),
-                    context=x["context"],
-                )
-                for x in sorted(current_bonds, key=lambda x: x["id"])
-            ),
+            bonds=accepted,
+            mentor_id=mentor_id,
             shared=progress.shared_choices,
             received_court=SharedSetupService(self.store).received_court(connection, owner),
             coordination=coordination,
@@ -452,7 +479,12 @@ class CreationReviewService:
         additional: bool = False,
     ) -> dict[str, Any]:
         field = "additional_starting_bond_id" if additional else "starting_bond_id"
-        chosen = draft.model_copy(update={field: identity})
+        updates: dict[str, Any] = {field: identity}
+        if not additional and draft.girl_playbook == "BONDED":
+            current = self.get(viewer).sheet.primary_starting_bond
+            if current is None or current.id != identity:
+                updates["pair_asset_descriptions"] = ()
+        chosen = draft.model_copy(update=updates)
         return CreationService(self.store).save(
             viewer,
             key,

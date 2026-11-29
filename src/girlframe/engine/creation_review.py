@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from girlframe.engine.bonds import starting_kind
+from girlframe.engine.bonds import starting_bond_eligible, starting_pair
 from girlframe.engine.creation import CreationDraft
 from girlframe.engine.creation_details import (
     AcceptedCoordination,
@@ -30,7 +30,7 @@ class CreationRulings(BaseModel):
     starting_heat: Literal[0] = 0
     consume_hunger: Literal["Quiet"] = "Quiet"
     obsolescence_marked: Literal[0] = 0
-    requisition_mode: Literal["long_game", "short_game_unimplemented"] = "long_game"
+    requisition_mode: Literal["long_game", "short_game", "short_game_unimplemented"] = "long_game"
     provenance: Literal["handler_confirmed_campaign_ruling", "owner_approved_campaign_ruling"] = (
         "handler_confirmed_campaign_ruling"
     )
@@ -53,6 +53,31 @@ class SheetBond(BaseModel):
     context: str
 
 
+def selected_starting_bonds(
+    draft: CreationDraft,
+    bonds: tuple[SheetBond, ...],
+    mentor_id: int | None,
+    *,
+    legacy_mentor: bool = False,
+) -> tuple[SheetBond, ...]:
+    if draft.girl_playbook == "NEWGIRL" and not legacy_mentor:
+        return tuple(bond for bond in bonds if bond.counterpart == mentor_id)
+    if draft.girl_playbook == "BONDED":
+        eligible = tuple((bond.id, bond.outgoing) for bond in bonds if bond.depth == "Intense")
+        identity = starting_pair(eligible, draft.starting_bond_id)
+        return tuple(bond for bond in bonds if bond.id == identity)
+    return tuple(
+        bond
+        for bond in bonds
+        if (
+            bond.id == draft.starting_bond_id
+            if draft.starting_bond_id
+            else bond.outgoing and bond.id != draft.additional_starting_bond_id
+        )
+        and starting_bond_eligible(draft.girl_playbook, bond.depth, outgoing=bond.outgoing)
+    )
+
+
 class ReviewSheet(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     schema_version: Literal[1] = 1
@@ -66,6 +91,7 @@ class ReviewSheet(BaseModel):
     setup_revision: int
     creation: CreationDraft
     bonds: tuple[SheetBond, ...] = ()
+    mentor_id: Snowflake | None = Field(default=None, exclude_if=lambda x: x is None)
     required_starting_bonds: Literal[1, 2] = 1
     optional_second_starting_bond: bool = False
     starting_bond_test_bypass: bool = False
@@ -83,20 +109,18 @@ class ReviewSheet(BaseModel):
 
     @property
     def primary_starting_bond(self) -> SheetBond | None:
-        draft = self.creation
-        return next(
-            (
-                x
-                for x in self.bonds
-                if (
-                    x.id == draft.starting_bond_id
-                    if draft.starting_bond_id
-                    else x.outgoing and x.id != draft.additional_starting_bond_id
-                )
-                and x.depth == starting_kind(draft.girl_playbook)
-                and (draft.girl_playbook not in ("NEWGIRL", "BONDED") or x.outgoing)
-            ),
-            None,
+        candidates = selected_starting_bonds(
+            self.creation, self.bonds, self.mentor_id, legacy_mentor=self.mentor_id is None
+        )
+        return candidates[0] if candidates else None
+
+    def can_use_starting_bond(self, bond: SheetBond) -> bool:
+        assigned = None if self.mentor_id is None else bond.counterpart == self.mentor_id
+        return starting_bond_eligible(
+            self.creation.girl_playbook,
+            bond.depth,
+            outgoing=bond.outgoing,
+            is_assigned_mentor=assigned,
         )
 
     @property

@@ -49,6 +49,24 @@ class CreationDraft(BaseModel):
     starting_bond_id: str | None = Field(default=None, min_length=36, max_length=36)
     additional_starting_bond_id: str | None = Field(default=None, min_length=36, max_length=36)
     girl_details: GirlDetails | None = None
+    starting_requisition: str | None = Field(
+        default=None, min_length=1, max_length=140, exclude_if=lambda value: value is None
+    )
+    starting_exploration: tuple[str, ...] = Field(
+        default=(), max_length=2, exclude_if=lambda value: not value
+    )
+
+    @field_validator("starting_exploration")
+    @classmethod
+    def exploration(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        from girlframe.engine.m3_wyvern import QUESTIONS
+
+        questions = tuple(question.strip() for question in value if question.strip())
+        if any(len(question) > 1000 or question in QUESTIONS.values() for question in questions):
+            raise ValueError("Each question must be new and at most 1,000 characters.")
+        if len(questions) != len(set(questions)):
+            raise ValueError("Write two different questions about the Frame.")
+        return questions
 
     @field_validator("girl_playbook")
     @classmethod
@@ -62,6 +80,11 @@ class CreationDraft(BaseModel):
 
     @model_validator(mode="after")
     def legal_choices(self) -> Self:
+        if self.starting_exploration:
+            from girlframe.engine.m3_wyvern import DEEP
+
+            if self.starting_requisition != DEEP:
+                raise ValueError("Only Deep Exploration adds starting Frame questions.")
         details = self.girl_details
         if details is not None:
             if details.own_standard is not None and self.girl_playbook != "PRINCESS":

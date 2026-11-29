@@ -178,6 +178,98 @@ def test_enrollment_finished_targets_are_ineligible(ledger):
         )
 
 
+def test_active_assigned_mentor_can_countersign_newgirl_enrollment(ledger):
+    from test_m2_game import setup_game
+
+    from girlframe.engine.handler_setup import PilotRef
+    from girlframe.services.handler_setup import HandlerService
+
+    setup_game(ledger)
+    learner = GuildViewer(6, PLAYER.guild_id, True, False)
+    seed(ledger, learner, callsign="LEARNER", girl="NEWGIRL")
+    setup = HandlerService(ledger)
+    setup.mentor(
+        ADMIN,
+        "mentor-assign",
+        setup.roster(ADMIN)["revision"],
+        PilotRef(user_id=learner.user_id, character_revision=1),
+        PilotRef(user_id=OTHER.user_id, character_revision=1),
+    )
+    bonds = BondService(ledger, enrollment=True)
+    options = bonds.enrollment_options(learner)
+    assert [target["id"] for target in options["targets"]] == [str(OTHER.user_id)]
+    proposal = BondProposal(target_id=OTHER.user_id, prompt=0)
+    receipt = bonds.propose(learner, "newgirl-offer", 1, 1, proposal)
+    with pytest.raises(WorkflowError, match="not available"):
+        bonds.decide(learner, "proxy-countersign", receipt["id"], 1, "accept")
+    accepted = bonds.decide(OTHER, "mentor-countersigns", receipt["id"], 1, "accept")
+    assert accepted["state"] == "accepted"
+    assert bonds.decide(OTHER, "mentor-countersigns", receipt["id"], 1, "accept") == accepted
+
+
+def test_live_bonds_require_countersignature_and_preserve_the_enrollment_receipt(ledger):
+    from test_m2_game import setup_game
+
+    from girlframe.engine.m2 import pair_key
+    from girlframe.engine.m3_actor_bonds import current_ref, depth, set_depth
+    from girlframe.services.live_bonds import LiveBondService
+    from girlframe.services.m2_state import load_state
+
+    game, _, _, _ = setup_game(ledger)
+    service = LiveBondService(game)
+    (original,) = BondService(ledger).list(PLAYER)
+
+    def view(viewer):
+        with ledger.engine.connect() as c:
+            return service.view(c, viewer, load_state(c, ledger.campaign_id))
+
+    def propose(key, after):
+        own = view(PLAYER)
+        (peer,) = own["options"]
+        return service.propose(PLAYER, key, own["actor"], peer["token"], own["revision"], after)
+
+    offer = propose("deepen", 2)
+    assert propose("deepen", 2) == offer
+    with pytest.raises(WorkflowError, match="already pending"):
+        propose("duplicate-deepen", 0)
+    with pytest.raises(WorkflowError, match="other pilot"):
+        service.decide(PLAYER, "wrong-owner", offer["id"], "accept")
+    assert view(ADMIN)["requests"] == []
+    assert view(OTHER)["options"][0]["depth"] == 1
+    with ledger.transaction() as c:
+        game.event(
+            c, PLAYER.user_id, "unrelated", "synthetic.unrelated", load_state(c, ledger.campaign_id)
+        )
+    accepted = service.decide(OTHER, "countersign", offer["id"], "accept")
+    assert service.decide(OTHER, "countersign", offer["id"], "accept") == accepted
+    assert view(PLAYER)["options"][0]["depth"] == 2
+    assert view(OTHER)["requests"][0]["status"] == "accepted"
+    assert BondService(ledger).get(PLAYER, original["id"]) == original
+
+    stale = propose("remove-stale", 0)
+    with ledger.transaction() as c:
+        state = load_state(c, ledger.campaign_id)
+        pair = pair_key(PLAYER.user_id, OTHER.user_id)
+        for level in (1, 2):
+            state.bonds[pair] = level
+            game.event(c, OTHER.user_id, f"depth-{level}", "synthetic.native_bond", state)
+    with pytest.raises(WorkflowError, match="STALE_BOND"):
+        service.decide(OTHER, "late-removal", stale["id"], "accept")
+    assert view(OTHER)["requests"][0]["status"] == "superseded"
+
+    with ledger.transaction() as c:
+        state = load_state(c, ledger.campaign_id)
+        first, second = current_ref(state, PLAYER.user_id), current_ref(state, OTHER.user_id)
+        changed = set_depth(state, first, second, 1, "synthetic-bond-change")
+        game.event(c, OTHER.user_id, "native-change", "synthetic.native_bond", changed)
+    fresh = propose("remove-current", 0)
+    service.decide(OTHER, "confirm-removal", fresh["id"], "accept")
+    with ledger.engine.connect() as c:
+        saved = load_state(c, ledger.campaign_id)
+    assert depth(saved, first, second) == 0
+    assert all(sheet.heat == 0 for sheet in saved.sheets.values())
+
+
 def test_profile_staleness_revocation_and_isolation(ledger):
     service = ready(ledger)
     result = propose(service)

@@ -306,20 +306,27 @@ class InboxService:
                         row["revision"],
                     )
                 if row["girl_playbook"] == "BONDED":
-                    choice = PairService(self.store)._choice(connection, row)
-                    if row["target_id"] == user and not choice.names:
+                    pair = PairService(self.store)
+                    peer = row["target_id"] if row["source_id"] == user else row["source_id"]
+                    if (
+                        pair._eligible(connection, row, peer)
+                        and not pair._choice(connection, row, user).names
+                    ):
                         task(
                             "assets:" + row["id"],
                             "pair",
                             "Choose Pair Assets",
-                            int(row["source_id"]),
+                            int(peer),
                             "Choose two Girl Asset names. The owner supplies private descriptions.",
                             "Choose Assets",
                             "pair",
                             row["revision"],
                         )
-                    elif row["source_id"] == user and choice.names:
+                    if pair._eligible(connection, row, user):
                         progress = CreationService(self.store)._current(connection, viewer)
+                        choice = progress.pair_choice
+                        if not choice or choice.bond_id != row["id"] or not choice.names:
+                            continue
                         described = {
                             x.name
                             for x in progress.draft.pair_asset_descriptions
@@ -330,7 +337,7 @@ class InboxService:
                                 "describe:" + choice.token,
                                 "pair",
                                 "Describe Pair-selected Assets",
-                                int(row["target_id"]),
+                                int(peer),
                                 "Describe the Pair-selected names and save your draft.",
                                 "Open builder",
                                 "describe",

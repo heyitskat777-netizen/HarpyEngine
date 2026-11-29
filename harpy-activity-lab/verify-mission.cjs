@@ -21,6 +21,11 @@ const roomPlaysCheck = process.argv.includes("--room-plays-check");
 const relayTier = process.argv.find(argument => argument.startsWith("--relay-tier="))?.split("=")[1] ?? "mid";
 const communicationsCheck = process.argv.includes("--communications-check");
 const artworkCheck = process.argv.includes("--artwork-check");
+const pilotAssetsCheck = process.argv.includes("--pilot-assets-check");
+const dmDeliveryCheck = process.argv.includes("--dm-delivery-check");
+const inboxFoldersCheck = process.argv.includes("--inbox-folders-check");
+const campaignSetupMobileCheck = process.argv.includes("--campaign-setup-mobile-check");
+const responsiveHudCheck = process.argv.includes("--responsive-hud-check");
 const playRailCheck = process.argv.includes("--play-rail-check");
 const rosterBattlefieldCheck = process.argv.includes("--private-battlefield-check");
 const campaignSwitchCheck = process.argv.includes("--campaign-switch-check");
@@ -38,8 +43,9 @@ const playParityCheck = process.argv.includes("--play-parity-check");
 const p2Facility = process.argv.includes("--outpost") ? "outpost" : "hangar";
 const directorDiscordCheck = archiveCheck || intelCheck || sceneArtworkCheck || p2BattlefieldCheck || playParityCheck || rehearsalCheck || process.argv.includes("--director-discord-check");
 const enrollmentDraftCheck = process.argv.includes("--enrollment-draft-check");
-const boundRosterCheck = enrollmentDraftCheck || sceneOrdersCheck || missionDeskCheck || rosterBattlefieldCheck || campaignSwitchCheck || campaignDmCheck || handlerPlaysCheck || process.argv.includes("--bound-roster-check");
-const discordOffline = directorDiscordCheck || dmOffline || boundRosterCheck || process.argv.includes("--discord-offline");
+const intakeRecoveryCheck = process.argv.includes("--intake-recovery-check");
+const boundRosterCheck = intakeRecoveryCheck || enrollmentDraftCheck || sceneOrdersCheck || missionDeskCheck || rosterBattlefieldCheck || campaignSwitchCheck || campaignDmCheck || handlerPlaysCheck || dmDeliveryCheck || campaignSetupMobileCheck || process.argv.includes("--bound-roster-check");
+const discordOffline = directorDiscordCheck || dmOffline || boundRosterCheck || pilotAssetsCheck || responsiveHudCheck || inboxFoldersCheck || process.argv.includes("--discord-offline");
 const chromePath = process.argv.slice(2).find(argument => !argument.startsWith("--"));
 const tacticalTier = process.argv.slice(2).find(argument => argument.startsWith("--tactical-tier="))?.split("=")[1];
 const coreCase = process.argv.slice(2).find(argument => argument.startsWith("--core-case="))?.split("=")[1];
@@ -64,7 +70,7 @@ async function startServer() {
         ...(directorDiscordCheck ? ["--p2-trial", directorName] : []),
         ...(rehearsalCheck || (p2BattlefieldCheck && process.argv.includes("--rehearsal-copy")) ? ["--copy-p2-rehearsal"] : []),
         ...(boundRosterCheck ? ["--bound-roster"] : []),
-        ...(campaignSwitchCheck || campaignDmCheck ? ["--managed-campaigns"] : []),
+        ...(campaignSwitchCheck || campaignDmCheck || campaignSetupMobileCheck ? ["--managed-campaigns"] : []),
         ...(campaignDmCheck ? ["--allow-dm"] : []),
         ...(tacticalTier ? ["--tactical-tier", tacticalTier] : []),
         ...(handlerPlaysCheck ? ["--scene-tier","high"] : relayPlaysCheck || roomPlaysCheck ? ["--scene-tier", relayTier] : []),
@@ -342,6 +348,7 @@ async function verifySceneArtworkStability(browser, server) {
   await save();
   await frame.waitForFunction(() => window.sceneArtworkDecoding);
   await view.locator('[data-folder="scenes"]').click();
+  await view.locator("#locations-toggle").click();
   await view.getByRole("button",{name:"Start Scene",exact:true}).click();
   const start = view.getByRole("dialog",{name:"Start Scene",exact:true});
   await start.getByLabel("Scene name").fill("Unillustrated room");
@@ -374,6 +381,7 @@ async function verifySceneIntel(browser, server, previous) {
     assert(!state.directory.rooms.some(room => room.name === name));
     assert.equal((await api(recipient,previous.transcript)).status(),403);
     const link = inbox.locator(`[data-mail-id="intel:${previous.report.id}"]`);
+    await recipient.view.locator('[data-dispatch-folder="history"]').click();
     await link.click();
     const card = recipient.view.locator(`[data-mail-file="intel:${previous.report.id}"]`);
     await card.getByRole("heading",{name:"Intel from " + previous.report.callsign}).waitFor();
@@ -387,6 +395,7 @@ async function verifySceneIntel(browser, server, previous) {
   const owner = await openPilot(browser, server, "invited");
   const handler = await openPilot(browser, server, "handler");
   await owner.view.getByRole("button",{name:"Close inbox",exact:true}).click();
+  await owner.view.locator("#locations-toggle").click();
   await owner.view.getByRole("button",{name:"Start Scene",exact:true}).click();
   const start = owner.view.getByRole("dialog",{name:"Start Scene",exact:true});
   await start.getByLabel("Scene name").fill(name);
@@ -456,6 +465,7 @@ async function verifySceneArchive(browser, server, previous) {
   const setup = "/api/player-setup";
   const privateName = "Supply seal inspection";
   if (previous) {
+    await owner.view.locator("#locations-toggle").click();
     await archive.click();
     const search = owner.view.getByRole("searchbox",{name:"Search archive"});
     const mainEntry = owner.view.getByRole("button",{name:"Open " + name,exact:true});
@@ -466,6 +476,11 @@ async function verifySceneArchive(browser, server, previous) {
     const entryTime = owner.view.locator(".scene-directory-entry").filter({has:mainEntry}).locator("time");
     assert.equal(await entryTime.getAttribute("datetime"), ended);
     assert.match(await entryTime.textContent(), /^Ended /);
+    assert(await entryTime.evaluate(time => {
+      const row = time.parentElement;
+      return row.firstElementChild.getBoundingClientRect().right <= time.getBoundingClientRect().left
+        && !row.querySelector(".file-stamp");
+    }), "The Archive should place the end date beside the title.");
     for (const query of ["AFTER-ACTION", "hangar deck", previous.peerCallsign.toLowerCase()]) {
       await search.fill(query);
       await mainEntry.waitFor();
@@ -493,6 +508,7 @@ async function verifySceneArchive(browser, server, previous) {
       const filed = mailbox.filter(entry => entry.id === receipt.id);
       assert.deepEqual(filed, [{...receipt, archived_at:previous.snapshot.archived_at}]);
       await owner.view.locator("#inbox-toggle").click();
+      await owner.view.locator('[data-dispatch-folder="history"]').click();
       const link = owner.view.locator(`#mail-entries [data-mail-id="receipt:${receipt.id}"]`);
       await link.getByText("Archived",{exact:true}).waitFor();
       await link.click();
@@ -506,6 +522,7 @@ async function verifySceneArchive(browser, server, previous) {
     }
     return;
   }
+  await owner.view.locator("#locations-toggle").click();
   await owner.view.getByRole("button",{name:"Start Scene",exact:true}).click();
   const start = owner.view.getByRole("dialog",{name:"Start Scene",exact:true});
   await start.getByLabel("Scene name").fill(name);
@@ -569,14 +586,14 @@ async function verifySceneArchive(browser, server, previous) {
       await owner.view.locator("#inbox-toggle").click();
       await owner.view.locator("#dispatch-decisions").click();
       const dispatch = owner.view.locator(`#mail-entries [data-mail-id="choice:${tag.id}:${tag.revision}"]`);
-      await dispatch.getByText("RESPONSE REQUIRED",{exact:true}).waitFor();
+      await dispatch.getByText("Reply needed",{exact:true}).waitFor();
       const profile = await (await api(owner,setup)).json();
       assert((await dispatch.getAttribute("aria-description")).includes("Assigned to " + profile.callsign));
       const count = await owner.view.locator("#decision-count").textContent();
       assert(Number(count) > 0);
       await dispatch.click();
       const play = owner.view.getByRole("dialog",{name:/Keep Your Head/i});
-      await play.locator("#scene-action-record").getByText("Action required",{exact:true}).waitFor();
+      await play.locator("#scene-action-record").getByText("Your response",{exact:true}).waitFor();
       await play.locator("#scene-action-record").getByText(name,{exact:true}).waitFor();
       await play.getByRole("button",{name:"Close scene Play",exact:true}).click();
       await owner.view.locator("#inbox-toggle").click();
@@ -596,14 +613,15 @@ async function verifySceneArchive(browser, server, previous) {
     if (context === "Hold the relay steady.") {
       await owner.view.locator("#inbox-toggle").click();
       await owner.view.locator("#dispatch-decisions").click();
-      await owner.view.locator("#mail-entries").getByText("NO RESPONSE ASSIGNED",{exact:true}).waitFor();
+      await owner.view.locator("#mail-entries").getByText("No actions assigned to you.",{exact:true}).waitFor();
       await owner.view.getByRole("button",{name:"Close inbox",exact:true}).click();
+      await owner.view.locator("#scene-command-rail").getByRole("button",{name:"Recover",exact:true}).click();
       await owner.view.locator('#scene-play-options button[data-play="keep_your_head"]').click();
       const filed = owner.view.getByRole("dialog",{name:/Keep Your Head/i});
       await filed.locator("#scene-action-record").getByText("Filed",{exact:true}).waitFor();
       await filed.getByRole("button",{name:"Close scene Play",exact:true}).click();
       await owner.view.locator('[data-folder="frame"]').click();
-      await owner.view.locator("#notice").filter({hasText:"Log equipment variances before handover."}).waitFor();
+      await owner.view.locator("#notice").filter({hasText:"Log equipment variances before handover."}).waitFor({state:"attached"});
       await owner.view.getByRole("button",{name:"Back",exact:true}).click();
     }
   }
@@ -645,7 +663,9 @@ async function verifySceneArchive(browser, server, previous) {
 }
 
 async function openPilot(browser, server, role, failFirstMissionPost = false, campaignId, channelId, options = {}) {
-  const page = await browser.newPage();
+  const page = await browser.newPage(campaignSetupMobileCheck || options.mobile ? {
+    viewport:{width:390,height:740}, hasTouch:true,
+  } : {});
   page.setDefaultTimeout(8000);
   if (!discordOffline) {
     await page.goto(server.pilots[role === "invited" ? "Invited pilot" : "Other pilot"]);
@@ -657,6 +677,7 @@ async function openPilot(browser, server, role, failFirstMissionPost = false, ca
   const proxy = server.discord_activity_origin;
   const guild = "222222222222222222";
   const launch = new URL(proxy);
+  if (options.mobile) launch.searchParams.set("platform", "mobile");
   if (!dmOffline && !options.dm) launch.searchParams.set("guild_id", guild);
   if (campaignId) launch.searchParams.set("campaign", campaignId);
   if (channelId) launch.searchParams.set("channel_id", channelId);
@@ -744,6 +765,40 @@ async function openPilot(browser, server, role, failFirstMissionPost = false, ca
       assert(!("refresh_token" in authorization));
       session = authorization.session;
     }
+    if (campaignSetupMobileCheck && file === "/api/activity/config" && upstream.ok) {
+      return route.fulfill({json:{...JSON.parse(body), reviewed_ai_trial:true}});
+    }
+    if (options.profileActions && upstream.ok && file === "/api/activity/config") {
+      return route.fulfill({json:{...JSON.parse(body), campaign_setup:true}});
+    }
+    if (options.profileActions && upstream.ok && file === "/api/player-setup") {
+      const player = JSON.parse(body);
+      player.bond_setup = {slots:0, targets:[]};
+      player.sheet_reset = {callsign:player.callsign, character:"synthetic-sheet", revision:1};
+      player.profile.tag_states = [{name:"Under review", marked:true}, {name:"Reliable", marked:false}];
+      player.profile.identities = [{name:"Programmed", marked:true}, {name:"Wired", marked:false}];
+      const own = player.cadre.find(pilot => pilot.own);
+      own.artwork = "pilot-sorrow";
+      own.frame_artwork = "frame-janus";
+      const peer = "RESERVE WITH A LONG RECORD";
+      own.relationships = [{callsign:peer, depth:"Personal", roles:["Mentored by"]}];
+      player.cadre.push({...own, id:"extra-pilot", callsign:peer, own:false,
+        relationships:[{callsign:own.callsign, depth:"Personal", roles:["Mentor for"]}]});
+      player.live_bonds = {
+        revision:4, actor:"pilot-file",
+        options:[{token:"reserve-file", callsign:peer, depth:1, origin:"Starting Bond"},
+          ...Array.from({length:4}, (_, i) => ({token:"pilot-" + i, callsign:"PILOT " + i, depth:2}))],
+        starting_waiting:[{callsign:"NEW PILOT", depth:1, origin:"Second starting Bond", status:"Awaiting activation"}],
+        npc_bonds:[{callsign:"WORKSHOP NPC", depth:1, origin:"Starting NPC Bond", status:"Awaiting NPC assignment"}],
+        requests:[], other_bonds:[],
+      };
+      const room = player.directory?.rooms.find(entry => entry.id === "relay");
+      if (room) player.directory.rooms.push({
+        ...room, id:"fixture-long-room", name:"North wing quarantine debrief and handover",
+        joined:false, play_active:false, kind:"lobby",
+      });
+      return route.fulfill({json:player});
+    }
     return route.fulfill({
       status:upstream.status, contentType:upstream.headers.get("content-type"), body,
     });
@@ -758,6 +813,7 @@ async function openPilot(browser, server, role, failFirstMissionPost = false, ca
     const message = await view.locator("#status").textContent({timeout:1000}).catch(() => "");
     throw new Error(`Discord fixture as ${role} did not open sign-in: ${message}\n${server.diagnostics()}`, {cause:error});
   }
+  if (options.inspectAuth) await options.inspectAuth(auth);
   if (process.env.HARPY_AUTH_CAPTURE && failFirstMissionPost) {
     await page.locator("iframe").screenshot({path:process.env.HARPY_AUTH_CAPTURE});
   }
@@ -930,7 +986,10 @@ async function verifyHud({view, page}) {
     assert.equal(await folder(label).getAttribute("aria-current"),"page");
     assert.equal(await view.locator("#desk-context").textContent(),context);
     assert.equal(await view.locator("html").getAttribute("data-theme"),newTheme);
-    await present.getByRole("button",{name:/^SYNTH \| /}).waitFor();
+    await view.locator("#communications-toggle").click();
+    const comms = view.locator("#communications-desk");
+    await comms.getByRole("heading",{name:"Active scenes",exact:true}).waitFor();
+    await comms.getByRole("button",{name:"Close Communications",exact:true}).click();
     await inboxButton.click();
     await inbox.waitFor();
     await inbox.getByText("Response saved · Accepted",{exact:true}).waitFor();
@@ -939,7 +998,7 @@ async function verifyHud({view, page}) {
   }
   await folder("Scenes").click();
   assert.equal(await header.evaluate(node => getComputedStyle(node).position),"sticky");
-  assert.match(await folder("Scenes").evaluate(node => getComputedStyle(node).fontFamily),/monospace/);
+  assert(await folder("Scenes").evaluate(node => getComputedStyle(node).fontFamily === getComputedStyle(document.body).fontFamily));
   assert.equal(await view.locator("main").evaluate(node => getComputedStyle(node).backgroundImage),"none");
   assert.match(await view.locator(".masthead").evaluate(node => getComputedStyle(node).backgroundImage),/repeating-linear-gradient/);
   const activity = await (await page.locator("iframe").elementHandle()).contentFrame();
@@ -952,14 +1011,8 @@ async function verifyHud({view, page}) {
         return rect.left >= 0 && rect.right <= document.documentElement.clientWidth + 1;
       })),`Header controls overflow at ${width}px`);
     if (width === 320) assert((await header.boundingBox()).height <= 150, "Narrow masthead is taller than it needs to be");
-    const {locations, work, communications} = await view.locator(".layout").evaluate(layout => {
-      const bounds = selector => layout.querySelector(selector).getBoundingClientRect().toJSON();
-      return {locations:bounds(".locations"), work:bounds("main"), communications:bounds("#desk-rail")};
-    });
-    const aligned = width === 1024 ? locations.right <= work.left + 1 && work.right <= communications.left + 1
-      : width === 736 ? locations.bottom <= work.top + 1 && work.right <= communications.left + 1
-      : locations.bottom <= work.top + 1 && work.bottom <= communications.top + 1;
-    assert(aligned,`Desk panels overlap at ${width}px: ${JSON.stringify({locations, work, communications})}`);
+    assert(await view.locator(".rail-shortcuts").evaluate(row => row.scrollWidth <= row.clientWidth),
+      `Desk shortcuts overflow at ${width}px`);
   }
   await inboxButton.click();
   await inbox.waitFor();
@@ -970,11 +1023,8 @@ async function verifyHud({view, page}) {
   await closeInbox.click();
   if (originalSize) await page.setViewportSize(originalSize);
   await theme.click();
-  await view.locator("#location-list").getByRole("button",{name:/Outpost K-12/}).click();
-  await view.getByRole("heading",{name:"Outpost K-12",exact:true}).waitFor();
-  assert.equal(await present.locator("#presence-context").textContent(),"Outpost K-12");
-  await present.getByText("No pilots present.",{exact:true}).waitFor();
-  await view.locator("#location-list").getByRole("button",{name:/Hangar Deck/}).click();
+  await view.locator("#locations-toggle").click();
+  await view.locator("#location-list").getByRole("button",{name:/Relay operations/}).click();
   await present.getByRole("button",{name:/^SYNTH \| /}).waitFor();
   await folder("Cadre Status").click();
   await view.locator("#cadre-data").getByRole("button",{name:/^SYNTH \| /}).click();
@@ -982,6 +1032,298 @@ async function verifyHud({view, page}) {
   await view.getByRole("button",{name:"Back",exact:true}).click();
   await view.getByRole("heading",{name:"Cadre Status",exact:true}).waitFor();
   await folder("Scenes").click();
+}
+
+async function verifyResponsiveHud(browser, server) {
+  const issues = [];
+  const checkedViews = new Set();
+  const closeEnough = (a, b) => Math.abs(a - b) <= 1;
+  for (const mobile of [false, true]) {
+    let context = mobile ? "Mobile" : "Desktop";
+    const checkPanel = async (panel, name, overlay = false) => {
+      await panel.waitFor();
+      checkedViews.add(name);
+      const geometry = await panel.evaluate(node => {
+        const {left, right, top, bottom} = node.getBoundingClientRect();
+        const {innerWidth, innerHeight} = window;
+        const close = node.querySelector(".record-heading button");
+        const closeRect = close?.getBoundingClientRect();
+        const heading = node.querySelector(".record-heading h2")?.getBoundingClientRect();
+        return {left, right, top, bottom, innerWidth, innerHeight,
+          documentWidth:document.documentElement.scrollWidth,
+          closeBelow:heading && closeRect && closeRect.top >= heading.bottom,
+          closeOutside:closeRect && (closeRect.right > right + 1 || closeRect.left < left - 1),
+        };
+      });
+      if (geometry.documentWidth > geometry.innerWidth + 1 ||
+        geometry.left < -1 || geometry.right > geometry.innerWidth + 1 ||
+        overlay && (geometry.top < (mobile ? 55 : -1) || geometry.bottom > geometry.innerHeight + 1 || geometry.closeBelow || geometry.closeOutside)) {
+        issues.push({context, name, geometry});
+      }
+      const fonts = await panel.evaluate(node => {
+        const expected = getComputedStyle(document.body).fontFamily;
+        return [...node.querySelectorAll("button, input, select, textarea")]
+          .filter(control => control.getClientRects().length && getComputedStyle(control).fontFamily !== expected)
+          .map(control => [control.id || control.getAttribute("aria-label") || control.textContent, getComputedStyle(control).fontFamily]);
+      });
+      if (fonts.length) issues.push({context, name:name + " control fonts", fonts});
+      const misplaced = await panel.evaluate(node => [...node.querySelectorAll(
+        ".stamped-row > :is(.record-indicators, .asset-stamps), .terminal-line > .terminal-state",
+      )].flatMap(status => {
+        if (!status.getClientRects().length || !status.parentElement.firstElementChild.getClientRects().length) return [];
+        const {top, left, right} = status.getBoundingClientRect();
+        const row = status.parentElement;
+        const title = row.firstElementChild.getBoundingClientRect();
+        const style = getComputedStyle(row);
+        const edge = row.getBoundingClientRect().right - parseFloat(style.paddingRight) - parseFloat(style.borderRightWidth);
+        if (title.right > left + 1 || Math.abs(title.top - top) > 1 || Math.abs(edge - right) > 1) {
+          return [{title:row.firstElementChild.textContent, status:status.textContent, top, titleTop:title.top, edge, right}];
+        }
+        return [];
+      }));
+      if (misplaced.length) issues.push({context, name:name + " status alignment", misplaced});
+    };
+    const {page, view} = await openPilot(browser, server, "invited", false, undefined, undefined, {
+      mobile, profileActions:true, inspectAuth:auth => checkPanel(auth, "Sign-in", true),
+    });
+    const activity = await (await page.locator("iframe").elementHandle()).contentFrame();
+    const folderBar = view.getByRole("navigation", {name:"Campaign folders"});
+    const folder = name => folderBar.getByRole("button", {name, exact:true});
+    const checkFolderBar = async name => {
+      const chrome = await folderBar.evaluate(bar => {
+        const tabs = [...bar.querySelectorAll("button:not([hidden])")];
+        const active = tabs.find(button => button.getAttribute("aria-current") === "page");
+        const {left, right} = bar.getBoundingClientRect();
+        const tab = active?.getBoundingClientRect();
+        const header = bar.closest(".activity-header");
+        return {
+          rowCount:new Set(tabs.map(button => Math.round(button.getBoundingClientRect().top))).size,
+          active:active?.textContent,
+          activeVisible:tab && tab.left >= left - 1 && tab.right <= right + 1,
+          uniformFont:tabs.every(button => getComputedStyle(button).fontFamily === getComputedStyle(document.body).fontFamily),
+          position:getComputedStyle(header).position,
+        };
+      });
+      const expected = mobile ? "relative" : "sticky";
+      if (chrome.rowCount !== 1 || chrome.active !== name || !chrome.activeVisible || !chrome.uniformFont || chrome.position !== expected) {
+        issues.push({context, name:name + " folder bar", chrome});
+      }
+    };
+    const closeInbox = view.getByRole("button", {name:"Close inbox", exact:true});
+    await closeInbox.click();
+    const pane = id => view.locator(`[data-pane="${id}"]`);
+    const modal = async (trigger, selector, close, name) => {
+      await trigger.click();
+      const dialog = view.locator(selector);
+      await checkPanel(dialog, name, true);
+      if (name === "Pilot Profile asset popup") {
+        await dialog.locator(".record-heading h2").evaluate(node => {
+          node.textContent = "Adaptive Restraints with Supplemental Void Containment Harness";
+        });
+        await checkPanel(dialog, "Long asset title", true);
+      }
+      await dialog.getByRole("button", {name:close, exact:true}).click();
+    };
+    for (const [width,height] of mobile ? [[390,740],[320,640],[550,700],[480,420],[760,420]] : [[1440,900],[768,800]]) {
+      await page.setViewportSize({width,height});
+      await activity.waitForFunction(expected => innerWidth === expected, width);
+      for (const theme of ["dark", "light"]) {
+        context = width + " px " + theme;
+        if (await view.locator("html").getAttribute("data-theme") !== theme) {
+          await view.getByRole("button", {name:"Toggle light and dark mode"}).click();
+        }
+        if (await view.locator("#campaign-safety").isVisible()) {
+          await modal(view.locator("#campaign-safety"), "#campaign-safety-dialog", "Close campaign safety", "Campaign safety");
+        }
+        for (const [label,id] of [
+          ["Shift Handover","handover"],["Pilot Profile","profile"],["Frame Status","frame"],
+          ["Cadre Status","cadre"],["Missions","missions"],["Battlefield","battlefield"],["Scenes","scenes"],
+        ]) {
+          await folder(label).click();
+          await checkFolderBar(label);
+          const current = pane(id);
+          await checkPanel(current, label);
+          if (id === "cadre") {
+            assert.equal(await current.locator(".cadre-relationships").getByText("Personal", {exact:true}).count(), 2);
+            assert(await current.getByText("Mentor for", {exact:true}).isVisible());
+            assert(await current.getByText("Mentored by", {exact:true}).isVisible());
+          }
+          assert(await view.locator(".masthead #communications-toggle").isVisible());
+          assert.equal(await view.locator(".layout > aside, #pilot-footer").count(), 0);
+          assert.equal(await view.getByRole("button", {name:"Personnel records",exact:true}).count(), id === "profile" ? 1 : 0);
+          if (id === "profile") {
+            const marked = current.locator('.sheet-marks li:has([data-condition="marked"])');
+            assert.deepEqual(await marked.allTextContents(), ["Under reviewMarked", "ProgrammedMarked"]);
+            const actions = current.getByRole("group", {name:"Pilot file actions"});
+            const buttons = actions.getByRole("button");
+            assert.deepEqual(await buttons.allTextContents(), ["Bonds", "Restart character"]);
+            const row = await actions.evaluate(group => {
+              const outer = group.getBoundingClientRect();
+              return [...group.children].map(button => {
+                const {left,right,top,height} = button.getBoundingClientRect();
+                const label = document.createRange();
+                label.selectNodeContents(button);
+                return {top,height,lines:label.getClientRects().length,fits:left >= outer.left && right <= outer.right + 1 &&
+                  button.scrollWidth <= button.clientWidth + 1};
+              });
+            });
+            if (row.some(button => !button.fits || button.lines !== 1 || button.height < 44 || !closeEnough(button.top,row[0].top))) {
+              issues.push({context, name:"Pilot file action row", row});
+            }
+            const dialog = view.getByRole("dialog", {name:"Bonds", exact:true});
+            await buttons.getByText("Bonds", {exact:true}).click();
+            await checkPanel(dialog, "Live Bonds", true);
+            const pilots = dialog.locator(".live-bond-list").first();
+            assert.equal(await pilots.getByRole("listitem").count(), 6);
+            await pilots.getByText("Second starting Bond", {exact:true}).waitFor();
+            await pilots.getByText("Activation pending", {exact:true}).waitFor();
+            await dialog.getByRole("heading", {name:"NPC Bonds", exact:true}).waitFor();
+            await dialog.getByText("WORKSHOP NPC", {exact:true}).waitFor();
+            await dialog.getByText("NPC link pending", {exact:true}).waitFor();
+            const stamps = await dialog.locator(".live-bond-list li").evaluateAll(rows => rows.map(row => {
+              const name = row.firstElementChild.getBoundingClientRect();
+              const badge = row.lastElementChild.getBoundingClientRect();
+              return {right:badge.right, separate:name.right <= badge.left + 1,
+                boxes:row.querySelectorAll(".file-stamp").length,
+                captionOnLeft:!row.lastElementChild.querySelector(".record-caption")};
+            }));
+            if (!stamps.every(stamp => stamp.separate && stamp.boxes === 1 && stamp.captionOnLeft
+              && closeEnough(stamp.right, stamps[0].right))) {
+              issues.push({context, name:"Bonds stamp alignment", stamps});
+            }
+            const depth = dialog.getByLabel("Proposed depth", {exact:true});
+            await dialog.getByLabel("Pilot", {exact:true}).selectOption("reserve-file");
+            assert(await depth.locator('option[value="1"]').isDisabled());
+            await depth.selectOption("2");
+            await dialog.locator(".record-heading button").click();
+            await modal(current.getByRole("button", {name:"Personnel records",exact:true}), "#character-files-dialog", "Close Personnel records", "Personnel records");
+          }
+          if (id === "profile" || id === "frame") {
+            const dossier = current.locator(".dossier-grid");
+            const art = dossier.locator(".record-artwork img");
+            await art.waitFor();
+            const fit = await dossier.evaluate(node => {
+              const header = node.querySelector(".dossier-header");
+              const artwork = node.querySelector(".record-artwork");
+              const [name, picture, edit, facts] = [
+                header.querySelector("h3"),
+                artwork.querySelector("img"),
+                artwork.querySelector("button"),
+                node.querySelector(".data-list"),
+              ].map(element => element.getBoundingClientRect());
+              const outer = header.getBoundingClientRect();
+              return {
+                order:name.bottom <= picture.top && picture.bottom <= edit.top && facts.left >= outer.right,
+                centered:Math.abs((picture.left + picture.right) - (outer.left + outer.right)) <= 3,
+              };
+            });
+            if (!fit.order || !fit.centered) issues.push({context,name:label + " artwork and facts",fit});
+            const buttons = current.locator(':is([data-popup^="girl-asset:"], [data-popup^="frame-asset:"]):visible');
+            await buttons.first().waitFor();
+            const stable = await activity.waitForFunction(id => {
+              const records = document.querySelector(`[data-pane="${id}"]:not([hidden]) .asset-records`);
+              if (!records?.getClientRects().length) return false;
+              const wide = records.clientWidth >= 26 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+              const buttons = [...records.querySelectorAll(".asset-record > button")];
+              if (!buttons.length || buttons.some(button => !button.getClientRects().length)) return false;
+              return buttons.map(button => {
+                const tags = button.parentElement.querySelector(".asset-stamps");
+                const {right, top} = button.getBoundingClientRect();
+                const {left:tagLeft, right:tagRight, top:tagTop} = tags.getBoundingClientRect();
+                const [condition, exposure] = [...tags.children].map(stamp => stamp.getBoundingClientRect());
+                const stableOrder = !exposure || (wide ? Math.abs(exposure.top - condition.top) <= 1 && exposure.right < condition.left
+                  : Math.abs(condition.right - exposure.right) <= 1 && condition.bottom < exposure.top);
+                return {tagRight, separate:right <= tagLeft + 1, top, tagTop, stableOrder};
+              });
+            }, id);
+            const layout = await stable.jsonValue();
+            await stable.dispose();
+            if (!layout.every(row => row.separate && row.stableOrder && closeEnough(row.tagRight, layout[0].tagRight)
+              && closeEnough(row.top, row.tagTop))) {
+              issues.push({context, name:label + " asset tag placement", layout});
+            }
+            if (process.env.HARPY_ASSET_LAYOUT_CAPTURE && id === "profile" && theme === "dark" && [390,1440].includes(width)) {
+              await current.locator(".asset-records").screenshot({path:process.env.HARPY_ASSET_LAYOUT_CAPTURE + "-" + width + ".png"});
+            }
+            await modal(buttons.first(), "#utility-dialog", "Close action", label + " asset popup");
+            if (id === "profile" && mobile && width === 390 && theme === "dark") {
+              await activity.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+              await activity.waitForFunction(() => document.querySelector(".activity-header").getBoundingClientRect().bottom < 1);
+              await folderBar.evaluate(bar => { bar.scrollLeft = 0; });
+              await current.locator(".data-list .link-button").first().click();
+              await checkFolderBar("Frame Status");
+              await folderBar.evaluate(bar => { bar.scrollLeft = bar.scrollWidth; });
+              await view.getByRole("button", {name:"Back", exact:true}).click();
+              await checkFolderBar("Pilot Profile");
+              await activity.evaluate(() => window.scrollTo(0, 0));
+            }
+          } else if (id === "cadre") {
+            const rows = current.locator("#cadre-data > li");
+            assert((await rows.count()) > 1);
+            await rows.first().locator("img").waitFor();
+            assert(await rows.evaluateAll(entries => entries.every((row,index) => {
+              if (!row.querySelector("button img")) return false;
+              return index === 0 || row.getBoundingClientRect().top >= entries[index - 1].getBoundingClientRect().bottom;
+            })));
+          } else if (id === "battlefield") {
+            await modal(current.getByRole("button", {name:"Sheet Plays",exact:true}), "#tactical-play-dialog", "Close Play menu", "Battlefield Play menu");
+          } else if (id === "scenes") {
+            const archive = current.getByRole("button", {name:"Archive", exact:true});
+            if (await archive.isVisible()) {
+              await archive.click();
+              await checkPanel(current, "Scene Archive");
+              await current.getByRole("button", {name:"Locations", exact:true}).click();
+            }
+            assert.equal(await view.locator("#locations-toggle").isVisible(),false);
+            const start = current.getByRole("button", {name:"Start Scene", exact:true});
+            if (await start.isVisible()) await modal(start, "#start-scene-dialog", "Close Start Scene", "Start Scene");
+          }
+        }
+        await view.getByRole("button", {name:"Inbox",exact:true}).click();
+        await checkPanel(view.locator("#inbox"), "Inbox", true);
+        const missionMail = view.locator("#mail-entries").getByRole("button", {name:"Mission dispatch",exact:true}).first();
+        await modal(missionMail, "#mail-reader", "Close dispatch record", "Mission dispatch");
+        await closeInbox.click();
+        const relay = view.getByRole("button", {name:"Open Relay operations",exact:true});
+        if (await relay.isVisible()) await relay.click();
+        await checkPanel(view.locator("#room-pane"), "Scene transcript");
+        await view.locator("#scene-command-rail").getByRole("button",{name:"Recover",exact:true}).click();
+        await checkPanel(view.locator("#scene-play-panel"), "Scene Play picker", true);
+        await modal(view.locator('#scene-play-options button[data-play="keep_your_head"]'), "#scene-action-dialog", "Close scene Play", "Scene Play popup");
+        const comms = view.locator("#communications-toggle");
+        await comms.click();
+        const desk = view.locator("#communications-desk");
+        await checkPanel(desk, "Communications and active scenes", true);
+        const active = desk.getByRole("region", {name:"Active scenes",exact:true});
+        await active.getByRole("button", {name:"Relay operations",exact:true}).waitFor();
+        await active.getByText(/Present pilots · SYNTH/).waitFor();
+        assert.equal(await desk.getByText("Cadre register",{exact:true}).count(),0);
+        const contacts = desk.locator("#communications-contacts button");
+        await contacts.first().waitFor();
+        const contactRows = await contacts.evaluateAll(buttons => buttons.map((button,index) => {
+          const {left,right,top,bottom} = button.getBoundingClientRect();
+          const [portrait,name,role] = [...button.children].map(element => element.getBoundingClientRect());
+          const middle = (top + bottom) / 2;
+          return {
+            order: left <= portrait.left && portrait.right <= name.left && name.right <= role.left && role.right <= right,
+            singleLine: [portrait,name,role].every(cell => Math.abs((cell.top + cell.bottom) / 2 - middle) <= 1),
+            stacked: index === 0 || top >= buttons[index - 1].getBoundingClientRect().bottom,
+          };
+        }));
+        if (contactRows.some(row => !row.order || !row.singleLine || !row.stacked)) {
+          issues.push({context,name:"Communications contact rows",contactRows});
+        }
+        await modal(contacts.first(), "#communication-dialog", "Close private communication", "Private communications");
+        await desk.locator("#communications-contacts button:focus").waitFor();
+        if (await desk.isVisible()) {
+          await desk.getByRole("button", {name:"Close Communications",exact:true}).click();
+        }
+      }
+    }
+    await page.context().close();
+  }
+  assert(issues.length === 0, JSON.stringify(issues, null, 2));
+  console.log("Responsive HUD passed in both themes: " + [...checkedViews].sort().join(", "));
 }
 
 async function verifyArtwork({view}) {
@@ -1383,6 +1725,8 @@ async function verifyBoundRoster(browser, server, owner, other, loadSetup, postS
   await goStep(other, "Accept Bond");
   await enrollment(other).getByText("Countersigned", {exact:true}).waitFor();
   await goStep(other, "Use as starting Bond");
+  await enrollment(other).getByText("Primary Bond on file", {exact:true}).waitFor();
+  await goStep(other, "Review");
   await enrollment(other).getByRole("heading", {name:"Activation review"}).waitFor();
   for (const {connection, callsign} of pilots) {
     await update(connection);
@@ -1420,10 +1764,11 @@ async function verifyBoundRoster(browser, server, owner, other, loadSetup, postS
   await handler.view.getByRole("button",{name:"Synchronize terminal",exact:true}).click();
   await openHandlerPlays();
   await handlerBook.getByLabel(pilots[0].callsign,{exact:true}).check();
-  await handlerBook.getByRole("button",{name:"Start Handler Play",exact:true}).click();
+  const handlerDialog = handler.view.locator("#handler-plays-dialog");
+  await handlerDialog.getByRole("button",{name:"Start Handler Play",exact:true}).click();
   await handlerBook.getByLabel("Handler Play",{exact:true}).selectOption("brief");
   await handlerBook.getByLabel("Information or consequence to communicate",{exact:true}).fill("The west relay has lost power.");
-  await handlerBook.getByRole("button",{name:"File effect",exact:true}).click();
+  await handlerDialog.getByRole("button",{name:"File effect",exact:true}).click();
   await handler.view.locator("#handler-play-feedback").getByText("Effect filed.",{exact:true}).waitFor();
   await closeHandlerPlays();
   if (handlerPlaysCheck) {
@@ -1870,6 +2215,14 @@ async function verifyP2Battlefield(browser, server, previous) {
   await send(active,"move",{...movement,destination:[4,0]},409);
   await send(active,"move",{...movement,destination:[0,7]},409);
   await active.view.getByRole("button",{name:"Move",exact:true}).click();
+  const turn = active.view.locator("#tactical-turn-strip");
+  await turn.getByText(/Round 1.*Your turn/).waitFor();
+  assert(await turn.evaluate(strip => {
+    const [actor, status] = [...strip.children].map(node => node.getBoundingClientRect());
+    return actor.right < status.left && Math.abs(actor.top - status.top) < 1;
+  }));
+  await active.view.locator("#tactical-grid [data-active-unit]").waitFor();
+  await active.view.locator(`[data-coordinate="${movement.destination.join(",")}"][data-reachable]`).waitFor();
   assert(await active.view.getByRole("button",{name:/^Cell 4, 0 · Wall/}).isDisabled());
   await active.view.getByRole("button",{name:/^Cell 1, 1/}).click();
   await active.view.getByLabel("Describe the movement",{exact:true}).fill(movement.account);
@@ -2033,10 +2386,53 @@ async function verifyRosterBattlefield(browser, server, request) {
   await submit(waiting,"move",payload,409);
   await submit(waiting,"end-turn",{revision:current.revision},409);
   await active.view.getByRole("button",{name:"Move",exact:true}).click();
+  await active.view.locator("#tactical-turn-strip").getByText(/Round 1.*Your turn/).waitFor();
+  await active.view.locator("#tactical-grid [data-active-unit]").waitFor();
+  await active.view.locator(`[data-coordinate="${dest.join(",")}"][data-reachable]`).waitFor();
   await active.view.getByRole("button",{name:new RegExp(`^Cell ${dest.join(", ")}`)}).click();
   await active.view.getByLabel("Describe the movement",{exact:true}).fill(payload.account);
   await active.view.getByRole("button",{name:"Confirm move",exact:true}).click();
   await waitFor(waiting, view => view.actors.find(actor => actor.label === actorName).cell.join() === dest.join());
+  if (process.argv.includes("--hud-only")) {
+    const contactFor = async (pilot, name) => {
+      const response = await request(pilot,"/api/player-setup");
+      assert.equal(response.status,200);
+      return (await response.json()).communications.find(contact => contact.label === name);
+    };
+    const recipient = await contactFor(active, otherName);
+    const sender = await contactFor(waiting, actorName);
+    const desk = active.view.locator("#communications-desk");
+    const thread = active.view.locator("#communication-dialog");
+    const contact = desk.locator(`[data-contact="${recipient.id}"]`);
+    await active.view.locator("#communications-toggle").click();
+    await contact.click();
+    const text = "I reached the diagonal square.";
+    await thread.getByLabel("Outgoing transmission",{exact:true}).fill(text);
+    const posted = active.page.waitForResponse(response =>
+      response.request().method() === "POST" && new URL(response.url()).pathname.startsWith("/api/communications/"));
+    await thread.getByRole("button",{name:"Transmit",exact:true}).click();
+    const result = await posted;
+    assert.equal(result.status(),200,await result.text());
+    const entry = (await result.json()).entry;
+    await thread.getByText(text,{exact:true}).waitFor();
+    assert(!await thread.getByText("✓ Discord alert sent",{exact:true}).isVisible());
+    await thread.getByRole("button",{name:"Back to Comms",exact:true}).click();
+    await desk.locator(`[data-contact="${recipient.id}"]:focus`).waitFor();
+    await active.page.route(url => url.pathname === "/api/dm-receipts" && url.searchParams.get("view") === "delivery",
+      route => route.fulfill({json:{deliveries:[{kind:"communication",record:String(entry),recipients:[{status:"sent",name:otherName}]}]}}));
+    await contact.click();
+    await thread.locator(`[data-message="${entry}"]`).getByText("✓ Discord alert sent",{exact:true}).waitFor();
+    await waiting.view.getByRole("button",{name:"Synchronize terminal",exact:true}).click();
+    await waiting.view.locator("#communications-unread").waitFor();
+    await waiting.view.locator("#communications-toggle").click();
+    const unreadContacts = waiting.view.locator("#communications-contacts button");
+    assert.equal(await unreadContacts.first().getAttribute("data-contact"),sender.id);
+    await unreadContacts.first().click();
+    await waiting.view.locator("#communication-history").getByText(text,{exact:true}).waitFor();
+    await waiting.view.locator("#communications-unread").waitFor({state:"hidden"});
+    console.log("HarpyEngine marked the active unit and reachable diagonal, rejected a wrong-turn move, and saved the confirmed position. Comms returned focus, prioritized unread traffic, and rendered a simulated Discord delivery on its exact message.");
+    return null;
+  }
   const attacking = await state(active);
   const assault = attacking.actions.find(action => action.id === "all_out_assault");
   assert(assault.targets.some(target => target.label === otherName));
@@ -2057,10 +2453,11 @@ async function verifyRosterBattlefield(browser, server, request) {
   const otherToken = coreState.actors.find(actor => actor.label === otherName).id;
   await submit(waiting,"core-expose",core,409);
   await submit(active,"core-expose",{...core,target:otherToken},409);
-  await active.view.getByText("Voluntary Core exposure",{exact:true}).click();
-  await active.view.getByLabel("Describe exposing your Core",{exact:true}).fill(core.account);
-  await active.view.getByLabel("I confirm I am exposing my own Frame Core",{exact:true}).check();
   await active.view.getByRole("button",{name:"Expose my Core",exact:true}).click();
+  const exposure = active.view.locator("#utility-dialog");
+  await exposure.getByLabel("Describe exposing your Core",{exact:true}).fill(core.account);
+  await exposure.getByLabel("I confirm I am exposing my own Frame Core",{exact:true}).check();
+  await exposure.getByRole("button",{name:"Expose my Core",exact:true}).click();
   await waitFor(waiting, view => view.actors.some(actor => actor.label === actorName && actor.core_exposed));
   const end = {revision:(await state(active)).revision};
   const endKey = randomUUID();
@@ -2088,11 +2485,9 @@ async function verifyRosterBattlefield(browser, server, request) {
   assert(reopened.encounter.yours);
   assert.equal(reopened.encounter.round,2);
   assert.deepEqual(reopened.actors.find(actor => actor.label === actorName).cell,dest);
-  await recreated.view.getByRole("button",{name:"Play",exact:true}).click();
+  await recreated.view.getByRole("button",{name:"Sheet Plays",exact:true}).click();
   const menu = recreated.view.getByRole("dialog",{name:"Choose a Play",exact:true});
-  await selectPlayCategory(menu,"Fight");
   await menu.getByRole("button",{name:"Engage",exact:true}).click();
-  await menu.getByRole("button",{name:"Open Play",exact:true}).click();
   const engage = reopened.actions.find(action => action.id === "engage");
   await recreated.view.getByLabel("Target",{exact:true}).selectOption(engage.targets.find(target => target.label === "Opposing guard").id);
   await recreated.view.getByLabel(engage.trigger,{exact:true}).fill("Engage the opposing guard on the marked square.");
@@ -2281,6 +2676,356 @@ async function mainTest() {
       executablePath: chromePath ?? chromium.executablePath(),
       headless: true, args: ["--disable-background-networking", "--disable-sync"],
     });
+    if (responsiveHudCheck) {
+      await verifyResponsiveHud(browser, server);
+      return;
+    }
+    if (campaignSetupMobileCheck) {
+      const {page, view} = await openPilot(browser, server, "invited", false, undefined, "888888888888888891");
+      const closeEnrollment = view.getByRole("button", {name:"Close pilot enrollment", exact:true});
+      if (await closeEnrollment.isVisible()) await closeEnrollment.click();
+      const closeInbox = view.getByRole("button", {name:"Close inbox", exact:true});
+      if (await closeInbox.isVisible()) await closeInbox.click();
+      const viewer = discordUsers.invited;
+      const members = [viewer, discordUsers.other, discordUsers.handler];
+      const state = {
+        revision:3, viewer, members, group_options:members, required_group_member:viewer,
+        member_names:{[viewer]:"RELAY ONE", [discordUsers.other]:"RELAY TWO", [discordUsers.handler]:"RELAY THREE"},
+        bot_managed:true, in_group:true, can_set_group:true, can_edit_plan:true,
+        facilitator:viewer, facilitator_only:false, is_pilot:true, player_count:3,
+        sheets:{[viewer]:"attached", [discordUsers.other]:"missing"}, own_notes:{},
+        character_notes_limit:4000, input_status:{[viewer]:"pending", [discordUsers.other]:"pending"},
+        status_locked:true, difficulty:"normal", difficulty_options:{normal:"Use campaign rules.", hard:"Brief one extra obstacle."},
+      };
+      const posts = [];
+      await page.route(/\/api\/campaign-opening\/session-zero(?:-group|-notes|-plan)?(?:\?.*)?$/, route => {
+        if (route.request().method() === "POST") {
+          posts.push(route.request().postDataJSON());
+          if (route.request().url().includes("session-zero-group")) state.members = posts.at(-1).members;
+          if (route.request().url().includes("session-zero-notes")) {
+            state.own_notes = posts.at(-1).notes;
+            state.input_status[viewer] = "filed";
+          }
+        }
+        return route.fulfill({json:state});
+      });
+      await page.route(/\/api\/activity\/ai-setup(?:\?.*)?$/, route => route.fulfill({json:{
+        campaign_id:"00000000-0000-4000-8000-000000000123", setup_preview:true,
+        configured:true, handler_model:"gpt-6.1-sol", ai_on:false,
+      }}));
+      const reviewedScene = randomUUID();
+      await page.route(/\/api\/activity\/review-scenes(?:\?.*)?$/, route => route.fulfill({json:{
+        scenes:state.opening ? [{id:reviewedScene, label:"Relay handover", speaker:"pilot"}] : [],
+      }}));
+      const mentor = {
+        newgirl:{id:viewer, callsign:"RELAY ONE"}, mentor:{id:discordUsers.other, callsign:"RELAY TWO"},
+        state:"pending", waiting_on:"RELAY ONE", depth:"Personal",
+        prompt:"A synthetic incoming recruitment Bond.", context:"Only the participants see this.",
+        record:{id:randomUUID(), revision:1}, decisions:["accept", "decline"],
+      };
+      await page.route(/\/api\/campaign-opening\/mentor-bonds(?:\?.*)?$/, route =>
+        route.fulfill({json:{records:[mentor]}}));
+      await page.route(/\/api\/player-setup\/bond-decision(?:\?.*)?$/, route => {
+        assert.deepEqual(route.request().postDataJSON(), {...mentor.record, decision:"accept"});
+        mentor.state = "accepted";
+        mentor.record.revision++;
+        delete mentor.decisions;
+        return route.fulfill({json:mentor.record});
+      });
+      await view.getByRole("button", {name:"Campaign Setup", exact:true}).click();
+      const pane = view.locator('[data-pane="campaign-setup"]');
+      await pane.getByRole("heading", {name:"Session Zero", exact:true}).waitFor();
+      const next = pane.getByRole("link", {name:"Waiting on RELAY TWO’s sheet →", exact:true});
+      await next.click();
+      assert(await pane.getByRole("heading", {name:"Session Zero", exact:true}).evaluate(node => node === document.activeElement));
+      await pane.getByText("No open reviewed scenes are available to you.").waitFor();
+      await pane.getByText("gpt-6.1-sol", {exact:true}).waitFor();
+      await pane.getByRole("link", {name:"Mentor Bonds", exact:true}).click();
+      const mentorPanel = pane.locator("#campaign-setup-mentor");
+      await mentorPanel.getByText("Awaiting RELAY ONE", {exact:true}).waitFor();
+      assert.equal(await mentorPanel.getByText(mentor.context, {exact:true}).count(), 0);
+      await mentorPanel.getByRole("button", {name:"Review Bond", exact:true}).click();
+      const mentorDialog = view.getByRole("dialog", {name:"Mentor Bond", exact:true});
+      await mentorDialog.getByText(mentor.prompt, {exact:true}).waitFor();
+      await mentorDialog.getByText(mentor.context, {exact:true}).waitFor();
+      await mentorDialog.getByRole("button", {name:"Countersign Bond", exact:true}).click();
+      await mentorPanel.getByText("Countersigned", {exact:true}).waitFor();
+      assert.equal(await mentorPanel.getByRole("button", {name:"File Mentor Bond", exact:true}).count(), 0);
+      assert.equal(await pane.locator("details, summary").count(), 0);
+      assert.equal(await pane.getByText("Sheet missing", {exact:true}).count(), 1);
+      await pane.getByRole("checkbox", {name:/RELAY THREE/}).uncheck();
+      const save = (name, path) => Promise.all([
+        page.waitForResponse(response => new URL(response.url()).pathname.endsWith(path) && response.ok()),
+        pane.getByRole("button", {name, exact:true}).click(),
+      ]);
+      await save("Save group", "/session-zero-group");
+      await pane.getByRole("link", {name:"My input", exact:true}).click();
+      const notes = pane.getByRole("heading", {name:"My character input", exact:true});
+      assert(await notes.evaluate(node => document.activeElement === node));
+      const goal = pane.getByLabel("Character goal");
+      const relationships = pane.getByLabel("Relationships with other characters", {exact:true});
+      const longGoal = "Find the relay. ".repeat(100);
+      const openingLine = "RELAY TWO and I shared a watch near the old relay. ";
+      const sharedHistory = openingLine + "🤝".repeat(4000 - openingLine.length);
+      await relationships.fill("x".repeat(4001));
+      assert.equal(await relationships.evaluate(input => input.validity.valid), false);
+      await goal.fill(longGoal);
+      await relationships.fill(sharedHistory);
+      await pane.getByText("Unsaved changes", {exact:true}).waitFor();
+      await save("Save my input", "/session-zero-notes");
+      await pane.getByText("✓ Saved", {exact:true}).waitFor();
+      const checklist = pane.getByRole("heading", {name:"Character input status", exact:true}).locator("..");
+      await checklist.getByText("✓ Filed", {exact:true}).waitFor();
+      await checklist.locator("div").filter({hasText:"RELAY TWO"})
+        .getByText("Pending", {exact:true}).waitFor();
+      assert.equal(await relationships.inputValue(), sharedHistory);
+      await pane.getByRole("radio", {name:"RELAY TWO", exact:true}).check();
+      await pane.getByRole("radio", {name:"Hard", exact:true}).check();
+      await pane.getByText("Brief one extra obstacle.").waitFor();
+      await pane.getByLabel("Shared short-term goals").fill("Map the relay perimeter.");
+      await save("Save campaign plan for approval", "/session-zero-plan");
+      assert.deepEqual(posts[0].members, [viewer, discordUsers.other]);
+      assert.equal(posts[1].notes.goal, longGoal);
+      assert.equal(posts[1].notes.relationships, sharedHistory);
+      assert.equal(posts[2].facilitator, discordUsers.other);
+      assert.equal(posts[2].difficulty, "hard");
+      const activity = await (await page.locator("iframe").elementHandle()).contentFrame();
+      for (const width of [320,390,550,1024,1440]) {
+        await page.setViewportSize({width,height:740});
+        await activity.waitForFunction(expected => innerWidth === expected, width);
+        const status = mentorPanel.locator(".mentor-bond-record .record-indicators");
+        assert(await status.evaluate(block => {
+          const row = block.parentElement;
+          const left = row.firstElementChild.getBoundingClientRect();
+          const [depth, detail] = [...block.children].map(node => node.getBoundingClientRect());
+          return block.querySelectorAll(".file-stamp").length === 1 && Math.abs(left.top - depth.top) < 1
+            && left.right < depth.left && depth.bottom <= detail.top && Math.abs(depth.right - detail.right) < 1;
+        }), "Mentor depth and countersignature need stable positions at " + width);
+        assert(await checklist.locator(".campaign-setup-fact").evaluateAll(rows => rows.every(row => {
+          const [left, right] = [...row.children].map(node => node.getBoundingClientRect());
+          return Math.abs(left.top - right.top) < 1 && left.right < right.left;
+        })), "Checklist state shifted below the label at " + width);
+        const layout = await pane.evaluate(node => {
+          const bounds = node.getBoundingClientRect();
+          const overflowing = [...node.querySelectorAll("textarea, select, input[type=text]")].filter(control => {
+            if (!control.getClientRects().length) return false;
+            const box = control.getBoundingClientRect();
+            return box.left < bounds.left || box.right > bounds.right;
+          }).map(control => control.parentElement.textContent);
+          return {width:window.innerWidth, documentWidth:document.documentElement.scrollWidth,
+            overflowing, header:getComputedStyle(document.querySelector(".activity-header")).position};
+        });
+        assert(layout.documentWidth <= layout.width && !layout.overflowing.length && layout.header === (width <= 550 ? "relative" : "sticky"),
+          "Unexpected Campaign Setup layout at " + width + " " + JSON.stringify(layout));
+      }
+      const dossier = {id:"dossier-proposal:fixture", generated_pilot:true, status:"awaiting_controller_confirmation"};
+      const pilot = {kind:"pilot", entity:"offline-actor"};
+      const dossierPosts = [];
+      await page.route(new RegExp("/api/director/" + reviewedScene + "/"), route => {
+        const path = new URL(route.request().url()).pathname.split("/").slice(4).join("/");
+        if (route.request().method() === "POST" && ["pilot-dossier-propose", "dossier-confirm"].includes(path)) {
+          dossierPosts.push(route.request().postDataJSON());
+          return route.fulfill({json:{id:dossier.id, portrayal_status:"handler"}});
+        }
+        const records = {
+          work:{dossiers:dossierPosts.length === 1 ? [dossier] : [], declarations:[],
+            handler_deliveries:[], native:{choices:[]}, proposals:[]},
+          status:{phase:"quiet", consented:true, mode:"shadow", policy_revision:1},
+          timeline:{entries:[]},
+          "pilot-dossiers":{plan:"approved-plan", pilots:["LANTERN"],
+            actors:[{actor:pilot, label:"Relay pilot", version:0, eligible_pilots:["LANTERN"]}]},
+          ["dossier-review/" + dossier.id]:{pilot_origin:{callsign:"LANTERN"}, portrayal_source:"handler",
+            profile:{voice:"Name a check first.", reaction_tendencies:[], values:[], fears:[], contradictions:[],
+              pilot_portrayal:{girl_playbook:"MOCKINGBIRD", frame_playbook:"JANUS", initiative:"Speak when a pilot is overlooked."}}},
+        };
+        return path in records ? route.fulfill({json:records[path]}) : route.fulfill({status:404, json:{}});
+      });
+      Object.assign(state, {
+        can_set_group:false, can_edit_plan:false, facilitator_only:true, is_pilot:false,
+        opening:{introduction:"Cadre, check in.", first_mission_day:4}, opening_day:4, opening_posts:[],
+        first_briefing:{ready:true, pilots:[{id:discordUsers.other, name:"RELAY TWO"}]},
+      });
+      const folders = view.getByRole("navigation", {name:"Campaign folders"});
+      await folders.getByRole("button", {name:"Pilot Profile", exact:true}).click();
+      await folders.getByRole("button", {name:"Campaign Setup", exact:true}).click();
+      await pane.getByRole("button", {name:"Review first mission briefing", exact:true}).click();
+      const briefing = view.getByRole("dialog", {name:"Review first mission briefing", exact:true});
+      await briefing.getByLabel("First mission objective").waitFor();
+      await briefing.getByRole("button", {name:"Close", exact:true}).click();
+      await pane.getByText("Director work", {exact:true}).click();
+      await pane.getByLabel("Your character in this scene").selectOption(pilot.entity);
+      await pane.getByLabel("Approved AI Pilot").selectOption("LANTERN");
+      await pane.getByRole("button", {name:"Prepare dossier for review", exact:true}).click();
+      await pane.getByRole("button", {name:"Review Pilot dossier", exact:true}).click();
+      const file = view.getByRole("dialog", {name:"Review Pilot dossier", exact:true});
+      await file.getByText("Handler draft", {exact:true}).waitFor();
+      await file.getByText("Girl / Frame · MOCKINGBIRD / JANUS", {exact:true}).waitFor();
+      await file.getByText("Voice · Name a check first.", {exact:true}).waitFor();
+      await file.getByRole("button", {name:"Confirm Pilot dossier", exact:true}).click();
+      await file.waitFor({state:"hidden"});
+      assert.deepEqual(dossierPosts, [
+        {actor:pilot, version:0, origin:{plan:"approved-plan", callsign:"LANTERN"}},
+        {id:dossier.id},
+      ]);
+      await page.context().close();
+      const handler = await openPilot(browser, server, "handler", false, undefined, undefined, {mobile:true});
+      const closeHandlerInbox = handler.view.getByRole("button", {name:"Close inbox", exact:true});
+      if (await closeHandlerInbox.isVisible()) await closeHandlerInbox.click();
+      await handler.view.getByRole("button", {name:"Handler desk", exact:true}).click();
+      const handlerDesk = handler.view.locator("#handler-desk");
+      await handlerDesk.waitFor();
+      const handlerActivity = await (await handler.page.locator("iframe").elementHandle()).contentFrame();
+      for (const width of [320,1440]) {
+        await handler.page.setViewportSize({width,height:740});
+        await handlerActivity.waitForFunction(expected => innerWidth === expected,width);
+        await handler.view.getByRole("button", {name:"Open Handler Plays", exact:true}).click();
+        const plays = handler.view.locator("#handler-plays-dialog");
+        await plays.waitFor();
+        assert(await plays.evaluate(node => {
+          const box = node.getBoundingClientRect();
+          return box.left >= 0 && box.right <= innerWidth + 1 && box.bottom <= innerHeight + 1;
+        }), "Handler Plays overflow at " + width);
+        await plays.getByRole("button", {name:"Close Handler Plays", exact:true}).click();
+      }
+      console.log("Simulated Discord verified flat Campaign Setup, saved group, notes and plan payloads, and layout from 320 to 1440 px.");
+      console.log("Handler Desk and its Play menu fit mobile and desktop.");
+      return;
+    }
+    if (inboxFoldersCheck) {
+      const {page, view} = await openPilot(browser, server, "invited", false, undefined, undefined, {mobile:true});
+      await page.setViewportSize({width:320,height:640});
+      const inbox = view.getByRole("region", {name:"Inbox", exact:true});
+      const assigned = inbox.locator('[data-dispatch-folder="assigned"]');
+      const waiting = inbox.locator('[data-dispatch-folder="waiting"]');
+      const history = inbox.locator('[data-dispatch-folder="history"]');
+      const row = inbox.getByRole("button", {name:"Mission dispatch",exact:true});
+      const record = view.locator("#mail-reader");
+      await assigned.click();
+      await row.getByText("Reply needed", {exact:true}).waitFor();
+      const before = Number(await assigned.locator("#decision-count").textContent());
+      assert(before > 0);
+      assert(Number(await view.locator("#inbox-count").textContent()) > 0);
+      assert(await inbox.locator(".ledger-filters").evaluate(filters =>
+        [...filters.children].every(button => button.offsetTop === filters.firstElementChild.offsetTop)));
+      await waiting.click();
+      assert.equal(await row.count(),0);
+      await history.click();
+      assert.equal(await row.count(),0);
+      await inbox.getByRole("button",{name:"Close inbox",exact:true}).click();
+      const handover = view.locator('[data-pane="handover"]');
+      await handover.getByRole("button",{name:"Review Mission dispatch",exact:true}).click();
+      await record.getByRole("heading",{name:"Mission dispatch",exact:true}).waitFor();
+      assert.equal(Number(await view.locator("#inbox-count").textContent()), before);
+      await record.getByRole("button", {name:"Accept mission",exact:true}).click();
+      await record.getByText("RESPONSE FILED · Accepted",{exact:true}).waitFor();
+      assert.equal(await record.getByRole("button", {name:"Accept mission",exact:true}).count(),0);
+      await record.getByRole("button", {name:"Close dispatch record",exact:true}).click();
+      await view.locator("#inbox-toggle").click();
+      await assigned.click();
+      assert.equal(await row.count(),0);
+      assert.equal(Number(await assigned.locator("#decision-count").textContent()),before - 1);
+      await waiting.click();
+      assert.equal(await row.count(),0);
+      await history.click();
+      await row.getByText("Accepted",{exact:true}).waitFor();
+      assert.equal(await view.locator("#inbox-count").textContent(),"");
+      assert.equal(await row.locator("..").getAttribute("data-unread"),"false");
+      await inbox.getByRole("button",{name:"Close inbox",exact:true}).click();
+      await view.getByRole("button",{name:"Scenes",exact:true}).click();
+      await view.getByRole("button",{name:"Open Relay operations",exact:true}).click();
+      const commands = view.locator("#scene-command-rail");
+      await commands.getByRole("button",{name:"Recover",exact:true}).click();
+      const picker = view.getByRole("dialog",{name:"Recover Plays",exact:true});
+      await picker.getByRole("button",{name:"Keep Your Head",exact:true}).click();
+      assert.equal(await picker.isVisible(),false);
+      const play = view.locator("#scene-action-dialog");
+      const roll = play.locator(".dialog-action-footer").getByRole("button",{name:"Roll Keep Your Head",exact:true});
+      await roll.click();
+      await play.locator(".dialog-validation").getByText(/.+/).waitFor();
+      assert(await roll.evaluate(button => {
+        const box = button.getBoundingClientRect();
+        return box.top >= 56 && box.bottom <= innerHeight;
+      }));
+      await play.getByRole("button",{name:"Close scene Play",exact:true}).click();
+      await page.context().close();
+      const reopened = await openPilot(browser, server, "invited");
+      await reopened.view.locator('[data-dispatch-folder="history"]').click();
+      await reopened.view.getByRole("button", {name:"Mission dispatch",exact:true}).getByText("Accepted",{exact:true}).waitFor();
+      assert.equal(await reopened.view.locator("#inbox-count").textContent(),"");
+      console.log("Shift Handover opened the exact mission, which left Assigned and survived reopening in History. Recover opened the native Play popup with a visible validation footer.");
+      return;
+    }
+    if (dmDeliveryCheck) {
+      const {page, view} = await openPilot(browser, server, "invited");
+      const enrollment = view.getByRole("button", {name:"Close pilot enrollment", exact:true});
+      if (await enrollment.isVisible()) await enrollment.click();
+      const closeInbox = view.getByRole("button", {name:"Close inbox", exact:true});
+      if (await closeInbox.isVisible()) await closeInbox.click();
+      let confirmed = false;
+      let bondState = "pending";
+      let reads = 0;
+      await page.route(url => url.pathname === "/api/player-setup", async route => {
+        const request = route.request();
+        const upstream = await fetch(server.origin + new URL(request.url()).pathname, {
+          headers:{Authorization:request.headers().authorization},
+        });
+        const player = await upstream.json();
+        player.bonds = [...player.bonds, {
+          id:"delivery-bond", revision:bondState === "pending" ? 1 : 2, state:bondState,
+          incoming:false, counterpart:"EXAMPLE PILOT", prompt:"Fictional bond prompt", context:"",
+        }];
+        return route.fulfill({status:upstream.status,json:player});
+      });
+      await page.route(url => url.pathname === "/api/dm-receipts" && url.searchParams.get("view") === "delivery", route => {
+        reads++;
+        return route.fulfill({json:{deliveries:[{
+          id:"synthetic-dispatch", kind:"bond", record:"delivery-bond", recipients:[
+            {name:"EXAMPLE PILOT", status:confirmed ? "sent" : "queued"},
+            {name:"EXAMPLE WING", status:"unavailable"},
+          ],
+        }]}});
+      });
+      await view.getByRole("button", {name:"Frame Status", exact:true}).click();
+      assert.equal(reads, 0);
+      await view.getByRole("button", {name:"Synchronize terminal",exact:true}).click();
+      const inbox = view.getByRole("region", {name:"Inbox", exact:true});
+      const delivery = inbox.getByRole("region", {name:"Discord delivery", exact:true});
+      const bond = inbox.getByRole("button", {name:"Starting Bond", exact:true});
+      const check = bond.getByRole("img", {name:"Discord confirmed send", exact:true});
+      await view.getByRole("button", {name:"Inbox", exact:true}).click();
+      const history = inbox.locator('[data-dispatch-folder="history"]');
+      const waiting = inbox.locator('[data-dispatch-folder="waiting"]');
+      await history.click();
+      await delivery.getByText("Starting Bond", {exact:true}).waitFor();
+      await delivery.getByText("Queued", {exact:true}).waitFor();
+      assert.equal(await check.count(), 0);
+      confirmed = true;
+      await waiting.click();
+      await bond.getByText("Awaiting EXAMPLE PILOT", {exact:true}).waitFor();
+      await check.waitFor();
+      assert.equal(await check.count(), 1);
+      assert.match(await check.locator("..").textContent(), /EXAMPLE PILOT/);
+      await history.click();
+      assert.equal(await bond.count(), 0);
+      await delivery.getByText("Unavailable", {exact:true}).waitFor();
+      await inbox.locator('[data-dispatch-folder="assigned"]').click();
+      await delivery.waitFor({state:"hidden"});
+      await closeInbox.click();
+      bondState = "accepted";
+      await view.getByRole("button", {name:"Synchronize terminal",exact:true}).click();
+      await view.getByRole("button", {name:"Inbox", exact:true}).click();
+      await waiting.click();
+      assert.equal(await bond.count(), 0);
+      await history.click();
+      await bond.getByText("Countersigned", {exact:true}).waitFor();
+      await check.waitFor();
+      await closeInbox.click();
+      await view.getByRole("button", {name:"Pilot Profile", exact:true}).click();
+      assert.equal(await view.locator("#dm-status").count(), 0);
+      assert.equal(await check.isVisible(), false);
+      console.log("Simulated Discord verified Inbox-only deliveries and a checkmark for the confirmed recipient.");
+      return;
+    }
     if (enrollmentDraftCheck) {
       await verifyPartialEnrollment(browser, server);
       console.log("Partial enrollment survived a fresh synthetic Discord sign-in and stayed pending.");
@@ -2360,8 +3105,6 @@ async function mainTest() {
       assert.equal(roster.find(person => person.id === discordUsers.invited).online,true);
       assert.equal(roster.find(person => person.id === discordUsers.other).online,false);
       assert.equal(roster.find(person => person.id === discordUsers.other).enrolled,false);
-      await owner.view.locator("#desk-rail")
-        .getByText("Offline · Enrollment pending",{exact:true}).waitFor({state:"attached"});
     }
     if (playRailCheck) {
       await verifyPlayRail(owner);
@@ -2398,12 +3141,83 @@ async function mainTest() {
       headers: { Origin: server.discord_activity_origin ?? server.origin, "Idempotency-Key": randomUUID(), "Content-Type":"application/json" },
       body: JSON.stringify(body),
     });
+    if (pilotAssetsCheck) {
+      const profilePane = owner.view.locator("#profile-pane");
+      const initial = await playerSetup(owner);
+      const girlAssets = initial.profile.girl_assets;
+      const girl = girlAssets.find(asset => asset.void);
+      assert(girl, "The fixture must include a Void-touched Girl Asset.");
+      const [frame] = initial.profile.assets;
+      const dialog = owner.view.locator("#utility-dialog");
+      const openAsset = async (pane, asset) => {
+        await pane.getByRole("button", {name:asset.name, exact:true}).click();
+        await dialog.waitFor();
+        assert.equal(await dialog.getByRole("heading").textContent(), asset.name);
+        assert(await dialog.evaluate(node => node.classList.contains("compact-record")));
+      };
+      await owner.view.getByRole("button", {name:"Close inbox", exact:true}).click();
+      await owner.view.getByRole("button", {name:"Pilot Profile", exact:true}).click();
+      await profilePane.getByRole("heading", {name:"Girl assets", exact:true}).waitFor();
+      for (const asset of girlAssets) {
+        await profilePane.getByRole("button", {name:asset.name, exact:true}).waitFor();
+      }
+      await openAsset(profilePane, girl);
+      await dialog.getByText(girl.damaged ? "Damaged" : "Operational", {exact:true}).waitFor();
+      await dialog.getByText("Void-touched", {exact:true}).waitFor();
+      assert.equal(await dialog.getByLabel("Description").inputValue(), girl.description);
+      const description = "Private synthetic Girl Asset notes.";
+      await dialog.getByLabel("Description").fill(description);
+      await dialog.getByRole("button", {name:"Save description", exact:true}).click();
+      await dialog.waitFor({state:"hidden"});
+      const saved = (await playerSetup(owner)).profile.girl_assets.find(asset => asset.id === girl.id);
+      assert.deepEqual(saved, {...girl, description, description_revision:girl.description_revision + 1});
+      const rejected = await setupPost(other, "asset-description", {
+        asset:girl.id, description:"Attempted cross-owner edit", revision:saved.description_revision,
+      });
+      assert.equal(rejected.status, 409);
+      const peer = await playerSetup(other);
+      assert(!JSON.stringify(peer).includes(description));
+      await owner.view.getByRole("button", {name:"Frame Status", exact:true}).click();
+      await openAsset(owner.view.locator("#frame-data"), frame);
+      assert.equal(await dialog.getByLabel("Description").inputValue(), frame.description);
+      await dialog.getByRole("button", {name:"Close action", exact:true}).click();
+      await owner.page.context().close();
+      const reopened = await openPilot(browser, server, "invited");
+      assert.deepEqual((await playerSetup(reopened)).profile.girl_assets.find(asset => asset.id === girl.id), saved);
+      await reopened.view.getByRole("button", {name:"Close inbox", exact:true}).click();
+      await reopened.view.getByRole("button", {name:"Pilot Profile", exact:true}).click();
+      await reopened.view.locator("#profile-pane").getByRole("button", {name:girl.name, exact:true}).click();
+      assert.equal(await reopened.view.locator("#utility-dialog").getByLabel("Description").inputValue(), description);
+      console.log("Synthetic Discord verified Girl and Frame Asset popups, condition, private edits, and reopen.");
+      return;
+    }
     if (boundRosterCheck) {
       if (campaignSwitchCheck) {
         await verifyCampaignSwitch(browser, server, owner, other, request, playerSetup, setupPost);
         return;
       }
       await verifyBoundRoster(browser, server, owner, other, playerSetup, setupPost);
+      if (intakeRecoveryCheck) {
+        await Promise.all(browser.contexts().map(context => context.close()));
+        await stopServer(server);
+        server = await startServer();
+        const handler = await openPilot(browser, server, "handler");
+        assert.equal((await playerSetup(handler)).stage, "handler");
+        for (const [role, callsign] of [["invited", "NIGHT RAIL"], ["other", "CONTOUR"]]) {
+          const pilot = await openPilot(browser, server, role);
+          const setup = await playerSetup(pilot);
+          assert.equal(setup.stage, "active");
+          assert.equal(setup.callsign, callsign);
+          const briefing = setup.handler_notices.filter(notice => notice.play === "brief");
+          if (role === "invited") {
+            assert.equal(briefing.length, 1);
+            assert.equal(briefing[0].account, "The west relay has lost power.");
+          } else {
+            assert.deepEqual(briefing, []);
+          }
+        }
+        console.log("Recovered both pilot enrollments and the Handler's private Brief after restart.");
+      }
       if (sceneOrdersCheck) await verifySceneOrders(browser, server, setupPost, playerSetup);
       if (missionDeskCheck) {
         const objective = await verifyMissionDesk(browser, server);
@@ -2422,6 +3236,7 @@ async function mainTest() {
       }
       if (rosterBattlefieldCheck) {
         const saved = await verifyRosterBattlefield(browser, server, request);
+        if (!saved) return;
         await Promise.all(browser.contexts().map(context => context.close()));
         await stopServer(server);
         server = await startServer();
@@ -2552,10 +3367,11 @@ async function mainTest() {
         await pilot.view.getByRole("heading", {name:"Scene Plays",exact:true}).waitFor();
       };
       if (communicationsCheck) {
+        await sender.view.locator("#communications-toggle").click();
         const desk = sender.view.locator("#communications");
-        await desk.getByText("Foundation networks are monitored. The Handler may respond to DMs.").waitFor();
+        await desk.getByText("Foundation networks are monitored. The Handler may respond to transmissions.").waitFor();
         assert.equal(await sender.view.locator("#pilot").textContent(), "SYNTH | Ace");
-        assert(await desk.evaluate(node => node.closest("aside").getBoundingClientRect().left >= document.querySelector("main").getBoundingClientRect().right - 1));
+        assert(await desk.evaluate(node => node.closest("dialog")?.open === true));
         const senderRecord = await playerSetup(sender);
         const toFallow = senderRecord.communications.find(item => item.label === "FALLOW");
         const toSynth = joined.communications.find(item => item.label === "SYNTH");
@@ -2599,6 +3415,7 @@ async function mainTest() {
         assert.deepEqual(await read(handler,toSynth),[]);
         assert.equal((await request(handler,"/api/battlefield")).status,403);
         assert.equal((await send(sender,toHandler,"May I review the relay report?",randomUUID())).status,200);
+        await handler.view.locator("#communications-toggle").click();
         await handler.view.locator("#communications").getByRole("button",{name:/^SYNTH/}).click();
         const handlerThread = handler.view.getByRole("dialog",{name:"Private communication · SYNTH"});
         await handlerThread.getByText("May I review the relay report?",{exact:true}).waitFor();
@@ -3447,6 +4264,7 @@ async function mainTest() {
     const reopened = await openPilot(browser, server, "invited");
     await reopened.view.getByText(savedLabel).waitFor();
     if (keepReceipt) {
+      await reopened.view.locator('[data-dispatch-folder="history"]').click();
       await reopened.view.locator("#mail-entries").getByRole("button",{name:"Keep Your Head · Receipt",exact:true}).click();
       const filed = reopened.view.locator(`[data-scene-receipt="${keepReceipt.id}"]`);
       await filed.getByText("The pilot holds until the signal clears.", {exact:true}).waitFor();

@@ -1,6 +1,6 @@
 import {decisionName, playCard, playName, playRail, renderRecordMetadata} from "/foundation-ui.js";
 import {catalog, renderPlaybookFields} from "/character-draft-ui.js";
-import {popupAction, renderDraftDialog, showSelectionText} from "/popup-ui.js";
+import {popupAction, recordStatus, renderDraftDialog, showSelectionText} from "/popup-ui.js";
 
 let fieldSequence = 0;
 
@@ -543,21 +543,12 @@ function renderSceneAction(details, play, label, state, send) {
 
 export function renderScenePlays(target, scene, send, openBattlefieldPlay) {
   const actionDialog = document.getElementById("scene-action-dialog");
+  const picker = target.closest("dialog");
   const actionFields = document.getElementById("scene-action-fields");
   if (!scene && actionDialog?.open && actionDialog.dataset.role === "pilot") actionDialog.close();
-  const previousRail = target.querySelector(".play-rail");
-  const sameScene = previousRail && previousRail.dataset.playScene === scene?.id;
   if (actionDialog.open && actionDialog.dataset.role === "pilot" && actionDialog.dataset.room !== scene?.id) actionDialog.close();
   target.replaceChildren();
   if (!scene?.joined) return;
-  if (scene.safety) {
-    const {paused, own, revision} = scene.safety;
-    const safety = element("div");
-    safety.className = "scene-safety actions";
-    if (paused) safety.append(element("span", "Play is paused."));
-    safety.append(action(own ? "Clear my safety pause" : "Safety pause", () => send("scene-safety", {pause:!own, revision})));
-    target.append(safety);
-  }
   if (scene.locked) target.append(element("p", "A Play is in progress."));
   if (!scene.plays.length) target.append(element("p", "There are no Plays available in this scene."));
   const follow = scene.options?.flirt_followthrough;
@@ -575,7 +566,7 @@ export function renderScenePlays(target, scene, send, openBattlefieldPlay) {
       const assigned = [...(state?.choices ?? []), ...(related?.choices ?? [])];
       renderRecordMetadata(document.getElementById("scene-action-record"), {
         location:scene.name,
-        state:assigned.length ? "Action required" : state?.current?.state === "complete" ? "Filed"
+        state:assigned.length ? "Your response" : state?.current?.state === "complete" ? "Filed"
           : state?.current?.state === "aborted" ? "Voided" : state?.waiting ? "Awaiting response" : "Play instructions",
         owner:assigned.length ? [...new Set(assigned.map(choice => choice.role === "handler" ? "Handler" : "You"))].join(" · ") : undefined,
       });
@@ -605,6 +596,7 @@ export function renderScenePlays(target, scene, send, openBattlefieldPlay) {
       actionDialog.dispatchEvent(new Event("beneath-source"));
     });
     const row = playCard({...play,label},play.trigger,() => {
+      if (picker?.open) picker.close();
       actionDialog.dataset.role = "pilot";
       actionDialog.dataset.play = play.id;
       actionDialog.dataset.room = scene.id;
@@ -620,7 +612,7 @@ export function renderScenePlays(target, scene, send, openBattlefieldPlay) {
     return {play,row};
   });
   if (entries.length) {
-    const rail = playRail(entries, sameScene ? previousRail.dataset.selectedPlayCategory : "recover");
+    const rail = playRail(entries);
     rail.dataset.playScene = scene.id;
     target.append(rail);
   }
@@ -634,9 +626,11 @@ export function renderHandlerPlaybook(target, book, send) {
   reference.append(element("h3", "Handler rulebook"));
   const index = element("ul", undefined, "records");
   for (const play of book.plays) {
-    const line = element("li");
-    const status = play.playable ? "Effect form available" : "Reference only in the Activity";
-    line.append(element("strong", play.label), element("p", play.page ? status + " · Rulebook p. " + play.page : status));
+    const line = element("li", undefined, "stamped-row");
+    const title = element("span");
+    title.append(element("strong", play.label));
+    if (play.page) title.append(element("small", "Rulebook p. " + play.page, "record-caption"));
+    line.append(title, recordStatus(play.playable ? "Form available" : "Reference only"));
     index.append(line);
   }
   reference.append(index);
@@ -986,7 +980,7 @@ function renderFollowupDecision(target, fields, send) {
   }
 }
 
-function renderVoidOperations(record, operations, send, preferred = "") {
+export function renderVoidOperations(record, operations, send, preferred = "") {
   const stages = operations.map(operation => {
     const label = operation.label ?? {
       answer:"Answer Apometanoia", begin:"Enter Frame and begin Apometanoia", resist:"Prepare resistance",
@@ -1141,7 +1135,7 @@ export function renderHandlerSceneChoices(target, cards, send) {
     dialog.dataset.content = key;
     if (group.length) dialog.dataset.location = group[0].room_name;
     renderRecordMetadata(document.getElementById("scene-action-record"), {
-      location:dialog.dataset.location, state:group.length ? "Action required" : "No decision assigned",
+      location:dialog.dataset.location, state:group.length ? "Your response" : "No decision assigned",
       owner:group.length ? "Handler" : undefined,
     });
     dialog.dispatchEvent(new Event("beneath-source"));
@@ -1163,16 +1157,27 @@ export function renderHandlerSceneChoices(target, cards, send) {
   if (dialog?.open && dialog.dataset.role === "handler") {
     show(dialog.dataset.root, groups.get(dialog.dataset.root) ?? []);
   }
+  const reviews = element("ul", undefined, "handover-rows");
   for (const [root,group] of groups) {
-    const open = action(group[0].room_name + " · " + playName(group[0].play), () => {
+    const scene = group[0];
+    const label = playName(scene.play);
+    const open = action("Review ruling", () => {
       document.getElementById("scene-action-feedback").hidden = true;
       show(root,group);
       if (!dialog.open) dialog.showModal();
     });
     open.setAttribute("aria-haspopup","dialog");
+    open.setAttribute("aria-label", scene.room_name + " · " + label);
     open.dataset.playDecisions = group.map(card => card.choice.id).join(" ");
-    target.append(open);
+    const details = element("div", undefined, "handover-copy");
+    details.append(element("h3", label), element("p", scene.room_name, "handover-meta"));
+    const row = element("li", undefined, "handover-row stamped-row");
+    const actions = element("div", undefined, "handover-actions");
+    actions.append(open);
+    row.append(details, recordStatus("Your response", {actionable:true}), actions);
+    reviews.append(row);
   }
+  if (reviews.childElementCount) target.append(reviews);
 }
 
 function offDutySelect(form, key, label, options, {required = false, multiple = false} = {}) {
@@ -1710,6 +1715,7 @@ function enrollmentField(form, path) {
       : rows.find(row => row.value === "") ?? rows[0];
   }
   if (name === "pair_asset_descriptions") return form.elements.namedItem("pair_description_" + (index ?? 0));
+  if (name === "starting_exploration") return form.querySelectorAll('[name="starting_exploration"]')[index ?? 0];
   if (name === "girl_details" || name === "fanbase" || name === "dna_basis") {
     const group = form.querySelector("[data-enrollment-specialist]");
     return group?.querySelector(".field :is(input,select,textarea)");
@@ -1822,11 +1828,10 @@ export function createEnrollment(dialog, trigger, artwork, send, refresh) {
     const heading = name => element("h3", name);
     sections.callsign.append(heading("Register callsign"));
     sections.dossier.append(heading("Pilot and Frame dossier"));
-    sections.bond.append(heading("Starting Bond"));
+    sections.bond.append(heading("Starting Bonds"));
     const file = element("div", undefined, "enrollment-identity");
     const personnel = element("div");
-    personnel.append(element("h2", state.callsign || "Create pilot"),
-      element("p", state.options.girl + " / " + state.options.frame, "eyebrow"));
+    personnel.append(element("h2", state.callsign || "Create pilot"));
     if (state.callsign) {
       const preview = element("figure", undefined, "enrollment-portrait");
       const choose = action("Select profile picture", () => {
@@ -1885,7 +1890,7 @@ export function createEnrollment(dialog, trigger, artwork, send, refresh) {
   function saved(command) {
     if (command === "profile") pendingStep = "dossier";
     if (command === "build" && dossierComplete()) pendingStep = "bond";
-    if (command === "select-bond") pendingStep = "review";
+    if (command === "select-bond") pendingStep = "bond";
   }
 
   return {update, saved, open, clearErrors, showErrors};
@@ -1941,6 +1946,10 @@ export function renderPlayerSetup(target, state, send, bondTarget = target, wiza
           frame_appearance: values.get("frame_appearance"),
           girl_assets: bonded ? [] : assets(values, "girl"),
           frame_assets: assets(values, "frame"),
+          ...(options.starting_requisitions ? {
+            starting_requisition:values.get("starting_requisition") || null,
+            starting_exploration:values.getAll("starting_exploration"),
+          } : {}),
           void_asset: values.get("void_asset") || null,
           npc_bonds: [{
             slot: Number(values.get("npc_slot")),
@@ -1975,6 +1984,33 @@ export function renderPlayerSetup(target, state, send, bondTarget = target, wiza
       input(build, "frame_appearance", "Frame appearance", draft.frame_appearance, 700);
       if (!bonded) picks(build, "girl", "Pilot", options.girl_assets, draft.girl_assets);
       picks(build, "frame", "Frame", options.frame_assets, draft.frame_assets);
+      if (options.starting_requisitions) {
+        const requisition = field(build, "starting_requisition", "Starting Frame Requisition",
+          draft.starting_requisition ?? "", [["", "Choose one · No Permission cost"],
+            ...options.starting_requisitions.map(item => [item.id, item.title])]);
+        requisition.required = true;
+        for (const entry of options.starting_requisitions) {
+          if (!entry.reason) continue;
+          const option = [...requisition.options].find(item => item.value === entry.id);
+          option.disabled = true;
+          option.textContent += " · " + entry.reason;
+        }
+        if (options.starting_requisitions.some(entry => entry.questions)) {
+          const questions = element("fieldset");
+          questions.append(element("legend", "Deep Exploration"));
+          for (const [index, label] of ["First new Frame question", "Second new Frame question"].entries()) {
+            input(questions, "starting_exploration", label, draft.starting_exploration?.[index] ?? "", 1000);
+          }
+          const showQuestions = () => {
+            questions.disabled = questions.hidden = !options.starting_requisitions.some(
+              entry => entry.id === requisition.value && entry.questions,
+            );
+          };
+          requisition.addEventListener("change", showQuestions);
+          build.insertBefore(questions, build.lastElementChild);
+          showQuestions();
+        }
+      }
       if (bonded && !pairNames.length) build.insertBefore(element("p", "Your bonded counterpart selects your two source Assets. You then describe them here."), build.lastElementChild);
       for (const [index,name] of pairNames.entries()) {
         input(build,"pair_description_" + index,name + " description",
@@ -2035,7 +2071,7 @@ export function renderPlayerSetup(target, state, send, bondTarget = target, wiza
 
       if (wizard) renderStartingBonds(bondPanel, state, send, true);
       if (state.bond_setup) {
-        renderBondComposer(bondPanel, state.bond_setup, send);
+        renderBondComposer(bondPanel, state.bond_setup, send, review.starting_bonds);
       } else if (state.bond_target && !state.bonds.some(bond => !bond.incoming)) {
         const bond = form(bondPanel, "Propose starting Bond", values => send("bond", {
           source_revision: state.bond_target.source_revision,
@@ -2047,11 +2083,17 @@ export function renderPlayerSetup(target, state, send, bondTarget = target, wiza
           options.bond_prompts.map((value, index) => [index, value]));
         input(bond, "context", "Bond context", "", 500, false);
       }
+      if (review.starting_bonds?.second) {
+        bondPanel.append(action("Clear second starting Bond", () => send("select-bond", {
+          id:null, revision:state.revision, character_revision:state.character_revision, additional:true,
+        })));
+      }
       if (state.bot_enrollment) {
         const bot = state.bot_enrollment;
         const terminal = element("section",undefined,"record-card terminal-panel");
-        terminal.append(element("h3","Foundation / Handler enrollment"),
-          element("p",bot.status,"eyebrow"),element("p",bot.description));
+        const heading = element("header", undefined, "stamped-row");
+        heading.append(element("h3", "Foundation / Handler enrollment"), recordStatus(bot.status));
+        terminal.append(heading, element("p", bot.description));
         if (review.status) terminal.append(element("p","Status filed · " + review.status));
         for (const note of bot.notes ?? []) terminal.append(element("p",note));
         if (bot.pending_choices) terminal.append(element("p","COUNTERSIGNATURE PENDING · Open Enrollment assignments to accept or decline the Handler's proposal."));
@@ -2082,11 +2124,13 @@ export function renderPlayerSetup(target, state, send, bondTarget = target, wiza
       }
     }
   }
-  renderStartingBonds(bondTarget, state, send);
+  renderStartingBonds(bondTarget, {...state, bonds:[...state.bonds, ...(state.bond_history ?? [])]}, send);
 }
 
 export function startingBondStatus(bond, active) {
   if (bond.state === "accepted") return "Countersigned";
+  if (bond.state === "declined") return "Declined";
+  if (bond.state === "withdrawn") return "Withdrawn";
   if (!bond.incoming) return "Awaiting " + (bond.counterpart || "recipient countersignature");
   return active ? "Your response required" : "Your countersignature required";
 }
@@ -2099,15 +2143,23 @@ function renderStartingBonds(bondTarget, state, send, emphasize = false) {
     const record = element("article", undefined, "starting-bond-record");
     record.dataset.mailFile = "bond:" + bond.id;
     record.tabIndex = -1;
-    const header = element("header");
+    const header = element("header", undefined, "stamped-row");
     const controls = element("div", undefined, "actions");
-    const direction = bond.incoming ? "Incoming starting Bond" : "Outgoing starting Bond";
-    header.append(element("h3", bond.counterpart ? direction + " / " + bond.counterpart : direction),
-      element("p", startingBondStatus(bond, state.stage === "active"), "eyebrow"));
+    const direction = (bond.incoming ? "Incoming " : "Outgoing ")
+      + (bond.role === "Mentor" ? "Mentor Bond" : "starting Bond");
+    const identity = element("div");
+    identity.append(element("h3", bond.counterpart || direction));
+    if (bond.counterpart) identity.append(element("p", direction, "record-caption"));
+    const incoming = bond.incoming && bond.state === "pending";
+    header.append(identity, recordStatus(bond.depth, {
+      stamp: true,
+      detail: incoming ? "Reply needed" : startingBondStatus(bond, state.stage === "active"),
+    }));
     record.append(header);
     record.append(element("p", bond.prompt + (bond.context ? " · " + bond.context : "")));
     if (bond.incoming && bond.state === "pending") {
-      const decisions = state.bond_setup && state.stage === "active" ? ["decline"] : ["accept", "decline"];
+      const decisions = state.bond_setup && state.stage === "active" && bond.role !== "Mentor"
+        ? ["decline"] : ["accept", "decline"];
       for (const decision of decisions) {
         const control = action(decision === "accept" ? "Accept Bond" : "Decline Bond",
           () => send("bond-decision", {id: bond.id, revision: bond.revision, decision}));
@@ -2121,14 +2173,23 @@ function renderStartingBonds(bondTarget, state, send, emphasize = false) {
       })));
     }
     if (state.select_starting_bond && bond.state === "accepted") {
-      if (state.draft.starting_bond_id === bond.id) {
+      const choices = state.review?.starting_bonds;
+      const primary = choices ? choices.primary : state.draft.starting_bond_id;
+      if (primary === bond.id) {
         record.append(element("p", "Primary Bond on file", "eyebrow"));
-      } else {
+      } else if (choices?.second === bond.id) {
+        record.append(element("p", "Second starting Bond on file", "eyebrow"));
+      } else if (bond.primary_eligible !== false) {
         const use = action("Use as starting Bond", () => send("select-bond", {
           id:bond.id, revision:state.revision, character_revision:state.character_revision,
         }));
         controls.append(use);
-        if (bond.incoming && !state.draft.starting_bond_id) next ??= use;
+        if (bond.incoming && !primary) next ??= use;
+      }
+      if (choices?.second !== bond.id && choices?.second_options?.includes(bond.id)) {
+        controls.append(action("Use as second starting Bond", () => send("select-bond", {
+          id:bond.id, revision:state.revision, character_revision:state.character_revision, additional:true,
+        })));
       }
     }
     if (controls.children.length) record.append(controls);
@@ -2138,13 +2199,18 @@ function renderStartingBonds(bondTarget, state, send, emphasize = false) {
   bondTarget.append(records);
 }
 
-function renderBondComposer(target, setup, send) {
+function renderBondComposer(target, setup, send, choices) {
   const count = element("p", `Starting Bond slots · ${2 - setup.slots} / 2 in use`);
   count.className = "eyebrow";
-  target.append(count, element("p", "Activation requires one confirmed starting Bond. A second Bond is optional."));
+  target.append(count, element("p", setup.role === "Mentor"
+    ? "A countersigned Bond with the assigned Mentor counts for the primary slot."
+    : "File a countersigned primary starting Bond."));
+  target.append(element("p", choices?.second_required
+    ? "House rule · A second Personal Bond with a different pilot is required."
+    : "House rule · You can file a second Personal Bond with a different pilot."));
   if (!setup.slots) return;
   if (!setup.targets.length) {
-    target.append(element("p", "No eligible pilots. A recipient must have a saved callsign, an available slot, and an unfinished enrollment."));
+    if (setup.role !== "Mentor") target.append(element("p", "No eligible pilots. A recipient must have a saved callsign, an available slot, and an unfinished enrollment."));
     return;
   }
   const outgoing = form(target, "Propose starting Bond", values => {
@@ -2165,14 +2231,139 @@ function renderBondComposer(target, setup, send) {
   input(outgoing, "context", "Bond context (optional)", "", 500, false);
 }
 
-export function renderPilotBondSetup(target, state, send) {
-  if (!state.bond_setup) return;
+const liveBondDepth = ["No Bond", "Personal", "Intense"];
+const liveBondStatus = {
+  pending:"Awaiting response", accepted:"Countersigned", declined:"Declined",
+  withdrawn:"Withdrawn", superseded:"Superseded",
+};
+
+export function renderLiveBondMail(target, records, respond) {
+  for (const record of records) {
+    const file = element("article", undefined, "starting-bond-record");
+    file.dataset.mailFile = "live-bond:" + record.id;
+    file.tabIndex = -1;
+    file.hidden = true;
+    const heading = element("header", undefined, "stamped-row");
+    heading.append(element("h3", record.sender + " / " + record.recipient), recordStatus(
+      liveBondDepth[record.before] + " → " + liveBondDepth[record.after], {
+        stamp: true, detail: liveBondStatus[record.status],
+      },
+    ));
+    file.append(heading);
+    if (record.status === "superseded") {
+      file.append(element("p", "The Bond or its personnel records changed after this proposal was filed."));
+    }
+    if (record.status === "pending") {
+      const actions = element("div", undefined, "actions");
+      const feedback = element("p", undefined, "terminal-feedback");
+      feedback.setAttribute("role", "status");
+      for (const decision of record.incoming ? ["accept", "decline"] : ["withdraw"]) {
+        const label = {accept:"Countersign change", decline:"Decline", withdraw:"Withdraw proposal"}[decision];
+        const control = action(label, async () => {
+          for (const item of actions.children) item.disabled = true;
+          feedback.textContent = "Filing response…";
+          try {
+            await respond({id:record.id, decision});
+          } catch (error) {
+            feedback.textContent = error.message;
+          } finally {
+            for (const item of actions.children) item.disabled = false;
+          }
+        });
+        if (decision === "accept") control.className = "primary";
+        actions.append(control);
+      }
+      file.append(actions, feedback);
+    }
+    target.append(file);
+  }
+}
+
+function renderBondList(panel, title, bonds, empty) {
+  panel.append(element("h3", title));
+  if (!bonds.length) {
+    panel.append(element("p", empty));
+    return;
+  }
+  const records = element("ul", undefined, "records live-bond-list");
+  for (const bond of bonds) {
+    const row = element("li", undefined, "stamped-row");
+    const identity = element("span");
+    identity.append(element("strong", bond.callsign));
+    if (bond.origin) identity.append(element("small", bond.origin, "record-caption"));
+    const detail = {
+      "Awaiting activation": "Activation pending",
+      "Awaiting NPC assignment": "NPC link pending",
+    }[bond.status] ?? bond.status;
+    row.append(identity, recordStatus(liveBondDepth[bond.depth], {stamp:true, detail}));
+    records.append(row);
+  }
+  panel.append(records);
+}
+
+export function renderPilotBondSetup(target, state, send, synchronize) {
+  const bonds = state.live_bonds;
+  if (!bonds?.actor) return;
   const panel = element("section");
-  panel.className = "pilot-bond-panel";
-  panel.append(element("h3", "Starting Bonds"));
-  renderBondComposer(panel, state.bond_setup, send);
-  renderStartingBonds(panel, state, send);
-  target.append(popupAction("Starting Bonds",panel,"starting-bonds:" + state.mailbox));
+  panel.className = "pilot-bond-panel live-bonds";
+  const pilots = [...bonds.options.filter(peer => peer.depth), ...(bonds.starting_waiting ?? [])];
+  renderBondList(panel, "Pilot Bonds", pilots, "No Pilot Bonds on file.");
+  renderBondList(panel, "NPC Bonds", bonds.npc_bonds ?? [], "No NPC Bonds on file.");
+  if (bonds.npc_assignment?.options.length) {
+    const editor = form(panel, "Link NPC Bond", values => send("npc-bond", {
+      target:values.get("npc"), revision:bonds.npc_assignment.game_revision,
+    }));
+    field(editor, "npc", "Starting Bond and NPC", "", [
+      ["", "Select NPC"], ...bonds.npc_assignment.options,
+    ]).required = true;
+  } else if (bonds.npc_bonds?.some(item => item.status === "Awaiting NPC assignment")) {
+    panel.append(element("p", "The Handler can introduce the NPC named in your starting record."));
+  }
+  if (bonds.other_bonds?.length) renderBondList(panel, "Other Bonds", bonds.other_bonds);
+  const pending = bonds.requests.filter(record => record.status === "pending");
+  if (pending.length) {
+    const requests = element("ul", undefined, "records live-bond-list");
+    for (const record of pending) {
+      const row = element("li", undefined, "stamped-row");
+      row.append(element("strong", record.incoming ? record.sender : record.recipient), recordStatus(
+        liveBondDepth[record.before] + " → " + liveBondDepth[record.after], {
+          stamp:true, detail:record.incoming ? "Review in Inbox" : "Awaiting " + record.recipient,
+        },
+      ));
+      requests.append(row);
+    }
+    panel.append(element("h3", "Pending changes"), requests);
+  }
+  if (bonds.options.length) {
+    panel.append(element("h3", "File a Bond change"));
+    const editor = form(panel, "Send for countersignature", values => send("live-bond", {
+      actor:bonds.actor, peer:values.get("peer"), after:Number(values.get("after")), revision:bonds.revision,
+    }));
+    const peer = field(editor, "peer", "Pilot", "", [
+      ["", "Select pilot"], ...bonds.options.map(item => [item.token, item.callsign]),
+    ]);
+    peer.required = true;
+    const after = field(editor, "after", "Proposed depth", "", [
+      ["", "Select depth"], ...liveBondDepth.map((name, level) => [String(level), name]),
+    ]);
+    after.required = true;
+    const filter = () => {
+      const current = bonds.options.find(item => item.token === peer.value)?.depth;
+      for (const option of after.options) {
+        option.disabled = option.value !== "" && (current === undefined || Number(option.value) === current);
+      }
+      if (after.selectedOptions[0]?.disabled) after.value = "";
+    };
+    peer.addEventListener("change", filter);
+    filter();
+  }
+  const trigger = popupAction("Bonds", panel, "live-bonds:" + state.mailbox);
+  trigger.addEventListener("click", () => {
+    synchronize().catch(error => {
+      if (panel.isConnected) document.getElementById("utility-feedback").textContent = error.message;
+    });
+  });
+  target.append(trigger);
 }
 
 const setupLabels = {

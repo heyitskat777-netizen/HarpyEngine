@@ -2,10 +2,11 @@
 
 import json
 from dataclasses import replace
+from itertools import combinations
 
 import sqlalchemy as sa
 from activity_artwork import KINDS, frame_subject, validate_selection
-from activity_records import RELAY, ActivityRecords, scene_locations
+from activity_records import RELAY, ActivityRecords, profile_assets, scene_activity, scene_locations
 from am_scene_controls import am_work_channels
 from bot_enrollment import BotEnrollment
 from defeat_play import DEFEAT
@@ -32,22 +33,32 @@ from snoop_play import SNOOP, snoop_targets
 from specialist_scene import SpecialistScene
 
 from girlframe.database import tables
-from girlframe.engine.bonds import BondProposal
+from girlframe.engine.bonds import (
+    BondProposal,
+    starting_bond_eligible,
+    starting_kind,
+    starting_role,
+)
 from girlframe.engine.creation import CreationDraft, official_frame
 from girlframe.engine.creation_catalog import CATALOG
 from girlframe.engine.creation_details import InitialConditions
-from girlframe.engine.creation_review import CreationRulings
+from girlframe.engine.creation_review import CreationRulings, selected_starting_bonds
 from girlframe.engine.drafts import DraftInput
 from girlframe.engine.frame_classes import FRAME_CLASSES
 from girlframe.engine.handler_setup import PilotRef
-from girlframe.engine.m2 import PLAY_IDS, ReleaseApproval
+from girlframe.engine.m2 import PLAY_IDS, ReleaseApproval, pair_key
 from girlframe.engine.m2_registry import REGISTRY, registry_digest
+from girlframe.engine.m3_actor_bonds import current_ref, depth
+from girlframe.engine.m3_actor_state import ActorRef
+from girlframe.engine.m3_bonded import pair as original_pair
+from girlframe.engine.m3_mentorship import active_mentors
 from girlframe.engine.playbooks import FRAME_TYPES, GIRL_TYPES, canonical_frame
 from girlframe.services.activity_timing import _snowflake
 from girlframe.services.bonds import BondService
 from girlframe.services.creation import CreationService
 from girlframe.services.creation_review import CreationReviewService
 from girlframe.services.handler_setup import HandlerService
+from girlframe.services.live_bonds import LiveBondService
 from girlframe.services.m2_game import GameService
 from girlframe.services.m2_state import load_state, public_sheet
 from girlframe.services.m3_access import load_registry
@@ -55,7 +66,74 @@ from girlframe.services.m3_actors import ActorService
 from girlframe.services.m3_careers import CareerService
 from girlframe.services.m3_cast import CastService
 from girlframe.services.m3_missions import MissionService
+from girlframe.services.m3_world import WorldService
 from girlframe.services.onboarding import WorkflowError
+from girlframe.services.starting_requisitions import SEPARATE_SETUP
+from girlframe.services.starting_requisitions import filed as filed_requisition
+from girlframe.services.starting_requisitions import options as requisition_options
+
+
+def cadre_relationships(state, roster):
+    pilots = {
+        uid: current_ref(state, sheet.owner)
+        for uid, sheet in state.sheets.items()
+        if sheet.character_id and sheet.owner in roster
+    }
+    roles = {}
+    for uid, ref in pilots.items():
+        for mentor in active_mentors(state, ref):
+            if mentor.entity in pilots:
+                roles.setdefault((uid, mentor.entity), []).append("Mentored by")
+                roles.setdefault((mentor.entity, uid), []).append("Mentor for")
+        if state.sheets[uid].girl == "BONDED":
+            try:
+                counterpart = original_pair(state, ref)
+            except ValueError:
+                continue
+            if counterpart.entity in pilots:
+                for peers in ((uid, counterpart.entity), (counterpart.entity, uid)):
+                    labels = roles.setdefault(peers, [])
+                    if "Pair" not in labels:
+                        labels.append("Pair")
+
+    links = {uid: [] for uid in pilots}
+    levels = {1: "Personal", 2: "Intense"}
+    for first, second in combinations(pilots, 2):
+        try:
+            level = levels.get(depth(state, pilots[first], pilots[second]))
+        except ValueError:
+            # Conflicting legacy evidence requires engine review before showing a depth.
+            level = None
+        for own, other in ((first, second), (second, first)):
+            labels = roles.get((own, other), [])
+            if level or labels:
+                links[own].append(
+                    {
+                        "callsign": state.sheets[other].callsign,
+                        "depth": level,
+                        "roles": labels,
+                    }
+                )
+    return {
+        uid: sorted(items, key=lambda item: item["callsign"].casefold())
+        for uid, items in links.items()
+    }
+
+
+def starting_bond_choices(sheet):
+    candidates = selected_starting_bonds(sheet.creation, sheet.bonds, sheet.mentor_id)
+    primary = candidates[0] if len(candidates) == 1 else None
+    return {
+        "primary": primary.id if primary else None,
+        "second": sheet.creation.additional_starting_bond_id,
+        "second_required": sheet.required_starting_bonds == 2,
+        "second_options": [
+            bond.id
+            for bond in sheet.bonds
+            if primary and bond.counterpart != primary.counterpart and bond.depth == "Personal"
+        ],
+    }
+
 
 SCENE = 900
 GIRL = "MOCKINGBIRD"
@@ -75,6 +153,8 @@ OWNER_CREATION_FIELDS = frozenset(
         "girl_details",
         "prior_missions",
         "cadre_discussed",
+        "starting_requisition",
+        "starting_exploration",
     }
 )
 ROOM_PLAYS = [
@@ -147,6 +227,8 @@ def _enrollment_validation(error, draft):
             path, message = ["prior_missions"], "Use one answer per Cadre member."
         elif reason == "Only a custom standard takes nonempty custom text":
             message = "Enter text for a custom standard, or choose a listed standard."
+        elif path == ["starting_exploration"] and reason:
+            message = reason.removeprefix("Value error, ")
         elif issue["type"] == "string_too_long":
             message = f"Use at most {context['max_length']} characters."
         elif issue["type"] in ("missing", "string_too_short"):
@@ -222,6 +304,7 @@ class PlayerSetup:
         self.bot_enrollment = BotEnrollment(store, handler)
         self.creation = CreationService(store)
         self.bonds = BondService(store, enrollment=bound_roster)
+        self.live_bonds = LiveBondService(self.game)
         self.enrollment_choices = EnrollmentChoices(self.game)
         self.review = CreationReviewService(store)
         self.play_registry = load_registry()
@@ -359,6 +442,13 @@ class PlayerSetup:
 
         return self.records.archive(viewer, target, freeze)
 
+    @staticmethod
+    def _communication_ids(uid, profile):
+        identities = [f"pilot-account-{uid}", f"handler-{uid}"]
+        if profile:
+            identities.append(f"pilot-{profile['id']}")
+        return identities
+
     def communication_contacts(self, viewer, state, *, members=None):
         if self.bound_roster:
             people = {}
@@ -366,15 +456,14 @@ class PlayerSetup:
             for member in members if members is not None else self.campaign_members(viewer):
                 uid = int(member["id"])
                 profile = self.store.draft(viewer, uid)
-                aliases = [f"pilot-account-{uid}", f"handler-{uid}"]
-                if profile:
-                    aliases.append(f"pilot-{profile['id']}")
+                aliases = self._communication_ids(uid, profile)
                 contact_id = (
                     f"handler-{uid}"
                     if member["handler"]
                     else (f"pilot-{profile['id']}" if profile else f"pilot-account-{uid}")
                 )
                 people[uid] = {
+                    "notice_recipient": None if member.get("bot") else str(uid),
                     "id": contact_id,
                     "aliases": [item for item in aliases if item != contact_id],
                     "label": member["name"],
@@ -421,7 +510,7 @@ class PlayerSetup:
         actor, contacts = self.communication_contacts(viewer, state, members=members)
         latest = self.records.private_updates(actor["id"], actor.get("aliases", ()))
         return [
-            contact
+            {k: v for k, v in contact.items() if k != "notice_recipient"}
             | {
                 "latest_message": max(
                     (
@@ -440,10 +529,10 @@ class PlayerSetup:
             self.game.authorize(connection, viewer, game=False)
             state = load_state(connection, self.store.campaign_id)
             actor, contacts = self.communication_contacts(viewer, state)
-        if not self.records or not any(contact["id"] == target for contact in contacts):
+        contact = next((item for item in contacts if item["id"] == target), None)
+        if not self.records or contact is None:
             raise WorkflowError("This communication is unavailable.")
         if message is None:
-            contact = next(contact for contact in contacts if contact["id"] == target)
             thread = self.records.private_thread(
                 actor["id"], target, actor.get("aliases", ()), contact.get("aliases", ())
             )
@@ -456,12 +545,20 @@ class PlayerSetup:
                 party = parties[entry["sender"]]
                 entry["portrait"] = party.get("portrait")
                 entry["author_id"] = party["id"]
+            internal = {"aliases", "notice_recipient"}
             return thread | {
-                "sender": {k: v for k, v in actor.items() if k != "aliases"},
-                "recipient": {k: v for k, v in contact.items() if k != "aliases"},
+                "sender": {k: v for k, v in actor.items() if k not in internal},
+                "recipient": {k: v for k, v in contact.items() if k not in internal},
             }
         key, text = message
-        return self.records.send_private(key, actor, target, text)
+        saved = self.records.send_private(key, actor, target, text)
+        return saved | {"notice_recipient": contact.get("notice_recipient")}
+
+    def can_notify_communication(self, viewer, entry, *, since):
+        if not self.bound_roster or not self.records:
+            return False
+        identities = self._communication_ids(viewer.user_id, self.store.draft(viewer))
+        return self.records.private_message_for(entry, identities, since=since)
 
     def intel_pilots(self, connection, state):
         members = tables.members
@@ -938,11 +1035,127 @@ class PlayerSetup:
             key=lambda person: (not person["enrolled"], person["name"].casefold()),
         )
 
+    def live_bond_requests(self, viewer, identity=None):
+        with self.store.engine.connect() as c:
+            state = load_state(c, self.store.campaign_id)
+            return self.live_bonds.view(c, viewer, state, identity=identity, include_options=False)[
+                "requests"
+            ]
+
+    def starting_bonds_on_profile(self, c, viewer, state, sheet, result):
+        own = str(viewer.user_id)
+        primary = sheet.review.primary_starting_bond
+        second_id = sheet.review.creation.additional_starting_bond_id
+        second = next((bond for bond in sheet.review.bonds if bond.id == second_id), None)
+        starters = {}
+        if primary:
+            starters[str(primary.counterpart)] = "Starting Bond"
+        if second:
+            starters[str(second.counterpart)] = "Second starting Bond"
+        approved = {}
+        for bond in self.bonds._open(c, own):
+            if bond["state"] != "accepted":
+                continue
+            peer = bond["target_id"] if bond["source_id"] == own else bond["source_id"]
+            approved[peer] = starting_kind(bond["girl_playbook"])
+        # Older enrollments could countersign a second agreement after activation.
+        # Only label it as the additional slot when the approved peer is unambiguous.
+        extra = [
+            peer for peer, level in approved.items() if peer not in starters and level == "Personal"
+        ]
+        if primary and "Second starting Bond" not in starters.values() and len(extra) == 1:
+            starters[extra[0]] = "Second starting Bond"
+        for option in result["options"]:
+            if option["pilot"] in starters:
+                option["origin"] = starters[option["pilot"]]
+        waiting = []
+        for peer, level in approved.items():
+            if peer in state.sheets or awaiting_replacement(state, int(peer)):
+                continue
+            profile = self.bonds._profile(c, peer)
+            if not profile:
+                continue
+            waiting.append(
+                {
+                    "callsign": json.loads(profile["public_json"])["callsign"],
+                    "depth": 1 if level == "Personal" else 2,
+                    "origin": starters.get(peer, "Starting Bond agreement"),
+                    "status": "Awaiting activation",
+                }
+            )
+        result["starting_waiting"] = sorted(waiting, key=lambda row: row["callsign"].casefold())
+
+    def profile_bonds(self, c, viewer, state):
+        result = self.live_bonds.view(c, viewer, state)
+        result.update(other_bonds=[], npc_bonds=[], starting_waiting=[])
+        if not result["actor"]:
+            return result
+        sheet = state.sheets[str(viewer.user_id)]
+        self.starting_bonds_on_profile(c, viewer, state, sheet, result)
+        actor = current_ref(state, viewer.user_id)
+        links = (
+            {
+                link.slot: link.npc
+                for link in state.world.starting_npc_links
+                if link.owner == viewer.user_id and link.character_id == actor.incarnation
+            }
+            if state.world
+            else {}
+        )
+        draft = sheet.review.creation
+        roles = NPC_ROLES.get(draft.girl_playbook, ())
+        for entry in draft.npc_bonds:
+            if entry.slot in links:
+                continue
+            role = roles[entry.slot] if entry.slot < len(roles) else "Starting NPC"
+            result["npc_bonds"].append(
+                {
+                    "callsign": entry.name.strip() or role,
+                    "depth": 1,
+                    "origin": "Starting NPC Bond",
+                    "status": "Awaiting NPC assignment",
+                }
+            )
+        if result["npc_bonds"] and state.world:
+            result["npc_assignment"] = WorldService(MissionService(self.store)).bond_options(viewer)
+        handler_bond = state.handler not in (None, viewer.user_id) and state.bonds.get(
+            pair_key(viewer.user_id, state.handler)
+        )
+        if not (state.world or state.actor_bonds or handler_bond):
+            return result
+        try:
+            known = ActorService(MissionService(self.store)).known(
+                viewer, actor, require_current_profile=False
+            )["actors"]
+        except WorkflowError:
+            return result
+        for entry in known:
+            if entry["kind"] == "pilot":
+                continue
+            peer = ActorRef.model_validate(entry["ref"])
+            try:
+                level = depth(state, actor, peer)
+            except ValueError:
+                continue
+            if level in (1, 2):
+                bucket = "npc_bonds" if peer.kind == "npc" else "other_bonds"
+                bond = {"callsign": entry["label"], "depth": level}
+                if peer.kind == "npc" and peer.entity in links.values():
+                    bond["origin"] = "Starting NPC Bond"
+                result[bucket].append(bond)
+        result["npc_bonds"].sort(key=lambda row: row["callsign"].casefold())
+        return result
+
     def view(self, viewer, *, pilot_mode=False, scene_id=None):
         if viewer == self.handler and not (self.bound_roster and pilot_mode):
             with self.store.engine.connect() as connection:
                 self.game.authorize(connection, viewer, game=False)
                 state = load_state(connection, self.store.campaign_id)
+                live_bonds = (
+                    self.live_bonds.view(connection, viewer, state, include_options=False)
+                    if self.bound_roster
+                    else None
+                )
             record = {
                 "stage": "handler",
                 "off_duty": self.off_duty.view(viewer),
@@ -955,7 +1168,21 @@ class PlayerSetup:
                 "callsign": (self.store.draft(viewer) or {}).get("callsign") or "Handler",
                 "communications": self.communication_view(viewer, state),
                 "bonds": [],
+                "live_bonds": live_bonds,
             }
+            if self.records:
+                pilot_callsigns = {
+                    identity: sheet.callsign for identity, sheet in state.sheets.items()
+                }
+                try:
+                    relay_pilots = [
+                        str(uid) for uid in self.game.scene_info(viewer, SCENE).get("pilots", ())
+                    ]
+                except WorkflowError:
+                    relay_pilots = []
+                record["scene_activity"] = scene_activity(
+                    self.records.directory(viewer, pilot_callsigns), pilot_callsigns, relay_pilots
+                )
             if self.bound_roster:
                 followups = self.owned_followups.view(viewer)
                 punishments = self.handler_punishments.view(viewer)
@@ -969,7 +1196,7 @@ class PlayerSetup:
                     item | {"owner": str(item["owner"])}
                     for item in CareerService(self.store).status_requests(viewer)
                     if item["position"] is None
-                ]
+                ] + self.handler_setup.late_wing_requests(viewer)
                 record["scene_beneath_work"] = self.beneath_work.view(
                     viewer, followups, punishments
                 )
@@ -1015,8 +1242,19 @@ class PlayerSetup:
             return record
         profile = self.store.draft(viewer)
         bonds = []
+        bond_history = []
+        girl = profile["girl_playbook"] if profile else None
+        mentor = None
+        if self.bound_roster and girl == "NEWGIRL":
+            with self.store.engine.connect() as connection:
+                mentor = self.handler_setup.mentor_for(connection, viewer.user_id)
         for item in self.bonds.list(viewer):
-            if item["stale"] or item["state"] not in ("pending", "accepted"):
+            if item["stale"] or item["state"] not in (
+                "pending",
+                "accepted",
+                "declined",
+                "withdrawn",
+            ):
                 continue
             if not self.bound_roster and str(self.recruit.user_id) not in (
                 item["source_id"],
@@ -1029,14 +1267,28 @@ class PlayerSetup:
                 "revision": item["revision"],
                 "state": item["state"],
                 "incoming": incoming,
+                "depth": starting_kind(item["girl_playbook"]),
+                "role": starting_role(item["girl_playbook"]),
                 "prompt": PROMPTS[item["girl_playbook"]][item["prompt"]],
                 "context": item["context"],
             }
             if self.bound_roster:
                 counterpart = int(item["source_id"] if incoming else item["target_id"])
+                if girl:
+                    bond["primary_eligible"] = starting_bond_eligible(
+                        girl,
+                        bond["depth"],
+                        outgoing=not incoming,
+                        is_assigned_mentor=(
+                            bool(mentor and counterpart == mentor.mentor.user_id)
+                            if girl == "NEWGIRL"
+                            else None
+                        ),
+                    )
                 peer = self.store.draft(viewer, counterpart)
                 bond["counterpart"] = peer["callsign"] if peer else None
-            bonds.append(bond)
+            records = bonds if item["state"] in ("pending", "accepted") else bond_history
+            records.append(bond)
         creation_choices = (
             self.enrollment_choices.view(viewer, bonds) if self.bound_roster else None
         )
@@ -1050,6 +1302,14 @@ class PlayerSetup:
             with self.store.engine.connect() as connection:
                 game_state = load_state(connection, self.store.campaign_id)
                 intel_pilots = self.intel_pilots(connection, game_state)
+                relationships = cadre_relationships(
+                    game_state, self.handler_setup._roster(connection)
+                )
+                live_bonds = (
+                    self.profile_bonds(connection, viewer, game_state)
+                    if self.bound_roster
+                    else None
+                )
             pilot_callsigns = {actor: sheet.callsign for actor, sheet in game_state.sheets.items()}
         else:
             pilot_callsigns = {}
@@ -1107,6 +1367,7 @@ class PlayerSetup:
                             )
                         ),
                         "girl": public["girl_playbook"],
+                        "relationships": relationships.get(str(sheet.owner), []),
                         "plays": character_plays(
                             self.play_registry,
                             sheet,
@@ -1150,6 +1411,7 @@ class PlayerSetup:
             punishments = self.handler_punishments.view(viewer) if self.bound_roster else []
             archived_rooms = {room["id"] for room in rooms if room.get("archived_at") is not None}
             intel_pilot = intel_pilots.pop(str(viewer.user_id), None)
+            requisition = filed_requisition(game_state, game_state.sheets[str(viewer.user_id)])
             return {
                 "stage": "active",
                 "frame_purchase": FramePurchases(self.game).view(viewer)
@@ -1183,6 +1445,7 @@ class PlayerSetup:
                 else None,
                 "directory": directory,
                 "cadre": cadre,
+                "scene_activity": scene_activity(rooms, pilot_callsigns, relay["pilot_ids"]),
                 "communications": self.communication_view(viewer, game_state),
                 "intel_targets": [
                     {"id": sheet.character_id, "callsign": sheet.callsign}
@@ -1196,8 +1459,11 @@ class PlayerSetup:
                 if intel_pilot and self.records
                 else [],
                 "bonds": bonds,
+                "bond_history": bond_history,
                 "creation_choices": creation_choices,
                 "bond_setup": bond_setup,
+                "live_bonds": live_bonds,
+                "core_setup": self.bound_roster,
                 "scene": relay,
                 "scene_invites": scene_invites,
                 "scene_invite_targets": self.scene_invite_targets(viewer) if self.records else [],
@@ -1219,29 +1485,22 @@ class PlayerSetup:
                     "heat": own_sheet["heat"],
                     "frame": own_sheet["frame"],
                     "upgrades": frame_upgrades(self.play_registry, own_sheet.get("frame_runtime")),
+                    "starting_requisition": self.play_registry.entry(requisition.rule_id).title
+                    if requisition
+                    else None,
                     "frame_name": (
                         own_sheet.get("frame_runtime") or own_sheet["review"]["creation"]
                     )["frame_name"],
                     "tags": [tag["label"] for tag in own_sheet["tags"]],
+                    "tag_states": [
+                        {"name": tag["label"], "marked": tag["marked"]} for tag in own_sheet["tags"]
+                    ],
                     "identities": [
                         {"name": identity["name"], "marked": identity["marked"]}
                         for identity in own_sheet["identities"]
                         + own_sheet.get("additional_identities", [])
                     ],
-                    "assets": [
-                        {
-                            "id": asset["id"],
-                            "name": asset["name"],
-                            "damaged": asset["damaged"],
-                            "void": asset["void"],
-                            "description": descriptions.get(asset["id"], (asset["description"], 0))[
-                                0
-                            ],
-                            "description_revision": descriptions.get(asset["id"], ("", 0))[1],
-                        }
-                        for asset in own_sheet["assets"]
-                        if asset["family"] == "frame"
-                    ],
+                    **profile_assets(own_sheet["assets"], descriptions),
                 },
             }
         if not self.bound_roster and viewer != self.recruit:
@@ -1272,6 +1531,7 @@ class PlayerSetup:
                 "revision": profile["revision"] if profile else 0,
                 "options": options,
                 "bonds": bonds,
+                "bond_history": bond_history,
                 "creation_choices": creation_choices,
                 "directory": directory,
                 "scene_invites": scene_invites,
@@ -1306,6 +1566,7 @@ class PlayerSetup:
                 "revision": profile["revision"],
                 "options": options | {"frame": "JANUS"},
                 "bonds": bonds,
+                "bond_history": bond_history,
                 "creation_choices": creation_choices,
                 "directory": directory,
                 "enrollment": enrollment,
@@ -1338,6 +1599,17 @@ class PlayerSetup:
                 "frame_assets": CATALOG[official_frame(options["frame"])]["assets"],
                 "npc_roles": NPC_ROLES[options["girl"]],
                 "bond_prompts": PROMPTS[options["girl"]],
+                "starting_requisitions": [
+                    {
+                        "id": entry.id,
+                        "title": entry.title,
+                        "reason": SEPARATE_SETUP.get(entry.id),
+                        "questions": entry.id == "frame.wyvern.deep-exploration",
+                    }
+                    for entry in requisition_options(draft["frame_playbook"])
+                ]
+                if review.sheet.rulings and review.sheet.rulings.requisition_mode == "short_game"
+                else None,
             },
             "bond_target": bond_target,
             "bond_setup": bond_setup,
@@ -1359,6 +1631,7 @@ class PlayerSetup:
             if enrollment
             else None,
             "bonds": bonds,
+            "bond_history": bond_history,
             "creation_choices": creation_choices,
             "review": {
                 "ready": review.sheet.ready_for_rules_review,
@@ -1367,6 +1640,9 @@ class PlayerSetup:
                 "fingerprint": review.fingerprint,
                 "status": review.sheet.status,
                 "identities": review.sheet.creation.identities,
+                "starting_bonds": (
+                    starting_bond_choices(review.sheet) if self.bound_roster else None
+                ),
                 "issues": [
                     item.message
                     for item in review.sheet.issues
@@ -1376,6 +1652,19 @@ class PlayerSetup:
         }
 
     def perform(self, viewer, key, step, data):
+        if step == "npc-bond" and self.bound_roster:
+            if (
+                data.keys() != {"target", "revision"}
+                or not isinstance(data["target"], str)
+                or type(data["revision"]) is not int
+            ):
+                raise ValueError("Choose a starting NPC Bond from your current record.")
+            slot, _, npc = data["target"].partition(":")
+            if slot not in ("0", "1", "2", "3") or not npc:
+                raise ValueError("Choose a starting NPC Bond from your current record.")
+            return WorldService(MissionService(self.store)).import_starting_npc(
+                viewer, key, data["revision"], int(slot), npc
+            )
         if step == "bot-enrollment" and self.bound_roster:
             return self.bot_enrollment.request(viewer, key, data)
         if step == "share-intel" and self.records:
@@ -1391,6 +1680,24 @@ class PlayerSetup:
         if step == "purge-sheet" and self.bound_roster and viewer != self.handler:
             return purge_sheet(self.game, viewer, key, data)
         if step == "career-status" and self.bound_roster and viewer == self.handler:
+            if data.keys() == {"owner", "character_revision", "setup_revision", "late_wing"}:
+                owner = data["owner"]
+                if (
+                    data["late_wing"] is not True
+                    or type(data["character_revision"]) is not int
+                    or type(data["setup_revision"]) is not int
+                    or not isinstance(owner, str)
+                    or not owner.isascii()
+                    or not owner.isdecimal()
+                    or not 0 < len(owner) <= 20
+                ):
+                    raise ValueError("Use the current Wing placement record.")
+                return self.handler_setup.assign_late_wing(
+                    viewer,
+                    key,
+                    data["setup_revision"],
+                    PilotRef(user_id=int(owner), character_revision=data["character_revision"]),
+                )
             if (
                 data.keys() != {"owner", "character", "revision", "position"}
                 or type(data["revision"]) is not int
@@ -1540,12 +1847,12 @@ class PlayerSetup:
                 (
                     item
                     for item in canonical["assets"]
-                    if item["family"] == "frame" and item["id"] == data.get("asset")
+                    if item["family"] in ("girl", "frame") and item["id"] == data.get("asset")
                 ),
                 None,
             )
             if asset is None:
-                raise WorkflowError("You can edit descriptions for your own Frame assets.")
+                raise WorkflowError("You can edit descriptions for your own Girl and Frame assets.")
             return self.records.describe_asset(viewer, canonical["character_id"], asset["id"], data)
         if self.scene_plays and step == "enter-scene":
             if data.keys() not in ({"room"}, {"room", "play"}) or data.get("play") not in (
@@ -1578,6 +1885,24 @@ class PlayerSetup:
             if step == "scene-safety":
                 return adapter.safety(viewer, key, data)
             return adapter.perform_scene(viewer, key, step, data)
+        if self.bound_roster and step == "live-bond":
+            if (
+                data.keys() != {"actor", "peer", "revision", "after"}
+                or not all(isinstance(data[name], str) for name in ("actor", "peer"))
+                or type(data["revision"]) is not int
+                or type(data["after"]) is not int
+                or data["after"] not in (0, 1, 2)
+            ):
+                raise ValueError("Use the fields from the current Bond record.")
+            return self.live_bonds.propose(viewer, key, **data)
+        if self.bound_roster and step == "live-bond-decision":
+            if (
+                data.keys() != {"id", "decision"}
+                or not isinstance(data["id"], str)
+                or data["decision"] not in ("accept", "decline", "withdraw")
+            ):
+                raise ValueError("Use the decision from the current Bond record.")
+            return self.live_bonds.decide(viewer, key, data["id"], data["decision"])
         if step == "bond-decision" and data.keys() == {"id", "revision", "decision"}:
             decisions = (
                 ("accept", "decline", "withdraw") if self.bound_roster else ("accept", "decline")
@@ -1633,11 +1958,6 @@ class PlayerSetup:
                 with self.store.engine.connect() as connection:
                     state = load_state(connection, self.store.campaign_id)
                     archive = awaiting_replacement(state, viewer.user_id)
-                    if state.order and viewer.user_id not in state.order and not archive:
-                        raise WorkflowError(
-                            "Enrollment for this cadre has closed. Contact the Handler for "
-                            "campaign placement."
-                        )
             try:
                 draft = DraftInput(
                     callsign=data["callsign"],
@@ -1738,14 +2058,20 @@ class PlayerSetup:
         if (
             self.bound_roster
             and step == "select-bond"
-            and data.keys() == {"id", "revision", "character_revision"}
+            and data.keys() - {"additional"} == {"id", "revision", "character_revision"}
         ):
             if (
-                not isinstance(data["id"], str)
+                (data["id"] is not None and not isinstance(data["id"], str))
                 or type(data["revision"]) is not int
                 or type(data["character_revision"]) is not int
+                or type(data.get("additional", False)) is not bool
             ):
                 raise ValueError
+            additional = data.get("additional", False)
+            if additional and data["id"] is not None:
+                choices = starting_bond_choices(self.review.get(viewer).sheet)
+                if data["id"] not in choices["second_options"]:
+                    raise WorkflowError("Choose a countersigned Personal Bond with another pilot.")
             current = self.creation.get(viewer)
             return self.review.select_bond(
                 viewer,
@@ -1754,6 +2080,7 @@ class PlayerSetup:
                 data["character_revision"],
                 current.draft,
                 data["id"],
+                additional=additional,
             )
         if step == "bond" and data.keys() == {
             "source_revision",

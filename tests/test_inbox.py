@@ -25,6 +25,7 @@ from girlframe.services.bonds import BondService
 from girlframe.services.creation import CreationService
 from girlframe.services.inbox import InboxService
 from girlframe.services.onboarding import OnboardingStore, WorkflowError
+from girlframe.services.pair_assets import PairService
 from girlframe.services.read_only_bot import GuildViewer
 from girlframe.services.shared_setup import SharedSetupService
 
@@ -139,6 +140,47 @@ def test_nomination_and_callsign_tasks_deduplicate_downstream_requests(ledger):
     )
     assert not any(x.task == "callsign" for x in service.items(OTHER))
     assert service.page(OTHER, "waiting").item.identity == choice["id"]
+
+
+def test_two_bonded_inbox_choices_keep_opposite_owners_separate(ledger):
+    seed(ledger, PLAYER, girl="BONDED")
+    seed(ledger, OTHER, callsign="WING", girl="BONDED")
+    service = InboxService(ledger)
+    row = service.bonds.propose(
+        PLAYER, "mutual-pair", 1, 1, BondProposal(target_id=OTHER.user_id, prompt=0)
+    )
+    service.bonds.decide(OTHER, "accept-pair", row["id"], 1, "accept")
+
+    def work(viewer):
+        return {
+            (item.task, item.target)
+            for item in service.items(viewer)
+            if item.task in ("pair", "describe")
+        }
+
+    assert work(PLAYER) == {("pair", OTHER.user_id)}
+    assert work(OTHER) == {("pair", PLAYER.user_id)}
+    pair = PairService(ledger)
+    pair.choose(
+        PLAYER,
+        "first-choice",
+        row["id"],
+        2,
+        0,
+        PairNames(names=("Radio Implant", "Magnetic Bands")),
+    )
+    assert not work(PLAYER)
+    assert work(OTHER) == {("pair", PLAYER.user_id), ("describe", PLAYER.user_id)}
+    pair.choose(
+        OTHER,
+        "second-choice",
+        row["id"],
+        2,
+        0,
+        PairNames(names=("Redsight Contacts", "Iron Grip")),
+    )
+    assert work(PLAYER) == {("describe", OTHER.user_id)}
+    assert work(OTHER) == {("describe", PLAYER.user_id)}
 
 
 def test_pair_names_and_owner_descriptions_are_different_private_tasks(ledger):

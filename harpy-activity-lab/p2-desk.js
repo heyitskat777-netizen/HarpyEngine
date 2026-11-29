@@ -5,6 +5,18 @@ function element(tag, text) {
   return node;
 }
 
+function campaignFacts(rows) {
+  const list = element("dl");
+  list.className = "campaign-setup-facts";
+  for (const [name, value] of rows) {
+    const row = element("div");
+    row.className = "campaign-setup-fact stamped-row";
+    row.append(element("dt", name), element("dd", value));
+    list.append(row);
+  }
+  return list;
+}
+
 function field(label, value) {
   const row = element("label", label);
   const input = element("input");
@@ -36,6 +48,35 @@ function choiceField(label, choices, value) {
   control.value = value ?? "";
   row.append(control);
   return [row, control];
+}
+
+function setupSection(parent, title, id) {
+  const section = element("section");
+  section.className = "campaign-setup-section";
+  section.id = id;
+  section.append(element("h3", title));
+  parent.append(section);
+  return section;
+}
+
+function setupChoices(name, title, choices, selected) {
+  const group = element("fieldset");
+  group.className = "campaign-setup-choices";
+  group.append(element("legend", title));
+  const options = element("div");
+  for (const [value, label] of choices) {
+    const row = element("label");
+    const input = element("input");
+    input.type = "radio";
+    input.name = name;
+    input.value = value;
+    input.checked = value === selected;
+    input.required = true;
+    row.append(input, element("span", label));
+    options.append(row);
+  }
+  group.append(options);
+  return group;
 }
 
 export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
@@ -548,8 +589,7 @@ export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
 
   async function load(openPreview = false) {
     const view = await request("portrayal-sheets");
-    const kinds = kind === "pilot" ? ["pilot", "npc"]
-      : kind === "alternate" ? ["npc", "gorgon", "external_pilot"] : [kind];
+    const kinds = kind === "alternate" ? ["npc", "gorgon", "external_pilot"] : ["handler"];
     const sheets = view.sheets.filter(sheet => kinds.includes(sheet.actor.kind));
     const sheet = sheets.find(sheet => sheet.token === token) ?? sheets.find(x => x.actor.kind === kind) ?? sheets[0];
     body.replaceChildren();
@@ -594,17 +634,18 @@ export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
   load().catch(fail);
 }
 
-export function mountDirectorDesk(parent, scene, activityFetch, activityShadow = false, liveTrial = false, reviewOnly = false, openNativePlay) {
-  const details = element("details");
-  details.append(element("summary", scene ? "Director work" : "Campaign setup"));
+export function mountDirectorDesk(parent, scene, activityFetch, activityShadow = false, liveTrial = false, reviewOnly = false, openNativePlay, picture) {
+  const desk = element(scene ? "details" : "div");
+  if (scene) desk.append(element("summary", "Director work"));
   const body = element("div");
+  if (!scene) body.className = "campaign-setup-flow";
   const status = element("p");
   status.setAttribute("role", "status");
-  details.append(status, body);
-  parent.prepend(details);
+  desk.append(status, body);
+  parent.append(desk);
   const sceneHeader = element("section");
   sceneHeader.hidden = true;
-  if (scene) details.before(sceneHeader);
+  if (scene) desk.before(sceneHeader);
   const root = scene ? "/api/director/" + encodeURIComponent(scene) + "/" : "/api/campaign-opening/";
   const routeId = id => encodeURIComponent(id).replaceAll("%3A", ":");
   let briefingExpanded = false;
@@ -838,37 +879,71 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
 
   function card(container, title) {
     const row = element("section");
-    row.append(element("h4", title));
+    row.append(element(!scene && container === body ? "h3" : "h4", title));
     container.append(row);
     return row;
   }
 
   function sessionZeroSave(panel, label, route, values) {
-    panel.append(button(label, async key => {
+    const action = button(label, async key => {
       if (Array.from(panel.querySelectorAll("input, select, textarea"))
         .some(input => !input.reportValidity())) return;
       await write(route, values(), key);
       await refresh();
-    }, () => JSON.stringify(values())));
+    }, () => JSON.stringify(values()));
+    action.classList.add("primary");
+    panel.append(action);
   }
 
   function renderSessionZero(state) {
-    const row = card(body, "Session Zero");
+    const nameFor = id => state.member_names?.[id] ?? "Recruit";
+    const missing = Object.entries(state.sheets ?? {}).filter(([,status]) => status !== "attached");
+    let next;
+    let destination = "campaign-setup-session-zero";
+    if (!state.opening && !state.owner_preview) {
+      if (!state.members.length && state.can_set_group) next = "Choose the Session Zero group";
+      else if (state.is_pilot && missing.some(([id]) => id === state.viewer)) next = "Attach your current pilot sheet";
+      else if (state.plan_proposal && !state.plan_approved) {
+        const remaining = state.members.length - state.plan_approvals;
+        next = !state.own_plan_approval ? "Review the campaign plan"
+          : remaining === 1 ? "One plan approval outstanding" : remaining + " plan approvals outstanding";
+        destination = "campaign-setup-plan";
+      } else if (missing.length) {
+        next = missing.length === 1 ? "Waiting on " + nameFor(missing[0][0]) + "’s sheet"
+          : "Waiting on " + missing.length + " pilot sheets";
+      } else if (state.can_edit_plan && !state.plan_proposal) {
+        next = "File the campaign plan";
+        destination = "campaign-setup-plan";
+      }
+    }
+    if (next) {
+      const summary = element("a", next + " →");
+      summary.className = "campaign-setup-next";
+      summary.href = "#" + destination;
+      body.append(summary);
+    }
+    const row = setupSection(body, "Session Zero", "campaign-setup-session-zero");
     if (state.owner_preview) {
       const plan = {approved:"Approved", pending:"Awaiting approval", not_filed:"Not filed"};
       row.append(
         element("p", "Campaign owner preview · Read only"),
-        element("p", "Handler · HarpyEngine bot"),
-        element("p", "Session Zero group · " + (state.group_configured ? "Filed" : "Not set")),
-        element("p", "Campaign plan · " + plan[state.plan_status]),
-        element("p", "Facilitator · " + (state.facilitator_appointed ? "Appointed" : "Unassigned")),
+        campaignFacts([
+          ["Handler", "HarpyEngine bot"],
+          ["Session Zero group", state.group_configured ? "Filed" : "Not set"],
+          ["Campaign plan", plan[state.plan_status]],
+          ["Facilitator", state.facilitator_appointed ? "Appointed" : "Unassigned"],
+        ]),
       );
       return;
     }
     const revision = state.revision;
-    const member = id => state.viewer === id ? "You" : state.member_names?.[id] ?? "Discord member " + id;
+    const member = id => id === state.viewer
+      ? (state.member_names?.[id] ? state.member_names[id] + " · You" : "You")
+      : state.member_names?.[id] ?? "Discord member " + id;
     const isHandler = state.handler_ready === state.viewer;
-    if (state.bot_managed) row.append(element("p", "Handler · HarpyEngine bot"));
+    if (state.bot_managed) {
+      row.append(campaignFacts([["Handler", "HarpyEngine bot"]]));
+    }
     const profile = state.profile;
     const open = state.opening;
     const inIntro = open && state.opening_day < open.first_mission_day;
@@ -878,8 +953,14 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         route, () => ({proposal, approve: !approved}));
     }
     if (state.can_set_group) {
-      const panel = timeForm(row, "Choose the Session Zero group");
-      if (state.bot_managed) panel.open = !state.members.length;
+      const panel = timeForm(row, "Session Zero group");
+      const roster = element("div");
+      roster.className = "campaign-setup-roster";
+      const count = element("output");
+      count.className = "campaign-setup-count";
+      count.setAttribute("aria-live", "polite");
+      row.firstElementChild.after(count);
+      panel.append(roster);
       const required = state.bot_managed ? state.required_group_member : state.appointed;
       const choices = state.group_options.map(id => {
         const label = element("label");
@@ -887,10 +968,20 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         input.type = "checkbox";
         input.checked = state.members.includes(id) || id === required;
         input.disabled = id === required;
-        label.append(input, member(id));
-        panel.append(label);
+        const initials = Array.from(nameFor(id)).slice(0,2).join("").toUpperCase();
+        const portrait = element("span", initials);
+        portrait.className = "dialogue-portrait";
+        portrait.setAttribute("aria-hidden", "true");
+        if (state.member_portraits?.[id]) picture?.(portrait, state.member_portraits[id], {decorative:true,fallback:initials});
+        label.append(input, portrait, element("span", member(id)));
+        const sheet = state.sheets[id];
+        if (!open && sheet) label.append(element("small", sheet === "attached" ? "Sheet attached" : "Sheet " + sheet));
+        roster.append(label);
         return {id, input};
       });
+      const showCount = () => { count.textContent = choices.filter(choice => choice.input.checked).length + " selected"; };
+      roster.addEventListener("change", showCount);
+      showCount();
       if (state.members.length) panel.append(element("p", "Changing the group starts a new approval round."));
       sessionZeroSave(panel, "Save group", "session-zero-group", () => ({
         revision, members: choices.filter(x => x.input.checked).map(x => x.id),
@@ -935,23 +1026,69 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     }
     if (state.handler_ready === null && !state.bot_managed) return;
     const sheets = Object.entries(state.sheets);
+    const filings = Object.entries(state.input_status ?? {});
+    if (filings.length) {
+      const checklist = card(row, "Character input status");
+      const list = element("dl");
+      list.className = "campaign-setup-facts";
+      for (const [id, filing] of filings) {
+        const entry = element("div");
+        entry.className = "campaign-setup-fact stamped-row";
+        const stamp = element("dd", filing === "filed" ? "✓ Filed" : "Pending");
+        stamp.className = "campaign-setup-input-status";
+        stamp.dataset.status = filing;
+        entry.append(element("dt", state.status_names?.[id] ?? member(id)), stamp);
+        list.append(entry);
+      }
+      checklist.append(list);
+    }
     if (!open) {
-      const panel = card(row, "Pilot sheets");
-      for (const [id, value] of sheets) panel.append(element("p", member(id) + " · " + value));
-      if (state.is_pilot ?? !isHandler) {
+      const separateSheets = sheets.filter(([id]) => !state.can_set_group || !state.group_options.includes(id));
+      const canAttach = state.is_pilot ?? !isHandler;
+      const panel = separateSheets.length || canAttach ? card(row, "Pilot sheets") : null;
+      if (separateSheets.length) {
+        panel.append(campaignFacts(separateSheets.map(([id, value]) => [member(id), "Sheet " + value])));
+      }
+      if (canAttach) {
         sessionZeroSave(panel, "Attach my current sheet", "session-zero-attach", () => ({revision}));
         if (state.sheets[state.viewer] === "attached") {
-          const notes = timeForm(panel, "My character input");
-          const inputs = Object.fromEntries([["goal", "Character goal"], ["hook", "Story hook"],
-            ["spotlight", "Desired spotlight"]].map(([key, label]) =>
-            [key, textArea(notes, label, state.own_notes[key], 400, false)]));
+          const notes = setupSection(body, "My character input", "campaign-setup-input");
+          const limit = state.character_notes_limit ?? 400;
+          notes.append(element("p", "Up to " + limit.toLocaleString() + " characters per field. "
+            + "These notes appear in your group’s Session Zero worksheet."));
+          const inputs = [
+            ["goal", "Character goal"], ["hook", "Story hook"], ["spotlight", "Desired spotlight"],
+            ["relationships", "Relationships with other characters"],
+          ].map(([key, label]) => {
+            // HTML counts UTF-16 units. Validate Unicode characters against the engine's limit.
+            const input = textArea(notes, label, state.own_notes?.[key], limit * 2, false);
+            input.rows = 4;
+            const validate = () => input.setCustomValidity([...input.value].length > limit
+              ? "Use " + limit.toLocaleString() + " characters or fewer." : "");
+            input.addEventListener("input", validate);
+            validate();
+            return [key, input];
+          });
+          const values = () => Object.fromEntries(inputs.map(([key, input]) => [key, input.value]));
+          const saved = JSON.stringify(values());
+          const feedback = element("output");
+          feedback.className = "campaign-setup-input-status";
+          const updateStatus = () => {
+            const dirty = JSON.stringify(values()) !== saved;
+            const filed = state.input_status?.[state.viewer] === "filed";
+            feedback.textContent = dirty ? "Unsaved changes" : filed ? "✓ Saved" : "Pending";
+            feedback.dataset.status = !dirty && filed ? "filed" : "pending";
+          };
+          notes.append(feedback);
+          notes.addEventListener("input", updateStatus);
+          updateStatus();
           sessionZeroSave(notes, "Save my input", "session-zero-notes", () => ({
-            revision, notes: Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value])),
+            revision, notes: values(),
           }));
         }
       }
     }
-    const plan = card(row, "Campaign plan");
+    const plan = setupSection(body, "Campaign plan", "campaign-setup-plan");
     const title = value => value[0].toUpperCase() + value.slice(1);
     const players = state.seats?.player_count ?? state.player_count;
     plan.append(
@@ -959,18 +1096,27 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       element("p", state.difficulty_options[state.difficulty]),
     );
     if (state.goals) plan.append(element("p", state.goals));
+    const pilotName = id => state.status_names?.[id] ?? member(id);
+    if (state.starting_status) {
+      plan.append(
+        element("p", "Starting Ace · " + pilotName(state.starting_status.ace)),
+        element("p", "Starting Dog · " + pilotName(state.starting_status.dog)),
+      );
+      const wings = state.starting_wings ?? [];
+      if (wings.length) plan.append(element("p", "Starting Wings · " + wings.map(pilotName).join(", ")));
+    }
     if (state.facilitator) plan.append(element("p", (state.bot_managed && !state.plan_approved ? "Proposed facilitator · " : "Facilitator · ") + member(state.facilitator) +
       (state.facilitator === state.handler_ready ? " · Also controls the Handler" :
         state.facilitator_only ? " · Facilitator only" : " · Also plays a Pilot")));
     for (const pilot of state.seats?.ai_pilots ?? []) {
-      const details = timeForm(plan, "Planned AI Pilot · " + pilot.callsign);
-      if (pilot.concept) details.append(element("p", pilot.concept));
+      const portrayal = timeForm(plan, "Planned AI Pilot · " + pilot.callsign);
+      if (pilot.concept) portrayal.append(element("p", pilot.concept));
       const labels = {girl_playbook: "Girl playbook", frame_playbook: "Frame",
         archetype: "Archetype", vibe: "Vibe", voice: "Voice", approach: "First move", initiative: "When they step in",
         pressure: "Under pressure", repair: "After a mistake", value: "Value", fear: "Fear",
         contradiction: "Contradiction", goal: "Personal goal"};
       for (const [key, label] of Object.entries(labels)) {
-        if (pilot.portrayal?.[key]) details.append(element("p", label + " · " + pilot.portrayal[key]));
+        if (pilot.portrayal?.[key]) portrayal.append(element("p", label + " · " + pilot.portrayal[key]));
       }
     }
     if (state.plan_proposal && !open) {
@@ -981,25 +1127,26 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     }
     if ((isHandler || state.can_edit_plan) && !open) {
       const panel = timeForm(plan, "Draft campaign roles, difficulty, and goals");
-      if (state.bot_managed) panel.open = !state.plan_proposal;
-      const [facilitatorLabel, facilitator] = choiceField("Facilitator",
+      const facilitator = setupChoices("setup-facilitator", "Facilitator",
         state.members.map(id => [id, member(id) + (id === state.handler_ready ? " · Handler controller" : "")]),
         state.facilitator ?? state.handler_ready);
-      facilitator.setAttribute("aria-label", "Facilitator");
-      facilitator.required = true;
+      const facilitatorId = () => facilitator.querySelector("input:checked")?.value ?? "";
       const onlyLabel = element("label", "Facilitator only");
       const only = element("input");
       only.type = "checkbox";
       only.checked = state.facilitator_only === true;
       onlyLabel.prepend(only);
-      const [difficultyLabel, select] = choiceField("Difficulty",
-        Object.entries(state.difficulty_options).map(([key, note]) => [key, title(key) + " · " + note]),
+      const difficulty = setupChoices("setup-difficulty", "Difficulty",
+        Object.keys(state.difficulty_options).map(key => [key, title(key)]),
         state.difficulty);
-      select.required = true;
+      difficulty.classList.add("campaign-setup-difficulty");
+      const difficultyId = () => difficulty.querySelector("input:checked")?.value ?? state.difficulty;
+      const difficultyNote = element("p", state.difficulty_options[difficultyId()]);
+      difficulty.addEventListener("change", () => { difficultyNote.textContent = state.difficulty_options[difficultyId()]; });
       const seatCount = () => state.members.length - Number(!state.bot_managed && control === "ai") - Number(only.checked);
       const seatNote = element("p");
       const updateSeats = () => {
-        only.disabled = facilitator.value === state.handler_ready || state.members.length <= 2;
+        only.disabled = facilitatorId() === state.handler_ready || state.members.length <= 2;
         if (only.disabled) only.checked = false;
         onlyLabel.hidden = only.disabled;
         const count = seatCount();
@@ -1008,9 +1155,68 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       facilitator.addEventListener("change", updateSeats);
       only.addEventListener("change", updateSeats);
       updateSeats();
-      panel.append(facilitatorLabel, onlyLabel,
+      panel.append(facilitator, onlyLabel,
         element("p", "The facilitator reviews AI drafts and can also play a Pilot or control the Handler."),
-        difficultyLabel, seatNote);
+        difficulty, difficultyNote, seatNote);
+      let startingStatus;
+      if (!state.status_locked) {
+        const status = element("fieldset");
+        status.append(element("legend", "Starting Status"));
+        const [aceLabel, ace] = choiceField("Starting Ace", [], "");
+        const [dogLabel, dog] = choiceField("Starting Dog", [], "");
+        const note = element("p");
+        note.setAttribute("role", "status");
+        const placement = () => state.members.filter(id => id !== state.nominee
+          && !(only.checked && id === facilitatorId()));
+        const scored = () => (state.status_recommendation ?? []).filter(row => placement().includes(row.owner));
+        function useRecommendation() {
+          const ranked = scored();
+          ace.value = ranked[0].owner;
+          dog.value = ranked.at(-1).owner;
+          showWings();
+        }
+        const useRecommended = button("Use recommended Status", useRecommendation);
+        function showWings() {
+          const invalid = Boolean(ace.value || dog.value) && (
+            !ace.value || !dog.value || ace.value === dog.value);
+          ace.setCustomValidity(invalid && (!ace.value || ace.value === dog.value)
+            ? "Choose a different pilot for Ace." : "");
+          dog.setCustomValidity(invalid && (!dog.value || ace.value === dog.value)
+            ? "Choose a different pilot for Dog." : "");
+          if (!ace.value || !dog.value || ace.value === dog.value) {
+            note.textContent = "Choose distinct pilots for Ace and Dog. The other pilots are Wings.";
+            return;
+          }
+          const ranked = new Set([...scored().map(row => row.owner), ...placement()]);
+          const wings = [...ranked].filter(id => id !== ace.value && id !== dog.value);
+          note.textContent = wings.length ? "Wings · " + wings.map(pilotName).join(", ") : "No Wing seats in this group.";
+        }
+        function refreshOptions() {
+          const eligible = placement();
+          const weights = new Map(scored().map(row => [row.owner, row]));
+          for (const control of [ace, dog]) {
+            const value = control.value;
+            control.replaceChildren(new Option("Choose…", ""),
+              ...eligible.map(id => new Option(pilotName(id) + (weights.has(id)
+                ? " · Girl " + weights.get(id).girl_weight + " / Frame " + weights.get(id).frame_weight : ""), id)));
+            control.value = eligible.includes(value) ? value : "";
+          }
+          useRecommended.disabled = eligible.length < 2 || weights.size !== eligible.length;
+          showWings();
+        }
+        status.append(aceLabel, dogLabel, useRecommended, note);
+        panel.append(status);
+        refreshOptions();
+        if (state.starting_status) {
+          ace.value = state.starting_status.ace;
+          dog.value = state.starting_status.dog;
+        } else if (!useRecommended.disabled) useRecommendation();
+        showWings();
+        for (const control of [ace, dog]) control.addEventListener("change", showWings);
+        for (const control of [facilitator, only]) control.addEventListener("change", refreshOptions);
+        startingStatus = () => ace.value && dog.value
+          ? {starting_status:{ace:ace.value,dog:dog.value}} : {};
+      }
       const goals = textArea(panel, "Shared short-term goals", state.goals, 800);
       const pilots = [];
       const list = element("div");
@@ -1059,9 +1265,9 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         if (savedArchetype && !archetypes.includes(savedArchetype)) archetypes.push(savedArchetype);
         const [archetypeLabel, archetype] = choiceField("AI Pilot archetype",
           archetypes.map(name => [name, name]), savedArchetype);
-        const [girlLabel, girl] = choiceField("Girl playbook for portrayal",
+        const [girlLabel, girl] = choiceField("Girl playbook",
           Object.entries(generator.girl_types ?? {}), saved?.portrayal?.girl_playbook);
-        const [frameLabel, frame] = choiceField("Frame for portrayal",
+        const [frameLabel, frame] = choiceField("Frame playbook",
           Object.entries(generator.frame_types ?? {}), saved?.portrayal?.frame_playbook);
         archetype.setAttribute("aria-label", "AI Pilot archetype");
         editor.append(girlLabel, frameLabel, archetypeLabel);
@@ -1108,7 +1314,6 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
           slot.remove();
         }));
         list.append(slot);
-        editor.open = Boolean(saved?.portrayal);
       }
       for (const pilot of state.seats?.ai_pilots ?? []) addPilot(pilot);
       panel.append(button("Add AI Pilot", () => {
@@ -1125,9 +1330,10 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         }});
       }));
       sessionZeroSave(panel, "Save campaign plan for approval", "session-zero-plan", () => ({
-        revision, difficulty: select.value, goals: goals.value, facilitator: facilitator.value,
+        revision, difficulty: difficultyId(), goals: goals.value, facilitator: facilitatorId(),
         facilitator_only: only.checked,
         seats: {player_count: seatCount(), ai_pilots: pilots.map(pilot => pilot.save())},
+        ...startingStatus?.(),
       }));
     }
     if (state.can_open_introduction) {
@@ -1155,11 +1361,18 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         sessionZeroSave(composer, "Post roleplay", "session-zero-post", () => ({
           anchor: state.opening_anchor, text: text.value,
         }));
-      if (state.can_advance_introduction) intro.append(button("Advance one introductory day", async key => {
-          await write("session-zero-advance", {anchor: state.opening_anchor}, key);
-          await refresh();
-        }));
       }
+      if (state.can_advance_introduction) intro.append(button("Advance one introductory day", async key => {
+        await write("session-zero-advance", {anchor: state.opening_anchor}, key);
+        await refresh();
+      }));
+      if (state.first_briefing?.offered) {
+        intro.append(element("p", "First mission offered."));
+        if (state.first_briefing.ai_on && state.first_briefing.paired_ai_ready) {
+          intro.append(element("p", "AI GM and Handler enabled. Scene consent and review still apply."));
+        }
+      }
+      if (state.first_briefing?.ready) renderFirstMissionBriefing(intro, state);
     }
     if (state.can_generate) row.append(button("View group worksheet", async () => {
       const result = await read("session-zero-worksheet");
@@ -1176,14 +1389,12 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     const row = card(body, "Campaign opening");
     if (opening.launched) {
       row.append(element("p", "The campaign opening has been launched."));
-      const notes = element("details");
-      notes.append(element("summary", "Facilitator opening notes"));
+      const notes = timeForm(row, "Facilitator opening notes");
       if (opening.draft.gm_pressure) notes.append(element("p", opening.draft.gm_pressure));
       for (const fact of opening.draft.facts) {
         const names = opening.roles.filter(x => fact.known_by.includes(x.id)).map(x => x.label);
         notes.append(element("p", fact.text + " · " + fact.learned_from + " · " + (names.join(", ") || "GM only")));
       }
-      row.append(notes);
       return;
     }
     const draft = opening.draft ?? {};
@@ -1193,8 +1404,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     const [pressureLabel, pressure] = field("GM-only pressure", draft.gm_pressure);
     pressure.required = false;
     row.append(locationLabel, situationLabel, choiceLabel, pressureLabel);
-    const session = element("details");
-    session.append(element("summary", "Briefing guidance"));
+    const session = timeForm(row, "Briefing guidance");
     const [toneLabel, tone] = field("Campaign tone", draft.session_zero?.tone);
     const [offscreenLabel, offscreen] = field("What stays offscreen?", draft.session_zero?.offscreen);
     const [fallbackLabel, fallback] = field("Human fallback", draft.session_zero?.human_fallback);
@@ -1209,7 +1419,6 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     }
     initiativeLabel.append(initiative);
     session.append(toneLabel, offscreenLabel, initiativeLabel, fallbackLabel);
-    row.append(session);
     const npcLabel = element("label", "NPC pilots played by their verified controllers");
     const npcPilots = element("select");
     npcPilots.multiple = true;
@@ -1293,14 +1502,12 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
           await write("opening-launch", {review: opening.review}, key);
           await refresh();
         });
-        const confirm = element("details");
-        confirm.append(element("summary", "Review & launch"),
-          element("p", "Launch publishes the saved draft to the approved cast."), launch);
+        const confirm = timeForm(preview, "Review & launch");
+        confirm.append(element("p", "Launch publishes the saved draft to the approved cast."), launch);
         // Compare the live fields with the reviewed values in their form order.
         const reviewedFields = JSON.stringify(fields());
         changed = () => { launch.disabled = JSON.stringify(fields()) !== reviewedFields; };
         row.addEventListener("input", changed);
-        preview.append(confirm);
       }
     }
   }
@@ -1347,8 +1554,8 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
   }
 
   function timeForm(parent, label) {
-    const panel = element("details");
-    panel.append(element("summary", label));
+    const panel = element(scene ? "details" : "section");
+    panel.append(element(scene ? "summary" : "h4", label));
     parent.append(panel);
     return panel;
   }
@@ -1581,12 +1788,12 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       ["When to hold back", profile.behavior.wait], ["Under pressure", profile.behavior.under_pressure],
       ["After a mistake", profile.behavior.recovery], ["Strength", profile.behavior.strength],
       ["Blind spot", profile.behavior.blind_spot]];
-    parent.append(element("summary", "Playbook guidance"));
+    parent.append(element(scene ? "summary" : "h4", "Playbook guidance"));
     for (const [label, detail] of guidance) parent.append(element("p", label + " · " + detail));
   }
 
   function renderHandlerRules(parent, rules) {
-    parent.append(element("summary", "Plays and advancement"), element("h5", "Shared Plays"));
+    parent.append(element(scene ? "summary" : "h4", "Plays and advancement"), element("h5", "Shared Plays"));
     for (const rule of rules.shared) parent.append(element("p", rule.title + " · " + rule.trigger));
     const access = {draft: "On creation", owned: "Check the native trigger", gated: "Release or ownership required"};
     for (const rule of rules.playbook) {
@@ -1603,10 +1810,8 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
   }
 
   function renderHandlerNotes(parent, sheet) {
-    const notes = element("details");
-    notes.open = sheet.editable;
-    notes.append(element("summary", "Private roleplay notes"));
-    parent.append(notes);
+    const notes = timeForm(parent, "Private roleplay notes");
+    if (scene) notes.open = sheet.editable;
     const current = sheet.draft.notes ?? {};
     const personalities = sheet.personalities ?? {};
     if (!sheet.editable && !sheet.notes_editable) {
@@ -1688,8 +1893,8 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     const sheet = setup.sheet;
     if (!sheet) return;
     const row = card(body, "Handler character sheet");
-    const guidance = element("details");
-    const rules = element("details");
+    const guidance = element(scene ? "details" : "section");
+    const rules = element(scene ? "details" : "section");
     renderHandlerProfile(guidance, sheet.playbook_profile);
     renderHandlerRules(rules, sheet.rules);
     if (sheet.activated || !sheet.editable) {
@@ -1737,9 +1942,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       return {kind, description};
     });
     const readNotes = renderHandlerNotes(row, sheet);
-    const relationships = element("details");
-    relationships.append(element("summary", "Starting relationships"));
-    row.append(relationships);
+    const relationships = timeForm(row, "Starting relationships");
     if (!sheet.pilots.length) relationships.append(element("p", "Pilots can be selected after they activate their sheets."));
     const bondInputs = [0, 1].map(i => {
       const rank = i === 0 ? "ace" : "dog";
@@ -1809,16 +2012,15 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         await write("persona-propose", {revision: sheet.revision, generation: sheet.generation}, key);
         await refresh();
       });
-      const confirmation = element("details");
-      confirmation.append(element("summary", "Review Handler activation"),
-        element("p", "Activation applies the approved starting choices to the campaign."));
+      row.append(propose);
+      const confirmation = timeForm(row, "Review Handler activation");
+      confirmation.append(element("p", "Activation applies the approved starting choices to the campaign."));
       const activate = button("Activate approved Handler", async key => {
         await write("persona-activate", {revision: sheet.revision, game_revision: sheet.game_revision, confirmed: true}, key);
         await refresh();
       });
       confirmation.append(activate);
       row.addEventListener("input", () => { propose.disabled = activate.disabled = JSON.stringify(values()) !== reviewed; });
-      row.append(propose, confirmation);
     }
   }
 
@@ -1827,7 +2029,10 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     if (!pending.length && (!options.pilots.length || !options.actors.length)) return;
     const row = card(body, "AI Pilot dossiers");
     if (options.pilots.length && options.actors.length) {
-      const form = timeForm(row, "Attach a planned Pilot");
+      const form = element("section");
+      form.append(element("h5", "Attach a planned Pilot"));
+      row.append(form);
+      if (liveTrial) form.append(element("p", "The Handler drafts a portrayal for the controller to review."));
       const [pilotLabel, pilot] = choiceField("Approved AI Pilot", []);
       const [actorLabel, actor] = choiceField("Your character in this scene",
         options.actors.map(item => [item.actor.entity, item.label]));
@@ -1840,11 +2045,22 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       }
       actor.addEventListener("change", filter);
       form.append(actorLabel, pilotLabel);
-      sessionZeroSave(form, "Prepare dossier for review", "pilot-dossier-propose", () => ({
+      const values = () => ({
         actor: selected()?.actor,
         version: selected()?.version ?? 0,
         origin: {plan: options.plan, callsign: pilot.value},
-      }));
+      });
+      const prepare = button("Prepare dossier for review", async key => {
+        if (!actor.reportValidity() || !pilot.reportValidity()) return;
+        status.textContent = "Preparing personnel dossier…";
+        const receipt = await write("pilot-dossier-propose", values(), key);
+        await refresh();
+        status.textContent = receipt.portrayal_status === "preparing"
+          ? "Dossier preparation is in progress. Refresh Director work to check its status."
+          : "Dossier ready for controller review.";
+      }, () => JSON.stringify(values()));
+      prepare.classList.add("primary");
+      form.append(prepare);
     }
     for (const item of pending) {
       const panel = card(row, "Pilot dossier review");
@@ -1852,27 +2068,22 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         panel.append(element("p", "The actor or scene changed. Prepare a fresh dossier."));
         continue;
       }
-      panel.append(button("Review Pilot dossier", async () => {
+      panel.append(alternatePopup("Review Pilot dossier", async (file, save) => {
         const review = await read("dossier-review/" + routeId(item.id));
         const profile = review.profile;
-        const fields = [["Background", profile.background], ["Voice", profile.voice],
+        const traits = profile.pilot_portrayal;
+        const fields = [
+          ["Girl / Frame", [traits?.girl_playbook, traits?.frame_playbook].filter(Boolean).join(" / ")],
+          ["Background", profile.background], ["Voice", profile.voice],
           ["Behavior", profile.behavior], ["Under pressure", profile.reaction_tendencies.join(" · ")],
           ["Values", profile.values.join(" · ")], ["Fears", profile.fears.join(" · ")],
-          ["Contradictions", profile.contradictions.join(" · ")]];
-        panel.replaceChildren(element("h4", review.pilot_origin.callsign));
-        for (const [label, value] of fields) if (value) panel.append(element("p", label + " · " + value));
-        panel.append(button("Confirm Pilot dossier", async key => {
-          await write("dossier-confirm", {id: item.id}, key);
-          await refresh();
-        }));
+          ["Contradictions", profile.contradictions.join(" · ")], ["When they step in", traits?.initiative],
+        ];
+        file.append(element("h3", review.pilot_origin.callsign),
+          element("p", review.portrayal_source === "handler" ? "Handler draft" : "Approved plan draft"));
+        for (const [label, value] of fields) if (value) file.append(element("p", label + " · " + value));
+        save("Confirm Pilot dossier", "dossier-confirm", () => ({id: item.id}), () => true);
       }));
-      if (state.first_briefing?.offered) {
-        intro.append(element("p", "First mission offered."));
-        if (state.first_briefing.ai_on && state.first_briefing.paired_ai_ready) {
-          intro.append(element("p", "AI GM and Handler enabled. Scene consent and review still apply."));
-        }
-      }
-      if (state.first_briefing?.ready) renderFirstMissionBriefing(intro, state);
     }
   }
 
@@ -2593,7 +2804,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
   }
 
   function alternatePopup(name, form) {
-    return button(name, () => {
+    const trigger = button(name, async () => {
       const dialog = element("dialog");
       dialog.className = "activity-dialog terminal-dialog";
       dialog.setAttribute("aria-label", name);
@@ -2618,10 +2829,12 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
           }
         }, () => JSON.stringify(values())));
       };
-      form(row, save);
+      await form(row, save);
       document.body.append(dialog);
       dialog.showModal();
     });
+    trigger.setAttribute("aria-haspopup", "dialog");
+    return trigger;
   }
 
   function renderAlternateInquiries(inquiries) {
@@ -3324,15 +3537,16 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       status.textContent = error.message;
     });
   };
-  details.addEventListener("toggle", () => {
-    if (details.open) loadDesk();
+  if (!scene) return loadDesk;
+  desk.addEventListener("toggle", () => {
+    if (desk.open) loadDesk();
   });
-  if (scene) read("scene-opening", true).then(view => showSceneOpening(view?.opening)).catch(error => {
+  read("scene-opening", true).then(view => showSceneOpening(view?.opening)).catch(error => {
     status.textContent = error.message;
   });
   return () => {
-    if (details.open) loadDesk();
-    else details.open = true;
+    if (desk.open) loadDesk();
+    else desk.open = true;
   };
 }
 
@@ -3348,7 +3562,7 @@ async function activityAIRequest(activityFetch, path, options) {
 }
 
 export function mountActivityAISetup(parent, activityFetch, openReview) {
-  const panel = element("details");
+  const panel = setupSection(parent, "AI setup", "campaign-setup-ai");
   panel.hidden = true;
   const setup = element("section");
   const providerBody = element("div");
@@ -3356,8 +3570,7 @@ export function mountActivityAISetup(parent, activityFetch, openReview) {
   providerStatus.setAttribute("role", "status");
   const refresh = element("button", "Refresh AI setup");
   refresh.type = "button";
-  panel.append(element("summary", "Facilitator"), setup, providerStatus, providerBody, refresh);
-  parent.prepend(panel);
+  panel.append(setup, providerStatus, providerBody, refresh);
   const probeKeys = new Map();
   let testing = false;
   let loading = false;
@@ -3497,17 +3710,14 @@ export function mountActivityAISetup(parent, activityFetch, openReview) {
         feedback.textContent = "Campaign UUID selected. Use your copy shortcut.";
       }
     });
-    setup.replaceChildren(element("h3", "AI setup"), label, copy, feedback);
-    setup.append(element("p", "Set up AI Pilots under Session Zero → Campaign plan. The group approves their seats with the plan."));
+    setup.replaceChildren();
     providerBody.replaceChildren();
     if (view.setup_preview) {
-      setup.append(
-        element("p", "Facilitator setup status · Read only"),
-        element("p", "Handler · HarpyEngine bot"),
-        element("p", "Model provider · " + (view.configured ? "Configured" : "Unconfigured")),
-      );
-      if (view.configured) setup.append(element("p", "Handler model · " + view.handler_model),
-        element("p", view.ai_on ? "AI assistance · On" : "AI assistance · Off"));
+      setup.append(element("p", "Facilitator setup status · Read only"));
+      setup.append(campaignFacts([
+        ["Model provider", view.configured ? "Configured" : "Unconfigured"],
+        ...(view.configured ? [["Handler model", view.handler_model], ["AI assistance", view.ai_on ? "On" : "Off"]] : []),
+      ]));
     } else if (!view.configured) {
       setup.append(element("p", "Model connection needs server setup."),
         element("pre", [
@@ -3519,7 +3729,7 @@ export function mountActivityAISetup(parent, activityFetch, openReview) {
       setup.append(element("p", "Server configured. The facilitator can manage AI after the group approves the Session Zero plan."));
     } else {
       const enabled = view.policy.enabled;
-      setup.append(element("p", enabled ? "AI assistance · On" : "AI assistance · Off"),
+      setup.append(campaignFacts([["AI assistance", enabled ? "On" : "Off"]]),
         element("p", "Scene consent and facilitator review still apply when AI assistance is on."));
       const toggle = element("button", enabled ? "Turn AI assistance off" : "Turn AI assistance on");
       toggle.type = "button";
@@ -3550,6 +3760,10 @@ export function mountActivityAISetup(parent, activityFetch, openReview) {
       }
       renderProviders(view.provider, enabled);
     }
+    const reference = element("div");
+    reference.className = "campaign-setup-reference";
+    reference.append(label, copy, feedback);
+    setup.append(reference);
     panel.hidden = false;
   }
 
@@ -3567,20 +3781,17 @@ export function mountActivityAISetup(parent, activityFetch, openReview) {
   }
 
   refresh.addEventListener("click", loadSetup);
-  panel.addEventListener("toggle", () => { if (panel.open) loadSetup(); });
-  return (show = false) => {
-    if (show) panel.open = true;
-    return loadSetup();
-  };
+  return loadSetup;
 }
 
 export function mountStartFresh(parent, activityFetch, openCampaign) {
   const path = "/api/activity/start-fresh";
   const launch = element("button", "Start fresh");
   launch.type = "button";
-  launch.hidden = true;
   launch.setAttribute("aria-haspopup", "dialog");
-  parent.append(launch);
+  const section = setupSection(parent, "Campaign maintenance", "campaign-setup-maintenance");
+  section.hidden = true;
+  section.append(launch);
   const dialog = element("dialog");
   dialog.setAttribute("aria-labelledby", "start-fresh-title");
   const title = element("h2", "Start fresh");
@@ -3650,10 +3861,10 @@ export function mountStartFresh(parent, activityFetch, openCampaign) {
     }
   });
   return async () => {
-    launch.hidden = true;
+    section.hidden = true;
     try {
       current = (await activityAIRequest(activityFetch, path)).current_name;
-      launch.hidden = !current;
+      section.hidden = !current;
     } catch {
       current = undefined;
     }
@@ -3661,15 +3872,15 @@ export function mountStartFresh(parent, activityFetch, openCampaign) {
 }
 
 export function mountActivityAITrial(parent, activityFetch, openNativePlay) {
-  const panel = element("details");
+  const panel = setupSection(parent, "Reviewed AI scenes", "campaign-setup-reviewed");
   const status = element("p");
   status.setAttribute("role", "status");
   const workspace = element("section");
   const [sceneLabel, scene] = choiceField("Scene", []);
   const refresh = element("button", "Refresh scenes");
   refresh.type = "button";
-  panel.append(element("summary", "Reviewed AI scenes"), sceneLabel, refresh, status, workspace);
-  parent.prepend(panel);
+  sceneLabel.hidden = true;
+  panel.append(status, sceneLabel, refresh, workspace);
   let selectedScenes = [];
   let visit = 0;
   let discovery = 0;
@@ -3785,6 +3996,7 @@ export function mountActivityAITrial(parent, activityFetch, openNativePlay) {
     const previous = scene.value;
     const result = await activityAIRequest(activityFetch, "/api/activity/review-scenes");
     if (count !== discovery) return;
+    panel.hidden = false;
     selectedScenes = result.scenes;
     scene.replaceChildren(element("option", "Choose…"));
     scene.firstChild.value = "";
@@ -3794,18 +4006,18 @@ export function mountActivityAITrial(parent, activityFetch, openNativePlay) {
       scene.append(option);
     }
     status.textContent = selectedScenes.length ? "" : "No open reviewed scenes are available to you.";
-    scene.value = selectedScenes.some(x => x.id === previous) ? previous : selectedScenes.length === 1 ? selectedScenes[0].id : "";
-    await openScene();
+    sceneLabel.hidden = !selectedScenes.length;
+    scene.value = selectedScenes.some(x => x.id === previous) ? previous
+      : selectedScenes.length === 1 ? selectedScenes[0].id : "";
+    if (scene.value !== previous) await openScene();
   }
 
-  const showError = error => { status.textContent = error.message; };
-  scene.addEventListener("change", () => openScene().catch(showError));
-  refresh.addEventListener("click", () => discover().catch(showError));
-  panel.addEventListener("toggle", () => {
-    if (panel.open) discover().catch(showError);
-  });
-  return () => {
-    panel.open = true;
-    panel.scrollIntoView({block: "nearest"});
+  const showError = error => {
+    if ([401, 403, 404].includes(error.httpStatus)) panel.hidden = true;
+    else status.textContent = error.message;
   };
+  const refreshScenes = () => discover().catch(showError);
+  scene.addEventListener("change", () => openScene().catch(showError));
+  refresh.addEventListener("click", refreshScenes);
+  return {refresh:refreshScenes, open:() => panel.scrollIntoView({block:"start"})};
 }

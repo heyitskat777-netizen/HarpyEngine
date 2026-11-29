@@ -15,6 +15,7 @@ from girlframe.engine.m2 import Model
 from girlframe.engine.m3_handler_state import Playbook
 
 MAX_GROUP = 15
+CHARACTER_NOTES_LIMIT = 4_000
 
 
 def nonblank(value: str) -> str:
@@ -25,6 +26,7 @@ def nonblank(value: str) -> str:
 
 Name = Annotated[str, Field(max_length=100), AfterValidator(nonblank)]
 Description = Annotated[str, Field(max_length=400), AfterValidator(nonblank)]
+CharacterNote = Annotated[str, Field(max_length=CHARACTER_NOTES_LIMIT)]
 
 
 class HandlerProfile(Model):
@@ -38,9 +40,15 @@ class HandlerProfile(Model):
 
 
 class CharacterNotes(Model):
-    goal: str = Field(default="", max_length=400)
-    hook: str = Field(default="", max_length=400)
-    spotlight: str = Field(default="", max_length=400)
+    goal: CharacterNote = ""
+    hook: CharacterNote = ""
+    spotlight: CharacterNote = ""
+    relationships: CharacterNote = Field(default="", exclude_if=lambda value: not value)
+
+    @property
+    def filed(self) -> bool:
+        values = (self.goal, self.hook, self.spotlight, self.relationships)
+        return any(value.strip() for value in values)
 
 
 class SheetReference(Model):
@@ -57,6 +65,12 @@ class CharacterSubmission(Model):
     notes: CharacterNotes = Field(default_factory=CharacterNotes)
 
 
+class StartingStatus(Model):
+    ace: Snowflake
+    dog: Snowflake
+    wings: tuple[Snowflake, ...] = Field(default=(), exclude_if=lambda x: not x)
+
+
 class SessionZero(Model):
     revision: int = 0
     members: tuple[Snowflake, ...] = ()
@@ -71,6 +85,17 @@ class SessionZero(Model):
     seats: CampaignSeats | None = Field(default=None, exclude_if=lambda x: x is None)
     facilitator: Snowflake | None = Field(default=None, exclude_if=lambda x: x is None)
     facilitator_only: bool = Field(default=False, exclude_if=lambda x: not x)
+    starting_status: StartingStatus | None = Field(default=None, exclude_if=lambda x: x is None)
+
+    @property
+    def starting_order(self) -> tuple[Snowflake, ...]:
+        if self.starting_status is None:
+            return ()
+        ace, dog = self.starting_status.ace, self.starting_status.dog
+        wings = self.starting_status.wings or tuple(
+            uid for uid in self.pilots if uid not in (ace, dog)
+        )
+        return (ace, *wings, dog)
 
     @property
     def plan_approved(self) -> bool:

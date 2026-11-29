@@ -8,9 +8,9 @@
   --line: light-dark(#85877b, #686a60);
   --key: light-dark(#315e56, #9bc9bc);
   --key-ink: light-dark(#fffcf3, #142c26);
+  --alert-ink: light-dark(#853e32, #e4a494);
 }
 
-body { font-family: "Instrument Sans", system-ui, sans-serif; }
 .masthead {
   border-block-start: 3px solid var(--key);
   background-image: none;
@@ -33,12 +33,15 @@ body { font-family: "Instrument Sans", system-ui, sans-serif; }
   color: var(--key);
 }
 .tools button { background: transparent; }
+#communications-toggle { display: inline-flex; gap: 5px; align-items: center; }
+button.warning-outline { color: var(--alert-ink); border-color: color-mix(in srgb,var(--alert-ink) 50%,var(--line)); background: transparent; }
+button.warning-outline:hover { border-color: var(--alert-ink); }
 .campaign-menu { display: contents; }
 .campaign-actions { position: static; display: flex; flex-wrap: wrap; min-width: 0; padding: 0; border: 0; background: transparent; }
 .campaign-actions button { min-height: 34px; }
 .play-rail-register { display: grid; gap: 9px; }
 .play-rail-list:not([hidden]) { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
-.play-category-heading { flex: 0 0 60px; margin: 0; font: 600 11px/1.4 var(--mono); color: var(--quiet-ink); text-transform: uppercase; }
+.play-category-heading { display: flex; align-items: center; gap: 5px; flex: 0 0 78px; margin: 0; font: 600 11px/1.4 var(--mono); color: var(--quiet-ink); text-transform: uppercase; }
 .play-rail-list > .play-card { width: auto; min-width: min(100%,130px); flex: 0 1 auto; }
 button.play-card { padding: 5px 7px; align-items: center; grid-template-columns: 23px minmax(0,1fr); font-size: 13px; }
 button.play-card .play-icon { height: 24px; font-size: 15px; }
@@ -51,11 +54,10 @@ button.play-card small { display: none; }
 #scene-play-panel h3 { font: 600 12px/1.4 var(--mono); color: var(--quiet-ink); }
 #utility-fields > form, #utility-fields > div > form { margin-block: 0; }
 .layout > main { padding-block-start: 15px; }
-#desk-rail { padding-inline: 12px; }
-.locations .notice { border: 0; border-block-start: 1px solid var(--line); background: transparent; }
+#communications-desk > .terminal-panel { padding-inline: 12px; }
+#mobile-locations .notice { border: 0; border-block-start: 1px solid var(--line); background: transparent; }
 .notice-header span { background: transparent; color: var(--quiet-ink); }
 .notice-header { align-items: center; }
-.mobile-foundation-notice { margin: 0 12px 12px; }
 .insignia.notice-insignia {
   display: inline-block;
   inline-size: 15px;
@@ -86,16 +88,15 @@ button.play-card small { display: none; }
 #location-list .location-scene:hover { border-inline-start-color: var(--key); }
 .location-count { display: block; margin-block-end: 7px; }
 .location-start { inline-size: 100%; }
-.ova-rail-toggles { display: none; }
 .workbench { padding-block-end: 8px; }
 .record-card { background: var(--panel); }
 .record-row, article { background: var(--panel); border-color: var(--line); }
-.record-card > h2, .scene-room-heading > h2, #directory .record-heading h2 {
+.record-card > h2, #pilot-profile-title, .scene-room-heading > h2, #directory .record-heading h2 {
   font-size: clamp(19px, 2.2vw, 26px);
   font-weight: 630;
   letter-spacing: .01em;
 }
-.scene-room-heading .record-register, .dossier-header, #tactical-turn-strip {
+.scene-room-heading .record-register, .dossier-header {
   border-width: 1px;
   border-inline-start: 3px solid var(--key);
 }
@@ -143,6 +144,16 @@ button.play-card small { display: none; }
 .scene-compose-actions { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
 .scene-compose-actions .scene-composer-status { margin-inline-end: auto; }
 .scene-composer textarea { background: var(--screen); color: var(--ink); }
+.scene-room-work { min-inline-size: 0; }
+@media (min-width: 840px) {
+  .scene-room-content:has(#room-artwork > *, #present-pilots:not([hidden]), #scene-cast:not([hidden])) {
+    display: grid;
+    grid-template-columns: minmax(0, 1.8fr) minmax(0,1fr);
+    gap: 14px;
+  }
+  .scene-room-content > .scene-room-reference { grid-area: 1 / 2; min-inline-size: 0; }
+  .scene-room-content > .scene-room-work { grid-area: 1 / 1; }
+}
 #room-dialogue .dialogue-entry { background: var(--panel); }
 #dialogue-entries .transcript-target {
   outline: 1px solid var(--key);
@@ -156,8 +167,6 @@ button.play-card small { display: none; }
   inline-size: 27px;
   block-size: 27px;
 }
-#communications-contacts button { display: flex; align-items: center; gap: 8px; text-align: start; }
-#communications-contacts button strong { display: block; }
 .play-rail-nav button { text-align: start; }
 .play-card {
   --accent: var(--key);
@@ -168,14 +177,12 @@ button.play-card small { display: none; }
 button.play-card:hover, button.play-card:focus-visible { background: var(--rail); }
 .play-card, .ledger-filters button, .location { border-radius: 0; }
 
-.pilot-record-grid {
+.dossier-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr);
+  grid-template-columns: minmax(0, clamp(92px, 34%, 244px)) minmax(0, 1fr);
   align-items: start;
-  gap: 16px;
+  gap: clamp(8px, 2vw, 16px);
 }
-.pilot-record-grid > .dossier-header, #frame-data > .dossier-header { padding: 12px; }
-.dossier-header .record-artwork { width: min(100%, clamp(105px, 22vw, 205px)); }
 .dossier-header .record-artwork img, .dossier-header .record-artwork figure {
   max-height: 19rem;
   aspect-ratio: 4 / 5;
@@ -183,14 +190,29 @@ button.play-card:hover, button.play-card:focus-visible { background: var(--rail)
   background: #171817;
   color: #e1ded0;
 }
-.dossier-header--frame .record-artwork img, .dossier-header--frame .record-artwork figure { aspect-ratio: 4 / 3; }
-.pilot-record-grid > .data-list, #frame-data > .data-list {
+.dossier-grid > .data-list {
+  min-inline-size: 0;
+  margin: 0;
   padding: 12px 0;
   border-block-end: 1px solid var(--line);
 }
-#cadre-data { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr)); gap: 8px; }
-#cadre-data > .record-row { border: 1px solid var(--line); }
-#cadre-data > .record-row > span { font: 12px/1.45 var(--mono); color: var(--quiet-ink); }
+#cadre-data { display: grid; gap: 6px; }
+#cadre-data .presence-file { min-block-size: 52px; }
+#cadre-data .presence-portrait { inline-size: 42px; block-size: 42px; }
+#cadre-data .presence-details { min-inline-size: 0; flex: 1; }
+.cadre-relationships { display: grid; gap: 4px; margin-block-start: 6px; }
+.cadre-bond-peer { font: 500 12px/1.4 var(--mono); overflow-wrap: anywhere; }
+.live-bond-list { display: grid; gap: 4px; }
+.live-bond-list li {
+  padding: 6px 8px;
+  border-inline-start: 2px solid var(--key);
+  background: var(--rail);
+  overflow-wrap: anywhere;
+}
+.sheet-marks { display: grid; gap: 4px; margin: 0; }
+.file-stamp[data-condition="marked"] { border-color: var(--key); color: var(--key); }
+.live-bonds form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.live-bonds select { inline-size: 100%; }
 #tactical-grid, #battlefield-map { outline: 1px solid var(--line); outline-offset: 2px; }
 
 .inbox, .activity-dialog, #invite-dialog {
@@ -215,21 +237,152 @@ dialog::backdrop { background: #0a0c0bd1; }
 }
 :is(button, summary, a[href], textarea, input, select):focus-visible { outline: 2px solid var(--key); outline-offset: 2px; }
 
+#campaign-setup-links { display: flex; flex-wrap: wrap; gap: 0 14px; }
+#campaign-setup-links a {
+  display: none;
+  min-block-size: 44px;
+  align-items: center;
+  color: var(--key);
+  font: 500 12px/1.4 var(--mono);
+  text-underline-offset: 4px;
+}
+[data-pane="campaign-setup"]:has(#campaign-setup-session-zero) a[href="#campaign-setup-session-zero"],
+[data-pane="campaign-setup"]:has(#campaign-setup-mentor:not([hidden])) a[href="#campaign-setup-mentor"],
+[data-pane="campaign-setup"]:has(#campaign-setup-input) a[href="#campaign-setup-input"],
+[data-pane="campaign-setup"]:has(#campaign-setup-plan) a[href="#campaign-setup-plan"],
+[data-pane="campaign-setup"]:has(#campaign-setup-ai:not([hidden])) a[href="#campaign-setup-ai"] { display: inline-flex; }
+
+#campaign-setup-panels { overflow-wrap: anywhere; }
+#campaign-setup-panels :is(.campaign-setup-section, .campaign-setup-flow) section,
+#campaign-setup-panels > .campaign-setup-section {
+  display: grid;
+  align-items: start;
+  justify-items: start;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+}
+#campaign-setup-panels .campaign-setup-section {
+  padding-block: 15px 19px;
+  border-block-start: 1px solid var(--line);
+  scroll-margin-block-start: 8rem;
+}
+#campaign-setup-panels .campaign-setup-section > h3 { font-size: 19px; }
+.mentor-bond-record > :is(button, form, .mentor-blocker) { grid-column: 1 / -1; }
+.mentor-bond-record > button { justify-self: start; }
+.intake-status-record > button { grid-column: 1 / -1; justify-self: start; }
+.intake-record form, .intake-record .field { display: grid; gap: 6px; }
+.intake-record form { margin-block: 8px; }
+.intake-record :is(select,input,textarea):not([type="checkbox"]) { inline-size: 100%; min-inline-size: 0; }
+.intake-record fieldset { min-inline-size: 0; }
+.mentor-assignment { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: end; }
+.mentor-assignment > label { display: grid; flex: 1 1 10rem; min-inline-size: 0; gap: 3px; }
+.mentor-assignment > p { flex-basis: 100%; }
+.mentor-bond-editor form { display: grid; gap: 8px; margin-block-start: 12px; }
+.mentor-bond-editor label { display: grid; gap: 5px; }
+.mentor-bond-editor :is(select, textarea) { inline-size: 100%; }
+#campaign-setup-panels :is(.campaign-setup-flow, .campaign-setup-section) :is(h3, h4, p, dl, dd) { margin: 0; }
+#campaign-setup-panels :is(.campaign-setup-flow, .campaign-setup-section) :is(section, form, fieldset, .campaign-setup-reference, .campaign-setup-facts, .campaign-setup-roster, .campaign-setup-fact) {
+  min-inline-size: 0;
+  inline-size: 100%;
+}
+#campaign-setup-panels :is(.campaign-setup-flow, .campaign-setup-section) :is(form, fieldset, .campaign-setup-reference) {
+  display: grid;
+  justify-items: start;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+#campaign-setup-panels :is(.campaign-setup-flow, .campaign-setup-section) label {
+  display: grid;
+  gap: 4px;
+  align-items: center;
+  min-inline-size: 0;
+  inline-size: 100%;
+}
+#campaign-setup-panels :is(.campaign-setup-flow, .campaign-setup-section) label:has(input:is([type="checkbox"], [type="radio"])) {
+  display: flex;
+  min-block-size: 44px;
+  gap: 8px;
+}
+#campaign-setup-panels :is(textarea, select, input:not([type="checkbox"], [type="radio"])) {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  min-block-size: 44px;
+  padding: 8px;
+  background: var(--screen);
+  color: var(--ink);
+  font-size: 16px;
+}
+#campaign-setup-panels textarea { min-block-size: 64px; resize: vertical; }
+#campaign-setup-panels button { min-block-size: 44px; max-inline-size: 100%; white-space: normal; }
+#campaign-setup-panels :is(.campaign-setup-reference, .campaign-setup-facts, .campaign-setup-roster) { margin-block: 3px; }
+#campaign-setup-panels .campaign-setup-fact {
+  padding: 6px 8px;
+  background: var(--rail);
+  border-inline-start: 2px solid var(--key);
+}
+#campaign-setup-panels .campaign-setup-fact > dd { justify-self: end; text-align: end; }
+#campaign-setup-panels .campaign-setup-fact + .campaign-setup-fact { margin-block-start: 3px; }
+#campaign-setup-panels .campaign-setup-fact dt { overflow-wrap: anywhere; min-inline-size: 0; }
+#campaign-setup-panels .campaign-setup-input-status { color: var(--quiet-ink); font: 500 12px/1.4 var(--mono); }
+#campaign-setup-panels .campaign-setup-input-status[data-status="filed"] { color: var(--key); }
+#campaign-setup-panels .campaign-setup-count { color: var(--key); font: 500 12px/1.4 var(--mono); }
+#campaign-setup-panels #campaign-setup-session-zero:has(> .campaign-setup-count) { grid-template-columns: minmax(0, 1fr) auto; }
+#campaign-setup-session-zero > .campaign-setup-count { align-self: center; }
+#campaign-setup-session-zero:has(> .campaign-setup-count) > :not(h3, output) { grid-column: 1 / -1; }
+#campaign-setup-panels .campaign-setup-roster label {
+  display: grid;
+  grid-template-columns: 20px 30px minmax(0,1fr) minmax(0,7.5rem);
+  column-gap: 8px;
+  padding-inline: 8px;
+  border-block-start: 1px solid var(--line);
+  background: var(--rail);
+}
+#campaign-setup-panels .campaign-setup-roster .dialogue-portrait { inline-size: 30px; block-size: 30px; }
+#campaign-setup-panels .campaign-setup-roster label > span:not(.dialogue-portrait) { overflow-wrap: anywhere; }
+#campaign-setup-panels .campaign-setup-roster label:last-child { border-block-end: 1px solid var(--line); }
+#campaign-setup-panels .campaign-setup-roster small { margin-inline-start: auto; color: var(--quiet-ink); text-align: end; }
+.campaign-setup-next {
+  display: block;
+  margin: 5px 0 10px;
+  padding: 8px 10px;
+  border-inline-start: 3px solid var(--key);
+  background: var(--rail);
+  color: var(--key);
+}
+#campaign-setup-panels .campaign-setup-choices { border: 0; padding: 0; margin: 0; }
+#campaign-setup-panels .campaign-setup-choices > div {
+  display: grid;
+  inline-size: 100%;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+#campaign-setup-panels .campaign-setup-difficulty > div { grid-template-columns: repeat(auto-fit, minmax(min(90px, 100%), 1fr)); }
+#campaign-setup-panels .campaign-setup-choices label { padding-inline: 7px; border: 1px solid var(--line); }
+#campaign-setup-panels .campaign-setup-choices label:has(input:checked) { border-color: var(--key); }
+#campaign-setup-panels :is(input[type="checkbox"], input[type="radio"]) { flex: none; accent-color: var(--key); }
+#campaign-setup-panels pre { max-inline-size: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
+
 @media (max-width: 550px) {
-  .folders button { min-height: 34px; padding-inline: 3px; }
-  .ova-rail-toggles { display: flex; flex: 1 1 100%; gap: 5px; }
-  .ova-rail-toggles button { min-height: 32px; font: 600 11px/1.4 var(--mono); }
-  .layout:not(:has(#desk-rail > section:not([hidden]))) #roster-toggle,
-  .layout #desk-rail, .locations :is(#location-list, .notice),
-  .locations > .eyebrow, #presence-jump { display: none; }
-  #desk-rail { scroll-margin-block-start: 10rem; }
+  .folders { padding-inline: 8px; }
+  .folders button { min-block-size: 44px; padding-inline: 9px; }
   .layout > main { padding-block-start: 8px; }
   .scene-room-heading, .record-card { padding-inline: 8px; }
   .scene-room-tools { gap: 4px; }
   .scene-room-tools button { font-size: 12px; }
-  .dossier-header .record-artwork { width: min(100%, 115px); }
-  .pilot-record-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .record-artwork--scene .scene-artwork-frame:not([hidden]) { max-block-size: clamp(70px, 16dvh, 105px); }
+  .scene-room-heading .record-register { padding-block: 4px; }
+  #present-pilots [class~="presence-file"] { min-block-size: 40px; }
+  #scene-command-rail button { min-block-size: 44px; padding-inline: 6px; }
+  #scene-command-rail .play-category-icon { margin-inline-end: 3px; }
+  #campaign-setup-panels .campaign-setup-roster label { grid-template-columns: 18px 26px minmax(0,1fr) minmax(0,6rem); gap: 6px; }
+  #campaign-setup-panels .campaign-setup-roster .dialogue-portrait { inline-size: 26px; block-size: 26px; }
+  .dossier-grid > .data-list { grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); column-gap: 7px; padding-block-start: 4px; }
+  .dossier-grid > .data-list dt { overflow-wrap: anywhere; }
   .activity-dialog > .record-heading h2 { font-size: 16px; }
   .play-rail-list > .play-card { flex: 1 1 130px; }
   .play-category-heading { flex-basis: 100%; }
+  #campaign-setup-panels .campaign-setup-section { scroll-margin-block-start: 12px; }
+  [data-pane="campaign-setup"].record-card { padding-inline: 11px; }
 }

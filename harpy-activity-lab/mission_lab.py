@@ -57,7 +57,9 @@ from campaign_registry import (
     CampaignBindingError,
     CampaignRegistry,
 )
+from facilitator_dossiers import may_review, review_dossiers
 from handler_playbook import HANDLER_PLAY_STEPS
+from intake_work import IntakeWork
 from mission_desk import MissionDesk
 from p2_scene import (
     SESSION_ZERO_READS,
@@ -69,12 +71,14 @@ from p2_scene import (
 )
 from player_setup import SCENE, EnrollmentInputError, PlayerSetup, seed_players, seed_roster
 from private_battlefield import PRIVATE_BATTLEFIELD_CHANNEL, PrivateBattlefield
+from specialist_work import SpecialistWork
 
 from girlframe.config import Settings
 from girlframe.database import tables
 from girlframe.database.connection import create_database_engine
 from girlframe.discord_adapter.config import BotPolicy
 from girlframe.engine.rules_registry import Registry
+from girlframe.engine.session_zero import CHARACTER_NOTES_LIMIT, CharacterNotes
 from girlframe.services.ledger import CampaignLedger
 from girlframe.services.m3_access import digest, load_registry
 from girlframe.services.m3_missions import MissionService
@@ -114,6 +118,11 @@ SETUP_WRITE = {
     "portrayal-draft",
     "portrayal-confirm",
 } | SESSION_ZERO_WRITES.keys()
+SETUP_WRITE_LIMITS = {
+    "opening-save": 96_000,
+    # A supplementary character can use twelve bytes when escaped in JSON.
+    "session-zero-notes": len(CharacterNotes.model_fields) * CHARACTER_NOTES_LIMIT * 12 + 1024,
+}
 TRANSCRIPT_ROUTE = re.compile(r"/api/rooms/(relay|[0-9a-f]{16})/transcript")
 COMMUNICATION_ROUTE = re.compile(r"/api/communications/((?:pilot|handler)-[0-9a-z-]{1,80})")
 BATTLEFIELD_ROUTE = re.compile(
@@ -121,7 +130,11 @@ BATTLEFIELD_ROUTE = re.compile(
 )
 KEY = re.compile(r"[A-Za-z0-9._-]{8,100}")
 SESSION_ZERO_PATH = "/api/campaign-opening/session-zero"
+INTAKE_RULINGS_PATH = "/api/campaign-opening/intake-rulings"
+CORE_SETUP_PATH = "/api/campaign-opening/core-setup"
 CAMPAIGN_SAFETY_PATH = "/api/activity/safety"
+DOSSIER_PATH = "/api/facilitator-dossiers"
+SPECIALIST_WORK_PATH = "/api/specialist-work"
 FACILITATOR_ROUTE = re.compile(r"/api/facilitator-reviews(?:/([0-9a-f-]{36}))?")
 START_FRESH_PATH = "/api/activity/start-fresh"
 FRESH_JOB_ROUTE = re.compile(r"/api/activity/start-fresh/([0-9a-f]{32})")
@@ -133,6 +146,8 @@ UI_FILES = (
     "popup-ui.js",
     "rulebook-text.json",
     "foundation-ui.js",
+    "intake-ui.js",
+    "facilitator-dossiers.js",
     "facility-plans.json",
     "mail-spool.js",
     "artwork-ui.js",
@@ -754,6 +769,14 @@ def serve(
 
     scanned = {}
 
+    def ledger_sequence(store):
+        with store.engine.connect() as connection:
+            return connection.scalar(
+                sa.select(sa.func.max(tables.events.c.seq)).where(
+                    tables.events.c.campaign_id == store.campaign_id
+                )
+            )
+
     def scan_interactions():
         from campaign_inbox import pending_interactions
 
@@ -761,12 +784,7 @@ def serve(
             active = tuple(campaign for campaign in runtimes.values() if not campaign.retired)
         for campaign in active:
             store = campaign.service.store
-            with store.engine.connect() as connection:
-                version = connection.scalar(
-                    sa.select(sa.func.max(tables.events.c.seq)).where(
-                        tables.events.c.campaign_id == store.campaign_id
-                    )
-                )
+            version = ledger_sequence(store)
             if store.campaign_id in scanned and scanned[store.campaign_id] == version:
                 continue
             items = []
@@ -800,14 +818,20 @@ def serve(
                 handler = GuildViewer(int(binding.handler_id), int(binding.guild_id), True, False)
                 players = PlayerSetup(source.store, handler, handler, handler, bound_roster=True)
                 players.enable_activity_records()
+                players.enable_scene_plays(extra_channels=(PRIVATE_BATTLEFIELD_CHANNEL,))
                 arena = PrivateBattlefield(source, players)
-            if kind == "scene_invite":
-                with source.store.engine.connect() as connection:
-                    players.game.authorize(connection, owner, game=False)
-                return any(card["id"] == identity for card in players.records.scene_invites(owner))
-            return (kind, identity) in pending_interactions(players, source, arena, owner)
+            with source.store.engine.connect() as connection:
+                players.game.authorize(connection, owner, game=False)
+                if kind in ("mission_review", "play_work", "off_duty", "battlefield"):
+                    players.game.unpaused(connection)
+            original = ledger_sequence(source.store)
+            key = (kind, identity)
+            current = pending_interactions(players, source, arena, owner, lookup=key)
+            if ledger_sequence(source.store) != original:
+                return None  # A changing projection is not evidence of a completed assignment.
+            return key in current
         except WorkflowError:
-            return False
+            return None
         finally:
             if not active:
                 source.store.engine.dispose()
@@ -924,10 +948,15 @@ def serve(
                 if token:
                     return receipt | {"dm_receipt": token}
             except (WorkflowError, sa.exc.SQLAlchemyError, sqlite3.Error, OSError):
-                discord_log.warning("Could not file an Inbox DM for a saved decision.")
+                discord_log.warning("Could not file an Inbox DM for a saved Activity record.")
             return receipt
 
-        def read_dm_receipt(self, campaign, viewer, identity):
+        def dm_recipient_names(self, campaign, viewer):
+            return {
+                member["id"]: member["name"] for member in campaign.setup.campaign_members(viewer)
+            }
+
+        def read_dm_receipt(self, campaign, viewer, identity, *, names=None):
             if inbox_notices is None:
                 return None
             rows = inbox_notices.read_receipt(
@@ -935,9 +964,8 @@ def serve(
             )
             if not rows:
                 return None
-            names = {
-                member["id"]: member["name"] for member in campaign.setup.campaign_members(viewer)
-            }
+            if names is None:
+                names = self.dm_recipient_names(campaign, viewer)
             now = monotonic()
             with campaign.presence_lock:
                 return {
@@ -1057,6 +1085,8 @@ def serve(
                     "/api/activity/ai-settings",
                     "/api/activity/ai-models",
                     CAMPAIGN_SAFETY_PATH,
+                    DOSSIER_PATH,
+                    SPECIALIST_WORK_PATH,
                 )
                 or session_zero
                 or FACILITATOR_ROUTE.fullmatch(path)
@@ -1093,6 +1123,18 @@ def serve(
 
         def may_preview_setup(self, campaign, viewer):
             return bot_setup_organizer(campaign) == viewer.user_id
+
+        def may_manage_enrollment(self, campaign, connection, viewer):
+            return self.may_preview_setup(campaign, viewer) or (
+                activity_facilitator(connection, campaign.setup.store) == viewer.user_id
+            )
+
+        def intake(self, campaign, viewer):
+            return IntakeWork(
+                campaign.setup,
+                viewer,
+                lambda connection: self.may_manage_enrollment(campaign, connection, viewer),
+            )
 
         def start_fresh(self, campaign, viewer):
             if not self.may_preview_setup(campaign, viewer):
@@ -1418,8 +1460,7 @@ def serve(
                         "reviewed_ai_trial": ai_trial is not None,
                         "campaign_setup": catalog is not None,
                         "campaign_switcher": catalog is not None,
-                        "director_trial": director is not None
-                        or bool(discord and discord.campaign_roles_only),
+                        "director_trial": director is not None,
                         "tester_role_gate": bool(
                             discord
                             and not discord.campaign_roles_only
@@ -1455,7 +1496,23 @@ def serve(
                             if inbox_notices
                             else []
                         )
-                        self.send_json(HTTPStatus.OK, {"receipts": receipts})
+                        if parse_qs(request.query).get("view") == ["delivery"]:
+                            names = self.dm_recipient_names(campaign, viewer) if receipts else {}
+                            deliveries = [
+                                {"id": identity, "kind": kind, "record": record, **delivery}
+                                for identity, kind, record in receipts
+                                if (
+                                    delivery := self.read_dm_receipt(
+                                        campaign, viewer, identity, names=names
+                                    )
+                                )
+                            ]
+                            self.send_json(HTTPStatus.OK, {"deliveries": deliveries})
+                        else:
+                            self.send_json(
+                                HTTPStatus.OK,
+                                {"receipts": [identity for identity, _, _ in receipts]},
+                            )
                         return
                     receipt = self.read_dm_receipt(campaign, viewer, match[1])
                 except SignInError as error:
@@ -1471,6 +1528,34 @@ def serve(
                     self.send_json(HTTPStatus.NOT_FOUND, {"error": "DM receipt unavailable."})
                 else:
                     self.send_json(HTTPStatus.OK, receipt)
+            elif path == SPECIALIST_WORK_PATH and campaign.managed:
+                try:
+                    _, viewer = self.session()
+                    query = parse_qs(request.query)
+                    kind = query.get("kind", [""])[0]
+                    identity = query.get("id", [""])[0]
+                    work = SpecialistWork(setup.game, setup.handler_rooms())
+                    if kind or identity:
+                        if not 0 < len(kind) <= 40 or not 0 < len(identity) <= 300:
+                            raise ValueError
+                        result = work.read(viewer, kind, identity)
+                    else:
+                        result = work.list(viewer)
+                    self.send_json(HTTPStatus.OK, result)
+                except SignInError as error:
+                    self.send_access_error(error)
+                except ValueError:
+                    self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Choose a specialist record."})
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
+            elif path == DOSSIER_PATH and campaign.managed:
+                try:
+                    _, viewer = self.session()
+                    self.send_json(HTTPStatus.OK, review_dossiers(setup.game, viewer))
+                except SignInError as error:
+                    self.send_access_error(error)
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
             elif campaign.managed and (match := FACILITATOR_ROUTE.fullmatch(path)):
                 try:
                     _, viewer = self.session()
@@ -1486,6 +1571,42 @@ def serve(
                     self.send_json(HTTPStatus.OK, result)
                 except (TypeError, ValueError):
                     self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid review or scene."})
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
+            elif bound_roster and path in (INTAKE_RULINGS_PATH, CORE_SETUP_PATH):
+                try:
+                    _, viewer = self.session()
+                    intake = self.intake(campaign, viewer)
+                    identity = parse_qs(request.query).get("record", [""])[0]
+                    if path == INTAKE_RULINGS_PATH:
+                        result = intake.rulings()
+                    else:
+                        result = intake.core_record(identity) if identity else intake.core_menu()
+                    self.send_json(HTTPStatus.OK, result)
+                except SignInError as error:
+                    self.send_json(error.status, {"error": str(error)})
+                except (ValueError, WorkflowError) as error:
+                    self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
+            elif campaign.managed and path == "/api/campaign-opening/mentor-bonds":
+                try:
+                    _, viewer = self.session()
+                    with setup.store.engine.connect() as connection:
+                        record = setup.enrollment_choices.mentor_bonds(
+                            connection,
+                            viewer,
+                            may_observe=self.may_manage_enrollment(campaign, connection, viewer),
+                        )
+                    for row in record["records"]:
+                        if row.pop("request_assignment", False):
+                            bot = setup.bot_enrollment.view(viewer)
+                            if bot and bot["can_request"]:
+                                row["request"] = {
+                                    "character_revision": bot["character_revision"],
+                                    "context": bot["context"],
+                                }
+                    self.send_json(HTTPStatus.OK, record)
+                except SignInError as error:
+                    self.send_access_error(error)
                 except WorkflowError as error:
                     self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
             elif (
@@ -1506,11 +1627,19 @@ def serve(
                         record = self.session_zero_preview(campaign, viewer, adapter)
                     if match[1] == "session-zero" and record.get("bot_managed"):
                         visible = set(record["members"]) | set(record.get("group_options", ()))
-                        record["member_names"] = {
-                            person["id"]: person["name"]
+                        people = [
+                            person
                             for person in setup.campaign_members(viewer)
                             if person["id"] in visible
-                        }
+                        ]
+                        record["member_names"] = {person["id"]: person["name"] for person in people}
+                        if record.get("can_set_group") and setup.records:
+                            artwork = setup.records.artwork()
+                            record["member_portraits"] = {}
+                            for person in people:
+                                profile = setup.store.draft(viewer, int(person["id"]))
+                                if profile and (portrait := artwork.get(("pilot", profile["id"]))):
+                                    record["member_portraits"][person["id"]] = portrait
                         if first := record.get("first_briefing"):
                             first["paired_ai_ready"] = paired_ai_ready(campaign)
                             first["ai_on"] = bool(
@@ -1675,6 +1804,11 @@ def serve(
 
                             state = load_state(connection, setup.store.campaign_id)
                         record["communications"] = setup.communication_view(viewer, state)
+                    if campaign.managed:
+                        with setup.store.engine.connect() as connection:
+                            record["can_review_dossiers"] = may_review(
+                                connection, setup.game, viewer
+                            )
                     self.send_json(
                         HTTPStatus.OK,
                         record
@@ -1711,7 +1845,8 @@ def serve(
                     self.send_json(
                         HTTPStatus.OK,
                         battlefield.view(
-                            DRILL_OPPONENT if not native and viewer == OTHER else viewer
+                            DRILL_OPPONENT if not native and viewer == OTHER else viewer,
+                            destinations=parse_qs(request.query).get("destinations") == ["1"],
                         ),
                     )
                 except SignInError as error:
@@ -1867,6 +2002,25 @@ def serve(
                 except WorkflowError as error:
                     self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
                 return
+            if bound_roster and path in (INTAKE_RULINGS_PATH, CORE_SETUP_PATH):
+                try:
+                    key = self.headers.get("Idempotency-Key", "")
+                    if not KEY.fullmatch(key):
+                        raise ValueError("Use the current intake form.")
+                    intake = self.intake(campaign, session[1])
+                    data = self.read_object(32768)
+                    if path == INTAKE_RULINGS_PATH:
+                        with campaign.enrollment_lock:
+                            result = intake.file_ruling(key, data)
+                            setup.bot_enrollment.reconcile()
+                    else:
+                        result = intake.file_core(key, data)
+                    self.send_json(HTTPStatus.OK, result)
+                except (TypeError, ValueError) as error:
+                    self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
+                return
             if path == START_FRESH_PATH:
                 try:
                     self.send_json(HTTPStatus.ACCEPTED, self.start_fresh(campaign, session[1]))
@@ -1908,6 +2062,20 @@ def serve(
                         HTTPStatus.BAD_REQUEST,
                         {"error": "Review the trial form and its required fields."},
                     )
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
+                return
+            if campaign.managed and path == SPECIALIST_WORK_PATH:
+                try:
+                    key = self.headers.get("Idempotency-Key", "")
+                    if not KEY.fullmatch(key):
+                        raise ValueError
+                    result = SpecialistWork(setup.game, setup.handler_rooms()).write(
+                        session[1], key, self.read_object(16384)
+                    )
+                    self.send_json(HTTPStatus.OK, result)
+                except (TypeError, ValueError):
+                    self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Use the specialist form."})
                 except WorkflowError as error:
                     self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
                 return
@@ -1989,7 +2157,7 @@ def serve(
                     key = self.headers.get("Idempotency-Key", "")
                     if not KEY.fullmatch(key):
                         raise ValueError
-                    data = self.read_object(96_000 if match[1] == "opening-save" else 16384)
+                    data = self.read_object(SETUP_WRITE_LIMITS.get(match[1], 16384))
                     if (
                         match[1] == "session-zero-briefing-offer"
                         and data.get("enable_ai") is True
@@ -2082,7 +2250,7 @@ def serve(
                     key = self.headers.get("Idempotency-Key", "")
                     if not KEY.fullmatch(key):
                         raise ValueError
-                    data = self.read_object(96_000 if match[2] == "opening-save" else 16384)
+                    data = self.read_object(SETUP_WRITE_LIMITS.get(match[2], 16384))
                     value = adapter.write(session[1], key, match[1], match[2], data)
                     self.send_json(HTTPStatus.OK, value)
                 except (TypeError, ValueError, UnicodeError):
@@ -2099,6 +2267,16 @@ def serve(
                     receipt = setup.communication(
                         session[1], match[1], message=(key, request["text"])
                     )
+                    recipient = receipt.pop("notice_recipient", None)
+                    if recipient:
+                        notice = self.queue_notice(
+                            "communication",
+                            setup,
+                            session[1],
+                            {"id": str(receipt["entry"]), "recipient": recipient},
+                        )
+                        if token := notice.get("dm_receipt"):
+                            receipt["dm_receipt"] = token
                     self.send_json(HTTPStatus.OK, receipt)
                 except (TypeError, ValueError, UnicodeError):
                     self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid message."})
@@ -2242,6 +2420,21 @@ def serve(
                                     "fictional_channel": data["fictional_channel"],
                                 },
                             )
+                        elif (
+                            campaign.managed
+                            and step == "creation-choice"
+                            and data.get("operation") == "mentor"
+                        ):
+                            viewer = session[1]
+                            receipt = setup.enrollment_choices.assign_mentor(
+                                viewer,
+                                key,
+                                data,
+                                handler=setup.handler,
+                                may_manage=lambda c: self.may_manage_enrollment(
+                                    campaign, c, viewer
+                                ),
+                            )
                         else:
                             receipt = setup.perform(session[1], key, step, data)
                         if bound_roster and step in (
@@ -2252,7 +2445,7 @@ def serve(
                             "bond-decision",
                         ):
                             setup.bot_enrollment.reconcile(owner=session[1].user_id)
-                    if step in ("bond", "scene-invite"):
+                    if step in ("bond", "live-bond", "scene-invite"):
                         receipt = self.queue_notice(
                             step.replace("-", "_"), setup, session[1], receipt
                         )

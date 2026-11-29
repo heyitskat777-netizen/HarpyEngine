@@ -3,11 +3,52 @@
 from rulebook_text import BOND_PROMPTS, BOOK, printed_fields
 from test_campaign_role_access import CONFIG, request, role_activity
 from test_handler_pilot_view import login
+from test_ledger import ADMIN, OTHER, PLAYER
+from test_ledger import ledger as ledger
 
 from girlframe.engine.bonds import PROMPTS
 from girlframe.engine.m2 import SENSOR_QUESTION_TEXT
 from girlframe.engine.m3_red_queen import QUESTIONS as QUEEN_QUESTIONS
 from girlframe.engine.m3_wyvern import QUESTIONS as WYVERN_QUESTIONS
+
+
+def test_personnel_file_projects_current_marks_only_to_sheet_owner(ledger):
+    from player_setup import PlayerSetup
+    from test_m2_game import setup_game
+
+    from girlframe.engine.m2 import TagState
+    from girlframe.services.m2_state import load_state
+
+    game, *_ = setup_game(ledger)
+    setup = PlayerSetup(ledger, ADMIN, PLAYER, OTHER, bound_roster=True)
+    setup.enable_activity_records()
+    setup.enable_scene_plays()
+    for marked in (True, False):
+        with ledger.transaction() as connection:
+            state = load_state(connection, ledger.campaign_id)
+            sheet = state.sheets[str(PLAYER.user_id)]
+            tag = (
+                sheet.tags[0]
+                if sheet.tags
+                else TagState(
+                    id="test-tag",
+                    label="Under review",
+                    giver=OTHER.user_id,
+                )
+            )
+            sheet.tags = [tag.model_copy(update={"marked": marked})]
+            identity = sheet.identities[0]
+            sheet.identities[0] = identity.model_copy(update={"marked": marked})
+            game.event(
+                connection, PLAYER.user_id, f"synthetic-mark-{marked}", "synthetic.marks", state
+            )
+        profile = setup.view(PLAYER)["profile"]
+        assert profile["tag_states"] == [{"name": "Under review", "marked": marked}]
+        assert profile["identities"][0] == {"name": identity.name, "marked": marked}
+        peer = setup.view(OTHER)
+        assert peer["profile"]["tag_states"] == []
+        own_public = next(row for row in peer["cadre"] if row["id"] == str(PLAYER.user_id))
+        assert {"tag_states", "identities"}.isdisjoint(own_public)
 
 
 def test_bond_prompt_indices_and_native_question_ids_are_preserved():

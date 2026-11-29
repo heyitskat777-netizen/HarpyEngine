@@ -34,3 +34,20 @@ def starting_kind(girl: str) -> Literal["Personal", "Intense"]:
 
 def starting_role(girl: str) -> str:
     return {"BONDED": "Pair", "NEWGIRL": "Mentor"}.get(girl, "Girl")
+
+
+def starting_bond_eligible(
+    girl: str, depth: str, *, outgoing: bool, is_assigned_mentor: bool | None = None
+) -> bool:
+    if girl == "NEWGIRL" and is_assigned_mentor is not None:
+        return is_assigned_mentor
+    return depth == starting_kind(girl) and (girl != "NEWGIRL" or outgoing)
+
+
+def starting_pair(candidates: tuple[tuple[str, bool], ...], chosen: str | None) -> str | None:
+    if chosen is not None:
+        return chosen if any(identity == chosen for identity, _ in candidates) else None
+    outgoing = tuple(identity for identity, sent in candidates if sent)
+    if len(outgoing) == 1:
+        return outgoing[0]
+    return candidates[0][0] if len(candidates) == 1 else None
