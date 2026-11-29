@@ -13,6 +13,7 @@ from girlframe.engine.creation_details import (
 from girlframe.engine.handler_setup import PilotRef
 from girlframe.engine.pair_assets import PairNames
 from girlframe.engine.shared_setup import AM_ROLES, CallsignChoice, CourtChoice
+from girlframe.services.activity_timing import _snowflake
 from girlframe.services.bonds import BondService
 from girlframe.services.creation_coordination import CoordinationService
 from girlframe.services.handler_setup import HandlerService
@@ -21,6 +22,12 @@ from girlframe.services.onboarding import WorkflowError
 from girlframe.services.pair_assets import PairService
 from girlframe.services.player_reset import awaiting_replacement
 from girlframe.services.shared_setup import SharedSetupService
+
+
+def _pilot_ref(raw):
+    if not isinstance(raw, dict):
+        raise ValueError("Use an exact pilot reference.")
+    return PilotRef.model_validate(raw | {"user_id": _snowflake(raw.get("user_id"))})
 
 
 class EnrollmentChoices:
@@ -33,11 +40,21 @@ class EnrollmentChoices:
         self.handler = HandlerService(self.store)
         self.bonds = BondService(self.store, enrollment=True)
 
+    @staticmethod
+    def _matching_mentor_bond(open_bonds, owner, mentor):
+        return next((
+            bond for bond in open_bonds
+            if {bond["source_id"], bond["target_id"]} == {str(owner), str(mentor)}
+        ), None)
+
     def mentor_bonds(self, connection, viewer, *, may_observe):
         self.game.authorize(connection, viewer, game=False)
         state = load_state(connection, self.store.campaign_id)
         revision, setup = self.handler.current(connection)
         is_handler = setup.handler_id == viewer.user_id
+        may_assign = is_handler or (
+            may_observe and setup.handler_id == self.store.policy.application_id
+        )
         roster = {
             uid: {
                 "id": str(uid),
@@ -67,24 +84,17 @@ class EnrollmentChoices:
                 "depth": starting_kind("NEWGIRL"),
                 "state": "unassigned",
             }
+            open_bonds = self.bonds._open(connection, str(owner))
+            current = self._matching_mentor_bond(open_bonds, owner, mentor_id)
+            if may_assign and not current:
+                peers = [peer for uid, peer in roster.items() if uid != owner]
+                if peers:
+                    row["assignment"] = {"revision": revision, "options": peers}
             if row["mentor"] is None:
-                if is_handler:
-                    row["assignment"] = {
-                        "revision": revision,
-                        "options": [peer for uid, peer in roster.items() if uid != owner],
-                    }
                 if owns_proposal and len(roster) > 1:
                     row["request_assignment"] = True
                 rows.append(row)
                 continue
-            open_bonds = self.bonds._open(connection, str(owner))
-            current = next(
-                (
-                    bond for bond in open_bonds
-                    if {bond["source_id"], bond["target_id"]} == {str(owner), str(mentor_id)}
-                ),
-                None,
-            )
             row["state"] = current["state"] if current else "unfiled"
             if not current and owns_proposal:
                 blocker = self.bonds._enrollment_blocker(
@@ -116,6 +126,43 @@ class EnrollmentChoices:
                         )
             rows.append(row)
         return {"records": rows}
+
+    def assign_mentor(self, viewer, key, data, *, handler, may_manage):
+        if data.keys() != {"operation", "revision", "newgirl", "mentor"} or type(data["revision"]) is not int:
+            raise ValueError("Use the current Mentor assignment record.")
+        newgirl = _pilot_ref(data["newgirl"])
+        mentor = _pilot_ref(data["mentor"])
+        delegated = viewer.user_id != handler.user_id
+
+        def guard(connection):
+            self.game.authorize(connection, viewer, game=False)
+            if delegated and (
+                handler.user_id != self.store.policy.application_id or not may_manage(connection)
+            ):
+                raise WorkflowError("Only the Handler or an authorized campaign organizer can file this assignment.")
+            if self.handler.current(connection)[0] != data["revision"]:
+                return  # HarpyEngine handles exact retries and stale setup revisions.
+            state = load_state(connection, self.store.campaign_id)
+            if str(newgirl.user_id) in state.sheets or awaiting_replacement(state, newgirl.user_id):
+                raise WorkflowError("Choose a Newgirl still in enrollment.")
+            roster = self.handler._roster(connection)
+            if any(roster.get(ref.user_id, {}).get("callsign", "RECRUIT") == "RECRUIT" for ref in (newgirl, mentor)):
+                raise WorkflowError("Both pilots must have a filed callsign.")
+            current = self.handler.mentor_for(connection, newgirl.user_id)
+            if current and current.mentor == mentor:
+                raise WorkflowError("This Mentor is already assigned.")
+            if current and self._matching_mentor_bond(
+                self.bonds._open(connection, str(newgirl.user_id)),
+                newgirl.user_id, current.mentor.user_id,
+            ):
+                raise WorkflowError("Resolve the existing Mentor Bond before changing the assignment.")
+
+        with self.store.source_guard(guard):
+            return self.handler.mentor(
+                handler if delegated else viewer,
+                f"activity-mentor:{viewer.user_id}:{key}" if delegated else key,
+                data["revision"], newgirl, mentor,
+            )
 
     def view(self, viewer, bonds):
         with self.store.engine.connect() as c:
@@ -268,8 +315,8 @@ class EnrollmentChoices:
                 viewer,
                 key,
                 data["revision"],
-                PilotRef.model_validate_json(json.dumps(data["newgirl"])),
-                PilotRef.model_validate_json(json.dumps(data["mentor"])),
+                _pilot_ref(data["newgirl"]),
+                _pilot_ref(data["mentor"]),
             )
         if op == "pair":
             return self.pair.choose(

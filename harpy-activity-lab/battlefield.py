@@ -344,6 +344,14 @@ class Battlefield:
                             else roster_sheet.review.creation.frame_name,
                             "heat": roster_sheet.heat,
                             "tags": [tag.label for tag in roster_sheet.tags],
+                            "tag_states": [
+                                {"name": tag.label, "marked": tag.marked}
+                                for tag in roster_sheet.tags
+                            ],
+                            "identities": [
+                                {"name": identity.name, "marked": identity.marked}
+                                for identity in roster_sheet.identities
+                            ],
                             "upgrades": frame_upgrades(
                                 self.registry, runtime.model_dump() if runtime else None
                             ),

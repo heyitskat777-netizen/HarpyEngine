@@ -761,6 +761,54 @@ function mountMentorBonds(parent) {
   parent.append(panel);
   let request = 0;
 
+  function assignmentEditor(row) {
+    const form = reviewElement("form");
+    form.className = "mentor-assignment";
+    const field = reviewElement("label", "Mentor");
+    const select = reviewElement("select");
+    select.required = true;
+    select.setAttribute("aria-label", "Mentor for " + row.newgirl.callsign);
+    select.append(new Option("Select pilot", ""));
+    for (const peer of row.assignment.options) select.append(new Option(peer.callsign, peer.id));
+    select.value = row.mentor?.id ?? "";
+    field.append(select);
+    const submit = reviewElement("button", "File assignment");
+    submit.type = "submit";
+    submit.className = "primary";
+    const feedback = reviewElement("p");
+    feedback.setAttribute("role", "status");
+    feedback.hidden = true;
+    form.append(field, submit, feedback);
+    const syncSelection = () => { submit.disabled = !select.value || select.value === row.mentor?.id; };
+    select.addEventListener("change", syncSelection);
+    syncSelection();
+    const perspective = perspectiveKey();
+    let previous, key;
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (submit.disabled || perspective !== perspectiveKey()) return;
+      const peer = row.assignment.options.find(item => item.id === select.value);
+      if (!peer) return;
+      if (previous !== peer.id) { previous = peer.id; key = crypto.randomUUID(); }
+      const ref = pilot => ({user_id:pilot.id, character_revision:pilot.revision});
+      submit.disabled = select.disabled = true;
+      feedback.hidden = false;
+      feedback.textContent = "Filing assignment…";
+      try {
+        await sendRecord("creation-choice", {
+          operation:"mentor", revision:row.assignment.revision, newgirl:ref(row.newgirl), mentor:ref(peer),
+        }, key, false);
+        await Promise.all([refreshScene(), refresh()]);
+      } catch (error) {
+        feedback.textContent = error.message;
+      } finally {
+        select.disabled = false;
+        syncSelection();
+      }
+    });
+    return form;
+  }
+
   function openRecord(row, botRequest, opener) {
     const {dialog, contents, feedback} = reviewDialog("Mentor Bond", opener);
     feedback.textContent = "";
@@ -816,25 +864,6 @@ function mountMentorBonds(parent) {
       field.append(notes);
       form.append(field);
       add("File proposal", "bond", () => ({...row.offer, context:notes.value}), true);
-    } else if (row.assignment?.options.length) {
-      const field = reviewElement("label", "Assigned Mentor");
-      const mentor = reviewElement("select");
-      mentor.required = true;
-      const option = reviewElement("option", "Select pilot");
-      option.value = "";
-      mentor.append(option);
-      for (const peer of row.assignment.options) {
-        const choice = reviewElement("option", peer.callsign);
-        choice.value = peer.id;
-        mentor.append(choice);
-      }
-      field.append(mentor);
-      form.append(field);
-      const ref = pilot => ({user_id:pilot.id, character_revision:pilot.revision});
-      add("File assignment", "creation-choice", () => ({
-        operation:"mentor", revision:row.assignment.revision, newgirl:ref(row.newgirl),
-        mentor:ref(row.assignment.options.find(peer => peer.id === mentor.value)),
-      }), true);
     } else if (botRequest) {
       add("Request Handler setup", "bot-enrollment", () => botRequest, true);
     } else {
@@ -878,7 +907,6 @@ function mountMentorBonds(parent) {
         const label = row.offer ? "File Mentor Bond"
           : row.decisions?.includes("accept") ? "Review Bond"
           : row.record ? "Open Bond record"
-          : row.assignment?.options.length ? "Assign Mentor"
           : row.request ? "Request Handler setup" : "";
         if (label) {
           const button = reviewElement("button", label);
@@ -887,6 +915,7 @@ function mountMentorBonds(parent) {
           button.addEventListener("click", () => openRecord(row, row.request, button));
           entry.append(button);
         }
+        if (row.assignment) entry.append(assignmentEditor(row));
         return entry;
       }));
     } catch (error) {

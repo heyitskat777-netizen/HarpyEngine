@@ -1453,6 +1453,10 @@ class PlayerSetup:
                         own_sheet.get("frame_runtime") or own_sheet["review"]["creation"]
                     )["frame_name"],
                     "tags": [tag["label"] for tag in own_sheet["tags"]],
+                    "tag_states": [
+                        {"name": tag["label"], "marked": tag["marked"]}
+                        for tag in own_sheet["tags"]
+                    ],
                     "identities": [
                         {"name": identity["name"], "marked": identity["marked"]}
                         for identity in own_sheet["identities"]

@@ -1563,6 +1563,22 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     return group;
   }
 
+  function sheetMarks(records) {
+    if (!records?.length) return "None";
+    const list = element("ul", undefined, "records sheet-marks");
+    for (const {name, marked} of records) {
+      const row = element("li");
+      row.append(element("span", name));
+      if (marked) {
+        const stamp = element("span", "Marked", "file-stamp");
+        stamp.dataset.condition = "marked";
+        row.append(stamp);
+      }
+      list.append(row);
+    }
+    return list;
+  }
+
   function renderPeople(pilots) {
     const {pilot:selected, profile, tactical} = pilotFile(pilots);
     const file = document.getElementById("profile-data");
@@ -1573,9 +1589,10 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       const records = [["Frame", frameName ? button(frameName, () => navigate({folder:"frame"}), "link-button") : "Unassigned"],
         ["Girl", selected.girl ?? "Unassigned"]];
       if (profile) {
-        records.push(["Heat", String(profile.heat)], ["Tags", profile.tags.join(", ") || "None"]);
+        const tags = profile.tag_states ?? profile.tags.map(name => ({name}));
+        records.push(["Heat", String(profile.heat)], ["Tags", sheetMarks(tags)]);
         if (profile.identities?.length) {
-          records.push(["Identities", profile.identities.map(item => item.name + (item.marked ? " (marked)" : "")).join(", ")]);
+          records.push(["Identities", sheetMarks(profile.identities)]);
         }
       }
       if (view.folder === "profile") {

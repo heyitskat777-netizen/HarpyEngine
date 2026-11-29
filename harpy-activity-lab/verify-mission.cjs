@@ -768,6 +768,8 @@ async function openPilot(browser, server, role, failFirstMissionPost = false, ca
       const player = JSON.parse(body);
       player.bond_setup = {slots:0, targets:[]};
       player.sheet_reset = {callsign:player.callsign, character:"synthetic-sheet", revision:1};
+      player.profile.tag_states = [{name:"Under review", marked:true}, {name:"Reliable", marked:false}];
+      player.profile.identities = [{name:"Programmed", marked:true}, {name:"Wired", marked:false}];
       const own = player.cadre.find(pilot => pilot.own);
       own.artwork = "pilot-sorrow";
       own.frame_artwork = "frame-janus";
@@ -1123,6 +1125,8 @@ async function verifyResponsiveHud(browser, server) {
           assert.equal(await view.locator(".layout > aside, #pilot-footer").count(), 0);
           assert.equal(await view.getByRole("button", {name:"Personnel records",exact:true}).count(), id === "profile" ? 1 : 0);
           if (id === "profile") {
+            const marked = current.locator('.sheet-marks li:has([data-condition="marked"])');
+            assert.deepEqual(await marked.allTextContents(), ["Under reviewMarked", "ProgrammedMarked"]);
             const actions = current.getByRole("group", {name:"Pilot file actions"});
             const buttons = actions.getByRole("button");
             assert.deepEqual(await buttons.allTextContents(), ["Bonds", "Restart character"]);
@@ -1148,6 +1152,14 @@ async function verifyResponsiveHud(browser, server) {
             await pilots.getByText("Awaiting activation", {exact:true}).waitFor();
             await dialog.getByRole("heading", {name:"NPC Bonds", exact:true}).waitFor();
             await dialog.getByText("WORKSHOP NPC", {exact:true}).waitFor();
+            const stamps = await dialog.locator(".live-bond-list li").evaluateAll(rows => rows.map(row => {
+              const name = row.firstElementChild.getBoundingClientRect();
+              const badge = row.lastElementChild.getBoundingClientRect();
+              return {right:badge.right, separate:name.right <= badge.left + 1};
+            }));
+            if (!stamps.every(stamp => stamp.separate && closeEnough(stamp.right, stamps[0].right))) {
+              issues.push({context, name:"Bonds stamp alignment", stamps});
+            }
             const depth = dialog.getByLabel("Proposed depth", {exact:true});
             await dialog.getByLabel("Pilot", {exact:true}).selectOption("reserve-file");
             assert(await depth.locator('option[value="1"]').isDisabled());

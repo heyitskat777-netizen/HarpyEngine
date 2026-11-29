@@ -387,6 +387,74 @@ def test_cadre_uses_current_bond_depth_and_mentor_roles(ledger):
     }
 
 
+def test_campaign_organizer_can_file_mentor_selection_without_answering_bond(tmp_path):
+    from http import HTTPStatus
+
+    from test_campaign_role_access import request, role_activity
+    from test_handler_pilot_view import login
+
+    setup = "/api/player-setup"
+    desk = "/api/campaign-opening/mentor-bonds"
+    with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as host:
+        organizer = login(host, "handler")
+        learner = login(host, "role-pilot")
+        first = login(host, "invited")
+        second = login(host, "other")
+        query = "?campaign=" + request(host, "/api/campaigns", learner)["campaigns"][0]["id"]
+        for token, name, girl in (
+            (first, "FIRST", "AM"), (second, "SECOND", "AM"),
+            (learner, "LEARNER", "NEWGIRL"), (organizer, "CADET", "NEWGIRL"),
+        ):
+            profile = request(host, setup + query, token)
+            request(host, setup + "/profile" + query, token, {
+                "revision": profile["revision"], "callsign": name,
+                "girl_playbook": girl, "frame_playbook": "JANUS",
+            })
+        rows = request(host, desk + query, organizer)["records"]
+        assert [row["newgirl"]["callsign"] for row in rows] == ["CADET", "LEARNER"]
+        _, row = rows
+        assert row["mentor"]["callsign"] == "FIRST"
+        assert "assignment" not in request(host, desk + query, learner)["records"][0]
+
+        def ref(pilot):
+            return {"user_id": pilot["id"], "character_revision": pilot["revision"]}
+
+        options = {pilot["callsign"]: pilot for pilot in row["assignment"]["options"]}
+        assert set(options) == {"CADET", "FIRST", "SECOND"}
+        path = setup + "/creation-choice" + query
+        choice = {
+            "operation": "mentor", "revision": row["assignment"]["revision"],
+            "newgirl": ref(row["newgirl"]), "mentor": ref(options["SECOND"]),
+        }
+        key = str(uuid4())
+        request(host, path, learner, choice, HTTPStatus.CONFLICT, key=key)
+        request(host, path, organizer, choice | {
+            "mentor": choice["mentor"] | {"user_id": int(choice["mentor"]["user_id"])},
+        }, HTTPStatus.BAD_REQUEST)
+        receipt = request(host, path, organizer, choice, key=key)
+        assert request(host, path, organizer, choice, key=key) == receipt
+
+        selected, = request(host, desk + query, learner)["records"]
+        assert selected["state"] == "unfiled" and selected["mentor"]["callsign"] == "SECOND"
+        current, = [item for item in request(host, desk + query, organizer)["records"]
+                    if item["newgirl"]["callsign"] == "LEARNER"]
+        offer = request(host, setup + "/bond" + query, learner, selected["offer"] | {"context": ""})
+        request(host, path, organizer, choice | {
+            "revision": current["assignment"]["revision"], "mentor": ref(options["FIRST"]),
+        }, HTTPStatus.CONFLICT)
+        bond_path = setup + "/bond-decision" + query
+        decision = {"id": offer["id"], "revision": offer["revision"], "decision": "accept"}
+        request(host, bond_path, organizer, decision, HTTPStatus.CONFLICT)
+        request(host, bond_path, second, decision)
+
+    with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as host:
+        organizer = login(host, "handler")
+        rows = request(host, desk + query, organizer)["records"]
+        selected, = [row for row in rows if row["newgirl"]["callsign"] == "LEARNER"]
+        assert selected["mentor"]["callsign"] == "SECOND" and selected["state"] == "accepted"
+        assert "assignment" not in selected
+
+
 def test_bonds_panel_recovers_late_starting_agreement_and_shows_actual_npc(ledger):
     from player_setup import PlayerSetup
     from test_m2_game import setup_game

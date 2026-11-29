@@ -1120,6 +1120,11 @@ def serve(
         def may_preview_setup(self, campaign, viewer):
             return bot_setup_organizer(campaign) == viewer.user_id
 
+        def may_manage_mentor_desk(self, campaign, connection, viewer):
+            return self.may_preview_setup(campaign, viewer) or (
+                activity_facilitator(connection, campaign.setup.store) == viewer.user_id
+            )
+
         def start_fresh(self, campaign, viewer):
             if not self.may_preview_setup(campaign, viewer):
                 raise SignInError(HTTPStatus.FORBIDDEN, "Only the campaign owner can start fresh.")
@@ -1561,11 +1566,9 @@ def serve(
                 try:
                     _, viewer = self.session()
                     with setup.store.engine.connect() as connection:
-                        may_observe = self.may_preview_setup(campaign, viewer) or (
-                            activity_facilitator(connection, setup.store) == viewer.user_id
-                        )
                         record = setup.enrollment_choices.mentor_bonds(
-                            connection, viewer, may_observe=may_observe
+                            connection, viewer,
+                            may_observe=self.may_manage_mentor_desk(campaign, connection, viewer),
                         )
                     for row in record["records"]:
                         if row.pop("request_assignment", False):
@@ -2372,6 +2375,12 @@ def serve(
                                     "text": data["text"],
                                     "fictional_channel": data["fictional_channel"],
                                 },
+                            )
+                        elif campaign.managed and step == "creation-choice" and data.get("operation") == "mentor":
+                            viewer = session[1]
+                            receipt = setup.enrollment_choices.assign_mentor(
+                                viewer, key, data, handler=setup.handler,
+                                may_manage=lambda c: self.may_manage_mentor_desk(campaign, c, viewer),
                             )
                         else:
                             receipt = setup.perform(session[1], key, step, data)
