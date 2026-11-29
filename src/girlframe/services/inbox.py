@@ -306,7 +306,7 @@ class InboxService:
                         row["revision"],
                     )
                 if row["girl_playbook"] == "BONDED":
-                    choice = PairService(self.store)._choice(connection, row)
+                    choice = PairService(self.store)._choice(connection, row, row["target_id"])
                     if row["target_id"] == user and not choice.names:
                         task(
                             "assets:" + row["id"],
