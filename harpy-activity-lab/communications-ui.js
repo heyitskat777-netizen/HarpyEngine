@@ -238,7 +238,7 @@ export function communicationsUI(request, onUpdate, artwork, refreshDelivery) {
       name.className = "contact-name";
       name.textContent = contact.label;
       name.title = contact.label;
-      role.className = "eyebrow";
+      role.className = "record-status";
       role.textContent = contact.bot ? "Handler · Bot" : contact.role === contact.label ? "Foundation command" : contact.role;
       image.className = "dialogue-portrait";
       portrait(image,contact);

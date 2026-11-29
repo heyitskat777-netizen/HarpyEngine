@@ -92,7 +92,7 @@
 <dialog id="mail-reader" class="activity-dialog terminal-dialog" aria-labelledby="mail-reader-title">
   <header class="record-heading"><h2 id="mail-reader-title">Dispatch record</h2><form method="dialog"><button aria-label="Close dispatch record">×</button></form></header>
   <div class="terminal-panel">
-    <div class="terminal-line"><span>Foundation / Mail spool</span><span class="terminal-state">AUTHORIZED RECIPIENT</span></div>
+    <div class="terminal-line"><span>Foundation / Mail spool</span><span class="terminal-state">AUTHORIZED</span></div>
     <div id="offers" aria-label="Mission offers"></div>
     <div id="inbox-bonds" aria-label="Bond records"></div>
     <div id="inbox-intel" aria-label="Shared intel"></div>
@@ -185,7 +185,7 @@
       </div>
       <div id="tactical-panel" hidden>
         <div class="record-heading"><h3 id="tactical-title">Relay perimeter drill</h3><div class="actions" id="tactical-toolbar" aria-label="Battlefield commands"></div></div>
-        <p id="tactical-turn-strip" class="tactical-turn-strip" aria-live="polite" hidden></p>
+        <p id="tactical-turn-strip" class="tactical-turn-strip stamped-row" aria-live="polite" hidden></p>
         <div id="tactical-grid" role="group" aria-label="Tactical board"></div>
         <ul id="tactical-map-key" class="map-key" aria-label="Tactical map legend" hidden>
           <li><span class="map-swatch terrain" data-tile="w" aria-hidden="true"></span>Walls</li>
@@ -199,7 +199,7 @@
     </section>
     <section data-pane="missions" class="record-card" aria-labelledby="mission-title" hidden>
       <h2 id="mission-title">Dispatch desk</h2>
-      <div class="terminal-line"><span>Foundation / Mission ledger</span><span class="terminal-state">AUTHORIZED ASSIGNMENTS</span></div>
+      <div class="terminal-line"><span>Foundation / Mission ledger</span><span class="terminal-state">ASSIGNMENTS</span></div>
       <p id="mission-result" role="status"></p>
       <div id="mission-desk"></div>
     </section>
@@ -440,7 +440,7 @@
   <p id="creation-choices-feedback" role="status"></p>
 </dialog>
 <script type="module">
-import {popupAction, popupContext, renderDraftDialog} from "/popup-ui.js";
+import {popupAction, popupContext, recordStatus, renderDraftDialog} from "/popup-ui.js";
 import {intakeUI} from "/intake-ui.js";
 const status = document.getElementById("status");
 const retryActivity = document.getElementById("retry-activity");
@@ -918,17 +918,11 @@ function mountMentorBonds(parent) {
         const detail = reviewElement("div");
         detail.append(reviewElement("strong", row.newgirl.callsign),
           reviewElement("p", row.mentor ? "Mentor · " + row.mentor.callsign : "Mentor assignment pending"));
-        const status = reviewElement("span", {
+        const status = {
           unassigned:"Awaiting Handler", unfiled:"Awaiting " + row.newgirl.callsign,
           pending:"Awaiting " + row.waiting_on, accepted:"Countersigned",
-        }[row.state]);
-        status.className = "file-stamp";
-        const stamp = reviewElement("span", row.depth + " Bond");
-        stamp.className = "file-stamp";
-        const stamps = reviewElement("div");
-        stamps.className = "file-stamps";
-        stamps.append(stamp, status);
-        entry.append(detail, stamps);
+        }[row.state];
+        entry.append(detail, recordStatus(row.depth, {stamp:true, detail:status}));
         if (row.blocker) {
           const blocker = reviewElement("p", row.blocker);
           blocker.className = "mentor-blocker";
@@ -2120,7 +2114,7 @@ function updateSpecialistForm() {
     return;
   }
   renderRecordMetadata(document.getElementById("scene-action-record"), {
-    location:card.room_name ?? active?.name, state:card.waiting ? "Awaiting response" : "Action required",
+    location:card.room_name ?? active?.name, state:card.waiting ? "Awaiting response" : "Your response",
     owner:card.waiting ? undefined : currentPlayer.callsign,
   });
   document.getElementById("scene-action-title").textContent = card.instruction;
@@ -2155,7 +2149,7 @@ function updateBeneathWork() {
   if (dialog.dataset.role === "work") {
     const assigned = cards.some(card => card.action);
     renderRecordMetadata(document.getElementById("scene-action-record"), {
-      location:dialog.dataset.location, state:assigned ? "Action required" : "No decision assigned",
+      location:dialog.dataset.location, state:assigned ? "Your response" : "No decision assigned",
       owner:assigned ? currentPlayer?.callsign : undefined,
     });
   }

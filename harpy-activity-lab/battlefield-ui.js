@@ -1,5 +1,5 @@
 import {facilityLabels, markTerrain, playCard, playRail, renderRecordMetadata, sheetPlayCaption, terrainNames} from "/foundation-ui.js";
-import {closePopup, popupAction, renderDraftDialog, showSelectionText} from "/popup-ui.js";
+import {closePopup, popupAction, recordStatus, renderDraftDialog, showSelectionText} from "/popup-ui.js";
 import {renderRiskChoice, renderTagDecision} from "/player-setup.js";
 
 const orderChoices = new Set(["order_response", "order_disobey"]);
@@ -763,13 +763,14 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork)
       control.addEventListener("click", () => submit(command, data));
       toolbar.append(control);
     };
-    const status = encounter.running
-      ? encounter.active ? `Round ${encounter.round} · ${encounter.active}${encounter.enemy_turn ? " · Enemy turn" : encounter.yours ? " · Your turn" : " · Active pilot"}`
-        : "No pilots remain in the current turn order"
-      : encounter.placement_pending ? "Awaiting placement review"
-        : encounter.joined ? "Preparing encounter" : encounter.can_join ? "Admission open" : "Admission pending";
+    const inTurn = encounter.running && encounter.active;
+    const label = inTurn ? `Round ${encounter.round} · ${encounter.active}`
+      : encounter.running ? "No pilots remain in the current turn order" : "Encounter";
+    const status = inTurn ? encounter.enemy_turn ? "Enemy turn" : encounter.yours ? "Your turn" : "Active pilot"
+      : encounter.running ? "" : encounter.placement_pending ? "Placement review"
+        : encounter.joined ? "Preparing" : encounter.can_join ? "Admission open" : "Admission pending";
     turnStrip.hidden = false;
-    turnStrip.textContent = status;
+    turnStrip.replaceChildren(node("span", label), recordStatus(status, {actionable:inTurn && encounter.yours}));
     turnStrip.toggleAttribute("data-your-turn", Boolean(encounter.yours && encounter.running));
     if (encounter.running) {
       if (encounter.can_end_turn) dispatch("End turn", "end-turn");
@@ -899,7 +900,7 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork)
     const owners = state.choices.map(choice => ({pilot:own, handler:"Handler", opponent:"Drill opponent"})[choice.role]);
     renderRecordMetadata(playRecord, {
       location:state.facility?.name ?? state.title,
-      state:state.choices.length ? "Action required" : state.play?.state === "complete" && !selection ? "Filed"
+      state:state.choices.length ? "Your response" : state.play?.state === "complete" && !selection ? "Filed"
         : state.busy ? "Play in progress" : "Play instructions",
       owner:[...new Set(owners.filter(Boolean))].join(" · "),
     });

@@ -1,4 +1,4 @@
-import {closePopup, popupAction} from "/popup-ui.js";
+import {closePopup, popupAction, recordStatus} from "/popup-ui.js";
 
 const PHASES = {
   offered: "Offer filed",
@@ -183,8 +183,12 @@ export function renderMissions(target, data, {send, respond, responding, openOff
     card.dataset.missionId = mission.id;
     card.tabIndex = -1;
     const ref = {id: mission.id, revision: mission.revision};
-    card.append(element("p", missionStatus(mission), "eyebrow"),
-      element("h3", mission.objective));
+    const heading = element("header", undefined, "stamped-row mission-heading");
+    heading.append(element("h3", mission.objective), recordStatus(PHASES[mission.phase] ?? mission.phase, {
+      actionable:mission.needs_response,
+      detail:mission.needs_response ? "Reply needed" : WAITING[mission.waiting_on],
+    }));
+    card.append(heading);
     if (mission.introductory) card.append(element("p", "Introductory mission"));
     if (mission.hard_stake) card.append(element("p", mission.hard_stake));
     if (mission.response) {

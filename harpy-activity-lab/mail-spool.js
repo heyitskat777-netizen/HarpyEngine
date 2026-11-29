@@ -1,9 +1,17 @@
+import {recordStatus} from "/popup-ui.js";
+
 export function dispatchState(entry) {
   if (entry.required && entry.owned !== false) return "Your response required";
   if (entry.required || entry.waiting) {
     return entry.owner ? "Waiting on " + entry.owner : entry.status ?? "Waiting for a response";
   }
   return entry.status ?? "Filed";
+}
+
+export function dispatchLabel(entry) {
+  if (entry.required && entry.owned !== false) return "Reply needed";
+  if (entry.required || entry.waiting) return "Waiting";
+  return dispatchState(entry);
 }
 
 export function mailSpool(inbox, list, reader, badge, pictureSender, onAssignments) {
@@ -65,7 +73,7 @@ export function mailSpool(inbox, list, reader, badge, pictureSender, onAssignmen
       const row = document.createElement("li");
       const open = document.createElement("button");
       open.type = "button";
-      open.className = "mail-entry";
+      open.className = "mail-entry stamped-row";
       open.dataset.mailId = entry.id;
       const subject = entry.title ?? entry.subject ?? "Dispatch record";
       open.setAttribute("aria-label", entry.label ?? subject);
@@ -75,13 +83,14 @@ export function mailSpool(inbox, list, reader, badge, pictureSender, onAssignmen
       const unread = assigned && !viewed.has(entry.id);
       row.dataset.unread = String(unread);
       const state = dispatchState(entry);
-      for (const [value, role] of [[subject, "subject"], [state, "status"]]) {
-        if (!value) continue;
-        const text = document.createElement("span");
-        text.className = "mail-" + role;
-        text.textContent = value;
-        open.append(text);
-      }
+      const title = document.createElement("span");
+      title.className = "mail-subject";
+      title.textContent = subject;
+      const status = dispatchLabel(entry);
+      open.append(title, recordStatus(status, {
+        actionable: assigned,
+        detail: status === "Waiting" && state !== status ? state : undefined,
+      }));
       const metadata = [["From",entry.sender ?? "Foundation operations"]];
       if (entry.recipient) metadata.push(["To",entry.recipient]);
       if (assigned) metadata.push(["Assigned to",entry.owner ?? callsign]);

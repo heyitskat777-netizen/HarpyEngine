@@ -12,13 +12,7 @@
   font-size: clamp(24px, 4vw, 32px);
   letter-spacing: -.02em;
 }
-.handover-section-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 4px 12px;
-}
+.handover-section-heading > span { justify-self: end; text-align: end; }
 .handover h3 { font-size: 16px; }
 .handover h4 { font-size: 15px; }
 .handover-rows {
@@ -28,10 +22,6 @@
   list-style: none;
 }
 .handover-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px 14px;
   padding: 12px 0;
   border-block-end: 1px solid var(--line);
 }
@@ -51,8 +41,8 @@
   color: var(--quiet-ink);
   font-size: 13px;
 }
-.handover-status { color: var(--key); }
 .handover-actions {
+  grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -74,7 +64,6 @@
 @media (max-width: 620px) {
   .handover-row { gap: 5px 8px; }
   .handover-row button { min-block-size: 44px; max-inline-size: 135px; font-size: 12px; }
-  .handover-actions { justify-content: flex-start; }
 }
 .handover-assigned:not([hidden]) {
   border-inline-start: 3px solid var(--key);

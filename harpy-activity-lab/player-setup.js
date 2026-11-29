@@ -1,7 +1,6 @@
 import {decisionName, playCard, playName, playRail, renderRecordMetadata} from "/foundation-ui.js";
 import {catalog, renderPlaybookFields} from "/character-draft-ui.js";
-import {popupAction, renderDraftDialog, showSelectionText} from "/popup-ui.js";
-import {dispatchState} from "/mail-spool.js";
+import {popupAction, recordStatus, renderDraftDialog, showSelectionText} from "/popup-ui.js";
 
 let fieldSequence = 0;
 
@@ -567,7 +566,7 @@ export function renderScenePlays(target, scene, send, openBattlefieldPlay) {
       const assigned = [...(state?.choices ?? []), ...(related?.choices ?? [])];
       renderRecordMetadata(document.getElementById("scene-action-record"), {
         location:scene.name,
-        state:assigned.length ? "Your response required" : state?.current?.state === "complete" ? "Filed"
+        state:assigned.length ? "Your response" : state?.current?.state === "complete" ? "Filed"
           : state?.current?.state === "aborted" ? "Voided" : state?.waiting ? "Awaiting response" : "Play instructions",
         owner:assigned.length ? [...new Set(assigned.map(choice => choice.role === "handler" ? "Handler" : "You"))].join(" · ") : undefined,
       });
@@ -627,9 +626,11 @@ export function renderHandlerPlaybook(target, book, send) {
   reference.append(element("h3", "Handler rulebook"));
   const index = element("ul", undefined, "records");
   for (const play of book.plays) {
-    const line = element("li");
-    const status = play.playable ? "Effect form available" : "Reference only in the Activity";
-    line.append(element("strong", play.label), element("p", play.page ? status + " · Rulebook p. " + play.page : status));
+    const line = element("li", undefined, "stamped-row");
+    const title = element("span");
+    title.append(element("strong", play.label));
+    if (play.page) title.append(element("small", "Rulebook p. " + play.page, "record-caption"));
+    line.append(title, recordStatus(play.playable ? "Form available" : "Reference only"));
     index.append(line);
   }
   reference.append(index);
@@ -1134,7 +1135,7 @@ export function renderHandlerSceneChoices(target, cards, send) {
     dialog.dataset.content = key;
     if (group.length) dialog.dataset.location = group[0].room_name;
     renderRecordMetadata(document.getElementById("scene-action-record"), {
-      location:dialog.dataset.location, state:group.length ? dispatchState({required:true}) : "No decision assigned",
+      location:dialog.dataset.location, state:group.length ? "Your response" : "No decision assigned",
       owner:group.length ? "Handler" : undefined,
     });
     dialog.dispatchEvent(new Event("beneath-source"));
@@ -1169,10 +1170,11 @@ export function renderHandlerSceneChoices(target, cards, send) {
     open.setAttribute("aria-label", scene.room_name + " · " + label);
     open.dataset.playDecisions = group.map(card => card.choice.id).join(" ");
     const details = element("div", undefined, "handover-copy");
-    details.append(element("h3", label), element("p", scene.room_name, "handover-meta"),
-      element("p", dispatchState({required:true}), "eyebrow handover-status"));
-    const row = element("li", undefined, "handover-row");
-    row.append(details,open);
+    details.append(element("h3", label), element("p", scene.room_name, "handover-meta"));
+    const row = element("li", undefined, "handover-row stamped-row");
+    const actions = element("div", undefined, "handover-actions");
+    actions.append(open);
+    row.append(details, recordStatus("Your response", {actionable:true}), actions);
     reviews.append(row);
   }
   if (reviews.childElementCount) target.append(reviews);
@@ -2089,8 +2091,9 @@ export function renderPlayerSetup(target, state, send, bondTarget = target, wiza
       if (state.bot_enrollment) {
         const bot = state.bot_enrollment;
         const terminal = element("section",undefined,"record-card terminal-panel");
-        terminal.append(element("h3","Foundation / Handler enrollment"),
-          element("p",bot.status,"eyebrow"),element("p",bot.description));
+        const heading = element("header", undefined, "stamped-row");
+        heading.append(element("h3", "Foundation / Handler enrollment"), recordStatus(bot.status));
+        terminal.append(heading, element("p", bot.description));
         if (review.status) terminal.append(element("p","Status filed · " + review.status));
         for (const note of bot.notes ?? []) terminal.append(element("p",note));
         if (bot.pending_choices) terminal.append(element("p","COUNTERSIGNATURE PENDING · Open Enrollment assignments to accept or decline the Handler's proposal."));
@@ -2144,11 +2147,14 @@ function renderStartingBonds(bondTarget, state, send, emphasize = false) {
     const controls = element("div", undefined, "actions");
     const direction = (bond.incoming ? "Incoming " : "Outgoing ")
       + (bond.role === "Mentor" ? "Mentor Bond" : "starting Bond");
-    const stamps = element("span", undefined, "file-stamps");
-    if (bond.depth) stamps.append(element("span", bond.depth + " Bond", "file-stamp"));
-    stamps.append(element("span", startingBondStatus(bond, state.stage === "active"), "file-stamp"));
-    header.append(element("h3", bond.counterpart ? direction + " / " + bond.counterpart : direction),
-      stamps);
+    const identity = element("div");
+    identity.append(element("h3", bond.counterpart || direction));
+    if (bond.counterpart) identity.append(element("p", direction, "record-caption"));
+    const incoming = bond.incoming && bond.state === "pending";
+    header.append(identity, recordStatus(bond.depth, {
+      stamp: true,
+      detail: incoming ? "Reply needed" : startingBondStatus(bond, state.stage === "active"),
+    }));
     record.append(header);
     record.append(element("p", bond.prompt + (bond.context ? " · " + bond.context : "")));
     if (bond.incoming && bond.state === "pending") {
@@ -2237,13 +2243,13 @@ export function renderLiveBondMail(target, records, respond) {
     file.dataset.mailFile = "live-bond:" + record.id;
     file.tabIndex = -1;
     file.hidden = true;
-    const line = element("div", undefined, "terminal-line");
-    line.append(element("span", "Foundation / Personnel records"),
-      element("span", liveBondStatus[record.status], "terminal-state"));
     const heading = element("header", undefined, "stamped-row");
-    heading.append(element("h3", record.sender + " / " + record.recipient),
-      element("span", liveBondDepth[record.before] + " → " + liveBondDepth[record.after], "file-stamp"));
-    file.append(line, heading);
+    heading.append(element("h3", record.sender + " / " + record.recipient), recordStatus(
+      liveBondDepth[record.before] + " → " + liveBondDepth[record.after], {
+        stamp: true, detail: liveBondStatus[record.status],
+      },
+    ));
+    file.append(heading);
     if (record.status === "superseded") {
       file.append(element("p", "The Bond or its personnel records changed after this proposal was filed."));
     }
@@ -2282,11 +2288,14 @@ function renderBondList(panel, title, bonds, empty) {
   const records = element("ul", undefined, "records live-bond-list");
   for (const bond of bonds) {
     const row = element("li", undefined, "stamped-row");
-    const stamps = element("span", undefined, "file-stamps");
-    for (const label of [bond.origin, liveBondDepth[bond.depth], bond.status].filter(Boolean)) {
-      stamps.append(element("span", label, "file-stamp"));
-    }
-    row.append(element("strong", bond.callsign), stamps);
+    const identity = element("span");
+    identity.append(element("strong", bond.callsign));
+    if (bond.origin) identity.append(element("small", bond.origin, "record-caption"));
+    const detail = {
+      "Awaiting activation": "Activation pending",
+      "Awaiting NPC assignment": "NPC link pending",
+    }[bond.status] ?? bond.status;
+    row.append(identity, recordStatus(liveBondDepth[bond.depth], {stamp:true, detail}));
     records.append(row);
   }
   panel.append(records);
@@ -2316,9 +2325,11 @@ export function renderPilotBondSetup(target, state, send, synchronize) {
     const requests = element("ul", undefined, "records live-bond-list");
     for (const record of pending) {
       const row = element("li", undefined, "stamped-row");
-      row.append(element("span", (record.incoming ? record.sender : record.recipient) + " · "
-        + liveBondDepth[record.before] + " → " + liveBondDepth[record.after]),
-      element("span", record.incoming ? "Review in Inbox" : "Awaiting " + record.recipient, "file-stamp"));
+      row.append(element("strong", record.incoming ? record.sender : record.recipient), recordStatus(
+        liveBondDepth[record.before] + " → " + liveBondDepth[record.after], {
+          stamp:true, detail:record.incoming ? "Review in Inbox" : "Awaiting " + record.recipient,
+        },
+      ));
       requests.append(row);
     }
     panel.append(element("h3", "Pending changes"), requests);

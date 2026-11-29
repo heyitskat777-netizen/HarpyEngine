@@ -475,6 +475,11 @@ async function verifySceneArchive(browser, server, previous) {
     const entryTime = owner.view.locator(".scene-directory-entry").filter({has:mainEntry}).locator("time");
     assert.equal(await entryTime.getAttribute("datetime"), ended);
     assert.match(await entryTime.textContent(), /^Ended /);
+    assert(await entryTime.evaluate(time => {
+      const row = time.parentElement;
+      return row.firstElementChild.getBoundingClientRect().right <= time.getBoundingClientRect().left
+        && !row.querySelector(".file-stamp");
+    }), "The Archive should place the end date beside the title.");
     for (const query of ["AFTER-ACTION", "hangar deck", previous.peerCallsign.toLowerCase()]) {
       await search.fill(query);
       await mainEntry.waitFor();
@@ -580,14 +585,14 @@ async function verifySceneArchive(browser, server, previous) {
       await owner.view.locator("#inbox-toggle").click();
       await owner.view.locator("#dispatch-decisions").click();
       const dispatch = owner.view.locator(`#mail-entries [data-mail-id="choice:${tag.id}:${tag.revision}"]`);
-      await dispatch.getByText("RESPONSE REQUIRED",{exact:true}).waitFor();
+      await dispatch.getByText("Reply needed",{exact:true}).waitFor();
       const profile = await (await api(owner,setup)).json();
       assert((await dispatch.getAttribute("aria-description")).includes("Assigned to " + profile.callsign));
       const count = await owner.view.locator("#decision-count").textContent();
       assert(Number(count) > 0);
       await dispatch.click();
       const play = owner.view.getByRole("dialog",{name:/Keep Your Head/i});
-      await play.locator("#scene-action-record").getByText("Action required",{exact:true}).waitFor();
+      await play.locator("#scene-action-record").getByText("Your response",{exact:true}).waitFor();
       await play.locator("#scene-action-record").getByText(name,{exact:true}).waitFor();
       await play.getByRole("button",{name:"Close scene Play",exact:true}).click();
       await owner.view.locator("#inbox-toggle").click();
@@ -609,12 +614,13 @@ async function verifySceneArchive(browser, server, previous) {
       await owner.view.locator("#dispatch-decisions").click();
       await owner.view.locator("#mail-entries").getByText("No actions assigned to you.",{exact:true}).waitFor();
       await owner.view.getByRole("button",{name:"Close inbox",exact:true}).click();
+      await owner.view.locator("#scene-command-rail").getByRole("button",{name:"Recover",exact:true}).click();
       await owner.view.locator('#scene-play-options button[data-play="keep_your_head"]').click();
       const filed = owner.view.getByRole("dialog",{name:/Keep Your Head/i});
       await filed.locator("#scene-action-record").getByText("Filed",{exact:true}).waitFor();
       await filed.getByRole("button",{name:"Close scene Play",exact:true}).click();
       await owner.view.locator('[data-folder="frame"]').click();
-      await owner.view.locator("#notice").filter({hasText:"Log equipment variances before handover."}).waitFor();
+      await owner.view.locator("#notice").filter({hasText:"Log equipment variances before handover."}).waitFor({state:"attached"});
       await owner.view.getByRole("button",{name:"Back",exact:true}).click();
     }
   }
@@ -782,9 +788,14 @@ async function openPilot(browser, server, role, failFirstMissionPost = false, ca
         options:[{token:"reserve-file", callsign:peer, depth:1, origin:"Starting Bond"},
           ...Array.from({length:4}, (_, i) => ({token:"pilot-" + i, callsign:"PILOT " + i, depth:2}))],
         starting_waiting:[{callsign:"NEW PILOT", depth:1, origin:"Second starting Bond", status:"Awaiting activation"}],
-        npc_bonds:[{callsign:"WORKSHOP NPC", depth:1, origin:"Starting NPC Bond"}],
+        npc_bonds:[{callsign:"WORKSHOP NPC", depth:1, origin:"Starting NPC Bond", status:"Awaiting NPC assignment"}],
         requests:[], other_bonds:[],
       };
+      const room = player.directory?.rooms.find(entry => entry.id === "relay");
+      if (room) player.directory.rooms.push({
+        ...room, id:"fixture-long-room", name:"North wing quarantine debrief and handover",
+        joined:false, play_active:false, kind:"lobby",
+      });
       return route.fulfill({json:player});
     }
     return route.fulfill({
@@ -1055,6 +1066,21 @@ async function verifyResponsiveHud(browser, server) {
           .map(control => [control.id || control.getAttribute("aria-label") || control.textContent, getComputedStyle(control).fontFamily]);
       });
       if (fonts.length) issues.push({context, name:name + " control fonts", fonts});
+      const misplaced = await panel.evaluate(node => [...node.querySelectorAll(
+        ".stamped-row > :is(.record-indicators, .asset-stamps), .terminal-line > .terminal-state",
+      )].flatMap(status => {
+        if (!status.getClientRects().length || !status.parentElement.firstElementChild.getClientRects().length) return [];
+        const {top, left, right} = status.getBoundingClientRect();
+        const row = status.parentElement;
+        const title = row.firstElementChild.getBoundingClientRect();
+        const style = getComputedStyle(row);
+        const edge = row.getBoundingClientRect().right - parseFloat(style.paddingRight) - parseFloat(style.borderRightWidth);
+        if (title.right > left + 1 || Math.abs(title.top - top) > 1 || Math.abs(edge - right) > 1) {
+          return [{title:row.firstElementChild.textContent, status:status.textContent, top, titleTop:title.top, edge, right}];
+        }
+        return [];
+      }));
+      if (misplaced.length) issues.push({context, name:name + " status alignment", misplaced});
     };
     const {page, view} = await openPilot(browser, server, "invited", false, undefined, undefined, {
       mobile, profileActions:true, inspectAuth:auth => checkPanel(auth, "Sign-in", true),
@@ -1117,7 +1143,7 @@ async function verifyResponsiveHud(browser, server) {
           const current = pane(id);
           await checkPanel(current, label);
           if (id === "cadre") {
-            assert.equal(await current.getByText("Personal Bond", {exact:true}).count(), 2);
+            assert.equal(await current.locator(".cadre-relationships").getByText("Personal", {exact:true}).count(), 2);
             assert(await current.getByText("Mentor for", {exact:true}).isVisible());
             assert(await current.getByText("Mentored by", {exact:true}).isVisible());
           }
@@ -1149,15 +1175,19 @@ async function verifyResponsiveHud(browser, server) {
             const pilots = dialog.locator(".live-bond-list").first();
             assert.equal(await pilots.getByRole("listitem").count(), 6);
             await pilots.getByText("Second starting Bond", {exact:true}).waitFor();
-            await pilots.getByText("Awaiting activation", {exact:true}).waitFor();
+            await pilots.getByText("Activation pending", {exact:true}).waitFor();
             await dialog.getByRole("heading", {name:"NPC Bonds", exact:true}).waitFor();
             await dialog.getByText("WORKSHOP NPC", {exact:true}).waitFor();
+            await dialog.getByText("NPC link pending", {exact:true}).waitFor();
             const stamps = await dialog.locator(".live-bond-list li").evaluateAll(rows => rows.map(row => {
               const name = row.firstElementChild.getBoundingClientRect();
               const badge = row.lastElementChild.getBoundingClientRect();
-              return {right:badge.right, separate:name.right <= badge.left + 1};
+              return {right:badge.right, separate:name.right <= badge.left + 1,
+                boxes:row.querySelectorAll(".file-stamp").length,
+                captionOnLeft:!row.lastElementChild.querySelector(".record-caption")};
             }));
-            if (!stamps.every(stamp => stamp.separate && closeEnough(stamp.right, stamps[0].right))) {
+            if (!stamps.every(stamp => stamp.separate && stamp.boxes === 1 && stamp.captionOnLeft
+              && closeEnough(stamp.right, stamps[0].right))) {
               issues.push({context, name:"Bonds stamp alignment", stamps});
             }
             const depth = dialog.getByLabel("Proposed depth", {exact:true});
@@ -1187,15 +1217,27 @@ async function verifyResponsiveHud(browser, server) {
               };
             });
             if (!fit.order || !fit.centered) issues.push({context,name:label + " artwork and facts",fit});
-            const buttons = current.locator('[data-popup^="girl-asset:"], [data-popup^="frame-asset:"]');
+            const buttons = current.locator(':is([data-popup^="girl-asset:"], [data-popup^="frame-asset:"]):visible');
             await buttons.first().waitFor();
-            const layout = await buttons.evaluateAll(nodes => nodes.map(button => {
-              const tags = button.parentElement.querySelector(".file-stamps");
-              const {right, top} = button.getBoundingClientRect();
-              const {left:tagLeft, right:tagRight, top:tagTop} = tags.getBoundingClientRect();
-              return {tagRight, separate:right <= tagLeft + 1, top, tagTop};
-            }));
-            if (!layout.every(row => row.separate && closeEnough(row.tagRight, layout[0].tagRight)
+            const stable = await activity.waitForFunction(id => {
+              const records = document.querySelector(`[data-pane="${id}"]:not([hidden]) .asset-records`);
+              if (!records?.getClientRects().length) return false;
+              const wide = records.clientWidth >= 26 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+              const buttons = [...records.querySelectorAll(".asset-record > button")];
+              if (!buttons.length || buttons.some(button => !button.getClientRects().length)) return false;
+              return buttons.map(button => {
+                const tags = button.parentElement.querySelector(".asset-stamps");
+                const {right, top} = button.getBoundingClientRect();
+                const {left:tagLeft, right:tagRight, top:tagTop} = tags.getBoundingClientRect();
+                const [condition, exposure] = [...tags.children].map(stamp => stamp.getBoundingClientRect());
+                const stableOrder = !exposure || (wide ? Math.abs(exposure.top - condition.top) <= 1 && exposure.right < condition.left
+                  : Math.abs(condition.right - exposure.right) <= 1 && condition.bottom < exposure.top);
+                return {tagRight, separate:right <= tagLeft + 1, top, tagTop, stableOrder};
+              });
+            }, id);
+            const layout = await stable.jsonValue();
+            await stable.dispose();
+            if (!layout.every(row => row.separate && row.stableOrder && closeEnough(row.tagRight, layout[0].tagRight)
               && closeEnough(row.top, row.tagTop))) {
               issues.push({context, name:label + " asset tag placement", layout});
             }
@@ -1682,6 +1724,8 @@ async function verifyBoundRoster(browser, server, owner, other, loadSetup, postS
   await goStep(other, "Accept Bond");
   await enrollment(other).getByText("Countersigned", {exact:true}).waitFor();
   await goStep(other, "Use as starting Bond");
+  await enrollment(other).getByText("Primary Bond on file", {exact:true}).waitFor();
+  await goStep(other, "Review");
   await enrollment(other).getByRole("heading", {name:"Activation review"}).waitFor();
   for (const {connection, callsign} of pilots) {
     await update(connection);
@@ -2170,7 +2214,12 @@ async function verifyP2Battlefield(browser, server, previous) {
   await send(active,"move",{...movement,destination:[4,0]},409);
   await send(active,"move",{...movement,destination:[0,7]},409);
   await active.view.getByRole("button",{name:"Move",exact:true}).click();
-  await active.view.locator("#tactical-turn-strip").getByText(/Round 1.*Your turn/).waitFor();
+  const turn = active.view.locator("#tactical-turn-strip");
+  await turn.getByText(/Round 1.*Your turn/).waitFor();
+  assert(await turn.evaluate(strip => {
+    const [actor, status] = [...strip.children].map(node => node.getBoundingClientRect());
+    return actor.right < status.left && Math.abs(actor.top - status.top) < 1;
+  }));
   await active.view.locator("#tactical-grid [data-active-unit]").waitFor();
   await active.view.locator(`[data-coordinate="${movement.destination.join(",")}"][data-reachable]`).waitFor();
   assert(await active.view.getByRole("button",{name:/^Cell 4, 0 · Wall/}).isDisabled());
@@ -2403,10 +2452,11 @@ async function verifyRosterBattlefield(browser, server, request) {
   const otherToken = coreState.actors.find(actor => actor.label === otherName).id;
   await submit(waiting,"core-expose",core,409);
   await submit(active,"core-expose",{...core,target:otherToken},409);
-  await active.view.getByText("Voluntary Core exposure",{exact:true}).click();
-  await active.view.getByLabel("Describe exposing your Core",{exact:true}).fill(core.account);
-  await active.view.getByLabel("I confirm I am exposing my own Frame Core",{exact:true}).check();
   await active.view.getByRole("button",{name:"Expose my Core",exact:true}).click();
+  const exposure = active.view.locator("#utility-dialog");
+  await exposure.getByLabel("Describe exposing your Core",{exact:true}).fill(core.account);
+  await exposure.getByLabel("I confirm I am exposing my own Frame Core",{exact:true}).check();
+  await exposure.getByRole("button",{name:"Expose my Core",exact:true}).click();
   await waitFor(waiting, view => view.actors.some(actor => actor.label === actorName && actor.core_exposed));
   const end = {revision:(await state(active)).revision};
   const endKey = randomUUID();
@@ -2434,11 +2484,9 @@ async function verifyRosterBattlefield(browser, server, request) {
   assert(reopened.encounter.yours);
   assert.equal(reopened.encounter.round,2);
   assert.deepEqual(reopened.actors.find(actor => actor.label === actorName).cell,dest);
-  await recreated.view.getByRole("button",{name:"Play",exact:true}).click();
+  await recreated.view.getByRole("button",{name:"Sheet Plays",exact:true}).click();
   const menu = recreated.view.getByRole("dialog",{name:"Choose a Play",exact:true});
-  await selectPlayCategory(menu,"Fight");
   await menu.getByRole("button",{name:"Engage",exact:true}).click();
-  await menu.getByRole("button",{name:"Open Play",exact:true}).click();
   const engage = reopened.actions.find(action => action.id === "engage");
   await recreated.view.getByLabel("Target",{exact:true}).selectOption(engage.targets.find(target => target.label === "Opposing guard").id);
   await recreated.view.getByLabel(engage.trigger,{exact:true}).fill("Engage the opposing guard on the marked square.");
@@ -2744,6 +2792,18 @@ async function mainTest() {
       for (const width of [320,390,550,1024,1440]) {
         await page.setViewportSize({width,height:740});
         await activity.waitForFunction(expected => innerWidth === expected, width);
+        const status = mentorPanel.locator(".mentor-bond-record .record-indicators");
+        assert(await status.evaluate(block => {
+          const row = block.parentElement;
+          const left = row.firstElementChild.getBoundingClientRect();
+          const [depth, detail] = [...block.children].map(node => node.getBoundingClientRect());
+          return block.querySelectorAll(".file-stamp").length === 1 && Math.abs(left.top - depth.top) < 1
+            && left.right < depth.left && depth.bottom <= detail.top && Math.abs(depth.right - detail.right) < 1;
+        }), "Mentor depth and countersignature need stable positions at " + width);
+        assert(await checklist.locator(".campaign-setup-fact").evaluateAll(rows => rows.every(row => {
+          const [left, right] = [...row.children].map(node => node.getBoundingClientRect());
+          return Math.abs(left.top - right.top) < 1 && left.right < right.left;
+        })), "Checklist state shifted below the label at " + width);
         const layout = await pane.evaluate(node => {
           const bounds = node.getBoundingClientRect();
           const overflowing = [...node.querySelectorAll("textarea, select, input[type=text]")].filter(control => {
@@ -2840,7 +2900,7 @@ async function mainTest() {
       const row = inbox.getByRole("button", {name:"Mission dispatch",exact:true});
       const record = view.locator("#mail-reader");
       await assigned.click();
-      await row.getByText("Your response required", {exact:true}).waitFor();
+      await row.getByText("Reply needed", {exact:true}).waitFor();
       const before = Number(await assigned.locator("#decision-count").textContent());
       assert(before > 0);
       assert(Number(await view.locator("#inbox-count").textContent()) > 0);

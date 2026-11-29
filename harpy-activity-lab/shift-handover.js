@@ -1,4 +1,5 @@
-import {dispatchState} from "/mail-spool.js";
+import {dispatchLabel, dispatchState} from "/mail-spool.js";
+import {recordStatus} from "/popup-ui.js";
 
 const markerPrefix = "foundation-handover:";
 const seenReceiptLimit = 100;
@@ -97,7 +98,7 @@ export function createShiftHandover(target, {openScene, artwork}) {
   const heading = element("header", undefined, "handover-heading");
   const pilot = element("p", undefined, "eyebrow");
   const title = element("h2", "Shift Handover");
-  const intro = element("div", undefined, "handover-section-heading");
+  const intro = element("div", undefined, "handover-section-heading stamped-row");
   const unread = element("span", undefined, "eyebrow");
   const sceneList = element("ul", undefined, "handover-rows");
   const assigned = element("section", undefined, "handover-assigned");
@@ -125,7 +126,7 @@ export function createShiftHandover(target, {openScene, artwork}) {
   }
 
   function rowFor(room) {
-    const row = element("li", undefined, "handover-row");
+    const row = element("li", undefined, "handover-row stamped-row");
     row.dataset.handoverRoom = room.id;
     const details = element("div", undefined, "handover-details");
     const copy = element("div", undefined, "handover-copy");
@@ -139,10 +140,11 @@ export function createShiftHandover(target, {openScene, artwork}) {
       meta.append(document.createTextNode(" · "),time);
     }
     copy.append(element("h4", room.name),meta);
-    const status = [room.unread ? room.unread + " new" : undefined,
-      room.waiting.length ? "Waiting on " + room.waiting.join(", ") : undefined]
-      .filter(Boolean).join(" · ");
-    if (status) copy.append(element("p", status, "eyebrow handover-status"));
+    if (room.unread) copy.append(element("p", room.unread + " new", "record-caption"));
+    const awaiting = room.waiting.length > 0;
+    const actionable = room.pending.length > 0;
+    const status = actionable ? "Your response" : awaiting ? "Waiting" : undefined;
+    if (awaiting) copy.append(element("p", "Waiting on " + room.waiting.join(", "), "record-caption"));
     details.append(portrait(recent?.author,recent?.portrait,recent?.bot),copy);
     const actions = element("div", undefined, "handover-actions");
     const label = room.firstUnread ? "Read from first unread" : room.latest ? "Resume scene" : "Open scene";
@@ -150,24 +152,28 @@ export function createShiftHandover(target, {openScene, artwork}) {
     open.dataset.handoverAction = "open";
     open.setAttribute("aria-label", label + " · " + room.name);
     actions.append(open);
-    row.append(details,actions);
+    row.append(details, recordStatus(status, {actionable}), actions);
     return row;
   }
 
   function assignmentRow(entry,index) {
-    const row = element("li", undefined, "handover-row");
+    const row = element("li", undefined, "handover-row stamped-row");
     const details = element("div", undefined, "handover-copy");
     const subject = entry.title ?? entry.subject ?? "Dispatch record";
     const date = entry.created == null ? null : new Date(entry.created);
     const time = Number.isFinite(date?.getTime())
       ? date.toLocaleString(undefined, {month:"short", day:"numeric", hour:"numeric", minute:"2-digit"}) : "";
     details.append(element("h4", subject),
-      element("p", [entry.sender,entry.location,time].filter(Boolean).join(" · "), "handover-meta"),
-      element("p", dispatchState(entry), "eyebrow handover-status"));
+      element("p", [entry.sender,entry.location,time].filter(Boolean).join(" · "), "handover-meta"));
+    const actionable = Boolean(entry.required && entry.owned !== false);
+    const status = actionable ? "Your response" : dispatchLabel(entry);
+    if (status === "Waiting") details.append(element("p", dispatchState(entry), "record-caption"));
     const review = button(entry.actionLabel ?? "Review", entry.review, index === 0);
     review.dataset.handoverEntry = entry.id;
     review.setAttribute("aria-label", "Review " + subject + (entry.location ? " · " + entry.location : ""));
-    row.append(details,review);
+    const actions = element("div", undefined, "handover-actions");
+    actions.append(review);
+    row.append(details, recordStatus(status, {actionable}), actions);
     return row;
   }
 

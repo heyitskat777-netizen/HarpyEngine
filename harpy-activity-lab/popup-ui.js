@@ -4,6 +4,25 @@ let opener;
 const panelDrafts = new Map();
 const dialogDrafts = new Map();
 
+export function recordStatus(value, {stamp = false, detail, actionable = false} = {}) {
+  const region = document.createElement("span");
+  region.className = "record-indicators";
+  if (actionable) region.dataset.actionable = "";
+  if (value) {
+    const status = document.createElement("span");
+    status.className = stamp ? "file-stamp" : "record-status";
+    status.textContent = value;
+    region.append(status);
+  }
+  if (detail) {
+    const note = document.createElement("small");
+    note.className = "record-followup";
+    note.textContent = detail;
+    region.append(note);
+  }
+  return region;
+}
+
 // Keep long printed choices readable without changing the select's stored values.
 export function showSelectionText(control, target, always = false) {
   if (!always && ![...control.options].some(option => option.textContent.length > 70)) return;

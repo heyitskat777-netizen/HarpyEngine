@@ -5,6 +5,18 @@ function element(tag, text) {
   return node;
 }
 
+function campaignFacts(rows) {
+  const list = element("dl");
+  list.className = "campaign-setup-facts";
+  for (const [name, value] of rows) {
+    const row = element("div");
+    row.className = "campaign-setup-fact stamped-row";
+    row.append(element("dt", name), element("dd", value));
+    list.append(row);
+  }
+  return list;
+}
+
 function field(label, value) {
   const row = element("label", label);
   const input = element("input");
@@ -915,10 +927,12 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       const plan = {approved:"Approved", pending:"Awaiting approval", not_filed:"Not filed"};
       row.append(
         element("p", "Campaign owner preview · Read only"),
-        element("p", "Handler · HarpyEngine bot"),
-        element("p", "Session Zero group · " + (state.group_configured ? "Filed" : "Not set")),
-        element("p", "Campaign plan · " + plan[state.plan_status]),
-        element("p", "Facilitator · " + (state.facilitator_appointed ? "Appointed" : "Unassigned")),
+        campaignFacts([
+          ["Handler", "HarpyEngine bot"],
+          ["Session Zero group", state.group_configured ? "Filed" : "Not set"],
+          ["Campaign plan", plan[state.plan_status]],
+          ["Facilitator", state.facilitator_appointed ? "Appointed" : "Unassigned"],
+        ]),
       );
       return;
     }
@@ -928,10 +942,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       : state.member_names?.[id] ?? "Discord member " + id;
     const isHandler = state.handler_ready === state.viewer;
     if (state.bot_managed) {
-      const handler = element("dl");
-      handler.className = "campaign-setup-fact";
-      handler.append(element("dt", "Handler"), element("dd", "HarpyEngine bot"));
-      row.append(handler);
+      row.append(campaignFacts([["Handler", "HarpyEngine bot"]]));
     }
     const profile = state.profile;
     const open = state.opening;
@@ -1022,7 +1033,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       list.className = "campaign-setup-facts";
       for (const [id, filing] of filings) {
         const entry = element("div");
-        entry.className = "campaign-setup-fact";
+        entry.className = "campaign-setup-fact stamped-row";
         const stamp = element("dd", filing === "filed" ? "✓ Filed" : "Pending");
         stamp.className = "campaign-setup-input-status";
         stamp.dataset.status = filing;
@@ -1035,7 +1046,9 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       const separateSheets = sheets.filter(([id]) => !state.can_set_group || !state.group_options.includes(id));
       const canAttach = state.is_pilot ?? !isHandler;
       const panel = separateSheets.length || canAttach ? card(row, "Pilot sheets") : null;
-      for (const [id, value] of separateSheets) panel.append(element("p", member(id) + " · " + value));
+      if (separateSheets.length) {
+        panel.append(campaignFacts(separateSheets.map(([id, value]) => [member(id), "Sheet " + value])));
+      }
       if (canAttach) {
         sessionZeroSave(panel, "Attach my current sheet", "session-zero-attach", () => ({revision}));
         if (state.sheets[state.viewer] === "attached") {
@@ -3701,18 +3714,10 @@ export function mountActivityAISetup(parent, activityFetch, openReview) {
     providerBody.replaceChildren();
     if (view.setup_preview) {
       setup.append(element("p", "Facilitator setup status · Read only"));
-      const facts = element("dl");
-      facts.className = "campaign-setup-facts";
-      for (const [name, value] of [
+      setup.append(campaignFacts([
         ["Model provider", view.configured ? "Configured" : "Unconfigured"],
         ...(view.configured ? [["Handler model", view.handler_model], ["AI assistance", view.ai_on ? "On" : "Off"]] : []),
-      ]) {
-        const row = element("div");
-        row.className = "campaign-setup-fact";
-        row.append(element("dt", name), element("dd", value));
-        facts.append(row);
-      }
-      setup.append(facts);
+      ]));
     } else if (!view.configured) {
       setup.append(element("p", "Model connection needs server setup."),
         element("pre", [
@@ -3724,7 +3729,7 @@ export function mountActivityAISetup(parent, activityFetch, openReview) {
       setup.append(element("p", "Server configured. The facilitator can manage AI after the group approves the Session Zero plan."));
     } else {
       const enabled = view.policy.enabled;
-      setup.append(element("p", enabled ? "AI assistance · On" : "AI assistance · Off"),
+      setup.append(campaignFacts([["AI assistance", enabled ? "On" : "Off"]]),
         element("p", "Scene consent and facilitator review still apply when AI assistance is on."));
       const toggle = element("button", enabled ? "Turn AI assistance off" : "Turn AI assistance on");
       toggle.type = "button";

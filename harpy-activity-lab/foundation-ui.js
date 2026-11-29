@@ -1,4 +1,4 @@
-import {closePopup, popupAction} from "/popup-ui.js";
+import {closePopup, popupAction, recordStatus} from "/popup-ui.js";
 import {createShiftHandover} from "/shift-handover.js";
 
 function element(tag, text, className) {
@@ -17,17 +17,17 @@ function button(label, action, className) {
 
 export function renderRecordMetadata(target, {location, state, owner, room = false}) {
   const values = [
-    ["Location",location,room && "room-location"],
-    ["Record state",state,room && "room-access"],
-    ["Action owner",owner],
+    ["Location",location,room && "room-location","location"],
+    ["Record state",state,room && "room-access","state"],
+    ["Action owner",owner,undefined,"owner"],
   ];
   const visible = values.filter(([,value]) => value);
   target.hidden = !visible.length;
   const signature = JSON.stringify(visible);
   if (target.dataset.record === signature) return;
   target.dataset.record = signature;
-  target.replaceChildren(...visible.map(([label,value,id]) => {
-    const row = element("div");
+  target.replaceChildren(...visible.map(([label,value,id,kind]) => {
+    const row = element("div", undefined, "record-register-" + kind);
     const detail = element("dd", value, label === "Record state" ? "record-state" : undefined);
     if (id) detail.id = id;
     row.append(element("dt", label), detail);
@@ -750,7 +750,8 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
   }
 
   function pilotRecordButton(pilot, compact) {
-    const title = pilot.callsign + " | " + (pilot.status || "Unassigned");
+    const status = pilot.status || "Unassigned";
+    const title = pilot.callsign + " | " + status;
     const card = button(title, () => navigate({folder:"profile", pilot:pilot.id, tacticalPilot:null}), "presence-file");
     card.dataset.pilot = pilot.id;
     card.setAttribute("aria-label", title);
@@ -759,17 +760,21 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     portrait.setAttribute("aria-hidden", "true");
     if (pilot.artwork) artwork.picture(portrait, pilot.artwork, {decorative:true, fallback:initials});
     const details = element("span", undefined, "presence-details");
-    details.append(element("strong", compact ? pilot.callsign : title));
+    const heading = element("span", undefined, "stamped-row");
+    const identity = element("span");
+    identity.append(element("strong", pilot.callsign));
+    if (!compact) identity.append(element("small", pilot.frame_name || pilot.frame));
+    heading.append(identity, recordStatus(status, {stamp:true}));
+    details.append(heading);
     if (!compact) {
-      details.append(element("small", pilot.frame_name || pilot.frame));
       if (pilot.relationships?.length) {
         const relationships = element("span", undefined, "cadre-relationships");
         for (const link of pilot.relationships) {
           const row = element("span", undefined, "stamped-row");
-          const stamps = element("span", undefined, "file-stamps");
-          for (const role of link.roles) stamps.append(element("span", role, "file-stamp"));
-          if (link.depth) stamps.append(element("span", link.depth + " Bond", "file-stamp"));
-          row.append(element("span", link.callsign, "cadre-bond-peer"), stamps);
+          const peer = element("span");
+          peer.append(element("span", link.callsign, "cadre-bond-peer"));
+          if (link.roles.length) peer.append(element("small", link.roles.join(" · "), "record-caption"));
+          row.append(peer, recordStatus(link.depth, {stamp:true}));
           relationships.append(row);
         }
         details.append(relationships);
@@ -814,8 +819,9 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const cast = current && room.id === transcriptRoom ? sceneCast : [];
     castPanel.hidden = !cast.length;
     document.getElementById("scene-cast-list").replaceChildren(...cast.map(actor => {
-      const row = element("li",undefined,"presence-file");
-      row.append(element("strong",actor.name),element("small",actor.kind === "npc" ? "NPC" : actor.kind === "gorgon" ? "Gorgon" : "External pilot"));
+      const row = element("li", undefined, "presence-file stamped-row");
+      const role = actor.kind === "npc" ? "NPC" : actor.kind === "gorgon" ? "Gorgon" : "External pilot";
+      row.append(element("strong", actor.name), recordStatus(role));
       return row;
     }));
   }
@@ -1082,7 +1088,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       : room.archived_at == null && (view.mode !== "mine" || room.joined));
     const placeName = room => locationName(data, room);
     const rowFor = room => {
-      const row = element("article", undefined, "record-row scene-directory-entry");
+      const row = element("article", undefined, "record-row scene-directory-entry stamped-row");
       const details = element("div");
       details.append(element("strong", room.name));
       if (view.mode !== "locations") details.append(element("p", placeName(room)));
@@ -1090,15 +1096,17 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
         if (room.archived_pilots?.length) {
           details.append(element("p", "Pilots · " + room.archived_pilots.join(", ")));
         }
-        details.append(sceneEndTime(room.archived_at));
       }
       const actions = element("div", undefined, "scene-row-actions");
-      const invitation = sceneInvitation(room);
+      const invitation = archived ? null : sceneInvitation(room);
       const action = invitation
         ? dialogButton("Review invitation", () => openSceneInvitation(invitation))
-        : button("Open " + room.name, () => openDirectoryRoom(room), room.joined ? "primary" : undefined);
-      actions.append(element("span", sceneDirectoryState(room, invitation), "scene-state"), action);
-      row.append(details, actions);
+        : button(archived ? "Read file" : "Open file", () => openDirectoryRoom(room), room.joined ? "primary" : undefined);
+      if (!invitation) action.setAttribute("aria-label", "Open " + room.name);
+      actions.append(action);
+      row.append(details, archived ? sceneEndTime(room.archived_at) : recordStatus(
+        sceneDirectoryState(room, invitation), {stamp:true, actionable:Boolean(invitation)},
+      ), actions);
       return row;
     };
     if (!archived) {
@@ -1318,7 +1326,16 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const mark = element("i", undefined, "insignia notice-insignia");
     mark.setAttribute("aria-hidden", "true");
     author.append(mark, transcriptHeading("HARPYENGINE · BOT", date));
-    row.append(author, element("h4", playName(receipt.play)));
+    const header = element("header", undefined, "stamped-row");
+    const actionable = !transcriptArchived && receipt.pending.length > 0;
+    const waiting = !transcriptArchived && receipt.waiting_on?.length
+      ? "Waiting on " + receipt.waiting_on.join(", ") : "";
+    const filed = {complete:"Filed", aborted:"Voided", awaiting_choices:"Waiting",
+      awaiting_response:"Waiting", tag_window:"Waiting"};
+    const status = actionable ? "Your response" : waiting ? "Waiting" : filed[receipt.state] ?? "Processing";
+    header.append(element("h4", playName(receipt.play)), recordStatus(status, {actionable}));
+    row.append(author, header);
+    if (waiting) row.append(element("p", waiting, "record-caption"));
     if (receipt.pilot && receipt.pilot !== "Scene operations") {
       row.append(element("p", receipt.pilot, "receipt-pilot"));
     }
@@ -1337,18 +1354,12 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
         if (typeof answer === "string") row.append(element("p", answer));
       }
     }
-    if (!transcriptArchived && receipt.pending.length) {
+    if (actionable) {
       const decisions = element("div", undefined, "actions");
       for (const choice of receipt.pending) decisions.append(button(decisionName(choice.kind), () => {
         reviewSceneChoice(transcriptRoom, choice.id);
       }, "link-button"));
-      row.append(element("p", receipt.waiting_on?.length
-        ? "Waiting on " + receipt.waiting_on.join(", ") : "Your response required", "eyebrow"), decisions);
-    } else {
-      const status = {complete:"Filed", aborted:"Voided", awaiting_choices:"Awaiting response",
-        awaiting_response:"Awaiting response", tag_window:"Awaiting response"}[receipt.state] ?? "Processing";
-      row.append(element("p", !transcriptArchived && receipt.waiting_on?.length
-        ? "Waiting on " + receipt.waiting_on.join(", ") : status, "eyebrow"));
+      row.append(decisions);
     }
     return row;
   }
@@ -1522,7 +1533,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       room:true,
       location:locationName(player.directory, room),
       state:room.archived_at != null ? "Archived · Read-only" : activeScene?.safety?.paused ? "Safety pause"
-        : assigned ? "Action required" : activeScene?.locked ? "Play in progress" : activeScene ? "Scene active"
+        : assigned ? "Your response" : activeScene?.locked ? "Play in progress" : activeScene ? "Scene active"
         : room.joined ? "Joined" : room.kind === "lobby" ? "Invitation required" : "Join required",
       owner:assigned ? [...owners].filter(Boolean).join(" · ") : undefined,
     });
@@ -1552,7 +1563,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
   }
 
   function assetStamps(asset) {
-    const group = element("span", undefined, "file-stamps");
+    const group = element("span", undefined, "asset-stamps");
     const condition = element("span", asset.damaged ? "Damaged" : "Operational", "file-stamp");
     if (asset.damaged) condition.dataset.condition = "damaged";
     group.append(condition);
@@ -1635,9 +1646,9 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
         file.append(sheet);
       }
     } else if (player.enrollment && !tactical) {
-      if (player.callsign) file.append(element("h3", player.callsign));
-      file.append(element("p", "Enrollment pending", "eyebrow"),
-        button("Resume enrollment", resumeEnrollment, "primary"));
+      const header = element("div", undefined, "stamped-row");
+      header.append(element("h3", player.callsign || "Pilot intake"), recordStatus("Enrollment pending"));
+      file.append(header, button("Resume enrollment", resumeEnrollment, "primary"));
     } else {
       file.append(element("p", "Complete character setup to open this file."));
     }
@@ -1704,7 +1715,11 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
 
   function assetPopup(asset, key, editable) {
     const content = element("div");
-    readFile(content, [["Condition", assetStamps(asset)]]);
+    const condition = element("div", undefined, "asset-condition");
+    const row = element("div", undefined, "stamped-row");
+    row.append(element("span", "Condition", "record-caption"), assetStamps(asset));
+    condition.append(row);
+    content.append(condition);
     if (editable) {
       const form = element("form");
       const label = element("label", "Description", "field");

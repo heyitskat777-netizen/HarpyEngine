@@ -1,3 +1,5 @@
+import {recordStatus} from "/popup-ui.js";
+
 const corePath = "/api/campaign-opening/core-setup";
 const rulingPath = "/api/campaign-opening/intake-rulings";
 const coreStatus = {
@@ -147,7 +149,12 @@ export function intakeUI(read, write, element, dialog, refresh, scope, viewer) {
         addAction(contents, "Back to Core records", () => render(null));
         const {setup, revision, game_revision} = data;
         const record = {id:recordId, revision, game_revision};
-        contents.append(element("h3", coreStatus[setup.phase]));
+        const line = element("div");
+        line.className = "terminal-line";
+        const state = element("span", coreStatus[setup.phase]);
+        state.className = "terminal-state";
+        line.append(element("span", "Foundation / Frame registry"), state);
+        contents.prepend(line);
         if (setup.phase === "controller" && data.controller) coreFacts(contents, feedback, record, done);
         if (setup.phase === "review" && data.judge) {
           const facts = setup.facts;
@@ -202,7 +209,10 @@ export function intakeUI(read, write, element, dialog, refresh, scope, viewer) {
       if (!data.editable) return;
       const mode = data.mode === "short_game" ? "Short campaign" : "Standard campaign";
       if (data.mode_locked) {
-        records.append(element("p", mode + " · Format locked"));
+        const format = element("div");
+        format.className = "campaign-setup-fact stamped-row";
+        format.append(element("span", mode), recordStatus("Format locked"));
+        records.append(format);
       } else {
         const form = element("form"), feedback = element("p");
         feedback.setAttribute("role","status");
@@ -219,9 +229,7 @@ export function intakeUI(read, write, element, dialog, refresh, scope, viewer) {
         const record = element("article");
         record.className = "campaign-setup-fact intake-status-record stamped-row";
         const caption = element("strong", pilot.callsign);
-        const stamp = element("span", "Status ruling required");
-        stamp.className = "file-stamp";
-        record.append(caption,stamp);
+        record.append(caption, recordStatus("Ruling required", {actionable:true}));
         addAction(record, "File Status ruling", opener => {
           const popup = dialog("Princess starting Status", opener);
           popup.contents.classList.add("terminal-panel","intake-record");

@@ -318,15 +318,11 @@ dialog::backdrop { background: #0a0c0bd1; }
 #campaign-setup-panels button { min-block-size: 44px; max-inline-size: 100%; white-space: normal; }
 #campaign-setup-panels :is(.campaign-setup-reference, .campaign-setup-facts, .campaign-setup-roster) { margin-block: 3px; }
 #campaign-setup-panels .campaign-setup-fact {
-  display: flex;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 2px 12px;
   padding: 6px 8px;
   background: var(--rail);
   border-inline-start: 2px solid var(--key);
 }
-#campaign-setup-panels .campaign-setup-fact.stamped-row { display: grid; gap: 6px 8px; }
+#campaign-setup-panels .campaign-setup-fact > dd { justify-self: end; text-align: end; }
 #campaign-setup-panels .campaign-setup-fact + .campaign-setup-fact { margin-block-start: 3px; }
 #campaign-setup-panels .campaign-setup-fact dt { overflow-wrap: anywhere; min-inline-size: 0; }
 #campaign-setup-panels .campaign-setup-input-status { color: var(--quiet-ink); font: 500 12px/1.4 var(--mono); }
