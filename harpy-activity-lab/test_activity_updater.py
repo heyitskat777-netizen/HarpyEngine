@@ -1,0 +1,522 @@
+"""Offline updater tests. The recovery cases run the installed Activity executable."""
+
+import errno
+import io
+import json
+import shutil
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from http.cookiejar import CookieJar
+from pathlib import Path
+from time import time
+from urllib.error import HTTPError
+from urllib.request import HTTPCookieProcessor, Request, build_opener
+from uuid import uuid4
+from zipfile import ZipFile
+
+import activity_updater as updater
+import pytest
+from activity_maintenance import HEADER, Gate, MaintenanceError
+from activity_release import MANIFEST, REQUIRED, SDK, digest, runtime_path
+from activity_updater import (
+    WORKFLOW,
+    Host,
+    LaunchNotStarted,
+    TaskLaunch,
+    stage_main,
+    verified_run,
+    wait_for,
+    write_json,
+)
+
+BASE, NEXT = "1" * 40, "2" * 40
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def evidence():
+    run = {
+        "path": WORKFLOW,
+        "event": "push",
+        "head_branch": "main",
+        "head_sha": NEXT,
+        "head_repository": {"full_name": "owner/repo"},
+        "status": "completed",
+        "conclusion": "success",
+        "id": 15,
+        "run_number": 5,
+        "run_attempt": 2,
+    }
+    jobs = [
+        {
+            "name": name,
+            "status": "completed",
+            "conclusion": "success",
+            "steps": [{"name": step, "conclusion": "success"} for step in steps],
+        }
+        for name, steps in updater.REQUIRED.items()
+    ]
+    return run, jobs
+
+
+@pytest.mark.parametrize(
+    "change", ("focused-only", "failed", "wrong-sha", "wrong-workflow", "skip")
+)
+def test_focused_failed_and_wrong_sha_evidence_are_not_deployable(change):
+    run, jobs = evidence()
+    if change == "focused-only":
+        jobs.pop(1)
+    if change == "failed":
+        run["conclusion"] = "failure"
+    if change == "wrong-sha":
+        run["head_sha"] = BASE
+    if change == "wrong-workflow":
+        run["path"] = ".github/workflows/ci.yml"
+    if change == "skip":
+        jobs[1]["steps"][0]["conclusion"] = "skipped"
+    with pytest.raises(MaintenanceError):
+        verified_run(run, jobs, repository="owner/repo", sha=NEXT)
+
+
+def test_stage_downloads_only_the_run_owned_sha_and_validates_hash(tmp_path):
+    rows = {name: name.encode() for name in REQUIRED}
+    wrapped = io.BytesIO()
+    package = io.BytesIO()
+    with ZipFile(package, "w") as file:
+        for name, content in rows.items():
+            file.writestr(name, content)
+        file.writestr(
+            MANIFEST,
+            json.dumps(
+                dict(
+                    format=1,
+                    sha=NEXT,
+                    files={name: digest(value) for name, value in rows.items()},
+                )
+            ),
+        )
+    with ZipFile(wrapped, "w") as artifact:
+        artifact.writestr(f"harpy-activity-{NEXT}.zip", package.getvalue())
+    raw = wrapped.getvalue()
+    run, jobs = evidence()
+    artifact = {
+        "name": f"harpy-activity-{NEXT}-attempt-2",
+        "id": 20,
+        "expired": False,
+        "digest": "sha256:" + digest(raw),
+    }
+
+    def api(path):
+        if path.endswith("/git/ref/heads/main"):
+            value = {"object": {"sha": NEXT}}
+        elif "/runs?" in path:
+            value = {"workflow_runs": [run]}
+        elif path.endswith("/attempts/2/jobs?per_page=100"):
+            value = {"jobs": jobs}
+        elif path.endswith("/runs/15/artifacts?per_page=100"):
+            value = {"artifacts": [artifact]}
+        elif path.endswith("/artifacts/20/zip"):
+            return raw
+        else:
+            raise AssertionError(path)
+        return json.dumps(value).encode()
+
+    assert stage_main("owner/repo", tmp_path, api=api) == (NEXT, tmp_path / NEXT)
+    artifact["name"] = f"harpy-activity-{NEXT}-attempt-1"
+    with pytest.raises(MaintenanceError, match="run attempt"):
+        stage_main("owner/repo", tmp_path, api=api)
+    artifact["name"] = f"harpy-activity-{NEXT}-attempt-2"
+    artifact["digest"] = "sha256:" + "0" * 64
+    with pytest.raises(MaintenanceError, match="checksum"):
+        stage_main("owner/repo", tmp_path, api=api)
+
+
+def test_reservation_rechecks_clock_and_cannot_overtake_an_admitted_operation(tmp_path):
+    clock = [100.0]
+    gate = Gate(tmp_path / "gate.sqlite3", clock=lambda: clock[0])
+    epoch = gate.start(BASE, 123, None)
+    gate.heartbeat(epoch)
+    gate.confirm_empty()
+    clock[0] += 2
+    with gate.work():
+        with pytest.raises(MaintenanceError, match="not yet quiet"):
+            gate.reserve(NEXT, 1, current=BASE)
+    with pytest.raises(MaintenanceError, match="Pointer and running build disagree"):
+        gate.reserve(NEXT, 1, current=NEXT)
+    assert gate.status()["reservation"] is None
+    reserved = gate.reserve(NEXT, 1, current=BASE)
+    with pytest.raises(MaintenanceError, match="in maintenance"):
+        gate.enter(str(uuid4()))
+    clock[0] += 26
+    with pytest.raises(MaintenanceError, match="stale"):
+        gate.recheck(reserved.key, sha=BASE)
+    gate.defer_before_stop(reserved)
+    assert gate.status()["reservation"] is None
+    gate.heartbeat(epoch)
+    with pytest.raises(MaintenanceError, match="not yet quiet"):
+        gate.reserve(NEXT, 1, current=BASE)
+
+
+def test_windows_task_claim_checks_pointer_launcher_hash_and_single_use_intent(tmp_path):
+    releases, control, runtime = (tmp_path / name for name in ("releases", "control", "runtime"))
+    for folder in (releases, control, runtime):
+        folder.mkdir()
+    launcher = tmp_path / "private-launcher.ps1"
+    launcher.write_bytes(b"# Private launcher fixture, never invoked")
+    host = Host(
+        control,
+        {
+            "releases": str(releases),
+            "runtime": str(runtime),
+            "private_launcher": str(launcher),
+            "private_launcher_sha256": updater.db_digest(launcher),
+        },
+    )
+    for sha in (BASE, NEXT):
+        root = releases / sha
+        for name in REQUIRED:
+            file = root / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(name.encode())
+        write_json(
+            root / MANIFEST,
+            {
+                "format": 1,
+                "sha": sha,
+                "files": {name: digest(name.encode()) for name in REQUIRED},
+            },
+        )
+    write_json(host.pointer, {"sha": BASE})
+    bridge = TaskLaunch(host)
+    assert bridge.claim()["sha"] == BASE
+    clock = [1.0]
+    host.gate.clock = lambda: clock[0]
+    epoch = host.gate.start(BASE, 123, None)
+    host.gate.heartbeat(epoch)
+    host.gate.confirm_empty()
+    clock[0] += 2
+    claim = host.gate.reserve(NEXT, 1, current=BASE)
+    host.gate.stop(epoch)
+    with pytest.raises(MaintenanceError, match="active pointer"):
+        bridge.prepare(NEXT, claim.key)
+    write_json(host.pointer, {"sha": NEXT})
+    assert bridge.prepare(NEXT, claim.key)["previous_epoch"] == epoch
+    expected = bridge.claim()
+    assert expected["reservation"] == claim.key and expected["launcher"] == str(launcher)
+    assert expected["sha"] == NEXT
+    with pytest.raises(MaintenanceError, match="No current reserved launch"):
+        bridge.claim()
+    bridge.prepare(NEXT, claim.key)
+    bridge.prepare(NEXT, claim.key, cancel=True)
+    with pytest.raises(MaintenanceError, match="No current reserved launch"):
+        bridge.claim()
+    launcher.write_bytes(b"# Unreviewed changes")
+    with pytest.raises(MaintenanceError, match="no longer matches"):
+        bridge.claim()
+
+
+def test_rollback_copies_across_volumes_and_cleans_candidate_only_sidecars(tmp_path, monkeypatch):
+    runtime = tmp_path / "runtime"
+    control = tmp_path / "control"
+    runtime.mkdir()
+    control.mkdir()
+    checkpoint = control / "backup"
+    quarantine = control / "failed"
+    mission = runtime / "missions.sqlite3"
+    with closing(sqlite3.connect(mission)) as database, database:
+        database.execute("CREATE TABLE decisions (choice TEXT)")
+        database.execute("INSERT INTO decisions VALUES ('keep')")
+    updater.backup(runtime, checkpoint)
+    with closing(sqlite3.connect(mission)) as database, database:
+        database.execute("UPDATE decisions SET choice='failed migration'")
+    orphan = runtime / "new-candidate.db-wal"
+    orphan.write_bytes(b"preserve failed candidate sidecar")
+    failed_checksum = updater.db_digest(mission)
+    original_replace = Path.replace
+
+    def cross_drive(self, target):
+        if self.is_relative_to(runtime) and Path(target).is_relative_to(control):
+            raise OSError(errno.EXDEV, "Synthetic different Windows volumes")
+        return original_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", cross_drive)
+    updater.restore(runtime, checkpoint, quarantine)
+    assert updater.db_digest(quarantine / mission.name) == failed_checksum
+    assert (quarantine / orphan.name).read_bytes() == b"preserve failed candidate sidecar"
+    assert not orphan.exists()
+    with closing(sqlite3.connect(mission)) as database:
+        assert database.execute("SELECT choice FROM decisions").fetchone() == ("keep",)
+
+
+def test_failed_quarantine_preserves_live_files_for_retry(tmp_path, monkeypatch):
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    checkpoint = tmp_path / "backup"
+    quarantine = tmp_path / "failed"
+    paths = [runtime / name for name in ("accounts.sqlite3", "missions.sqlite3")]
+    for file in paths:
+        with closing(sqlite3.connect(file)) as database, database:
+            database.execute("CREATE TABLE facts (choice TEXT)")
+    updater.backup(runtime, checkpoint)
+    for file in paths:
+        with closing(sqlite3.connect(file)) as database, database:
+            database.execute("INSERT INTO facts VALUES ('current candidate bytes')")
+    checksums = [updater.db_digest(file) for file in paths]
+    real_copy = updater.copy_verified
+
+    def fail_late(source, target, checksum):
+        if target == quarantine / "missions.sqlite3":
+            raise OSError("Synthetic full quarantine volume")
+        return real_copy(source, target, checksum)
+
+    monkeypatch.setattr(updater, "copy_verified", fail_late)
+    with pytest.raises(OSError, match="full quarantine"):
+        updater.restore(runtime, checkpoint, quarantine)
+    assert [updater.db_digest(file) for file in paths] == checksums
+    assert updater.db_digest(quarantine / "accounts.sqlite3") == checksums[0]
+
+
+@pytest.fixture
+def install(tmp_path, monkeypatch):
+    releases, control, runtime = (tmp_path / name for name in ("releases", "private", "runtime"))
+    for path in (releases, control, runtime):
+        path.mkdir()
+    # Two immutable synthetic identities using the current source. CI tests the actual Git package.
+    names = (
+        subprocess.check_output(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            cwd=ROOT,
+        )
+        .decode()
+        .split("\0")
+    )
+    rows = {}
+    old = releases / BASE
+    old.mkdir()
+    for name in names:
+        if runtime_path(name):
+            target = old / name
+            target.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(ROOT / name, target)
+            rows[name] = digest(target.read_bytes())
+    (old / SDK).write_bytes(b"// Unused synthetic SDK for non-Discord entry point.\n")
+    rows[SDK] = digest((old / SDK).read_bytes())
+    write_json(old / MANIFEST, {"format": 1, "sha": BASE, "files": rows})
+    next_release = releases / NEXT
+    shutil.copytree(old, next_release)
+    write_json(next_release / MANIFEST, {"format": 1, "sha": NEXT, "files": rows})
+    write_json(control / "active.json", {"sha": BASE})
+    write_json(runtime / "local-settings.json", {"keep": True})
+    processes = {}
+    new_release_failure = []
+    log_handle = (tmp_path / "activity-errors.txt").open("w")
+
+    class RehearsalHost(Host):
+        def start(self, sha, key):
+            command = [
+                sys.executable,
+                "-B",
+                str(releases / sha / "harpy-activity-lab/mission_lab.py"),
+                "--campaign",
+                "updater-rehearsal",
+                "--port",
+                "0",
+                "--stop-on-input-close",
+            ]
+            if sha == NEXT and new_release_failure == ["not-started"]:
+                raise LaunchNotStarted("Synthetic task left no candidate process.")
+            if sha == NEXT and new_release_failure:
+                # Force a genuine startup failure before the process can signal readiness.
+                command += ["--bound-roster"]
+            proc = subprocess.Popen(
+                command,
+                cwd=control,
+                env=self.env(sha, key),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=log_handle,
+            )
+            processes[proc.pid] = proc
+            return proc.pid
+
+        def stop(self, pid):
+            proc = processes[pid]
+            proc.stdin.close()
+            proc.wait(timeout=15)
+            assert proc.returncode == 0
+
+        def launched(self, pid):
+            line = processes[pid].stdout.readline()
+            return json.loads(line)
+
+    def running(pid):
+        return processes[pid].poll() is None
+
+    monkeypatch.setattr(updater, "alive", running)
+    host = RehearsalHost(control, {"runtime": str(runtime), "releases": str(releases)})
+    pid = host.start(BASE, None)
+    try:
+        wait_for(lambda: host.gate.status()["fresh"], timeout=18)
+        host.gate.confirm_empty()
+        (control / "enable-auto-apply").touch()
+        yield host, host.launched(pid), new_release_failure
+    finally:
+        for proc in processes.values():
+            if proc.poll() is None and not proc.stdin.closed:
+                proc.stdin.close()
+            if proc.poll() is None:
+                proc.wait(timeout=15)
+            if not proc.stdin.closed:
+                proc.stdin.close()
+            proc.stdout.close()
+        log_handle.close()
+
+
+def request(meta, instance=None, path="/api/activity/config", body=None, *, client=None):
+    origin = meta["origin"]
+    headers = {"Origin": origin, "Content-Type": "application/json", "Idempotency-Key": uuid4().hex}
+    if instance is not None:
+        headers[HEADER] = instance
+    command = Request(
+        origin + path,
+        headers=headers,
+        data=json.dumps(body).encode() if body is not None else None,
+    )
+    try:
+        with (client or build_opener()).open(command, timeout=5) as response:
+            return response.status, json.load(response)
+    except HTTPError as error:
+        with error:
+            return error.code, json.load(error)
+
+
+def allowed(host, sha):
+    def wait_apply():
+        try:
+            return host.apply(sha, quiet_seconds=1)
+        except MaintenanceError as error:
+            if "not yet quiet" not in str(error):
+                raise
+
+    return wait_for(wait_apply, timeout=6)
+
+
+def test_two_views_unknown_legacy_and_racing_writes_at_actual_entry_point(install):
+    host, meta, _ = install
+    first, hidden = str(uuid4()), str(uuid4())
+    client = build_opener(HTTPCookieProcessor(CookieJar()))
+    with client.open(meta["pilots"]["Invited pilot"], timeout=5):
+        pass
+    for browser in (first, hidden):
+        assert request(meta, browser)[0] == 200
+        assert request(meta, browser, "/api/activity/safety", client=client)[0] == 200
+    assert host.gate.status()["active"] == 2
+    with pytest.raises(MaintenanceError, match="not yet quiet"):
+        host.apply(NEXT, quiet_seconds=1)
+    presence = "/api/activity/presence"
+    assert request(meta, first, presence, {"action": "leave"})[0] == 503
+    assert request(meta, first, presence, {"action": "leave"}, client=client)[0] == 200
+    assert host.gate.status()["active"] == 1
+    assert request(meta, first, "/api/activity/safety", client=client)[0] == 503
+
+    # No appearance/visibility signal clears a minimized or disconnected view.
+    with host.gate.transaction() as db:
+        db.execute("UPDATE views SET heard=? WHERE id=?", (time() - 30, hidden))
+    assert host.gate.status()["unknown"] == 1
+    with pytest.raises(MaintenanceError, match="not yet quiet"):
+        host.apply(NEXT, quiet_seconds=1)
+    assert request(meta, hidden, presence, {"action": "heartbeat"})[0] == 503
+    assert host.gate.status()["unknown"] == 1
+    assert request(meta, hidden, presence, {"action": "heartbeat"}, client=client)[0] == 200
+    assert request(meta, hidden, presence, {"action": "leave"}, client=client)[0] == 200
+    # An authenticated client without the protocol is not silently ignored.
+    assert request(meta, path="/api/activity/safety", client=client)[0] == 200
+    assert host.gate.status()["unknown"] == 1
+    with pytest.raises(MaintenanceError, match="not yet quiet"):
+        host.apply(NEXT, quiet_seconds=1)
+    host.gate.confirm_empty()  # Operator attests out of band in this disposable test.
+
+    def take():
+        try:
+            return host.gate.reserve(NEXT, 1, current=BASE)
+        except MaintenanceError:
+            return None
+
+    key = wait_for(take, timeout=6).key
+    assert request(meta, str(uuid4()))[0] == 503  # Late launch.
+    assert (
+        request(
+            meta,
+            str(uuid4()),
+            "/api/activity/safety",
+            {"revision": 0, "pause": True},
+            client=client,
+        )[0]
+        == 503
+    )  # Late gameplay write.
+    old = host.gate.recheck(key, sha=BASE)
+    host.gate.reopen(key, sha=BASE, epoch=old["epoch"])
+    assert allowed(host, NEXT) == "applied"
+    ready = host.gate.status()
+    assert ready["sha"] == NEXT and ready["epoch"] != old["epoch"]
+    assert request(host.launched(ready["pid"]), str(uuid4()))[0] == 200
+    assert host.apply(NEXT, quiet_seconds=1) == "already-running"
+
+
+@pytest.mark.parametrize("reason", ("stale", "disabled"))
+def test_pre_stop_deferral_keeps_the_running_activity_available(install, monkeypatch, reason):
+    host, meta, _ = install
+    before = host.gate.status()
+    check = host.gate.recheck
+
+    def expire(key, *, sha, epoch=None):
+        if reason == "stale":
+            with host.gate.transaction() as db:
+                db.execute("UPDATE host SET ready=?", (time() - 30,))
+        else:
+            (host.control / "enable-auto-apply").unlink(missing_ok=True)
+        return check(key, sha=sha, epoch=epoch)
+
+    monkeypatch.setattr(host.gate, "recheck", expire)
+    with pytest.raises(MaintenanceError, match=reason):
+        allowed(host, NEXT)
+    after = host.gate.status()
+    assert after["reservation"] is None and after["pid"] == before["pid"]
+    assert json.loads(host.pointer.read_bytes()) == {"sha": BASE}
+    assert request(meta, str(uuid4()))[0] == 200
+
+
+@pytest.mark.parametrize("failure", ("migration", "startup", "not-started"))
+def test_failed_upgrade_reopens_prior_release_with_saved_campaign_state(install, failure):
+    host, _, fail_start = install
+    mission_db = next(host.runtime.rglob("missions.sqlite3"))
+    with closing(sqlite3.connect(mission_db)) as db, db:
+        db.execute("CREATE TABLE updater_fixture (value TEXT)")
+        db.execute("INSERT INTO updater_fixture VALUES ('original synthetic decision')")
+    program = """
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("UPDATE updater_fixture SET value='partial new migration'")
+sys.exit(int(sys.argv[2]))
+"""
+    host.config["migrate"] = [
+        sys.executable,
+        "-c",
+        program,
+        str(mission_db),
+        "1" if failure == "migration" else "0",
+    ]
+    if failure != "migration":
+        fail_start.append(failure)
+    with pytest.raises(MaintenanceError, match="previous build and data were restored"):
+        allowed(host, NEXT)
+    restored = host.gate.status()
+    assert restored["sha"] == BASE and restored["reservation"] is None
+    assert json.loads(host.pointer.read_bytes()) == {"sha": BASE}
+    with closing(sqlite3.connect(mission_db)) as db:
+        assert db.execute("SELECT value FROM updater_fixture").fetchone() == (
+            "original synthetic decision",
+        )
+    assert json.loads((host.runtime / "local-settings.json").read_bytes()) == {"keep": True}
+    assert request(host.launched(restored["pid"]), str(uuid4()))[0] == 200
