@@ -554,15 +554,17 @@ def test_bonds_panel_recovers_late_starting_agreement_and_shows_actual_npc(ledge
         view = setup.profile_bonds(c, PLAYER, state)
     assert view["starting_waiting"][0]["origin"] == "Second starting Bond"
     assert view["starting_waiting"][0]["callsign"] == "LATE PILOT"
+    npc_ref = ActorRef(kind="npc", entity=npc.id)
     assert view["npc_bonds"] == [
         {
+            "token": npc_ref.token,
             "callsign": "Workshop NPC",
             "depth": 2,
             "origin": "Starting NPC Bond",
         }
     ]
     with ledger.transaction() as c:
-        changed = set_depth(state, own, ActorRef(kind="npc", entity=npc.id), 0, "synthetic-removal")
+        changed = set_depth(state, own, npc_ref, 0, "synthetic-removal")
         game.event(c, PLAYER.user_id, "removed-bond", "synthetic.npc_bond", changed)
     with ledger.engine.connect() as c:
         assert not setup.profile_bonds(c, PLAYER, load_state(c, ledger.campaign_id))["npc_bonds"]

@@ -117,7 +117,9 @@ def test_specialty_followups_keep_their_source_and_actual_owners(ledger, monkeyp
         monkeypatch.setattr(
             test_m2_game,
             "ready",
-            lambda store, girl, frame: ready(store, girl, frame, other_frame="PROJECT ANKOU"),
+            lambda store, girl, frame, *, incoming_bond=False: ready(
+                store, girl, frame, other_frame="PROJECT ANKOU", incoming_bond=incoming_bond
+            ),
         )
     _, game, worker, gateway, root, _ = pending(ledger)
     with ledger.transaction() as c:
