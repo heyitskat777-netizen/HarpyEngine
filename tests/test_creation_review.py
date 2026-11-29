@@ -93,7 +93,10 @@ def ready(
         (OTHER, PLAYER, 1, 2) if incoming_bond else (PLAYER, OTHER, 2, 1)
     )
     row = bonds.propose(
-        source, "bond", source_rev, target_rev,
+        source,
+        "bond",
+        source_rev,
+        target_rev,
         BondProposal(target_id=target.user_id, prompt=0, context="SHARED_BOND_CONTEXT"),
     )
     bonds.decide(target, "accept-bond", row["id"], 1, "accept")
@@ -572,13 +575,19 @@ def test_intense_incoming_bond_with_assigned_mentor_counts_for_newgirl(ledger):
     assert current.ready_for_rules_review
     assert bond and not bond.outgoing and bond.depth == "Intense"
     service.select_bond(
-        PLAYER, "choose-mentor-bond", current.creation_revision, current.character_revision,
-        current.creation, bond.id,
+        PLAYER,
+        "choose-mentor-bond",
+        current.creation_revision,
+        current.character_revision,
+        current.creation,
+        bond.id,
     )
     peer = GuildViewer(6, PLAYER.guild_id, True, False)
     seed(ledger, peer, callsign="NEW MENTOR")
     handler.mentor(
-        ADMIN, "reassign", handler.roster(ADMIN)["revision"],
+        ADMIN,
+        "reassign",
+        handler.roster(ADMIN)["revision"],
         PilotRef(user_id=PLAYER.user_id, character_revision=2),
         PilotRef(user_id=peer.user_id, character_revision=1),
     )

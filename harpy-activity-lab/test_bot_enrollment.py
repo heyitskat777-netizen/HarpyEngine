@@ -323,27 +323,41 @@ def test_mentor_desk_uses_incoming_approved_bond_after_reopening(tmp_path):
         query = "?campaign=" + request(host, "/api/campaigns", learner)["campaigns"][0]["id"]
         for token, callsign, girl in ((learner, "LEARNER", "NEWGIRL"), (mentor, "MENTOR", "AM")):
             profile = request(host, setup + query, token)
-            request(host, setup + "/profile" + query, token, {
-                "revision": profile["revision"], "callsign": callsign,
-                "girl_playbook": girl, "frame_playbook": "JANUS",
-            })
-        entry, = request(host, desk + query, learner)["records"]
+            request(
+                host,
+                setup + "/profile" + query,
+                token,
+                {
+                    "revision": profile["revision"],
+                    "callsign": callsign,
+                    "girl_playbook": girl,
+                    "frame_playbook": "JANUS",
+                },
+            )
+        (entry,) = request(host, desk + query, learner)["records"]
         if "request" in entry:  # A learner who registered first can request its assignment.
             assert entry["state"] == "unassigned"
             request(host, setup + "/bot-enrollment" + query, learner, entry["request"])
-        entry, = request(host, desk + query, learner)["records"]
+        (entry,) = request(host, desk + query, learner)["records"]
         assert entry["state"] == "unfiled" and entry["mentor"]["callsign"] == "MENTOR"
         assert entry["offer"]["target"] == entry["mentor"]["id"]
         sender = request(host, setup + query, mentor)["bond_setup"]
-        receipt = request(host, setup + "/bond" + query, mentor, {
-            "target": entry["newgirl"]["id"], "source_revision": sender["source_revision"],
-            "target_revision": entry["newgirl"]["revision"], "prompt": 1,
-            "context": private_context,
-        })
-        pending, = request(host, desk + query, learner)["records"]
+        receipt = request(
+            host,
+            setup + "/bond" + query,
+            mentor,
+            {
+                "target": entry["newgirl"]["id"],
+                "source_revision": sender["source_revision"],
+                "target_revision": entry["newgirl"]["revision"],
+                "prompt": 1,
+                "context": private_context,
+            },
+        )
+        (pending,) = request(host, desk + query, learner)["records"]
         assert pending["state"] == "pending" and pending["waiting_on"] == "LEARNER"
         assert pending["decisions"] == ["accept", "decline"] and "offer" not in pending
-        owner_view, = request(host, desk + query, observer)["records"]
+        (owner_view,) = request(host, desk + query, observer)["records"]
         assert owner_view["state"] == "pending"
         assert not {"prompt", "context", "decisions", "record"} & owner_view.keys()
         decision = {"id": receipt["id"], "revision": receipt["revision"], "decision": "accept"}
@@ -360,7 +374,7 @@ def test_mentor_desk_uses_incoming_approved_bond_after_reopening(tmp_path):
         )
     with role_activity(tmp_path, bot_handler=True) as host:
         learner = login(host, "role-pilot")
-        accepted, = request(host, desk + query, learner)["records"]
+        (accepted,) = request(host, desk + query, learner)["records"]
         assert accepted["state"] == "accepted" and accepted["depth"] == "Personal"
         assert accepted["record"] == {"id": receipt["id"], "revision": receipt["revision"] + 1}
         assert accepted["context"] == private_context
@@ -378,12 +392,20 @@ def test_cadre_uses_current_bond_depth_and_mentor_roles(ledger):
     state.bonds[f"{learner}:{mentor}"] = 2
     relationships = cadre_relationships(state, roster)
     assert relationships == {
-        learner: [{
-            "callsign": state.sheets[mentor].callsign, "depth": "Intense", "roles": ["Mentored by"],
-        }],
-        mentor: [{
-            "callsign": state.sheets[learner].callsign, "depth": "Intense", "roles": ["Mentor for"],
-        }],
+        learner: [
+            {
+                "callsign": state.sheets[mentor].callsign,
+                "depth": "Intense",
+                "roles": ["Mentored by"],
+            }
+        ],
+        mentor: [
+            {
+                "callsign": state.sheets[learner].callsign,
+                "depth": "Intense",
+                "roles": ["Mentor for"],
+            }
+        ],
     }
 
 
@@ -402,14 +424,23 @@ def test_campaign_organizer_can_file_mentor_selection_without_answering_bond(tmp
         second = login(host, "other")
         query = "?campaign=" + request(host, "/api/campaigns", learner)["campaigns"][0]["id"]
         for token, name, girl in (
-            (first, "FIRST", "AM"), (second, "SECOND", "AM"),
-            (learner, "LEARNER", "NEWGIRL"), (organizer, "CADET", "NEWGIRL"),
+            (first, "FIRST", "AM"),
+            (second, "SECOND", "AM"),
+            (learner, "LEARNER", "NEWGIRL"),
+            (organizer, "CADET", "NEWGIRL"),
         ):
             profile = request(host, setup + query, token)
-            request(host, setup + "/profile" + query, token, {
-                "revision": profile["revision"], "callsign": name,
-                "girl_playbook": girl, "frame_playbook": "JANUS",
-            })
+            request(
+                host,
+                setup + "/profile" + query,
+                token,
+                {
+                    "revision": profile["revision"],
+                    "callsign": name,
+                    "girl_playbook": girl,
+                    "frame_playbook": "JANUS",
+                },
+            )
         rows = request(host, desk + query, organizer)["records"]
         assert [row["newgirl"]["callsign"] for row in rows] == ["CADET", "LEARNER"]
         _, row = rows
@@ -423,25 +454,45 @@ def test_campaign_organizer_can_file_mentor_selection_without_answering_bond(tmp
         assert set(options) == {"CADET", "FIRST", "SECOND"}
         path = setup + "/creation-choice" + query
         choice = {
-            "operation": "mentor", "revision": row["assignment"]["revision"],
-            "newgirl": ref(row["newgirl"]), "mentor": ref(options["SECOND"]),
+            "operation": "mentor",
+            "revision": row["assignment"]["revision"],
+            "newgirl": ref(row["newgirl"]),
+            "mentor": ref(options["SECOND"]),
         }
         key = str(uuid4())
         request(host, path, learner, choice, HTTPStatus.CONFLICT, key=key)
-        request(host, path, organizer, choice | {
-            "mentor": choice["mentor"] | {"user_id": int(choice["mentor"]["user_id"])},
-        }, HTTPStatus.BAD_REQUEST)
+        request(
+            host,
+            path,
+            organizer,
+            choice
+            | {
+                "mentor": choice["mentor"] | {"user_id": int(choice["mentor"]["user_id"])},
+            },
+            HTTPStatus.BAD_REQUEST,
+        )
         receipt = request(host, path, organizer, choice, key=key)
         assert request(host, path, organizer, choice, key=key) == receipt
 
-        selected, = request(host, desk + query, learner)["records"]
+        (selected,) = request(host, desk + query, learner)["records"]
         assert selected["state"] == "unfiled" and selected["mentor"]["callsign"] == "SECOND"
-        current, = [item for item in request(host, desk + query, organizer)["records"]
-                    if item["newgirl"]["callsign"] == "LEARNER"]
+        (current,) = [
+            item
+            for item in request(host, desk + query, organizer)["records"]
+            if item["newgirl"]["callsign"] == "LEARNER"
+        ]
         offer = request(host, setup + "/bond" + query, learner, selected["offer"] | {"context": ""})
-        request(host, path, organizer, choice | {
-            "revision": current["assignment"]["revision"], "mentor": ref(options["FIRST"]),
-        }, HTTPStatus.CONFLICT)
+        request(
+            host,
+            path,
+            organizer,
+            choice
+            | {
+                "revision": current["assignment"]["revision"],
+                "mentor": ref(options["FIRST"]),
+            },
+            HTTPStatus.CONFLICT,
+        )
         bond_path = setup + "/bond-decision" + query
         decision = {"id": offer["id"], "revision": offer["revision"], "decision": "accept"}
         request(host, bond_path, organizer, decision, HTTPStatus.CONFLICT)
@@ -450,7 +501,7 @@ def test_campaign_organizer_can_file_mentor_selection_without_answering_bond(tmp
     with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as host:
         organizer = login(host, "handler")
         rows = request(host, desk + query, organizer)["records"]
-        selected, = [row for row in rows if row["newgirl"]["callsign"] == "LEARNER"]
+        (selected,) = [row for row in rows if row["newgirl"]["callsign"] == "LEARNER"]
         assert selected["mentor"]["callsign"] == "SECOND" and selected["state"] == "accepted"
         assert "assignment" not in selected
 
@@ -477,15 +528,25 @@ def test_bonds_panel_recovers_late_starting_agreement_and_shows_actual_npc(ledge
         state = load_state(c, ledger.campaign_id)
         own = current_ref(state, PLAYER.user_id)
         npc = Npc(
-            id="owned-link", name="Workshop NPC", detail="Synthetic minor cast",
-            jobs=("guard",), cell=(0, 0), controller=OTHER.user_id,
+            id="owned-link",
+            name="Workshop NPC",
+            detail="Synthetic minor cast",
+            jobs=("guard",),
+            cell=(0, 0),
+            controller=OTHER.user_id,
             bonds={"pilot:" + own.entity: 2},
         )
         state.world = update(
-            initial(), npcs=(npc,),
-            starting_npc_links=(StartingNpcLink(
-                owner=PLAYER.user_id, character_id=own.incarnation, slot=0, npc=npc.id,
-            ),),
+            initial(),
+            npcs=(npc,),
+            starting_npc_links=(
+                StartingNpcLink(
+                    owner=PLAYER.user_id,
+                    character_id=own.incarnation,
+                    slot=0,
+                    npc=npc.id,
+                ),
+            ),
         )
         game.event(c, PLAYER.user_id, "visible-bond", "synthetic.npc_bond", state)
     with ledger.engine.connect() as c:
@@ -493,9 +554,13 @@ def test_bonds_panel_recovers_late_starting_agreement_and_shows_actual_npc(ledge
         view = setup.profile_bonds(c, PLAYER, state)
     assert view["starting_waiting"][0]["origin"] == "Second starting Bond"
     assert view["starting_waiting"][0]["callsign"] == "LATE PILOT"
-    assert view["npc_bonds"] == [{
-        "callsign": "Workshop NPC", "depth": 2, "origin": "Starting NPC Bond",
-    }]
+    assert view["npc_bonds"] == [
+        {
+            "callsign": "Workshop NPC",
+            "depth": 2,
+            "origin": "Starting NPC Bond",
+        }
+    ]
     with ledger.transaction() as c:
         changed = set_depth(state, own, ActorRef(kind="npc", entity=npc.id), 0, "synthetic-removal")
         game.event(c, PLAYER.user_id, "removed-bond", "synthetic.npc_bond", changed)
@@ -655,7 +720,9 @@ def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_rest
         state = request(host, zero + query, first)
         payload = {"revision": state["revision"], "notes": notes}
         request(
-            host, zero + "-notes" + query, first,
+            host,
+            zero + "-notes" + query,
+            first,
             payload | {"notes": notes | {"goal": notes["goal"] + "x"}},
             HTTPStatus.BAD_REQUEST,
         )

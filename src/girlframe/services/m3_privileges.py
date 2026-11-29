@@ -61,12 +61,16 @@ def purchase_proof(c: Connection, store: OnboardingStore, receipt: Requisition) 
     if isinstance(receipt, FrameRuleReceipt) and receipt.price == 0:
         sheet = original.sheets.get(receipt.actor.entity) if original else None
         if (
-            event is None or event["kind"] != "m2.character_activated"
-            or event["actor_id"] != receipt.actor.entity or saved != receipt or sheet is None
+            event is None
+            or event["kind"] != "m2.character_activated"
+            or event["actor_id"] != receipt.actor.entity
+            or saved != receipt
+            or sheet is None
             or sheet.character_id != receipt.actor.incarnation
             or sheet.frame != receipt.donor_frame
             or receipt.frame_instance != "initial:" + str(sheet.character_id)
-            or sheet.review.rulings is None or sheet.review.rulings.requisition_mode != "short_game"
+            or sheet.review.rulings is None
+            or sheet.review.rulings.requisition_mode != "short_game"
             or sheet.review.creation.starting_requisition != receipt.rule_id
         ):
             raise WorkflowError("Recover the original confirmed starting Frame Requisition.")

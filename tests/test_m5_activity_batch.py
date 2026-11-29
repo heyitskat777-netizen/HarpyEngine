@@ -512,14 +512,18 @@ def test_handler_drafts_only_an_approved_ai_pilot_portrayal(relay, result):
             raise RuntimeError("offline host stopped")
         # An invalid response tries to change the approved Girl playbook.
         answer = portrayal | ({"girl_playbook": "PRINCESS"} if result == "invalid" else {})
-        return json.dumps({
-            "status": "completed",
-            "output": [{
-                "type": "message",
-                "role": "assistant",
-                "content": [{"type": "output_text", "text": json.dumps(answer)}],
-            }],
-        }).encode()
+        return json.dumps(
+            {
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": json.dumps(answer)}],
+                    }
+                ],
+            }
+        ).encode()
 
     model = OpenAIResponses(
         model="offline-handler",

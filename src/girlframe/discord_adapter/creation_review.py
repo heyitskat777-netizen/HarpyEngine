@@ -239,9 +239,7 @@ class StartingBondSelect(discord.ui.Select["ReviewView"]):
             row=0 if additional else 3,
             options=[
                 discord.SelectOption(
-                    label="Clear second Bond"
-                    if additional
-                    else "Clear explicit choice",
+                    label="Clear second Bond" if additional else "Clear explicit choice",
                     value="clear",
                 )
             ]
@@ -398,8 +396,7 @@ class ReviewView(discord.ui.View):
                 self.remove_item(child)
         self.add_item(SectionSelect(self))
         if self.current.sheet.creation.starting_bond_id is not None or any(
-            self.current.sheet.can_use_starting_bond(x)
-            for x in self.current.sheet.bonds
+            self.current.sheet.can_use_starting_bond(x) for x in self.current.sheet.bonds
         ):
             self.add_item(StartingBondSelect(self, self.current))
         embed = discord.Embed(

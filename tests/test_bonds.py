@@ -189,7 +189,9 @@ def test_active_assigned_mentor_can_countersign_newgirl_enrollment(ledger):
     seed(ledger, learner, callsign="LEARNER", girl="NEWGIRL")
     setup = HandlerService(ledger)
     setup.mentor(
-        ADMIN, "mentor-assign", setup.roster(ADMIN)["revision"],
+        ADMIN,
+        "mentor-assign",
+        setup.roster(ADMIN)["revision"],
         PilotRef(user_id=learner.user_id, character_revision=1),
         PilotRef(user_id=OTHER.user_id, character_revision=1),
     )
@@ -215,7 +217,7 @@ def test_live_bonds_require_countersignature_and_preserve_the_enrollment_receipt
 
     game, _, _, _ = setup_game(ledger)
     service = LiveBondService(game)
-    original, = BondService(ledger).list(PLAYER)
+    (original,) = BondService(ledger).list(PLAYER)
 
     def view(viewer):
         with ledger.engine.connect() as c:
@@ -223,7 +225,7 @@ def test_live_bonds_require_countersignature_and_preserve_the_enrollment_receipt
 
     def propose(key, after):
         own = view(PLAYER)
-        peer, = own["options"]
+        (peer,) = own["options"]
         return service.propose(PLAYER, key, own["actor"], peer["token"], own["revision"], after)
 
     offer = propose("deepen", 2)

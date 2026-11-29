@@ -177,7 +177,8 @@ if bot_mode == 'bot-handler' and binding.handler_id != CONFIG.client_id:
     assign_bot_handler(service,catalog,binding,bot_id=binding.application_id,expected_handler=binding.handler_id,actor_id=binding.handler_id,key='synthetic-bot-handler')
 if session_zero_setup:
     (runtime / "activity-owner-setup-preview.json").write_text(
-        json.dumps({"campaign_id": binding.id, "owner_id": CONFIG.handler_user_id}), encoding="utf-8"
+        json.dumps({"campaign_id": binding.id, "owner_id": CONFIG.handler_user_id}),
+        encoding="utf-8"
     )
 config = replace(
     CONFIG, invited_user_id=None, other_user_id=None, handler_user_id=None, allow_dm=True

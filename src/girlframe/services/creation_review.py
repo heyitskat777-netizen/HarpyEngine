@@ -206,11 +206,15 @@ class CreationReviewService:
                 )
             )
         if status != "Ace" and princess_needs_ace(setup, owner, roster.get(owner)):
-            issues.append(ReviewIssue(
-                code="princess_ace",
-                message=("Princess starts as Ace. If that slot is contested, "
-                         "request a Status ruling in Campaign Setup."),
-            ))
+            issues.append(
+                ReviewIssue(
+                    code="princess_ace",
+                    message=(
+                        "Princess starts as Ace. If that slot is contested, "
+                        "request a Status ruling in Campaign Setup."
+                    ),
+                )
+            )
         bonds = BondService(self.store)
         current_bonds = [
             x

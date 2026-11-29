@@ -42,10 +42,14 @@ class EnrollmentChoices:
 
     @staticmethod
     def _matching_mentor_bond(open_bonds, owner, mentor):
-        return next((
-            bond for bond in open_bonds
-            if {bond["source_id"], bond["target_id"]} == {str(owner), str(mentor)}
-        ), None)
+        return next(
+            (
+                bond
+                for bond in open_bonds
+                if {bond["source_id"], bond["target_id"]} == {str(owner), str(mentor)}
+            ),
+            None,
+        )
 
     def mentor_bonds(self, connection, viewer, *, may_observe):
         self.game.authorize(connection, viewer, game=False)
@@ -68,7 +72,8 @@ class EnrollmentChoices:
         rows = []
         for owner, pilot in sorted(roster.items(), key=lambda item: item[1]["callsign"].casefold()):
             if (
-                not pilot["newgirl"] or str(owner) in state.sheets
+                not pilot["newgirl"]
+                or str(owner) in state.sheets
                 or awaiting_replacement(state, owner)
             ):
                 continue
@@ -121,14 +126,18 @@ class EnrollmentChoices:
                     row["record"] = {"id": current["id"], "revision": current["revision"]}
                     if current["state"] == "pending":
                         row["decisions"] = (
-                            ["accept", "decline"] if str(viewer.user_id) == current["target_id"]
+                            ["accept", "decline"]
+                            if str(viewer.user_id) == current["target_id"]
                             else ["withdraw"]
                         )
             rows.append(row)
         return {"records": rows}
 
     def assign_mentor(self, viewer, key, data, *, handler, may_manage):
-        if data.keys() != {"operation", "revision", "newgirl", "mentor"} or type(data["revision"]) is not int:
+        if (
+            data.keys() != {"operation", "revision", "newgirl", "mentor"}
+            or type(data["revision"]) is not int
+        ):
             raise ValueError("Use the current Mentor assignment record.")
         newgirl = _pilot_ref(data["newgirl"])
         mentor = _pilot_ref(data["mentor"])
@@ -139,29 +148,39 @@ class EnrollmentChoices:
             if delegated and (
                 handler.user_id != self.store.policy.application_id or not may_manage(connection)
             ):
-                raise WorkflowError("Only the Handler or an authorized campaign organizer can file this assignment.")
+                raise WorkflowError(
+                    "Only the Handler or an authorized campaign organizer can file this assignment."
+                )
             if self.handler.current(connection)[0] != data["revision"]:
                 return  # HarpyEngine handles exact retries and stale setup revisions.
             state = load_state(connection, self.store.campaign_id)
             if str(newgirl.user_id) in state.sheets or awaiting_replacement(state, newgirl.user_id):
                 raise WorkflowError("Choose a Newgirl still in enrollment.")
             roster = self.handler._roster(connection)
-            if any(roster.get(ref.user_id, {}).get("callsign", "RECRUIT") == "RECRUIT" for ref in (newgirl, mentor)):
+            if any(
+                roster.get(ref.user_id, {}).get("callsign", "RECRUIT") == "RECRUIT"
+                for ref in (newgirl, mentor)
+            ):
                 raise WorkflowError("Both pilots must have a filed callsign.")
             current = self.handler.mentor_for(connection, newgirl.user_id)
             if current and current.mentor == mentor:
                 raise WorkflowError("This Mentor is already assigned.")
             if current and self._matching_mentor_bond(
                 self.bonds._open(connection, str(newgirl.user_id)),
-                newgirl.user_id, current.mentor.user_id,
+                newgirl.user_id,
+                current.mentor.user_id,
             ):
-                raise WorkflowError("Resolve the existing Mentor Bond before changing the assignment.")
+                raise WorkflowError(
+                    "Resolve the existing Mentor Bond before changing the assignment."
+                )
 
         with self.store.source_guard(guard):
             return self.handler.mentor(
                 handler if delegated else viewer,
                 f"activity-mentor:{viewer.user_id}:{key}" if delegated else key,
-                data["revision"], newgirl, mentor,
+                data["revision"],
+                newgirl,
+                mentor,
             )
 
     def view(self, viewer, bonds):

@@ -900,8 +900,11 @@ class GameService:
                 from girlframe.services.starting_requisitions import grant
 
                 state = grant(
-                    state, activated_actor(state, viewer.user_id),
-                    profiles(c, self.store.campaign_id), review, activation_event,
+                    state,
+                    activated_actor(state, viewer.user_id),
+                    profiles(c, self.store.campaign_id),
+                    review,
+                    activation_event,
                 )
             self.event(
                 c,

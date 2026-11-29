@@ -216,7 +216,8 @@ class BondService:
                 )
                 and self._enrollment_blocker(
                     connection, state, source, str(uid), open_bonds, mentor=assignment is not None
-                ) is None
+                )
+                is None
             ]
             targets.sort(key=lambda entry: (entry["callsign"].casefold(), entry["id"]))
             return {

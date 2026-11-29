@@ -289,8 +289,10 @@ def pending_interactions(setup, missions, battlefield, viewer, *, lookup=None):
         for card in setup.records.scene_invites(viewer):
             add("scene_invite", card["id"])
 
-    if lookup and wants("communication") and setup.can_notify_communication(
-        viewer, lookup[1], since=int(time()) - DELIVERY_WINDOW
+    if (
+        lookup
+        and wants("communication")
+        and setup.can_notify_communication(viewer, lookup[1], since=int(time()) - DELIVERY_WINDOW)
     ):
         add("communication", lookup[1])
 

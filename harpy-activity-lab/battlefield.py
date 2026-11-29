@@ -492,8 +492,15 @@ class Battlefield:
                     continue
                 try:
                     proposal_context(
-                        self.game, connection, viewer, state, self.channel,
-                        actor, (x, y), move["frame"], "Preview movement destination.",
+                        self.game,
+                        connection,
+                        viewer,
+                        state,
+                        self.channel,
+                        actor,
+                        (x, y),
+                        move["frame"],
+                        "Preview movement destination.",
                     )
                 except (WorkflowError, ValueError):
                     continue
