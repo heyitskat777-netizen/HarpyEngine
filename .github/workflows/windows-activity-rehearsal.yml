@@ -40,4 +40,4 @@ jobs:
           uv run --no-sync pytest -q harpy-activity-lab/test_activity_updater.py -k "evidence or stage_downloads or two_views or backup_restores_committed"
       - name: Verify staging remains the default
         shell: powershell
-        run: ./harpy-activity-lab/windows/Test-WindowsActivityTask.ps1
+        run: ./harpy-activity-lab/windows/Test-WindowsActivityTask.ps1 -Python $env:UV_PYTHON
