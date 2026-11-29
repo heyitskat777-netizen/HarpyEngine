@@ -8,9 +8,10 @@ from pathlib import Path
 from time import time
 from uuid import NAMESPACE_URL, uuid5
 
+from activity_paths import RUNTIME as RUNTIME
+
 SNOWFLAKE = re.compile(r"[1-9][0-9]{16,19}")
 DEFAULT_CAMPAIGN = "default"
-RUNTIME = Path(__file__).resolve().parent.parent / ".sites-runtime" / "harpyengine-mission-lab"
 
 
 class CampaignBindingError(ValueError):

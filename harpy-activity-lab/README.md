@@ -205,3 +205,29 @@ node 'harpy-activity-lab/verify-mission.cjs' --discord-offline-dm
 In **Scenes → Relay operations → Keep your head**, describe what the pilot is trying to endure and click **Roll Keep Your Head** to start the Play. This test uses zero Heat. Pass the Tag window for the pilot and separately for the synthetic Handler. Record the engine’s pilot choice, then enter the test Handler’s ruling. The result shows the original dice, total, traits, and ruling. Reopen the Activity and sign in to see the same result.
 
 The one-account verifier simulates a Discord Activity launch with no server ID. It uses the real HarpyEngine worker and a local delivery adapter. It checks that the original Keep Your Head ruling and roll, mission receipt, moved position, and Battlefield Play results survive reopening and a lab restart. Use `--tactical-tier=low --core-case=low`, `--tactical-tier=high --core-case=mid`, or `--tactical-tier=high --core-case=high` to cover the Core branches. The high Core case seeds Heat only in the offline fixture. Use `--order-check --tactical-tier=low`, `mid`, or `high` to exercise following an order and that tier's refusal.
+
+## Backups for verified updates
+
+The update command requires an empty, healthy Activity and reserves maintenance
+after admitted work has drained. The running process must identify the runtime
+and its campaign stores for this boot. Place every affected store under that
+runtime and verify that the Activity gate controls its writers. A separate
+migration command must operate within the same reviewed runtime.
+
+The updater writes a timestamped backup under its private control directory on
+a local drive. The manifest records the previous and candidate release SHAs and
+each store's checksum. SQLite snapshots include committed WAL data. The updater
+restores the backup separately and runs the previous release's offline storage
+check against the restored registry and campaign databases before stopping the
+Activity. A failed backup releases the reservation while the previous process
+keeps running. The attempt retains the verified backup after a successful update.
+
+If migration, startup, or readiness fails, recovery verifies the previous release
+and restores the sealed snapshot before starting it. Admission opens after that
+process passes readiness. If the process or restore cannot be verified, the
+attempt records `manual-recovery` and keeps admission closed.
+
+Rehearse the first cutover on a disposable Windows installation with synthetic
+data. An earlier running release without runtime attestation or the offline
+restore check cannot authorize an automatic update. Keep the existing scheduled
+task staging-only until the separately approved cutover.

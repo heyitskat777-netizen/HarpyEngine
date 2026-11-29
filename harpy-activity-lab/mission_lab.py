@@ -14,6 +14,7 @@ import subprocess
 import sys
 from contextlib import closing, nullcontext
 from dataclasses import dataclass, field
+from functools import partial
 from hashlib import sha256
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
@@ -47,7 +48,7 @@ if Path(girlframe.__file__).resolve().parent != ENGINE / "src" / "girlframe":
 import sqlalchemy as sa
 from activity_ai_trial import ActivityAITrial
 from activity_artwork import ARTWORK, CATALOG, artwork_bytes
-from activity_maintenance import HEADER, Gate, MaintenanceError
+from activity_maintenance import HEADER, CampaignStorage, Gate, MaintenanceError
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
@@ -289,13 +290,8 @@ def restore_windows_fixture_approval(policy, registry, registry_bytes):
     )
 
 
-def verify_activity_schemas(service, registered):
+def verify_activity_schemas(databases):
     expected = set(ScriptDirectory.from_config(Config(str(ENGINE / "alembic.ini"))).get_heads())
-    databases = {service.store.policy.sandbox / "missions.sqlite3"}
-    databases.update(
-        RUNTIME / "playtest-campaigns" / ("activity-" + UUID(item.id).hex) / "missions.sqlite3"
-        for item in registered
-    )
     for database in databases:
         with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
             revisions = {
@@ -307,6 +303,63 @@ def verify_activity_schemas(service, registered):
                 raise MaintenanceError(
                     "The installed Activity campaign schema or integrity is wrong."
                 )
+
+
+def verify_restored_runtime(source: Path) -> None:
+    from activity_campaign_archive import REGISTRY, registered_bindings
+
+    if (
+        not source.is_absolute()
+        or RUNTIME.is_relative_to(source)
+        or source.is_relative_to(RUNTIME)
+        or RUNTIME.is_relative_to(ENGINE)
+    ):
+        raise MaintenanceError("Backup verification requires a separate local restore.")
+    registry = RUNTIME / REGISTRY
+    rows = registered_bindings(registry) if registry.exists() else []
+    bindings = {f"activity-{UUID(row['id']).hex}": row for row in rows}
+    campaigns = {
+        folder.name: folder
+        for folder in (RUNTIME / "playtest-campaigns").iterdir()
+        if folder.is_dir() and any(folder.iterdir())
+    }
+    if not campaigns or len(bindings) != len(rows) or not bindings.keys() <= campaigns.keys():
+        raise MaintenanceError("The restored registry refers to an unaccounted campaign store.")
+    databases = []
+    for name, sandbox in campaigns.items():
+        database = sandbox / "missions.sqlite3"
+        policy = BotPolicy.model_validate_json((sandbox / "synthetic-policy.json").read_bytes())
+        if not database.is_file() or policy.sandbox != source / sandbox.relative_to(RUNTIME):
+            raise MaintenanceError("The restored campaign policy does not match its store.")
+        binding = bindings.get(name)
+        if (re.fullmatch(r"activity-[a-f0-9]{32}", name) and binding is None) or (
+            binding is not None
+            and (
+                UUID(binding["id"]) != policy.campaign_id
+                or binding["guild_id"] != str(policy.guild_id)
+                or binding["application_id"] != str(policy.application_id)
+            )
+        ):
+            raise MaintenanceError("The restored campaign policy does not match its registry.")
+
+        engine = sa.create_engine(
+            "sqlite://",
+            creator=partial(sqlite3.connect, database.as_uri() + "?mode=ro&immutable=1", uri=True),
+        )
+        try:
+            # Exercise the currently installed engine's table and identity checks
+            # with a read-only database. The original policy file remains unchanged.
+            OnboardingStore(engine, policy.model_copy(update={"sandbox": sandbox}))
+            with engine.connect() as connection:
+                saved = connection.execute(
+                    sa.select(tables.campaigns.c.id, tables.campaigns.c.guild_id)
+                ).all()
+                if saved != [(str(policy.campaign_id), str(policy.guild_id))]:
+                    raise MaintenanceError("The restored engine campaign identity does not match.")
+        finally:
+            engine.dispose()
+        databases.append(database)
+    verify_activity_schemas(databases)
 
 
 def open_managed_campaign(binding: CampaignBinding, *, initialize=True) -> MissionService:
@@ -2422,6 +2475,11 @@ def serve(
                 os.environ["HARPY_ACTIVITY_BUILD_SHA"],
                 os.getpid(),
                 os.environ.get("HARPY_ACTIVITY_RESERVATION"),
+                storage=CampaignStorage(
+                    RUNTIME,
+                    service.store.policy.sandbox / "missions.sqlite3",
+                    catalog.path if catalog else None,
+                ),
             )
             last_heartbeat = 0.0
 
@@ -2511,7 +2569,21 @@ if __name__ == "__main__":
     parser.add_argument("--stop-on-input-close", action="store_true")
     parser.add_argument("--p2-fixture", action="store_true")
     parser.add_argument("--p2-shadow-readiness", action="store_true")
+    parser.add_argument("--verify-restored-runtime", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.verify_restored_runtime is not None:
+        from activity_release import verify_install
+
+        sha = os.environ.get("HARPY_ACTIVITY_BUILD_SHA", "")
+        try:
+            verify_install(HERE.parent, sha)
+            if ENGINE != HERE.parent:
+                raise MaintenanceError("The restore verifier must use the installed engine.")
+            verify_restored_runtime(args.verify_restored_runtime)
+        except Exception:
+            parser.error("The installed release could not open the restored campaign stores.")
+        print(json.dumps({"verified_build": sha}))
+        raise SystemExit
     gate_path = os.environ.get("HARPY_ACTIVITY_GATE")
     maintenance = Gate(Path(gate_path)) if gate_path else None
     if maintenance:
@@ -2593,7 +2665,12 @@ if __name__ == "__main__":
         else open_campaign(campaign, roster=discord.config if args.bound_roster else None)
     )
     if maintenance:
-        verify_activity_schemas(service, registered)
+        databases = {service.store.policy.sandbox / "missions.sqlite3"}
+        databases.update(
+            RUNTIME / "playtest-campaigns" / ("activity-" + UUID(item.id).hex) / "missions.sqlite3"
+            for item in registered
+        )
+        verify_activity_schemas(databases)
     if args.audit:
         print(json.dumps(audit(service)))
     else:

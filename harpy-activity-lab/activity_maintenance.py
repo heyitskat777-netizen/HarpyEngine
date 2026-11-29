@@ -26,6 +26,13 @@ class Reservation:
     pid: int
 
 
+@dataclass(frozen=True)
+class CampaignStorage:
+    root: Path
+    database: Path
+    registry: Path | None
+
+
 class Gate:
     def __init__(self, path: Path, *, clock=time):
         self.path, self.clock = path, clock
@@ -40,6 +47,10 @@ class Gate:
                 id TEXT PRIMARY KEY, principal TEXT, heard REAL NOT NULL, retired INTEGER NOT NULL
             )""")
             db.execute("CREATE TABLE IF NOT EXISTS inflight (id TEXT PRIMARY KEY)")
+            db.execute("""CREATE TABLE IF NOT EXISTS storage (
+                epoch TEXT PRIMARY KEY, root TEXT NOT NULL, database_path TEXT NOT NULL,
+                registry_path TEXT
+            )""")
 
     @contextmanager
     def transaction(self):
@@ -53,7 +64,9 @@ class Gate:
                 db.rollback()
                 raise
 
-    def start(self, sha: str, pid: int, reservation: str | None) -> str:
+    def start(
+        self, sha: str, pid: int, reservation: str | None, *, storage: CampaignStorage | None = None
+    ) -> str:
         if not SHA.fullmatch(sha) or pid <= 0:
             raise ValueError("Expected the exact validated release SHA and Activity PID.")
         epoch = uuid4().hex
@@ -70,7 +83,27 @@ class Gate:
                 "UPDATE host SET epoch=?,sha=?,pid=?,ready=NULL,quiet=?",
                 (epoch, sha, pid, self.clock()),
             )
+            db.execute("DELETE FROM storage")
+            if storage is not None:
+                db.execute(
+                    "INSERT INTO storage VALUES (?,?,?,?)",
+                    (
+                        epoch,
+                        str(storage.root),
+                        str(storage.database),
+                        str(storage.registry) if storage.registry is not None else None,
+                    ),
+                )
         return epoch
+
+    def campaign_storage(self, epoch: str) -> CampaignStorage:
+        with self.transaction() as db:
+            row = db.execute(
+                "SELECT root,database_path,registry_path FROM storage WHERE epoch=?", (epoch,)
+            ).fetchone()
+        if row is None:
+            raise MaintenanceError("The running release did not attest to its campaign storage.")
+        return CampaignStorage(Path(row[0]), Path(row[1]), Path(row[2]) if row[2] else None)
 
     def heartbeat(self, epoch: str) -> None:
         with self.transaction() as db:

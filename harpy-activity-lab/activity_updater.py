@@ -9,8 +9,11 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
-from contextlib import closing
+import sys
+from contextlib import closing, suppress
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
@@ -38,6 +41,7 @@ REQUIRED = {
 }
 DATABASE_SUFFIXES = {".db", ".sqlite", ".sqlite3"}
 SIDECARS = ("-journal", "-wal", "-shm")
+BACKUP_FORMAT = "harpyengine-activity-update-backup-v1"
 
 
 class EvidencePending(MaintenanceError):
@@ -143,22 +147,30 @@ def write_json(path: Path, value) -> None:
     temporary.replace(path)
 
 
-def database_files(runtime: Path, *, restoring=False) -> dict[str, Path]:
-    found = {}
-    for path in runtime.rglob("*"):
-        if path.is_symlink() or path.resolve() != path:
-            raise MaintenanceError("Review linked paths before installing automatically.")
-        if not path.is_file():
-            continue
-        suffix = next((ext for ext in SIDECARS if path.name.endswith(ext)), "")
-        database = path.with_name(path.name.removesuffix(suffix)) if suffix else path
-        if database.suffix.lower() in DATABASE_SUFFIXES:
-            if not restoring and not database.is_file():
-                raise MaintenanceError("An Activity database sidecar has no matching store.")
-            found[database.relative_to(runtime).as_posix()] = database
-    if not restoring and not any(Path(name).name == "missions.sqlite3" for name in found):
-        raise MaintenanceError("No actual campaign database is bound to this runtime.")
-    return found
+def runtime_files(runtime: Path) -> dict[str, Path]:
+    if runtime.resolve(strict=True) != runtime or not runtime.is_dir():
+        raise MaintenanceError("The campaign runtime must be a known local directory.")
+
+    def unreadable(error):
+        raise error
+
+    files = {}
+    for directory, directories, filenames in runtime.walk(on_error=unreadable):
+        # Check directories before the iterator descends into them. In particular,
+        # a Windows junction need not be reported as a symbolic link.
+        for name in (*directories, *filenames):
+            path = directory / name
+            found = path.lstat()
+            if stat.S_ISLNK(found.st_mode) or (
+                getattr(found, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            ):
+                raise MaintenanceError("A linked campaign path cannot be inventoried safely.")
+            if name in directories and stat.S_ISDIR(found.st_mode):
+                continue
+            if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1:
+                raise MaintenanceError("An unaccounted campaign file prevents the update.")
+            files[path.relative_to(runtime).as_posix()] = path
+    return files
 
 
 def db_digest(path: Path) -> str:
@@ -167,7 +179,8 @@ def db_digest(path: Path) -> str:
 
 
 def check_db(path: Path) -> None:
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+    # Snapshots are self-contained and contain no external WAL or journal.
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
             raise MaintenanceError("An Activity database failed integrity verification.")
 
@@ -179,65 +192,144 @@ def copy_verified(source: Path, target: Path, checksum: str) -> None:
         writer.flush()
         os.fsync(writer.fileno())
     if db_digest(target) != checksum:
-        raise MaintenanceError("The copied database does not match its source.")
+        raise MaintenanceError("The copied file does not match its source.")
 
 
-def backup(runtime: Path, destination: Path) -> None:
+def source_checksums(runtime: Path) -> dict[str, str]:
+    # Readers can update SQLite's shared-memory index, or create an empty WAL.
+    # The persistent database and all committed WAL bytes must stay stable.
+    return {
+        name: db_digest(path)
+        for name, path in runtime_files(runtime).items()
+        if not (
+            name.lower().endswith("-shm")
+            or (name.lower().endswith("-wal") and path.stat().st_size == 0)
+        )
+    }
+
+
+def sqlite_store(path: Path) -> bool:
+    if path.suffix.lower() in DATABASE_SUFFIXES:
+        return True
+    with path.open("rb") as file:
+        return file.read(16) == b"SQLite format 3\x00"
+
+
+def snapshot_database(source: Path, target: Path) -> None:
+    deadline = monotonic() + 120
+
+    def progress(_status, _remaining, _total):
+        if monotonic() >= deadline:
+            raise MaintenanceError("A campaign SQLite store did not finish its snapshot.")
+
+    with (
+        closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as reader,
+        closing(sqlite3.connect(target)) as writer,
+    ):
+        reader.backup(writer, pages=512, progress=progress)
+        if writer.execute("PRAGMA journal_mode=DELETE").fetchone() != ("delete",):
+            raise MaintenanceError("The snapshot could not be sealed as a standalone store.")
+    with target.open("r+b") as file:
+        os.fsync(file.fileno())
+
+
+def backup(runtime: Path, destination: Path, *, previous: str, candidate: str, required=()) -> str:
+    if destination.resolve().is_relative_to(runtime):
+        raise MaintenanceError("Keep the private backup outside the campaign runtime.")
+    if os.name == "nt" and sys.version_info < (3, 12, 4):
+        raise MaintenanceError("Windows backup requires private directory support in Python.")
+    if (
+        os.name == "nt"
+        and ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(destination.anchor)) != 3
+    ):  # DRIVE_FIXED
+        raise MaintenanceError("Keep the verified backup on a fixed local Windows drive.")
+    files = runtime_files(runtime)
+    sidecars = {
+        name: name[: -len(suffix)]
+        for name in files
+        for suffix in SIDECARS
+        if name.lower().endswith(suffix)
+    }
+    databases = {
+        name for name, path in files.items() if name not in sidecars and sqlite_store(path)
+    }
+    if not any(Path(name).name == "missions.sqlite3" for name in databases):
+        raise MaintenanceError("No actual campaign database is bound to this runtime.")
+    if not set(required) <= databases or not set(sidecars.values()) <= databases:
+        raise MaintenanceError("A required campaign store or SQLite sidecar is unaccounted for.")
+
+    destination.mkdir(mode=0o700)
     rows = {}
-    destination.mkdir()
-    for name, source in database_files(runtime).items():
-        target = destination / "db" / name
+    for name, source in files.items():
+        if name in sidecars:
+            continue
+        target = destination / "stores" / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        with (
-            closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as reader,
-            closing(sqlite3.connect(target)) as writer,
-        ):
-            reader.backup(writer)
-        check_db(target)
-        rows[name] = db_digest(target)
-    write_json(destination / "backup.json", rows)
+        if name in databases:
+            snapshot_database(source, target)
+            kind = "sqlite"
+        else:
+            copy_verified(source, target, db_digest(source))
+            kind = "file"
+        rows[name] = {"kind": kind, "sha256": db_digest(target)}
+    manifest = destination / "backup.json"
+    write_json(
+        manifest,
+        {
+            "format": BACKUP_FORMAT,
+            "created_at": datetime.now(UTC).isoformat(),
+            "source_release": previous,
+            "target_release": candidate,
+            "stores": rows,
+        },
+    )
+    return db_digest(manifest)
 
 
-def restore(runtime: Path, source: Path, quarantine: Path) -> None:
-    rows = json.loads((source / "backup.json").read_bytes())
-    for name, checksum in rows.items():
-        copy = source / "db" / name
-        if copy.resolve() != copy or not copy.is_relative_to(source / "db"):
-            raise MaintenanceError("Unexpected backup path.")
-        if db_digest(copy) != checksum:
-            raise MaintenanceError("Preserved backup does not match before restore.")
-        check_db(copy)
-    paths = database_files(runtime, restoring=True)
-    names = sorted(set(paths) | set(rows))
-    originals = []
+def verify_store_checksums(root: Path, rows: dict) -> None:
+    files = runtime_files(root)
+    if files.keys() != rows.keys() or any(
+        db_digest(path) != rows[name]["sha256"] for name, path in files.items()
+    ):
+        raise MaintenanceError("The backup inventory or store checksums do not match.")
+
+
+def restore(runtime: Path, source: Path, quarantine: Path, *, manifest_sha: str) -> dict:
+    manifest = source / "backup.json"
+    if manifest.resolve(strict=True) != manifest or db_digest(manifest) != manifest_sha:
+        raise MaintenanceError("The private backup manifest does not match its verified digest.")
+    record = json.loads(manifest.read_bytes())
+    rows = record["stores"]
+    if record["format"] != BACKUP_FORMAT or not rows:
+        raise MaintenanceError("The private backup inventory is incomplete.")
+    verify_store_checksums(source / "stores", rows)
+    originals = runtime_files(runtime)
     replacements = {}
     try:
         # Preserve all failed contents and prepare every checked replacement before
         # touching a database. Control and runtime can be on different volumes.
-        for name in names:
-            live = runtime / name
+        for name, old in originals.items():
             held = quarantine / name
-            for suffix in ("", *SIDECARS):
-                old = live.with_name(live.name + suffix)
-                if old.exists():
-                    held.parent.mkdir(parents=True, exist_ok=True)
-                    copy_verified(old, held.with_name(held.name + suffix), db_digest(old))
-                    originals.append(old)
-            if name in rows:
-                live.parent.mkdir(parents=True, exist_ok=True)
-                temp = live.with_name(f".{live.name}-{uuid4().hex}.restore")
-                replacements[live] = temp
-                copy_verified(source / "db" / name, temp, rows[name])
+            held.parent.mkdir(parents=True, exist_ok=True)
+            copy_verified(old, held, db_digest(old))
+        for name, entry in rows.items():
+            live = runtime / name
+            live.parent.mkdir(parents=True, exist_ok=True)
+            temp = live.with_name(f".harpy-{uuid4().hex}.restore")
+            replacements[live] = temp
+            copy_verified(source / "stores" / name, temp, entry["sha256"])
+            if entry["kind"] == "sqlite":
                 check_db(temp)
-        for old in originals:
+        for old in originals.values():
             if old not in replacements:
                 old.unlink()
         for live, temp in replacements.items():
             temp.replace(live)
-            check_db(live)
+        verify_store_checksums(runtime, rows)
     finally:
         for temp in replacements.values():
             temp.unlink(missing_ok=True)
+    return record
 
 
 def alive(pid: int) -> bool:
@@ -342,9 +434,71 @@ class Host:
                 and state["epoch"] != prior_epoch
             ):
                 return None
-            return self.gate.recheck(key, sha=sha)
+            current = self.gate.recheck(key, sha=sha, epoch=state["epoch"])
+            if self.gate.campaign_storage(current["epoch"]).root != self.runtime:
+                raise MaintenanceError("The starting Activity uses a different campaign runtime.")
+            return current
 
         return wait_for(ready)["epoch"]
+
+    def verified_backup(self, current, candidate, epoch, record):
+        storage = self.gate.campaign_storage(epoch)
+        if storage.root != self.runtime or not storage.database.is_relative_to(self.runtime):
+            raise MaintenanceError("The running Activity uses an unaccounted campaign runtime.")
+        required = {storage.database.relative_to(self.runtime).as_posix()}
+        if storage.registry is not None:
+            if storage.registry != self.runtime / "activity-campaigns.sqlite3":
+                raise MaintenanceError(
+                    "The running Activity uses an unaccounted campaign registry."
+                )
+            required.add(storage.registry.relative_to(self.runtime).as_posix())
+
+        before = source_checksums(self.runtime)
+        timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        checkpoint = record / ("backup-" + timestamp)
+        manifest_sha = backup(
+            self.runtime, checkpoint, previous=current, candidate=candidate, required=required
+        )
+        with TemporaryDirectory(prefix="verify-", dir=record) as temporary:
+            restored = Path(temporary) / "runtime"
+            restored.mkdir(mode=0o700)
+            manifest = restore(
+                restored, checkpoint, restored.parent / "quarantine", manifest_sha=manifest_sha
+            )
+            expected = {name for name in before if not name.lower().endswith(SIDECARS)}
+            if (
+                manifest["source_release"] != current
+                or manifest["target_release"] != candidate
+                or manifest["stores"].keys() != expected
+            ):
+                raise MaintenanceError("The backup does not cover the original runtime inventory.")
+            env = self.env(current, None)
+            env.pop("HARPY_ACTIVITY_GATE")
+            env["HARPY_ACTIVITY_RUNTIME_ROOT"] = str(restored)
+            verification = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(self.releases / current / "harpy-activity-lab" / "mission_lab.py"),
+                    "--verify-restored-runtime",
+                    str(self.runtime),
+                ],
+                cwd=self.control,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                check=True,
+                timeout=120,
+            )
+            if json.loads(verification.stdout) != {"verified_build": current}:
+                raise MaintenanceError("The current release did not verify the restored stores.")
+            verify_store_checksums(restored, manifest["stores"])
+            verify_store_checksums(checkpoint / "stores", manifest["stores"])
+        if db_digest(checkpoint / "backup.json") != manifest_sha:
+            raise MaintenanceError("The backup manifest changed during verification.")
+        if source_checksums(self.runtime) != before:
+            raise MaintenanceError("Campaign stores changed during backup verification.")
+        return checkpoint, manifest_sha
 
     def apply(self, sha, *, quiet_seconds=180):
         if not (self.control / "enable-auto-apply").is_file():
@@ -361,41 +515,50 @@ class Host:
             return "already-running"
         key, previous_pid, previous_epoch = claim.key, claim.pid, claim.epoch
         record = self.control / ("attempt-" + key)
-        checkpoint = record / "backup"
         status = {"previous": current, "candidate": sha, "pid": previous_pid}
+        failure_phase = "deferred"
         try:
-            record.mkdir()
+            record.mkdir(mode=0o700)
             write_json(record / "status.json", status | {"phase": "reserved"})
             self.gate.recheck(key, sha=current, epoch=previous_epoch)
+            failure_phase = "backup-failed"
+            checkpoint, manifest_sha = self.verified_backup(current, sha, previous_epoch, record)
+            status.update(backup=checkpoint.name, manifest_sha256=manifest_sha)
+            failure_phase = "deferred"
             write_json(record / "status.json", status | {"phase": "stopping"})
             self.gate.recheck(key, sha=current, epoch=previous_epoch)
             if not (self.control / "enable-auto-apply").is_file():
                 raise MaintenanceError("Automatic apply was disabled before stop.")
-        except Exception:
+            if not alive(previous_pid):
+                raise MaintenanceError("The reserved Activity process exited before shutdown.")
+        except BaseException as error:
             self.gate.defer_before_stop(claim)
+            if record.is_dir():
+                with suppress(OSError):
+                    write_json(record / "status.json", status | {"phase": failure_phase})
+            if (
+                failure_phase == "backup-failed"
+                and isinstance(error, Exception)
+                and not isinstance(error, MaintenanceError)
+            ):
+                raise MaintenanceError(
+                    "Campaign backup or restore verification failed before shutdown."
+                ) from None
             raise
-        self.stop(previous_pid)
-        self.gate.record_stopped(key, previous_pid)
         try:
-            backup(self.runtime, checkpoint)
+            self.stop(previous_pid)
+            self.gate.record_stopped(key, previous_pid)
         except Exception:
-            pid = self.start(current, key)
-            epoch = self.ready(current, key, pid, prior_epoch=previous_epoch)
-            self.gate.reopen(key, sha=current, epoch=epoch)
-            write_json(record / "status.json", status | {"phase": "checkpoint-failed"})
-            raise
+            with suppress(OSError):
+                write_json(record / "status.json", status | {"phase": "manual-recovery"})
+            raise MaintenanceError(
+                "Cannot verify Activity shutdown. Maintenance is closed."
+            ) from None
         candidate_pid = None
         starting = False
         try:
             write_json(self.pointer, {"sha": sha})
-            write_json(
-                record / "status.json",
-                {
-                    "phase": "switching",
-                    "previous": current,
-                    "candidate": sha,
-                },
-            )
+            write_json(record / "status.json", status | {"phase": "switching"})
             # A separately verified migration wrapper may operate only on this quiesced runtime.
             if self.config.get("migrate"):
                 subprocess.run(
@@ -403,6 +566,7 @@ class Host:
                     cwd=self.control,
                     env=self.env(sha, key),
                     stdin=subprocess.DEVNULL,
+                    capture_output=True,
                     check=True,
                     timeout=600,
                 )
@@ -414,31 +578,35 @@ class Host:
             if starting and candidate_pid is None and not isinstance(error, LaunchNotStarted):
                 # The launcher may have spawned a process before failing to report it.
                 # Do not overwrite databases under an unproved process. Recover locally.
-                write_json(
-                    record / "status.json",
-                    {
-                        "phase": "manual-recovery",
-                        "previous": current,
-                        "candidate": sha,
-                    },
-                )
+                with suppress(OSError):
+                    write_json(record / "status.json", status | {"phase": "manual-recovery"})
                 raise MaintenanceError(
                     "Cannot prove the candidate stopped. Maintenance is closed."
                 ) from None
-            if candidate_pid:
-                if alive(candidate_pid):
-                    self.stop(candidate_pid)
-                self.gate.record_stopped(key, candidate_pid)
-            restore(self.runtime, checkpoint, record / "failed-databases")
-            write_json(self.pointer, {"sha": current})
-            restored_pid = self.start(current, key)
-            recovered = self.ready(current, key, restored_pid, prior_epoch=previous_epoch)
-            self.gate.reopen(key, sha=current, epoch=recovered)
-            write_json(record / "status.json", {"phase": "rolled-back", "sha": current})
+            try:
+                if candidate_pid:
+                    if alive(candidate_pid):
+                        self.stop(candidate_pid)
+                    self.gate.record_stopped(key, candidate_pid)
+                verify_install(self.releases / current, current)
+                restore(
+                    self.runtime, checkpoint, record / "failed-stores", manifest_sha=manifest_sha
+                )
+                write_json(self.pointer, {"sha": current})
+                restored_pid = self.start(current, key)
+                recovered = self.ready(current, key, restored_pid, prior_epoch=previous_epoch)
+                self.gate.reopen(key, sha=current, epoch=recovered)
+            except Exception:
+                with suppress(OSError):
+                    write_json(record / "status.json", status | {"phase": "manual-recovery"})
+                raise MaintenanceError(
+                    "Rollback could not be verified. Maintenance is closed."
+                ) from None
+            write_json(record / "status.json", status | {"phase": "rolled-back", "sha": current})
             raise MaintenanceError(
                 "Candidate failed. The previous build and data were restored."
             ) from None
-        write_json(record / "status.json", {"phase": "applied", "sha": sha})
+        write_json(record / "status.json", status | {"phase": "applied", "sha": sha})
         return "applied"
 
 

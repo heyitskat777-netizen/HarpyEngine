@@ -46,7 +46,8 @@ def _read_only(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(path.resolve(strict=True).as_uri() + "?mode=ro", uri=True)
 
 
-def _bindings(registry: Path) -> list[dict[str, Any]]:
+def registered_bindings(registry: Path) -> list[dict[str, Any]]:
+    """Read all saved bindings, including archived campaigns, without opening them for writes."""
     with closing(_read_only(registry)) as conn:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(bindings)")}
         projection = ", ".join(
@@ -93,7 +94,7 @@ def export_campaign(
     runtime: Path, selector: str, destination: Path, *, registry: Path | None = None
 ) -> None:
     runtime = runtime.resolve(strict=True)
-    bindings = _bindings(registry if registry is not None else runtime / REGISTRY)
+    bindings = registered_bindings(registry if registry is not None else runtime / REGISTRY)
     try:
         target_id = UUID(selector).hex
     except ValueError:
@@ -239,7 +240,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         if args.operation == "list":
-            for binding in _bindings(args.runtime / REGISTRY):
+            for binding in registered_bindings(args.runtime / REGISTRY):
                 print(f"{UUID(binding['id'])}  {binding['name']}")
         elif args.operation == "export":
             export_campaign(args.runtime, args.campaign, args.output)

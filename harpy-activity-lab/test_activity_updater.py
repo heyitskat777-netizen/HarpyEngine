@@ -227,7 +227,7 @@ def test_rollback_copies_across_volumes_and_cleans_candidate_only_sidecars(tmp_p
     with closing(sqlite3.connect(mission)) as database, database:
         database.execute("CREATE TABLE decisions (choice TEXT)")
         database.execute("INSERT INTO decisions VALUES ('keep')")
-    updater.backup(runtime, checkpoint)
+    manifest_sha = updater.backup(runtime, checkpoint, previous=BASE, candidate=NEXT)
     with closing(sqlite3.connect(mission)) as database, database:
         database.execute("UPDATE decisions SET choice='failed migration'")
     orphan = runtime / "new-candidate.db-wal"
@@ -241,7 +241,7 @@ def test_rollback_copies_across_volumes_and_cleans_candidate_only_sidecars(tmp_p
         return original_replace(self, target)
 
     monkeypatch.setattr(Path, "replace", cross_drive)
-    updater.restore(runtime, checkpoint, quarantine)
+    updater.restore(runtime, checkpoint, quarantine, manifest_sha=manifest_sha)
     assert updater.db_digest(quarantine / mission.name) == failed_checksum
     assert (quarantine / orphan.name).read_bytes() == b"preserve failed candidate sidecar"
     assert not orphan.exists()
@@ -258,7 +258,7 @@ def test_failed_quarantine_preserves_live_files_for_retry(tmp_path, monkeypatch)
     for file in paths:
         with closing(sqlite3.connect(file)) as database, database:
             database.execute("CREATE TABLE facts (choice TEXT)")
-    updater.backup(runtime, checkpoint)
+    manifest_sha = updater.backup(runtime, checkpoint, previous=BASE, candidate=NEXT)
     for file in paths:
         with closing(sqlite3.connect(file)) as database, database:
             database.execute("INSERT INTO facts VALUES ('current candidate bytes')")
@@ -272,9 +272,38 @@ def test_failed_quarantine_preserves_live_files_for_retry(tmp_path, monkeypatch)
 
     monkeypatch.setattr(updater, "copy_verified", fail_late)
     with pytest.raises(OSError, match="full quarantine"):
-        updater.restore(runtime, checkpoint, quarantine)
+        updater.restore(runtime, checkpoint, quarantine, manifest_sha=manifest_sha)
     assert [updater.db_digest(file) for file in paths] == checksums
     assert updater.db_digest(quarantine / "accounts.sqlite3") == checksums[0]
+
+
+def test_backup_restores_committed_wal_and_opaque_store_to_separate_directory(tmp_path):
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    database = runtime / "missions.sqlite3"
+    settings = runtime / "presentation.json"
+    settings.write_bytes(b'{"synthetic":true}')
+    checkpoint = tmp_path / "backup"
+    trial = tmp_path / "restored"
+    trial.mkdir()
+    with closing(sqlite3.connect(database)) as writer:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("CREATE TABLE updates (value TEXT)")
+        writer.execute("INSERT INTO updates VALUES ('committed in WAL')")
+        writer.commit()
+        assert database.with_name(database.name + "-wal").stat().st_size > 0
+        writer.execute("INSERT INTO updates VALUES ('uncommitted')")
+
+        manifest_sha = updater.backup(runtime, checkpoint, previous=BASE, candidate=NEXT)
+        manifest = updater.restore(
+            trial, checkpoint, tmp_path / "unused", manifest_sha=manifest_sha
+        )
+        assert manifest["source_release"] == BASE and manifest["target_release"] == NEXT
+        assert set(manifest["stores"]) == {database.name, settings.name}
+        assert (trial / settings.name).read_bytes() == settings.read_bytes()
+        with closing(sqlite3.connect(trial / database.name)) as copied:
+            assert copied.execute("SELECT value FROM updates").fetchall() == [("committed in WAL",)]
 
 
 @pytest.fixture
@@ -314,6 +343,7 @@ def install(tmp_path, monkeypatch):
 
     class RehearsalHost(Host):
         def start(self, sha, key):
+            prior_epoch = self.gate.status()["epoch"]
             command = [
                 sys.executable,
                 "-B",
@@ -338,13 +368,27 @@ def install(tmp_path, monkeypatch):
                 stderr=log_handle,
             )
             processes[proc.pid] = proc
-            return proc.pid
+
+            def launched_pid():
+                state = self.gate.status()
+                if state["epoch"] != prior_epoch and state["sha"] == sha:
+                    return state["pid"]
+                if proc.poll() is not None:
+                    raise LaunchNotStarted("The synthetic Activity exited before opening the gate.")
+                return None
+
+            # A Windows venv launcher can be the parent of the real Activity.
+            # Only the process that opened the gate reports the service PID.
+            pid = wait_for(launched_pid, timeout=18)
+            processes[pid] = proc
+            return pid
 
         def stop(self, pid):
             proc = processes[pid]
             proc.stdin.close()
             proc.wait(timeout=15)
             assert proc.returncode == 0
+            assert not updater.alive(pid)
 
         def launched(self, pid):
             line = processes[pid].stdout.readline()
@@ -353,7 +397,8 @@ def install(tmp_path, monkeypatch):
     def running(pid):
         return processes[pid].poll() is None
 
-    monkeypatch.setattr(updater, "alive", running)
+    if sys.platform != "win32":
+        monkeypatch.setattr(updater, "alive", running)
     host = RehearsalHost(control, {"runtime": str(runtime), "releases": str(releases)})
     pid = host.start(BASE, None)
     try:
@@ -362,7 +407,7 @@ def install(tmp_path, monkeypatch):
         (control / "enable-auto-apply").touch()
         yield host, host.launched(pid), new_release_failure
     finally:
-        for proc in processes.values():
+        for proc in set(processes.values()):
             if proc.poll() is None and not proc.stdin.closed:
                 proc.stdin.close()
             if proc.poll() is None:
@@ -400,6 +445,92 @@ def allowed(host, sha):
                 raise
 
     return wait_for(wait_apply, timeout=6)
+
+
+def register_synthetic_campaign(host, *, provision):
+    script = """
+import sys
+from campaign_registry import CampaignRegistry
+from mission_lab import RUNTIME, provision_managed_campaign
+
+registry = CampaignRegistry(RUNTIME / "activity-campaigns.sqlite3")
+binding = registry.register(
+    application_id="100000000000000001", guild_id="100000000000000002",
+    owner_id="100000000000000003", actor_id="100000000000000003",
+    role_id="100000000000000004", role_guild_id="100000000000000002",
+    handler_id="100000000000000001", interaction_id="100000000000000005",
+    name="Synthetic backup campaign",
+    provision=provision_managed_campaign if sys.argv[1] == "provision" else None,
+)
+print(binding.id)
+"""
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", script, "provision" if provision else "registry-only"],
+        cwd=host.releases / BASE / "harpy-activity-lab",
+        env=host.env(BASE, None),
+        capture_output=True,
+        check=True,
+        timeout=30,
+    )
+    return result.stdout.decode().strip()
+
+
+def attempt_status(host):
+    (status_path,) = host.control.glob("attempt-*/status.json")
+    return status_path.parent, json.loads(status_path.read_bytes())
+
+
+def test_verified_backup_opens_registry_and_campaigns_before_update(install):
+    host, _, _ = install
+    identity = register_synthetic_campaign(host, provision=True)
+    assert allowed(host, NEXT) == "applied"
+    directory, status = attempt_status(host)
+    assert status["phase"] == "applied"
+    checkpoint = directory / status["backup"]
+    assert checkpoint.name.startswith("backup-")
+    assert updater.db_digest(checkpoint / "backup.json") == status["manifest_sha256"]
+    manifest = json.loads((checkpoint / "backup.json").read_bytes())
+    assert {"activity-campaigns.sqlite3", "local-settings.json"} <= manifest["stores"].keys()
+    assert f"playtest-campaigns/activity-{identity}/missions.sqlite3" in manifest["stores"]
+    assert host.gate.status()["sha"] == NEXT
+
+
+@pytest.mark.parametrize("failure", ("copy-error", "incomplete", "missing-campaign"))
+def test_no_stop_or_switch_when_backup_cannot_be_verified(install, monkeypatch, failure):
+    host, meta, _ = install
+    before = host.gate.status()
+    write_backup = updater.backup
+    if failure == "missing-campaign":
+        register_synthetic_campaign(host, provision=False)
+    else:
+
+        def bad_backup(runtime, destination, **settings):
+            if failure == "copy-error":
+                raise OSError("Synthetic disk write failure")
+            write_backup(runtime, destination, **settings)
+            manifest = destination / "backup.json"
+            record = json.loads(manifest.read_bytes())
+            del record["stores"]["local-settings.json"]
+            (destination / "stores" / "local-settings.json").unlink()
+            write_json(manifest, record)
+            return updater.db_digest(manifest)
+
+        monkeypatch.setattr(updater, "backup", bad_backup)
+
+    original_files = updater.source_checksums(host.runtime)
+    with pytest.raises(MaintenanceError, match="backup.*(shutdown|inventory)"):
+        allowed(host, NEXT)
+    current = host.gate.status()
+    assert (current["pid"], current["epoch"], current["sha"], current["reservation"]) == (
+        before["pid"],
+        before["epoch"],
+        BASE,
+        None,
+    )
+    assert json.loads(host.pointer.read_bytes()) == {"sha": BASE}
+    assert updater.source_checksums(host.runtime) == original_files
+    assert attempt_status(host)[1]["phase"] == "backup-failed"
+    assert request(meta, str(uuid4()))[0] == 200
 
 
 def test_two_views_unknown_legacy_and_racing_writes_at_actual_entry_point(install):
@@ -496,8 +627,12 @@ def test_failed_upgrade_reopens_prior_release_with_saved_campaign_state(install,
         db.execute("INSERT INTO updater_fixture VALUES ('original synthetic decision')")
     program = """
 import sqlite3, sys
+from pathlib import Path
 with sqlite3.connect(sys.argv[1]) as db:
     db.execute("UPDATE updater_fixture SET value='partial new migration'")
+settings = Path(sys.argv[3])
+settings.write_text('{"keep": false}', encoding="utf-8")
+settings.with_name("candidate-only.json").write_text("{}", encoding="utf-8")
 sys.exit(int(sys.argv[2]))
 """
     host.config["migrate"] = [
@@ -506,6 +641,7 @@ sys.exit(int(sys.argv[2]))
         program,
         str(mission_db),
         "1" if failure == "migration" else "0",
+        str(host.runtime / "local-settings.json"),
     ]
     if failure != "migration":
         fail_start.append(failure)
@@ -519,4 +655,31 @@ sys.exit(int(sys.argv[2]))
             "original synthetic decision",
         )
     assert json.loads((host.runtime / "local-settings.json").read_bytes()) == {"keep": True}
+    assert not (host.runtime / "candidate-only.json").exists()
+    attempt, status = attempt_status(host)
+    assert status["phase"] == "rolled-back"
+    assert (attempt / status["backup"] / "backup.json").is_file()
+    assert (attempt / "failed-stores" / "candidate-only.json").is_file()
     assert request(host.launched(restored["pid"]), str(uuid4()))[0] == 200
+
+
+def test_failed_rollback_keeps_admission_closed_and_retains_evidence(install, monkeypatch):
+    host, _, _ = install
+    host.config["migrate"] = [sys.executable, "-B", "-c", "raise SystemExit(1)"]
+    restore = updater.restore
+
+    def unavailable(runtime, *args, **kwargs):
+        if runtime == host.runtime:
+            raise OSError("Synthetic failure to write the restored stores")
+        return restore(runtime, *args, **kwargs)
+
+    monkeypatch.setattr(updater, "restore", unavailable)
+    with pytest.raises(MaintenanceError, match="Rollback could not be verified"):
+        allowed(host, NEXT)
+    with pytest.raises(MaintenanceError, match="in maintenance"):
+        host.gate.begin_work()
+    directory, status = attempt_status(host)
+    assert status["phase"] == "manual-recovery"
+    assert (directory / status["backup"] / "backup.json").is_file()
+    with pytest.raises(MaintenanceError, match="in maintenance"):
+        host.apply(NEXT, quiet_seconds=1)
