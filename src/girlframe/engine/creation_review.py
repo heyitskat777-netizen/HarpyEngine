@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from girlframe.engine.bonds import starting_bond_eligible
+from girlframe.engine.bonds import starting_bond_eligible, starting_pair
 from girlframe.engine.creation import CreationDraft
 from girlframe.engine.creation_details import (
     AcceptedCoordination,
@@ -30,7 +30,7 @@ class CreationRulings(BaseModel):
     starting_heat: Literal[0] = 0
     consume_hunger: Literal["Quiet"] = "Quiet"
     obsolescence_marked: Literal[0] = 0
-    requisition_mode: Literal["long_game", "short_game_unimplemented"] = "long_game"
+    requisition_mode: Literal["long_game", "short_game", "short_game_unimplemented"] = "long_game"
     provenance: Literal["handler_confirmed_campaign_ruling", "owner_approved_campaign_ruling"] = (
         "handler_confirmed_campaign_ruling"
     )
@@ -62,6 +62,10 @@ def selected_starting_bonds(
 ) -> tuple[SheetBond, ...]:
     if draft.girl_playbook == "NEWGIRL" and not legacy_mentor:
         return tuple(bond for bond in bonds if bond.counterpart == mentor_id)
+    if draft.girl_playbook == "BONDED":
+        eligible = tuple((bond.id, bond.outgoing) for bond in bonds if bond.depth == "Intense")
+        identity = starting_pair(eligible, draft.starting_bond_id)
+        return tuple(bond for bond in bonds if bond.id == identity)
     return tuple(
         bond
         for bond in bonds

@@ -1191,12 +1191,12 @@ async function verifyResponsiveHud(browser, server) {
             await buttons.first().waitFor();
             const layout = await buttons.evaluateAll(nodes => nodes.map(button => {
               const tags = button.parentElement.querySelector(".file-stamps");
-              const {left, bottom, top} = button.getBoundingClientRect();
-              const {left:tagLeft, top:tagTop} = tags.getBoundingClientRect();
-              return {tagLeft, under:tagTop >= bottom - 1, aligned:Math.abs(left - tagLeft) <= 1, top};
+              const {right, top} = button.getBoundingClientRect();
+              const {left:tagLeft, right:tagRight, top:tagTop} = tags.getBoundingClientRect();
+              return {tagRight, separate:right <= tagLeft + 1, top, tagTop};
             }));
-            const narrow = await buttons.first().evaluate(button => button.closest("ul").clientWidth <= 420);
-            if (!layout.every(row => row.under === narrow && (narrow ? row.aligned : closeEnough(row.tagLeft, layout[0].tagLeft)))) {
+            if (!layout.every(row => row.separate && closeEnough(row.tagRight, layout[0].tagRight)
+              && closeEnough(row.top, row.tagTop))) {
               issues.push({context, name:label + " asset tag placement", layout});
             }
             if (process.env.HARPY_ASSET_LAYOUT_CAPTURE && id === "profile" && theme === "dark" && [390,1440].includes(width)) {

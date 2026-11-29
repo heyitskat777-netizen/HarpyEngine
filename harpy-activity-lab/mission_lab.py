@@ -59,6 +59,7 @@ from campaign_registry import (
 )
 from facilitator_dossiers import may_review, review_dossiers
 from handler_playbook import HANDLER_PLAY_STEPS
+from intake_work import IntakeWork
 from mission_desk import MissionDesk
 from p2_scene import (
     SESSION_ZERO_READS,
@@ -129,6 +130,8 @@ BATTLEFIELD_ROUTE = re.compile(
 )
 KEY = re.compile(r"[A-Za-z0-9._-]{8,100}")
 SESSION_ZERO_PATH = "/api/campaign-opening/session-zero"
+INTAKE_RULINGS_PATH = "/api/campaign-opening/intake-rulings"
+CORE_SETUP_PATH = "/api/campaign-opening/core-setup"
 CAMPAIGN_SAFETY_PATH = "/api/activity/safety"
 DOSSIER_PATH = "/api/facilitator-dossiers"
 SPECIALIST_WORK_PATH = "/api/specialist-work"
@@ -143,6 +146,7 @@ UI_FILES = (
     "popup-ui.js",
     "rulebook-text.json",
     "foundation-ui.js",
+    "intake-ui.js",
     "facilitator-dossiers.js",
     "facility-plans.json",
     "mail-spool.js",
@@ -1120,9 +1124,15 @@ def serve(
         def may_preview_setup(self, campaign, viewer):
             return bot_setup_organizer(campaign) == viewer.user_id
 
-        def may_manage_mentor_desk(self, campaign, connection, viewer):
+        def may_manage_enrollment(self, campaign, connection, viewer):
             return self.may_preview_setup(campaign, viewer) or (
                 activity_facilitator(connection, campaign.setup.store) == viewer.user_id
+            )
+
+        def intake(self, campaign, viewer):
+            return IntakeWork(
+                campaign.setup, viewer,
+                lambda connection: self.may_manage_enrollment(campaign, connection, viewer),
             )
 
         def start_fresh(self, campaign, viewer):
@@ -1562,13 +1572,27 @@ def serve(
                     self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid review or scene."})
                 except WorkflowError as error:
                     self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
+            elif bound_roster and path in (INTAKE_RULINGS_PATH, CORE_SETUP_PATH):
+                try:
+                    _, viewer = self.session()
+                    intake = self.intake(campaign, viewer)
+                    identity = parse_qs(request.query).get("record", [""])[0]
+                    if path == INTAKE_RULINGS_PATH:
+                        result = intake.rulings()
+                    else:
+                        result = intake.core_record(identity) if identity else intake.core_menu()
+                    self.send_json(HTTPStatus.OK, result)
+                except SignInError as error:
+                    self.send_json(error.status, {"error": str(error)})
+                except (ValueError, WorkflowError) as error:
+                    self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
             elif campaign.managed and path == "/api/campaign-opening/mentor-bonds":
                 try:
                     _, viewer = self.session()
                     with setup.store.engine.connect() as connection:
                         record = setup.enrollment_choices.mentor_bonds(
                             connection, viewer,
-                            may_observe=self.may_manage_mentor_desk(campaign, connection, viewer),
+                            may_observe=self.may_manage_enrollment(campaign, connection, viewer),
                         )
                     for row in record["records"]:
                         if row.pop("request_assignment", False):
@@ -1977,6 +2001,25 @@ def serve(
                 except WorkflowError as error:
                     self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
                 return
+            if bound_roster and path in (INTAKE_RULINGS_PATH, CORE_SETUP_PATH):
+                try:
+                    key = self.headers.get("Idempotency-Key", "")
+                    if not KEY.fullmatch(key):
+                        raise ValueError("Use the current intake form.")
+                    intake = self.intake(campaign, session[1])
+                    data = self.read_object(32768)
+                    if path == INTAKE_RULINGS_PATH:
+                        with campaign.enrollment_lock:
+                            result = intake.file_ruling(key, data)
+                            setup.bot_enrollment.reconcile()
+                    else:
+                        result = intake.file_core(key, data)
+                    self.send_json(HTTPStatus.OK, result)
+                except (TypeError, ValueError) as error:
+                    self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
+                return
             if path == START_FRESH_PATH:
                 try:
                     self.send_json(HTTPStatus.ACCEPTED, self.start_fresh(campaign, session[1]))
@@ -2376,11 +2419,16 @@ def serve(
                                     "fictional_channel": data["fictional_channel"],
                                 },
                             )
-                        elif campaign.managed and step == "creation-choice" and data.get("operation") == "mentor":
+                        elif (
+                            campaign.managed and step == "creation-choice"
+                            and data.get("operation") == "mentor"
+                        ):
                             viewer = session[1]
                             receipt = setup.enrollment_choices.assign_mentor(
                                 viewer, key, data, handler=setup.handler,
-                                may_manage=lambda c: self.may_manage_mentor_desk(campaign, c, viewer),
+                                may_manage=lambda c: self.may_manage_enrollment(
+                                    campaign, c, viewer
+                                ),
                             )
                         else:
                             receipt = setup.perform(session[1], key, step, data)

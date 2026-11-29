@@ -13,7 +13,12 @@ from girlframe.database import tables
 from girlframe.engine.creation_details import DESIRES, STANDARDS, DesireChoice, StandardChoice
 from girlframe.engine.handler_setup import PilotRef
 from girlframe.services.creation_coordination import CoordinationService
-from girlframe.services.handler_setup import HandlerService, assigned_late_wing, late_wing_eligible
+from girlframe.services.handler_setup import (
+    HandlerService,
+    assigned_late_wing,
+    late_wing_eligible,
+    princess_needs_ace,
+)
 from girlframe.services.m2_state import load_state
 from girlframe.services.onboarding import WorkflowError
 from girlframe.services.session_zero import SessionZeroService
@@ -88,7 +93,7 @@ class BotEnrollment:
             and viewer.user_id not in state.order
             and not any(x.actor.entity == str(viewer.user_id) for x in state.career_archives)
         ):
-            if profile["girl_playbook"] == "PRINCESS":
+            if princess_needs_ace(setup, viewer.user_id, profile):
                 notes.append(
                     "Princess requires starting as Ace. The current Ace position is occupied."
                 )
@@ -97,7 +102,7 @@ class BotEnrollment:
             else:
                 notes.append("Wing placement is awaiting the Handler.")
         if (
-            sum(row["girl_playbook"] == "PRINCESS" for row in roster.values()) > 1
+            sum(princess_needs_ace(setup, uid, row) for uid, row in roster.items()) > 1
             and not state.order
         ):
             notes.append(
@@ -221,7 +226,7 @@ class BotEnrollment:
                     )
                 else:
                     princesses = [
-                        uid for uid, row in roster.items() if row["girl_playbook"] == "PRINCESS"
+                        uid for uid, row in roster.items() if princess_needs_ace(setup, uid, row)
                     ]
                     if len(princesses) > 1:
                         blocked.append(

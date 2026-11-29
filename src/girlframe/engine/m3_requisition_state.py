@@ -132,7 +132,7 @@ class FrameRuleReceipt(Model):
     donor_frame: str = Field(min_length=1)
     rule_id: str = Field(min_length=1)
     grant: str = Field(min_length=1)
-    price: Literal[2, 3]
+    price: Literal[0, 2, 3]
     account: str = Field(min_length=1, max_length=1200)
     source_event: str = Field(min_length=1)
 
@@ -141,9 +141,13 @@ class FrameRuleReceipt(Model):
         if (
             self.actor.kind != "pilot"
             or not self.account.strip()
-            or self.price != (2 if self.kind == "ability_unlock" else 3)
+            or (
+                self.price == 0
+                and (self.kind != "ability_unlock" or self.frame != self.donor_frame)
+            )
+            or (self.price != 0 and self.price != (2 if self.kind == "ability_unlock" else 3))
         ):
-            raise ValueError("Use the original Girl and actual source-priced Frame acquisition")
+            raise ValueError("Use the original Girl and actual starting or paid Frame acquisition")
         return self
 
 

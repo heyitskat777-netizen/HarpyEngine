@@ -895,6 +895,14 @@ class GameService:
                         )
                     ),
                 )
+            if review.rulings and review.rulings.requisition_mode == "short_game":
+                from girlframe.services.m3_actors import profiles
+                from girlframe.services.starting_requisitions import grant
+
+                state = grant(
+                    state, activated_actor(state, viewer.user_id),
+                    profiles(c, self.store.campaign_id), review, activation_event,
+                )
             self.event(
                 c,
                 viewer.user_id,

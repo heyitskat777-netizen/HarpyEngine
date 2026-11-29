@@ -441,6 +441,7 @@
 </dialog>
 <script type="module">
 import {popupAction, popupContext, renderDraftDialog} from "/popup-ui.js";
+import {intakeUI} from "/intake-ui.js";
 const status = document.getElementById("status");
 const retryActivity = document.getElementById("retry-activity");
 retryActivity.addEventListener("click", () => location.reload());
@@ -479,6 +480,7 @@ let session = null;
 let enableAssistedTrial;
 let refreshAiSetup;
 let refreshMentorBonds;
+let refreshIntakeRulings;
 let discordUserId;
 let savingSetup = false;
 let playPoll;
@@ -644,7 +646,8 @@ const ui = foundationUI(sendRecord, readTranscript, open => {
   open: tactical.openPlay,
   openFrame: tactical.openFramePlay,
   enabled: () => battlefieldEnabled,
-}, renderRoomPlays, refreshScene, artwork, (target, player) => renderPilotBondSetup(target, player, saveSetup, refreshScene), enrollment.open, openSheetReset, requestPlayCancellation);
+}, renderRoomPlays, refreshScene, artwork, (target, player) => renderPilotBondSetup(target, player, saveSetup, refreshScene), enrollment.open, openSheetReset, requestPlayCancellation,
+  opener => intake.openCore(null, opener));
 const inbox = document.getElementById("inbox");
 const activityHeader = inbox.closest(".activity-header");
 function sizeInbox() {
@@ -684,6 +687,7 @@ function openInbox(open) {
     inboxLayout.observe(activityHeader);
     window.addEventListener("scroll", sizeInbox, {passive:true});
     spool.opened();
+    refreshCoreMail().catch(() => {});
     refreshSpecialistMail().catch(() => {});
   } else {
     inboxLayout.disconnect();
@@ -748,6 +752,29 @@ function reviewDialog(title, opener) {
   document.body.append(dialog);
   dialog.showModal();
   return {dialog, contents, feedback};
+}
+
+const intake = intakeUI(
+  async path => responseData(await activityFetch(path)),
+  async (path, body, key) => responseData(await activityFetch(path, {
+    method:"POST", headers:{"Content-Type":"application/json","Idempotency-Key":key}, body,
+  })),
+  reviewElement, reviewDialog, refresh, perspectiveKey, () => discordUserId,
+);
+async function refreshCoreMail() {
+  if (!rosterEnabled || !session || !currentPlayer) return;
+  const campaign = perspectiveKey();
+  const mailbox = currentPlayer.mailbox;
+  const {tasks} = await intake.coreMenu();
+  if (campaign !== perspectiveKey() || mailbox !== currentPlayer?.mailbox) return;
+  spool.replace("original-cores", tasks.filter(task => task.actionable).map(task => ({
+    id:"janus-core:" + task.id, title:"Harpy Core registration", sender:"HarpyEngine",
+    status:intake.coreStatus[task.phase], required:true, owner:"You",
+    open() {
+      openInbox(false);
+      intake.openCore(task.id, inboxToggle);
+    },
+  })));
 }
 
 function mountMentorBonds(parent) {
@@ -887,7 +914,7 @@ function mountMentorBonds(parent) {
       panel.hidden = !view.records.length;
       records.replaceChildren(...view.records.map(row => {
         const entry = reviewElement("div");
-        entry.className = "campaign-setup-fact mentor-bond-record";
+        entry.className = "campaign-setup-fact mentor-bond-record stamped-row";
         const detail = reviewElement("div");
         detail.append(reviewElement("strong", row.newgirl.callsign),
           reviewElement("p", row.mentor ? "Mentor · " + row.mentor.callsign : "Mentor assignment pending"));
@@ -901,9 +928,12 @@ function mountMentorBonds(parent) {
         const stamps = reviewElement("div");
         stamps.className = "file-stamps";
         stamps.append(stamp, status);
-        detail.append(stamps);
-        if (row.blocker) detail.append(reviewElement("p", row.blocker));
-        entry.append(detail);
+        entry.append(detail, stamps);
+        if (row.blocker) {
+          const blocker = reviewElement("p", row.blocker);
+          blocker.className = "mentor-blocker";
+          entry.append(blocker);
+        }
         const label = row.offer ? "File Mentor Bond"
           : row.decisions?.includes("accept") ? "Review Bond"
           : row.record ? "Open Bond record"
@@ -1559,6 +1589,7 @@ async function refresh() {
     setup.replaceChildren(message);
   }
   await refreshOffers();
+  await refreshCoreMail().catch(() => {});
   await refreshFacilitatorReviews().catch(() => {});
   if (document.documentElement.dataset.activityFolder === "campaign-setup") {
     await refreshMentorBonds?.();
@@ -2521,6 +2552,7 @@ async function start() {
     if (config.campaign_setup) {
       const pane = document.getElementById("campaign-setup-panels");
       if (campaignSwitcher) refreshMentorBonds = mountMentorBonds(pane);
+      if (rosterEnabled) refreshIntakeRulings = intake.mountRulings(pane);
       const showSetup = mountDirectorDesk(pane, null, activityFetch, false, false, false, undefined, artwork.picture);
       let review;
       if (campaignSwitcher) {
@@ -2542,6 +2574,7 @@ async function start() {
       });
       ui.setCampaignSetup(() => {
         refreshMentorBonds?.();
+        refreshIntakeRulings?.().catch(() => {});
         showSetup();
         refreshAiSetup?.();
         review?.refresh();

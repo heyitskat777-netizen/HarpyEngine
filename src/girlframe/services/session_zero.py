@@ -33,7 +33,7 @@ from girlframe.services import campaign_time_history as calendar
 from girlframe.services import session_zero_opening as introduction
 from girlframe.services.campaign_difficulty import historical_mission, opening
 from girlframe.services.creation_review import CreationReviewService
-from girlframe.services.handler_setup import HandlerService
+from girlframe.services.handler_setup import HandlerService, princess_needs_ace
 from girlframe.services.m2_game import GameService
 from girlframe.services.m2_state import load_state
 from girlframe.services.onboarding import OnboardingStore, WorkflowError
@@ -481,8 +481,9 @@ class SessionZeroService:
                 )
             if order:
                 roster = self.handler._roster(c)
+                setup = self.handler.current(c)[1]
                 princesses = [
-                    uid for uid in order if roster.get(uid, {}).get("girl_playbook") == "PRINCESS"
+                    uid for uid in order if princess_needs_ace(setup, uid, roster.get(uid))
                 ]
                 if princesses and princesses != [order[0]]:
                     raise WorkflowError(
@@ -538,7 +539,8 @@ class SessionZeroService:
             )
         ):
             return ()
-        princesses = [uid for uid in order if roster[uid]["girl_playbook"] == "PRINCESS"]
+        setup = self.handler.current(c)[1]
+        princesses = [uid for uid in order if princess_needs_ace(setup, uid, roster[uid])]
         return order if not princesses or princesses == [order[0]] else ()
 
     def decide_plan(

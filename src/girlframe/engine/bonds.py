@@ -41,4 +41,13 @@ def starting_bond_eligible(
 ) -> bool:
     if girl == "NEWGIRL" and is_assigned_mentor is not None:
         return is_assigned_mentor
-    return depth == starting_kind(girl) and (girl not in ("NEWGIRL", "BONDED") or outgoing)
+    return depth == starting_kind(girl) and (girl != "NEWGIRL" or outgoing)
+
+
+def starting_pair(candidates: tuple[tuple[str, bool], ...], chosen: str | None) -> str | None:
+    if chosen is not None:
+        return chosen if any(identity == chosen for identity, _ in candidates) else None
+    outgoing = tuple(identity for identity, sent in candidates if sent)
+    if len(outgoing) == 1:
+        return outgoing[0]
+    return candidates[0][0] if len(candidates) == 1 else None

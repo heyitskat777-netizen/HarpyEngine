@@ -79,6 +79,11 @@ def require_rule(
 def prove_acquisition(
     game: GameService, c: Connection, state: GameState, value: FrameRuleReceipt
 ) -> None:
+    if value.price == 0:
+        from girlframe.services.m3_privileges import purchase_proof
+
+        purchase_proof(c, game.store, value)
+        return
     source = (
         c.execute(
             sa.select(t.events).where(

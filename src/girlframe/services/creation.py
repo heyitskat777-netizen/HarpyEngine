@@ -60,12 +60,6 @@ class CreationService:
             frame_playbook=profile["frame_playbook"],
             frame_setup=frame_setup(profile["frame_playbook"]),
         )
-        pair = (
-            PairService(self.store)._for_owner(connection, owner)
-            if empty.girl_playbook == "BONDED"
-            else None
-        )
-        empty = empty.model_copy(update={"pair_source_token": pair.token if pair else None})
         shared = SharedSetupService(self.store).accepted_for(connection, owner)
         empty = empty.model_copy(update={"shared_tokens": tuple(x.token for x in shared)})
         row = (
@@ -81,11 +75,7 @@ class CreationService:
             .mappings()
             .first()
         )
-        if row is None:
-            return CreationProgress(
-                0, character["revision"], empty, pair_choice=pair, shared_choices=shared
-            )
-        draft = CreationDraft.model_validate_json(row["body_json"])
+        draft = CreationDraft.model_validate_json(row["body_json"]) if row else empty
         changed = (draft.girl_playbook, draft.frame_playbook) != (
             empty.girl_playbook,
             empty.frame_playbook,
@@ -95,7 +85,9 @@ class CreationService:
             if changed
             else draft.model_copy(update={"frame_setup": frame_setup(draft.frame_playbook)})
         )
+        pair = None
         if draft.girl_playbook == "BONDED":
+            pair = PairService(self.store)._for_owner(connection, owner, draft.starting_bond_id)
             draft = draft.model_copy(
                 update={
                     "pair_source_token": pair.token if pair else None,
@@ -108,7 +100,7 @@ class CreationService:
             )
         draft = draft.model_copy(update={"shared_tokens": tuple(x.token for x in shared)})
         return CreationProgress(
-            row["revision"], character["revision"], draft, changed, pair, shared
+            row["revision"] if row else 0, character["revision"], draft, changed, pair, shared
         )
 
     def get(self, viewer: GuildViewer) -> CreationProgress:
@@ -187,6 +179,11 @@ class CreationService:
             raise WorkflowError("STALE_PAIR: reopen /character build; Pair selection changed.")
         if draft.shared_tokens != current.draft.shared_tokens:
             raise WorkflowError("STALE_SETUP: reopen /character build; shared choices changed.")
+        if draft.starting_requisition is not None:
+            from girlframe.services.starting_requisitions import selectable
+
+            if not selectable(draft.frame_playbook, draft.starting_requisition):
+                raise WorkflowError("Choose an available starting Requisition from your own Frame.")
         names = set(current.pair_choice.names) if current.pair_choice else set()
         if not {x.name for x in draft.pair_asset_descriptions} <= names:
             raise WorkflowError("Describe only the Girl Assets selected by your current Pair.")

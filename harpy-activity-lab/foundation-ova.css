@@ -199,24 +199,17 @@ button.play-card:hover, button.play-card:focus-visible { background: var(--rail)
 #cadre-data { display: grid; gap: 6px; }
 #cadre-data .presence-file { min-block-size: 52px; }
 #cadre-data .presence-portrait { inline-size: 42px; block-size: 42px; }
-#cadre-data .presence-details { min-inline-size: 0; }
+#cadre-data .presence-details { min-inline-size: 0; flex: 1; }
 .cadre-relationships { display: grid; gap: 4px; margin-block-start: 6px; }
-.cadre-relationships > .file-stamps { align-items: center; }
 .cadre-bond-peer { font: 500 12px/1.4 var(--mono); overflow-wrap: anywhere; }
 .live-bond-list { display: grid; gap: 4px; }
 .live-bond-list li {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) fit-content(74%);
-  align-items: center;
-  gap: 5px 10px;
   padding: 6px 8px;
   border-inline-start: 2px solid var(--key);
   background: var(--rail);
   overflow-wrap: anywhere;
 }
-.live-bond-list li > :last-child { justify-self: end; justify-content: flex-end; text-align: end; }
 .sheet-marks { display: grid; gap: 4px; margin: 0; }
-.sheet-marks > li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 7px; }
 .file-stamp[data-condition="marked"] { border-color: var(--key); color: var(--key); }
 .live-bonds form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .live-bonds select { inline-size: 100%; }
@@ -274,8 +267,13 @@ dialog::backdrop { background: #0a0c0bd1; }
   scroll-margin-block-start: 8rem;
 }
 #campaign-setup-panels .campaign-setup-section > h3 { font-size: 19px; }
-#campaign-setup-mentor .mentor-bond-record { flex-wrap: wrap; gap: 8px 12px; }
-.mentor-bond-record .file-stamps { margin-block-start: 5px; }
+.mentor-bond-record > :is(button, form, .mentor-blocker) { grid-column: 1 / -1; }
+.mentor-bond-record > button { justify-self: start; }
+.intake-status-record > button { grid-column: 1 / -1; justify-self: start; }
+.intake-record form, .intake-record .field { display: grid; gap: 6px; }
+.intake-record form { margin-block: 8px; }
+.intake-record :is(select,input,textarea):not([type="checkbox"]) { inline-size: 100%; min-inline-size: 0; }
+.intake-record fieldset { min-inline-size: 0; }
 .mentor-assignment { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: end; }
 .mentor-assignment > label { display: grid; flex: 1 1 10rem; min-inline-size: 0; gap: 3px; }
 .mentor-assignment > p { flex-basis: 100%; }
@@ -328,6 +326,7 @@ dialog::backdrop { background: #0a0c0bd1; }
   background: var(--rail);
   border-inline-start: 2px solid var(--key);
 }
+#campaign-setup-panels .campaign-setup-fact.stamped-row { display: grid; gap: 6px 8px; }
 #campaign-setup-panels .campaign-setup-fact + .campaign-setup-fact { margin-block-start: 3px; }
 #campaign-setup-panels .campaign-setup-fact dt { overflow-wrap: anywhere; min-inline-size: 0; }
 #campaign-setup-panels .campaign-setup-input-status { color: var(--quiet-ink); font: 500 12px/1.4 var(--mono); }

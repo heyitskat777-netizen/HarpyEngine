@@ -12,7 +12,9 @@ from girlframe.engine.m3_plays import (
     JANUS_ROLL_IDS,
     ROLL_IDS,
 )
+from girlframe.engine.m3_privileges import suspended
 from girlframe.engine.playbooks import GIRL_TYPES
+from girlframe.services.starting_requisitions import filed as filed_requisition
 
 BASIC = {play["play_id"]: play for play in REGISTRY["plays"]}
 RECEIVE_ORDERS = "receive_orders"
@@ -107,6 +109,9 @@ def character_plays(registry, sheet, *, owns_sheet, state, include_unimplemented
         # The engine can attach a graft to the original Frame before it has a runtime.
         # Its payment/custody record also detects suspensions and Frame changes.
         acquired.difference_update((*BASE, *RULES))
+        starter = filed_requisition(state, sheet)
+        if starter and not suspended(state, starter.id):
+            acquired.add(starter.rule_id)
         if sheet.character_id:
             actor = ActorRef(kind="pilot", entity=str(sheet.owner), incarnation=sheet.character_id)
             for rule_id in (*BASE, *RULES):

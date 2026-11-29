@@ -66,7 +66,11 @@ from girlframe.services.m3_actors import ActorService
 from girlframe.services.m3_careers import CareerService
 from girlframe.services.m3_cast import CastService
 from girlframe.services.m3_missions import MissionService
+from girlframe.services.m3_world import WorldService
 from girlframe.services.onboarding import WorkflowError
+from girlframe.services.starting_requisitions import SEPARATE_SETUP
+from girlframe.services.starting_requisitions import filed as filed_requisition
+from girlframe.services.starting_requisitions import options as requisition_options
 
 
 def cadre_relationships(state, roster):
@@ -144,6 +148,8 @@ OWNER_CREATION_FIELDS = frozenset(
         "girl_details",
         "prior_missions",
         "cadre_discussed",
+        "starting_requisition",
+        "starting_exploration",
     }
 )
 ROOM_PLAYS = [
@@ -216,6 +222,8 @@ def _enrollment_validation(error, draft):
             path, message = ["prior_missions"], "Use one answer per Cadre member."
         elif reason == "Only a custom standard takes nonempty custom text":
             message = "Enter text for a custom standard, or choose a listed standard."
+        elif path == ["starting_exploration"] and reason:
+            message = reason.removeprefix("Value error, ")
         elif issue["type"] == "string_too_long":
             message = f"Use at most {context['max_length']} characters."
         elif issue["type"] in ("missing", "string_too_short"):
@@ -1095,6 +1103,8 @@ class PlayerSetup:
                 "origin": "Starting NPC Bond",
                 "status": "Awaiting NPC assignment",
             })
+        if result["npc_bonds"] and state.world:
+            result["npc_assignment"] = WorldService(MissionService(self.store)).bond_options(viewer)
         handler_bond = state.handler not in (None, viewer.user_id) and state.bonds.get(
             pair_key(viewer.user_id, state.handler)
         )
@@ -1377,6 +1387,7 @@ class PlayerSetup:
             punishments = self.handler_punishments.view(viewer) if self.bound_roster else []
             archived_rooms = {room["id"] for room in rooms if room.get("archived_at") is not None}
             intel_pilot = intel_pilots.pop(str(viewer.user_id), None)
+            requisition = filed_requisition(game_state, game_state.sheets[str(viewer.user_id)])
             return {
                 "stage": "active",
                 "frame_purchase": FramePurchases(self.game).view(viewer)
@@ -1428,6 +1439,7 @@ class PlayerSetup:
                 "creation_choices": creation_choices,
                 "bond_setup": bond_setup,
                 "live_bonds": live_bonds,
+                "core_setup": self.bound_roster,
                 "scene": relay,
                 "scene_invites": scene_invites,
                 "scene_invite_targets": self.scene_invite_targets(viewer) if self.records else [],
@@ -1449,6 +1461,8 @@ class PlayerSetup:
                     "heat": own_sheet["heat"],
                     "frame": own_sheet["frame"],
                     "upgrades": frame_upgrades(self.play_registry, own_sheet.get("frame_runtime")),
+                    "starting_requisition": self.play_registry.entry(requisition.rule_id).title
+                    if requisition else None,
                     "frame_name": (
                         own_sheet.get("frame_runtime") or own_sheet["review"]["creation"]
                     )["frame_name"],
@@ -1561,6 +1575,17 @@ class PlayerSetup:
                 "frame_assets": CATALOG[official_frame(options["frame"])]["assets"],
                 "npc_roles": NPC_ROLES[options["girl"]],
                 "bond_prompts": PROMPTS[options["girl"]],
+                "starting_requisitions": [
+                    {
+                        "id": entry.id,
+                        "title": entry.title,
+                        "reason": SEPARATE_SETUP.get(entry.id),
+                        "questions": entry.id == "frame.wyvern.deep-exploration",
+                    }
+                    for entry in requisition_options(draft["frame_playbook"])
+                ]
+                if review.sheet.rulings and review.sheet.rulings.requisition_mode == "short_game"
+                else None,
             },
             "bond_target": bond_target,
             "bond_setup": bond_setup,
@@ -1603,6 +1628,19 @@ class PlayerSetup:
         }
 
     def perform(self, viewer, key, step, data):
+        if step == "npc-bond" and self.bound_roster:
+            if (
+                data.keys() != {"target", "revision"}
+                or not isinstance(data["target"], str)
+                or type(data["revision"]) is not int
+            ):
+                raise ValueError("Choose a starting NPC Bond from your current record.")
+            slot, _, npc = data["target"].partition(":")
+            if slot not in ("0", "1", "2", "3") or not npc:
+                raise ValueError("Choose a starting NPC Bond from your current record.")
+            return WorldService(MissionService(self.store)).import_starting_npc(
+                viewer, key, data["revision"], int(slot), npc
+            )
         if step == "bot-enrollment" and self.bound_roster:
             return self.bot_enrollment.request(viewer, key, data)
         if step == "share-intel" and self.records:

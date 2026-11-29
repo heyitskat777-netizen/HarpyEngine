@@ -400,6 +400,7 @@ class JanusService:
                         id=value.id,
                         revision=row["revision"],
                         phase=value.phase,
+                        own=value.owner.entity == str(viewer.user_id),
                         actionable=row["state"] != "resolved"
                         and viewer.user_id == int(row["owner_id"]),
                     )
@@ -434,7 +435,7 @@ class JanusService:
                     else "initial:" + str(actor.incarnation)
                 )
                 can_request = rules.bound(state, actor, frame) is None and not any(
-                    x["phase"] in ("controller", "review") for x in tasks
+                    x["own"] and x["phase"] in ("controller", "review") for x in tasks
                 )
             available = False
             try:

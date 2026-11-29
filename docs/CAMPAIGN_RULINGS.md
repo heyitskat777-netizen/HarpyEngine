@@ -16,6 +16,12 @@ separate: a ruling never makes an unimplemented rule executable or verified.
 
 ## Current decisions
 
+The initial Cadre has one Ace. If multiple pending Princesses claim that slot,
+the Handler records a reason for each exception before filing Status. After play
+starts, a late Princess may be enrolled as Wings by an explicit ruling when the
+Ace slot is occupied. Existing pilots keep their Status. Each ruling is bound to
+the exact pending Princess profile and does not settle another pilot's choices.
+
 Latest owner amendment: the second starting Bond is **optional**, overriding the
 earlier required-two rule below. Set owner_starting_bond_count=2 to retain two
 proposal slots and owner_second_starting_bond_optional=true to require only the

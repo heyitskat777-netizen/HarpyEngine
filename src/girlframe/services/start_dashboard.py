@@ -152,7 +152,7 @@ class StartDashboardService:
                     status_current=not current_setup["status_stale"]
                     and len(current_setup["status_order"]) >= 2,
                     rulings_ready=rulings is not None
-                    and rulings.requisition_mode == "long_game"
+                    and rulings.requisition_mode != "short_game_unimplemented"
                     and self.store.policy.owner_initial_conditions is not None,
                     pilot_count=len(roster),
                 )

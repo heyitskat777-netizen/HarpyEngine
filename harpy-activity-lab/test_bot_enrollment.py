@@ -703,6 +703,23 @@ def test_native_princess_priority_and_conflict_are_preserved(ledger):
     )
     assert "STARTING STATUS FILED" not in report["actions"]
 
+    from girlframe.engine.handler_setup import PilotRef
+
+    handler = HandlerService(ledger)
+    with ledger.engine.connect() as c:
+        revision = handler.current(c)[0]
+    handler.rule_princess_status(
+        bot.bot,
+        "competing-princess-ruling",
+        revision,
+        PilotRef(user_id=PLAYER.user_id, character_revision=2),
+        "Both pilots have a claim. Preserve the prior Ace appointment.",
+    )
+    report = bot.reconcile()
+    assert not any("competing Princess files" in reason for reason in report["blocked"])
+    with ledger.engine.connect() as c:
+        assert handler.current(c)[1].status_order[0].user_id == OTHER.user_id
+
 
 def test_context_is_owner_bound_and_human_handler_is_not_automated(ledger):
     bot = prepare(ledger)

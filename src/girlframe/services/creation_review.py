@@ -151,7 +151,7 @@ class CreationReviewService:
 
         canonical = load_state(connection, self.store.campaign_id)
         career = binding(canonical, owner)
-        from girlframe.services.handler_setup import assigned_late_wing
+        from girlframe.services.handler_setup import assigned_late_wing, princess_needs_ace
         from girlframe.services.session_zero import SessionZeroService
 
         planned_order = (
@@ -205,8 +205,12 @@ class CreationReviewService:
                     ),
                 )
             )
-        if progress.draft.girl_playbook == "PRINCESS" and status != "Ace":
-            issues.append(ReviewIssue(code="princess_ace", message="Princess must start as Ace."))
+        if status != "Ace" and princess_needs_ace(setup, owner, roster.get(owner)):
+            issues.append(ReviewIssue(
+                code="princess_ace",
+                message=("Princess starts as Ace. If that slot is contested, "
+                         "request a Status ruling in Campaign Setup."),
+            ))
         bonds = BondService(self.store)
         current_bonds = [
             x
@@ -298,7 +302,12 @@ class CreationReviewService:
                     message="Starting Heat/hunger/obsolescence require explicit campaign rulings.",
                 )
             )
-        elif rulings.requisition_mode != "long_game":
+        elif rulings.requisition_mode == "short_game":
+            from girlframe.services.starting_requisitions import issue as requisition_issue
+
+            if message := requisition_issue(progress.draft):
+                issues.append(ReviewIssue(code="starting_requisition", message=message))
+        elif rulings.requisition_mode == "short_game_unimplemented":
             issues.append(
                 ReviewIssue(
                     code="starting_requisition",
@@ -466,7 +475,12 @@ class CreationReviewService:
         additional: bool = False,
     ) -> dict[str, Any]:
         field = "additional_starting_bond_id" if additional else "starting_bond_id"
-        chosen = draft.model_copy(update={field: identity})
+        updates: dict[str, Any] = {field: identity}
+        if not additional and draft.girl_playbook == "BONDED":
+            current = self.get(viewer).sheet.primary_starting_bond
+            if current is None or current.id != identity:
+                updates["pair_asset_descriptions"] = ()
+        chosen = draft.model_copy(update=updates)
         return CreationService(self.store).save(
             viewer,
             key,

@@ -1713,6 +1713,7 @@ function enrollmentField(form, path) {
       : rows.find(row => row.value === "") ?? rows[0];
   }
   if (name === "pair_asset_descriptions") return form.elements.namedItem("pair_description_" + (index ?? 0));
+  if (name === "starting_exploration") return form.querySelectorAll('[name="starting_exploration"]')[index ?? 0];
   if (name === "girl_details" || name === "fanbase" || name === "dna_basis") {
     const group = form.querySelector("[data-enrollment-specialist]");
     return group?.querySelector(".field :is(input,select,textarea)");
@@ -1943,6 +1944,10 @@ export function renderPlayerSetup(target, state, send, bondTarget = target, wiza
           frame_appearance: values.get("frame_appearance"),
           girl_assets: bonded ? [] : assets(values, "girl"),
           frame_assets: assets(values, "frame"),
+          ...(options.starting_requisitions ? {
+            starting_requisition:values.get("starting_requisition") || null,
+            starting_exploration:values.getAll("starting_exploration"),
+          } : {}),
           void_asset: values.get("void_asset") || null,
           npc_bonds: [{
             slot: Number(values.get("npc_slot")),
@@ -1977,6 +1982,33 @@ export function renderPlayerSetup(target, state, send, bondTarget = target, wiza
       input(build, "frame_appearance", "Frame appearance", draft.frame_appearance, 700);
       if (!bonded) picks(build, "girl", "Pilot", options.girl_assets, draft.girl_assets);
       picks(build, "frame", "Frame", options.frame_assets, draft.frame_assets);
+      if (options.starting_requisitions) {
+        const requisition = field(build, "starting_requisition", "Starting Frame Requisition",
+          draft.starting_requisition ?? "", [["", "Choose one · No Permission cost"],
+            ...options.starting_requisitions.map(item => [item.id, item.title])]);
+        requisition.required = true;
+        for (const entry of options.starting_requisitions) {
+          if (!entry.reason) continue;
+          const option = [...requisition.options].find(item => item.value === entry.id);
+          option.disabled = true;
+          option.textContent += " · " + entry.reason;
+        }
+        if (options.starting_requisitions.some(entry => entry.questions)) {
+          const questions = element("fieldset");
+          questions.append(element("legend", "Deep Exploration"));
+          for (const [index, label] of ["First new Frame question", "Second new Frame question"].entries()) {
+            input(questions, "starting_exploration", label, draft.starting_exploration?.[index] ?? "", 1000);
+          }
+          const showQuestions = () => {
+            questions.disabled = questions.hidden = !options.starting_requisitions.some(
+              entry => entry.id === requisition.value && entry.questions,
+            );
+          };
+          requisition.addEventListener("change", showQuestions);
+          build.insertBefore(questions, build.lastElementChild);
+          showQuestions();
+        }
+      }
       if (bonded && !pairNames.length) build.insertBefore(element("p", "Your bonded counterpart selects your two source Assets. You then describe them here."), build.lastElementChild);
       for (const [index,name] of pairNames.entries()) {
         input(build,"pair_description_" + index,name + " description",
@@ -2108,14 +2140,16 @@ function renderStartingBonds(bondTarget, state, send, emphasize = false) {
     const record = element("article", undefined, "starting-bond-record");
     record.dataset.mailFile = "bond:" + bond.id;
     record.tabIndex = -1;
-    const header = element("header");
+    const header = element("header", undefined, "stamped-row");
     const controls = element("div", undefined, "actions");
     const direction = (bond.incoming ? "Incoming " : "Outgoing ")
       + (bond.role === "Mentor" ? "Mentor Bond" : "starting Bond");
+    const stamps = element("span", undefined, "file-stamps");
+    if (bond.depth) stamps.append(element("span", bond.depth + " Bond", "file-stamp"));
+    stamps.append(element("span", startingBondStatus(bond, state.stage === "active"), "file-stamp"));
     header.append(element("h3", bond.counterpart ? direction + " / " + bond.counterpart : direction),
-      element("p", startingBondStatus(bond, state.stage === "active"), "eyebrow"));
+      stamps);
     record.append(header);
-    if (bond.depth) record.append(element("span", bond.depth + " Bond", "file-stamp"));
     record.append(element("p", bond.prompt + (bond.context ? " · " + bond.context : "")));
     if (bond.incoming && bond.state === "pending") {
       const decisions = state.bond_setup && state.stage === "active" && bond.role !== "Mentor"
@@ -2206,10 +2240,10 @@ export function renderLiveBondMail(target, records, respond) {
     const line = element("div", undefined, "terminal-line");
     line.append(element("span", "Foundation / Personnel records"),
       element("span", liveBondStatus[record.status], "terminal-state"));
-    file.append(line, element("h3", record.sender + " / " + record.recipient));
-    const levels = element("p", liveBondDepth[record.before] + " → " + liveBondDepth[record.after]);
-    levels.className = "file-stamp";
-    file.append(levels);
+    const heading = element("header", undefined, "stamped-row");
+    heading.append(element("h3", record.sender + " / " + record.recipient),
+      element("span", liveBondDepth[record.before] + " → " + liveBondDepth[record.after], "file-stamp"));
+    file.append(line, heading);
     if (record.status === "superseded") {
       file.append(element("p", "The Bond or its personnel records changed after this proposal was filed."));
     }
@@ -2247,7 +2281,7 @@ function renderBondList(panel, title, bonds, empty) {
   }
   const records = element("ul", undefined, "records live-bond-list");
   for (const bond of bonds) {
-    const row = element("li");
+    const row = element("li", undefined, "stamped-row");
     const stamps = element("span", undefined, "file-stamps");
     for (const label of [bond.origin, liveBondDepth[bond.depth], bond.status].filter(Boolean)) {
       stamps.append(element("span", label, "file-stamp"));
@@ -2266,12 +2300,22 @@ export function renderPilotBondSetup(target, state, send, synchronize) {
   const pilots = [...bonds.options.filter(peer => peer.depth), ...(bonds.starting_waiting ?? [])];
   renderBondList(panel, "Pilot Bonds", pilots, "No Pilot Bonds on file.");
   renderBondList(panel, "NPC Bonds", bonds.npc_bonds ?? [], "No NPC Bonds on file.");
+  if (bonds.npc_assignment?.options.length) {
+    const editor = form(panel, "Link NPC Bond", values => send("npc-bond", {
+      target:values.get("npc"), revision:bonds.npc_assignment.game_revision,
+    }));
+    field(editor, "npc", "Starting Bond and NPC", "", [
+      ["", "Select NPC"], ...bonds.npc_assignment.options,
+    ]).required = true;
+  } else if (bonds.npc_bonds?.some(item => item.status === "Awaiting NPC assignment")) {
+    panel.append(element("p", "The Handler can introduce the NPC named in your starting record."));
+  }
   if (bonds.other_bonds?.length) renderBondList(panel, "Other Bonds", bonds.other_bonds);
   const pending = bonds.requests.filter(record => record.status === "pending");
   if (pending.length) {
     const requests = element("ul", undefined, "records live-bond-list");
     for (const record of pending) {
-      const row = element("li");
+      const row = element("li", undefined, "stamped-row");
       row.append(element("span", (record.incoming ? record.sender : record.recipient) + " · "
         + liveBondDepth[record.before] + " → " + liveBondDepth[record.after]),
       element("span", record.incoming ? "Review in Inbox" : "Awaiting " + record.recipient, "file-stamp"));

@@ -251,7 +251,7 @@ class EnrollmentChoices:
                 )
         pairs = []
         for bond in bonds:
-            if not bond["incoming"] or bond["state"] != "accepted":
+            if bond["state"] != "accepted":
                 continue
             try:
                 data = self.pair.prepare(viewer, bond["id"])

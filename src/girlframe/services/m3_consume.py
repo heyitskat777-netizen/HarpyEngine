@@ -101,6 +101,11 @@ def _native(game: GameService, c: Connection, state: GameState, actor: ActorRef)
 def prove_acquisition(
     game: GameService, c: Connection, state: GameState, receipt: FrameRuleReceipt
 ) -> None:
+    if receipt.price == 0:
+        from girlframe.services.m3_privileges import purchase_proof
+
+        purchase_proof(c, game.store, receipt)
+        return
     row = (
         c.execute(
             sa.select(t.events).where(

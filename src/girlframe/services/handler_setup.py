@@ -10,12 +10,28 @@ from sqlalchemy import Connection
 
 from girlframe.database import tables as t
 from girlframe.engine.creation_review import CreationRulings
-from girlframe.engine.handler_setup import HandlerSetup, MentorAssignment, PilotRef
+from girlframe.engine.handler_setup import (
+    HandlerSetup,
+    MentorAssignment,
+    PilotRef,
+    PrincessException,
+)
 from girlframe.services.onboarding import OnboardingStore, WorkflowError
 from girlframe.services.read_only_bot import GuildViewer
 
 if TYPE_CHECKING:
     from girlframe.engine.m2 import GameState
+
+
+def princess_needs_ace(
+    setup: HandlerSetup, owner: int, profile: dict[str, Any] | None
+) -> bool:
+    return bool(
+        profile and profile["girl_playbook"] == "PRINCESS" and not any(
+            item.pilot.user_id == owner and item.pilot.character_revision == profile["revision"]
+            for item in setup.princess_exceptions
+        )
+    )
 
 
 def late_wing_eligible(
@@ -29,7 +45,7 @@ def late_wing_eligible(
         and not any(x.actor.entity == str(owner) for x in state.career_archives)
         and profile is not None
         and profile["callsign"].casefold() != "recruit"
-        and profile["girl_playbook"] != "PRINCESS"
+        and not princess_needs_ace(setup, owner, profile)
     )
 
 
@@ -369,7 +385,7 @@ class HandlerService:
             if any(roster[x.user_id]["revision"] != x.character_revision for x in order):
                 raise WorkflowError("STALE_PROFILE: reopen the Status roster.")
             princesses = [
-                user for user, data in roster.items() if data["girl_playbook"] == "PRINCESS"
+                user for user, data in roster.items() if princess_needs_ace(previous, user, data)
             ]
             if len(princesses) > 1:
                 raise WorkflowError(
@@ -389,6 +405,47 @@ class HandlerService:
             {"order": [x.model_dump(mode="json") for x in order]},
             lambda c: self.authorize(c, viewer),
             change,
+        )
+
+    def rule_princess_status(
+        self, viewer: GuildViewer, key: str, expected: int, pilot: PilotRef, reason: str
+    ) -> dict[str, Any]:
+        ruling = PrincessException(pilot=pilot, reason=reason.strip())
+
+        def change(connection: Connection, previous: HandlerSetup) -> HandlerSetup:
+            from girlframe.services.m2_state import load_state
+
+            state = load_state(connection, self.store.campaign_id)
+            roster = self._roster(connection)
+            profile = roster.get(pilot.user_id)
+            if (
+                profile is None or profile["revision"] != pilot.character_revision
+                or profile["callsign"].casefold() == "recruit"
+                or str(pilot.user_id) in state.sheets
+                or not princess_needs_ace(previous, pilot.user_id, profile)
+            ):
+                raise WorkflowError("Choose a Princess enrollment awaiting a current Status ruling.")
+            if state.order:
+                conflict = state.order[0] != pilot.user_id
+            else:
+                conflict = any(
+                    owner != pilot.user_id and princess_needs_ace(previous, owner, row)
+                    for owner, row in roster.items()
+                )
+            if not conflict:
+                raise WorkflowError("This Princess can still take the starting Ace slot.")
+            changed = previous.model_copy(update={"princess_exceptions": tuple(
+                item for item in previous.princess_exceptions if item.pilot.user_id != pilot.user_id
+            ) + (ruling,)})
+            if late_wing_eligible(state, changed, pilot.user_id, profile):
+                changed = changed.model_copy(update={"late_wings": tuple(
+                    item for item in changed.late_wings if item.user_id != pilot.user_id
+                ) + (pilot,)})
+            return changed
+
+        return self._save(
+            viewer, key, expected, "campaign.princess_status_ruled", ruling.model_dump(mode="json"),
+            lambda c: self.authorize(c, viewer), change,
         )
 
     def late_wing_requests(self, viewer: GuildViewer) -> list[dict[str, Any]]:

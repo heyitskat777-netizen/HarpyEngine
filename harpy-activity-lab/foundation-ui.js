@@ -225,7 +225,7 @@ const folderNotices = {
   frame:"Log equipment variances before handover.",
 };
 
-export function foundationUI(send, readTranscript, showBattlefield, battlefield, renderRoomPlays, refreshPlayer, artwork, renderPilotBonds, resumeEnrollment, openSheetReset, requestCancellation) {
+export function foundationUI(send, readTranscript, showBattlefield, battlefield, renderRoomPlays, refreshPlayer, artwork, renderPilotBonds, resumeEnrollment, openSheetReset, requestCancellation, openCore) {
   let openCampaignSetup;
   let setDossierVisible;
   let dossierVisible = false;
@@ -765,10 +765,11 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       if (pilot.relationships?.length) {
         const relationships = element("span", undefined, "cadre-relationships");
         for (const link of pilot.relationships) {
-          const row = element("span", undefined, "file-stamps");
-          for (const role of link.roles) row.append(element("span", role, "file-stamp"));
-          row.append(element("span", link.callsign, "cadre-bond-peer"));
-          if (link.depth) row.append(element("span", link.depth + " Bond", "file-stamp"));
+          const row = element("span", undefined, "stamped-row");
+          const stamps = element("span", undefined, "file-stamps");
+          for (const role of link.roles) stamps.append(element("span", role, "file-stamp"));
+          if (link.depth) stamps.append(element("span", link.depth + " Bond", "file-stamp"));
+          row.append(element("span", link.callsign, "cadre-bond-peer"), stamps);
           relationships.append(row);
         }
         details.append(relationships);
@@ -1567,7 +1568,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     if (!records?.length) return "None";
     const list = element("ul", undefined, "records sheet-marks");
     for (const {name, marked} of records) {
-      const row = element("li");
+      const row = element("li", undefined, "stamped-row");
       row.append(element("span", name));
       if (marked) {
         const stamp = element("span", "Marked", "file-stamp");
@@ -1660,9 +1661,17 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
         : pilot.frame_class[0].toUpperCase() + pilot.frame_class.slice(1);
       facts.push(["Frame class", frameClass]);
     }
+    if (profile?.starting_requisition) facts.push(["Starting Requisition", profile.starting_requisition]);
     if (view.folder === "frame") renderDossier(panel, "frame", name, "Assigned", pilot, tactical, facts);
     else readFile(panel, facts);
     if (!profile) return;
+    if (pilot.own && !tactical && profile.frame === "JANUS" && player.core_setup) {
+      const registration = element("button", "Harpy Core registration");
+      registration.type = "button";
+      registration.setAttribute("aria-haspopup", "dialog");
+      registration.addEventListener("click", () => openCore(registration));
+      panel.append(registration);
+    }
     renderAssetRecords(panel, "Frame", profile.assets, pilot.own && !tactical);
     panel.append(element("h3", "Upgrades"));
     for (const upgrade of profile.upgrades ?? []) {
@@ -1685,7 +1694,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     }
     const records = element("ul", undefined, "records asset-records");
     for (const asset of assets) {
-      const row = element("li", undefined, "record-row asset-record");
+      const row = element("li", undefined, "record-row asset-record stamped-row");
       const key = family.toLowerCase() + "-asset:" + asset.id;
       row.append(assetPopup(asset, key, editable), assetStamps(asset));
       records.append(row);
