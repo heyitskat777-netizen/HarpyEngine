@@ -783,12 +783,21 @@ async function openPilot(browser, server, role, failFirstMissionPost = false, ca
       own.relationships = [{callsign:peer, depth:"Personal", roles:["Mentored by"]}];
       player.cadre.push({...own, id:"extra-pilot", callsign:peer, own:false,
         relationships:[{callsign:own.callsign, depth:"Personal", roles:["Mentor for"]}]});
+      player.cadre_cores = [{
+        name:"Harpy Core", frame:"JANUS", frame_name:"Synthetic Frame", frame_owner:peer,
+        attached:true, alive:true,
+      }];
       player.live_bonds = {
         revision:4, actor:"pilot-file",
         options:[{token:"reserve-file", callsign:peer, depth:1, origin:"Starting Bond"},
           ...Array.from({length:4}, (_, i) => ({token:"pilot-" + i, callsign:"PILOT " + i, depth:2}))],
-        starting_waiting:[{callsign:"NEW PILOT", depth:1, origin:"Second starting Bond", status:"Awaiting activation"}],
-        npc_bonds:[{callsign:"WORKSHOP NPC", depth:1, origin:"Starting NPC Bond", status:"Awaiting NPC assignment"}],
+        starting_waiting:[{token:"starting-bond:test", callsign:"NEW PILOT", depth:1,
+          origin:"Second starting Bond", status:"Awaiting activation"}],
+        npc_bonds:[
+          {token:"starting-npc:0", callsign:"WORKSHOP NPC", depth:1,
+            origin:"Starting NPC Bond", status:"Awaiting NPC assignment"},
+          {token:"npc:tech", callsign:"RELAY TECH", depth:2},
+        ],
         requests:[], other_bonds:[],
       };
       const room = player.directory?.rooms.find(entry => entry.id === "relay");
@@ -1146,6 +1155,10 @@ async function verifyResponsiveHud(browser, server) {
             assert.equal(await current.locator(".cadre-relationships").getByText("Personal", {exact:true}).count(), 2);
             assert(await current.getByText("Mentor for", {exact:true}).isVisible());
             assert(await current.getByText("Mentored by", {exact:true}).isVisible());
+            const core = current.locator(".cadre-core");
+            assert(await core.getByText("JANUS Core", {exact:true}).isVisible());
+            assert(await core.getByText("JANUS · Synthetic Frame", {exact:true}).isVisible());
+            assert(await core.getByText("Frame owner · RESERVE WITH A LONG RECORD", {exact:true}).isVisible());
           }
           assert(await view.locator(".masthead #communications-toggle").isVisible());
           assert.equal(await view.locator(".layout > aside, #pilot-footer").count(), 0);
@@ -1191,9 +1204,21 @@ async function verifyResponsiveHud(browser, server) {
               issues.push({context, name:"Bonds stamp alignment", stamps});
             }
             const depth = dialog.getByLabel("Proposed depth", {exact:true});
-            await dialog.getByLabel("Pilot", {exact:true}).selectOption("reserve-file");
+            const character = dialog.getByLabel("Character", {exact:true});
+            const save = dialog.getByRole("button", {name:"Send for countersignature"});
+            for (const [token, label] of [
+              ["starting-bond:test", "NEW PILOT · Personal · Activation pending"],
+              ["starting-npc:0", "WORKSHOP NPC · Personal · NPC link pending"],
+              ["npc:tech", "RELAY TECH · Intense · Bond changes are handled in play"],
+            ]) {
+              await character.selectOption({label});
+              assert.equal(await character.inputValue(), token);
+              assert(await depth.isDisabled() && await save.isDisabled());
+            }
+            await character.selectOption("reserve-file");
             assert(await depth.locator('option[value="1"]').isDisabled());
             await depth.selectOption("2");
+            assert(await save.isEnabled());
             await dialog.locator(".record-heading button").click();
             await modal(current.getByRole("button", {name:"Personnel records",exact:true}), "#character-files-dialog", "Close Personnel records", "Personnel records");
           }
@@ -1261,7 +1286,7 @@ async function verifyResponsiveHud(browser, server) {
             assert((await rows.count()) > 1);
             await rows.first().locator("img").waitFor();
             assert(await rows.evaluateAll(entries => entries.every((row,index) => {
-              if (!row.querySelector("button img")) return false;
+              if (!row.classList.contains("cadre-core") && !row.querySelector("button img")) return false;
               return index === 0 || row.getBoundingClientRect().top >= entries[index - 1].getBoundingClientRect().bottom;
             })));
           } else if (id === "battlefield") {

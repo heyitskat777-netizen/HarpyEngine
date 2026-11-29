@@ -295,6 +295,7 @@ def test_optional_second_starting_bond_follows_enrollment_into_profile(tmp_path)
         live = request(host, path + query, first)["live_bonds"]
         assert live["starting_waiting"] == [
             {
+                "token": "starting-bond:" + extra["id"],
                 "callsign": "RELAY TWO",
                 "depth": 1,
                 "origin": "Second starting Bond",
@@ -304,6 +305,19 @@ def test_optional_second_starting_bond_follows_enrollment_into_profile(tmp_path)
         (pilot,) = [row for row in live["options"] if row["depth"]]
         assert pilot["callsign"] == "RELAY ONE" and pilot["origin"] == "Starting Bond"
         assert live["npc_bonds"][0]["status"] == "Awaiting NPC assignment"
+        for entry in (live["starting_waiting"][0], live["npc_bonds"][0]):
+            request(
+                host,
+                path + "/live-bond" + query,
+                first,
+                {
+                    "actor": live["actor"],
+                    "peer": entry["token"],
+                    "revision": live["revision"],
+                    "after": 2,
+                },
+                HTTPStatus.CONFLICT,
+            )
         third = login(host, "other")
         current = request(host, path + query, third)
         draft = selected("MOCKINGBIRD", "JANUS").model_dump(mode="json")
@@ -383,6 +397,8 @@ def test_profile_bond_change_is_private_and_survives_reopening(tmp_path):
             },
         )
         assert offer["dm_receipt"]
+        pending = request(host, path + query, first)["live_bonds"]["options"]
+        assert pending[0]["status"] == "Awaiting countersignature"
         payload = {"id": offer["id"], "decision": "accept"}
         request(host, path + "/live-bond-decision" + query, outsider, payload, HTTPStatus.CONFLICT)
     with role_activity(tmp_path, PILOT, bot_handler=True, inbox=True) as host:
@@ -391,6 +407,7 @@ def test_profile_bond_change_is_private_and_survives_reopening(tmp_path):
         (waiting,) = before["requests"]
         assert waiting["id"] == offer["id"] and waiting["incoming"]
         assert waiting["status"] == "pending" and before["options"][0]["depth"] == 1
+        assert before["options"][0]["status"] == "Review in Inbox"
         filed = request(
             host, path + "/live-bond-decision" + query, second, payload, key="file-depth"
         )
@@ -405,6 +422,7 @@ def test_profile_bond_change_is_private_and_survives_reopening(tmp_path):
             (new_peer,) = saved["live_bonds"]["options"]
             (record,) = saved["live_bonds"]["requests"]
             assert new_peer["depth"] == 2 and record["status"] == "accepted"
+            assert "status" not in new_peer
             assert record["id"] == offer["id"] and saved["bonds"][0]["id"] == bond["id"]
             assert all(pilot["relationships"][0]["depth"] == "Intense" for pilot in saved["cadre"])
 

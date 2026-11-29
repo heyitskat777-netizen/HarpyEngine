@@ -1654,7 +1654,25 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     }
     const cadre = document.getElementById("cadre-data");
     renderPilotList(cadre, pilots);
-    if (!pilots.length) cadre.append(element("li", "No active pilots."));
+    const cores = player.cadre_cores ?? [];
+    for (const core of cores) {
+      const row = element("li", undefined, "presence-file cadre-core");
+      const symbol = element("span", "JC", "dialogue-portrait presence-portrait");
+      symbol.setAttribute("aria-hidden", "true");
+      const details = element("span", undefined, "presence-details stamped-row");
+      const identity = element("span");
+      identity.append(
+        element("strong", core.name),
+        element("small", core.frame_name ? core.frame + " · " + core.frame_name : core.frame),
+        element("small", "Frame owner · " + core.frame_owner),
+      );
+      details.append(identity, recordStatus(core.attached ? "JANUS Core" : "Detached Core", {
+        stamp:true, detail:core.alive ? undefined : "Inactive",
+      }));
+      row.append(symbol, details);
+      cadre.append(row);
+    }
+    if (!pilots.length && !cores.length) cadre.append(element("li", "No active pilots."));
   }
 
   function renderFrame(pilots) {

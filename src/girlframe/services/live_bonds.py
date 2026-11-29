@@ -158,6 +158,7 @@ class LiveBondService:
                     }
                 )
         records = []
+        pending = {}
         for row in self._records(c, viewer, identity):
             request = BondRequest.model_validate_json(row["payload_json"])
             incoming = request.target.entity == str(viewer.user_id)
@@ -166,6 +167,11 @@ class LiveBondService:
             )
             if status is None:
                 status = "pending" if self._current(c, state, pilots, request) else "superseded"
+            if status == "pending":
+                peer = request.source if incoming else request.target
+                pending[peer.entity] = (
+                    "Review in Inbox" if incoming else "Awaiting countersignature"
+                )
             records.append(
                 {
                     "id": row["id"],
@@ -179,6 +185,9 @@ class LiveBondService:
                     "after": request.after,
                 }
             )
+        for option in options:
+            if option["pilot"] in pending:
+                option["status"] = pending[option["pilot"]]
         return {
             "revision": state.revision,
             "actor": own.token if own else None,

@@ -2236,6 +2236,10 @@ const liveBondStatus = {
   pending:"Awaiting response", accepted:"Countersigned", declined:"Declined",
   withdrawn:"Withdrawn", superseded:"Superseded",
 };
+const bondNotes = {
+  "Awaiting activation": "Activation pending",
+  "Awaiting NPC assignment": "NPC link pending",
+};
 
 export function renderLiveBondMail(target, records, respond) {
   for (const record of records) {
@@ -2291,10 +2295,7 @@ function renderBondList(panel, title, bonds, empty) {
     const identity = element("span");
     identity.append(element("strong", bond.callsign));
     if (bond.origin) identity.append(element("small", bond.origin, "record-caption"));
-    const detail = {
-      "Awaiting activation": "Activation pending",
-      "Awaiting NPC assignment": "NPC link pending",
-    }[bond.status] ?? bond.status;
+    const detail = bondNotes[bond.status] ?? bond.status;
     row.append(identity, recordStatus(liveBondDepth[bond.depth], {stamp:true, detail}));
     records.append(row);
   }
@@ -2306,7 +2307,8 @@ export function renderPilotBondSetup(target, state, send, synchronize) {
   if (!bonds?.actor) return;
   const panel = element("section");
   panel.className = "pilot-bond-panel live-bonds";
-  const pilots = [...bonds.options.filter(peer => peer.depth), ...(bonds.starting_waiting ?? [])];
+  const waiting = [...(bonds.starting_waiting ?? []), ...(bonds.inactive_pilots ?? [])];
+  const pilots = [...bonds.options.filter(peer => peer.depth), ...waiting];
   renderBondList(panel, "Pilot Bonds", pilots, "No Pilot Bonds on file.");
   renderBondList(panel, "NPC Bonds", bonds.npc_bonds ?? [], "No NPC Bonds on file.");
   if (bonds.npc_assignment?.options.length) {
@@ -2334,27 +2336,54 @@ export function renderPilotBondSetup(target, state, send, synchronize) {
     }
     panel.append(element("h3", "Pending changes"), requests);
   }
-  if (bonds.options.length) {
+  const choices = new Map([
+    ...bonds.options,
+    ...waiting,
+    ...[...(bonds.npc_bonds ?? []), ...(bonds.other_bonds ?? [])].map(item => ({
+      ...item, status:item.status ?? "Bond changes are handled in play",
+    })),
+  ].map(bond => [bond.token, bond]));
+  if (choices.size) {
     panel.append(element("h3", "File a Bond change"));
-    const editor = form(panel, "Send for countersignature", values => send("live-bond", {
-      actor:bonds.actor, peer:values.get("peer"), after:Number(values.get("after")), revision:bonds.revision,
-    }));
-    const peer = field(editor, "peer", "Pilot", "", [
-      ["", "Select pilot"], ...bonds.options.map(item => [item.token, item.callsign]),
+    const editor = form(panel, "Send for countersignature", values => {
+      const selected = choices.get(values.get("peer"));
+      const after = values.get("after");
+      if (!selected || selected.status || after == null || after === "" || Number(after) === selected.depth) return;
+      return send("live-bond", {
+        actor:bonds.actor, peer:selected.token, after:Number(after), revision:bonds.revision,
+      });
+    });
+    const peer = field(editor, "peer", "Character", "", [
+      ["", "Select character"], ...[...choices.values()].map(bond => [
+        bond.token, [bond.callsign, liveBondDepth[bond.depth], bondNotes[bond.status] ?? bond.status]
+          .filter(Boolean).join(" · "),
+      ]),
     ]);
     peer.required = true;
+    const note = element("p", undefined, "record-caption");
+    note.id = peer.id + "-status";
+    note.setAttribute("role", "status");
+    peer.setAttribute("aria-describedby", note.id);
+    peer.parentElement.append(note);
     const after = field(editor, "after", "Proposed depth", "", [
       ["", "Select depth"], ...liveBondDepth.map((name, level) => [String(level), name]),
     ]);
     after.required = true;
+    const submit = editor.lastElementChild;
     const filter = () => {
-      const current = bonds.options.find(item => item.token === peer.value)?.depth;
+      const selected = choices.get(peer.value);
+      const canChange = Boolean(selected && !selected.status);
+      note.textContent = bondNotes[selected?.status] ?? selected?.status ?? "";
+      note.hidden = !note.textContent;
+      after.disabled = !canChange;
       for (const option of after.options) {
-        option.disabled = option.value !== "" && (current === undefined || Number(option.value) === current);
+        option.disabled = option.value !== "" && Number(option.value) === selected?.depth;
       }
-      if (after.selectedOptions[0]?.disabled) after.value = "";
+      if (!canChange || after.selectedOptions[0]?.disabled) after.value = "";
+      submit.disabled = !canChange || !after.value;
     };
     peer.addEventListener("change", filter);
+    after.addEventListener("change", filter);
     filter();
   }
   const trigger = popupAction("Bonds", panel, "live-bonds:" + state.mailbox);

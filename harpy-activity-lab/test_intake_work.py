@@ -20,6 +20,7 @@ from girlframe.engine.creation_review import CreationRulings
 from girlframe.engine.m2 import ReleaseApproval
 from girlframe.engine.m2_registry import registry_digest
 from girlframe.engine.m3_actor_bonds import current_ref
+from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.engine.m3_world_state import Npc
 from girlframe.services.m2_game import GameService
 from girlframe.services.m3_privileges import purchase_proof
@@ -213,6 +214,7 @@ def test_two_bonded_pilots_activate_in_a_short_campaign_and_admit_a_core(tmp_pat
             "account": "Established facts checked.",
         }
         post(cores, second, approve, HTTPStatus.CONFLICT)
+        assert not get(setup, first)["cadre_cores"]
         key = str(uuid4())
         result = post(cores, organizer, approve, key=key)
         assert result["phase"] == "admitted"
@@ -224,6 +226,19 @@ def test_two_bonded_pilots_activate_in_a_short_campaign_and_admit_a_core(tmp_pat
         result = request(reopened, cores + query, first)
         assert len(result["cores"]) == 1
         assert result["tasks"][0]["phase"] == "admitted"
+        expected = {
+            "actor": result["cores"][0]["actor"],
+            "name": "Harpy Core",
+            "frame": "JANUS",
+            "frame_name": "Synthetic Frame",
+            "frame_owner": "LATCH",
+            "attached": True,
+            "alive": True,
+        }
+        assert request(reopened, setup + query, first)["cadre_cores"] == [expected]
+        assert request(reopened, setup + query, second)["cadre_cores"] == [
+            expected | {"frame_name": None}
+        ]
         stored = request(reopened, detail, second)["setup"]["facts"]
         assert stored["recovered_profile"] == "bereaved"
         assert (
@@ -258,6 +273,7 @@ def test_activity_links_only_the_owners_saved_npc_bond(ledger):
     with ledger.engine.connect() as connection:
         view = activity.profile_bonds(connection, PLAYER, state(game))
     (contact,) = [row for row in view["npc_bonds"] if row["callsign"] == npc.name]
+    assert contact["token"] == ActorRef(kind="npc", entity=npc.id).token
     assert contact["origin"] == "Starting NPC Bond" and not contact.get("status")
 
 

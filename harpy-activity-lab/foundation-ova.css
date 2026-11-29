@@ -200,6 +200,7 @@ button.play-card:hover, button.play-card:focus-visible { background: var(--rail)
 #cadre-data .presence-file { min-block-size: 52px; }
 #cadre-data .presence-portrait { inline-size: 42px; block-size: 42px; }
 #cadre-data .presence-details { min-inline-size: 0; flex: 1; }
+.cadre-core { padding: 6px 8px; border: 1px solid var(--line); background: var(--rail); }
 .cadre-relationships { display: grid; gap: 4px; margin-block-start: 6px; }
 .cadre-bond-peer { font: 500 12px/1.4 var(--mono); overflow-wrap: anywhere; }
 .live-bond-list { display: grid; gap: 4px; }

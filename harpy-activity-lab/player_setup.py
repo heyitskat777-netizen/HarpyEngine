@@ -51,6 +51,8 @@ from girlframe.engine.m2_registry import REGISTRY, registry_digest
 from girlframe.engine.m3_actor_bonds import current_ref, depth
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.engine.m3_bonded import pair as original_pair
+from girlframe.engine.m3_janus import frame_sheet as janus_frame
+from girlframe.engine.m3_janus import ref as janus_ref
 from girlframe.engine.m3_mentorship import active_mentors
 from girlframe.engine.playbooks import FRAME_TYPES, GIRL_TYPES, canonical_frame
 from girlframe.services.activity_timing import _snowflake
@@ -65,6 +67,7 @@ from girlframe.services.m3_access import load_registry
 from girlframe.services.m3_actors import ActorService
 from girlframe.services.m3_careers import CareerService
 from girlframe.services.m3_cast import CastService
+from girlframe.services.m3_janus import prove_core
 from girlframe.services.m3_missions import MissionService
 from girlframe.services.m3_world import WorldService
 from girlframe.services.onboarding import WorkflowError
@@ -1052,16 +1055,18 @@ class PlayerSetup:
             starters[str(primary.counterpart)] = "Starting Bond"
         if second:
             starters[str(second.counterpart)] = "Second starting Bond"
-        approved = {}
-        for bond in self.bonds._open(c, own):
-            if bond["state"] != "accepted":
-                continue
-            peer = bond["target_id"] if bond["source_id"] == own else bond["source_id"]
-            approved[peer] = starting_kind(bond["girl_playbook"])
+        open_bonds = {
+            bond["target_id"] if bond["source_id"] == own else bond["source_id"]: bond
+            for bond in self.bonds._open(c, own)
+        }
         # Older enrollments could countersign a second agreement after activation.
         # Only label it as the additional slot when the approved peer is unambiguous.
         extra = [
-            peer for peer, level in approved.items() if peer not in starters and level == "Personal"
+            peer
+            for peer, bond in open_bonds.items()
+            if peer not in starters
+            and bond["state"] == "accepted"
+            and starting_kind(bond["girl_playbook"]) == "Personal"
         ]
         if primary and "Second starting Bond" not in starters.values() and len(extra) == 1:
             starters[extra[0]] = "Second starting Bond"
@@ -1069,30 +1074,90 @@ class PlayerSetup:
             if option["pilot"] in starters:
                 option["origin"] = starters[option["pilot"]]
         waiting = []
-        for peer, level in approved.items():
+        for peer, bond in open_bonds.items():
             if peer in state.sheets or awaiting_replacement(state, int(peer)):
                 continue
             profile = self.bonds._profile(c, peer)
             if not profile:
                 continue
+            if bond["state"] == "accepted":
+                status = "Awaiting activation"
+            else:
+                status = (
+                    "Awaiting countersignature" if bond["source_id"] == own else "Review in Inbox"
+                )
             waiting.append(
                 {
+                    "token": "starting-bond:" + bond["id"],
                     "callsign": json.loads(profile["public_json"])["callsign"],
-                    "depth": 1 if level == "Personal" else 2,
+                    "depth": 1 if starting_kind(bond["girl_playbook"]) == "Personal" else 2,
                     "origin": starters.get(peer, "Starting Bond agreement"),
-                    "status": "Awaiting activation",
+                    "status": status,
                 }
             )
         result["starting_waiting"] = sorted(waiting, key=lambda row: row["callsign"].casefold())
 
-    def profile_bonds(self, c, viewer, state):
+    def cadre_cores(self, c, viewer, state):
+        records = []
+        for core in state.janus_cores:
+            owners = (int(core.frame_owner.entity), core.controller, core.judge)
+            if viewer.user_id not in owners and not (core.alive and core.revealed):
+                continue
+            actor = janus_ref(core)
+            try:
+                prove_core(c, self.game, state, actor)
+                frame = janus_frame(state, core.frame_owner, core.frame_instance)
+            except (ValueError, WorkflowError):
+                continue
+            public = public_sheet(frame, state)
+            frame_name = public.get("frame_name")
+            if int(core.frame_owner.entity) == viewer.user_id:
+                frame_name = (
+                    frame.frame_runtime.frame_name
+                    if frame.frame_runtime
+                    else frame.review.creation.frame_name
+                )
+            records.append(
+                {
+                    "actor": actor.model_dump(mode="json"),
+                    "name": core.name,
+                    "frame": public["frame_playbook"],
+                    "frame_name": frame_name,
+                    "frame_owner": public["callsign"],
+                    "attached": core.attached or core.linked,
+                    "alive": core.alive,
+                }
+            )
+        return sorted(
+            records, key=lambda row: (row["frame_owner"].casefold(), row["actor"]["entity"])
+        )
+
+    def profile_bonds(self, c, viewer, state, *, cores=()):
         result = self.live_bonds.view(c, viewer, state)
-        result.update(other_bonds=[], npc_bonds=[], starting_waiting=[])
+        result.update(other_bonds=[], npc_bonds=[], starting_waiting=[], inactive_pilots=[])
         if not result["actor"]:
             return result
         sheet = state.sheets[str(viewer.user_id)]
         self.starting_bonds_on_profile(c, viewer, state, sheet, result)
         actor = current_ref(state, viewer.user_id)
+        available = {row["pilot"] for row in result["options"]}
+        for uid, pilot in state.sheets.items():
+            if uid == actor.entity or uid in available or not pilot.character_id:
+                continue
+            peer = current_ref(state, pilot.owner)
+            try:
+                level = depth(state, actor, peer)
+            except ValueError:
+                continue
+            if level in (1, 2):
+                result["inactive_pilots"].append(
+                    {
+                        "token": peer.token,
+                        "callsign": pilot.callsign,
+                        "depth": level,
+                        "status": "Unavailable for countersignature",
+                    }
+                )
         links = (
             {
                 link.slot: link.npc
@@ -1110,6 +1175,7 @@ class PlayerSetup:
             role = roles[entry.slot] if entry.slot < len(roles) else "Starting NPC"
             result["npc_bonds"].append(
                 {
+                    "token": f"starting-npc:{entry.slot}",
                     "callsign": entry.name.strip() or role,
                     "depth": 1,
                     "origin": "Starting NPC Bond",
@@ -1129,6 +1195,10 @@ class PlayerSetup:
             )["actors"]
         except WorkflowError:
             return result
+        known += [
+            {"kind": "external_pilot", "ref": core["actor"], "label": core["name"]}
+            for core in cores
+        ]
         for entry in known:
             if entry["kind"] == "pilot":
                 continue
@@ -1139,7 +1209,7 @@ class PlayerSetup:
                 continue
             if level in (1, 2):
                 bucket = "npc_bonds" if peer.kind == "npc" else "other_bonds"
-                bond = {"callsign": entry["label"], "depth": level}
+                bond = {"token": peer.token, "callsign": entry["label"], "depth": level}
                 if peer.kind == "npc" and peer.entity in links.values():
                     bond["origin"] = "Starting NPC Bond"
                 result[bucket].append(bond)
@@ -1305,8 +1375,9 @@ class PlayerSetup:
                 relationships = cadre_relationships(
                     game_state, self.handler_setup._roster(connection)
                 )
+                cores = self.cadre_cores(connection, viewer, game_state)
                 live_bonds = (
-                    self.profile_bonds(connection, viewer, game_state)
+                    self.profile_bonds(connection, viewer, game_state, cores=cores)
                     if self.bound_roster
                     else None
                 )
@@ -1445,6 +1516,7 @@ class PlayerSetup:
                 else None,
                 "directory": directory,
                 "cadre": cadre,
+                "cadre_cores": cores,
                 "scene_activity": scene_activity(rooms, pilot_callsigns, relay["pilot_ids"]),
                 "communications": self.communication_view(viewer, game_state),
                 "intel_targets": [
