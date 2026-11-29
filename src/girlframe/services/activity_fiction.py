@@ -161,6 +161,47 @@ class ActivityFiction:
         )
         return candidate.issue if candidate and candidate.cue == initial["cue"] else None
 
+    def check_use(self, c: Connection, scene: str, actor: ActorRef, beat: FictionBeat) -> None:
+        use = beat.uses
+        if use is None:
+            return
+        from girlframe.services.director_dossiers import DirectorDossierService
+        from girlframe.services.director_evidence import reference_map
+        from girlframe.services.m2_state import load_state
+
+        dossiers = DirectorDossierService(self.context)
+        dossier = dossiers._role_packet(
+            c, scene, actor, activity_pilot=True, omit_stale_portrayal=True
+        )
+        refs = reference_map(dossier.context.references)
+        memories = dossier.state.decision_evidence if dossier.state else ()
+        history = dossiers._records(load_state(c, self.context.store.campaign_id), actor)
+        # A lost or revoked source is not permission to resume a refused method.
+        # This check does not re-expose the obsolete reference to the model.
+        barriers = (
+            history[-1].state.decision_evidence
+            if history and history[-1].id == dossier.dossier_id
+            else ()
+        )
+        if any(
+            memory.kind == "boundary"
+            and memory.status == "refused"
+            and memory.key == use.key
+            and memory.subject == use.subject
+            for memory in barriers
+        ):
+            raise WorkflowError("FICTION_ACTION_REFUSED: that character refused this option.")
+        prior = refs.get(use.reference)
+        if not prior or not any(
+            memory.kind == "route"
+            and memory.status == "available"
+            and (memory.key, memory.subject) == (use.key, use.subject)
+            and refs.get(memory.reference) == prior
+            for memory in memories
+        ):
+            raise WorkflowError("FICTION_ACTION_UNAVAILABLE: select a currently attested option.")
+        # A known option still isn't consent, a completed move, or a mechanical result.
+
     def check(
         self,
         c: Connection,
@@ -173,6 +214,17 @@ class ActivityFiction:
         text: str = "",
         citations: tuple[str, ...] = (),
     ) -> None:
+        self.check_use(c, scene, actor, beat)
+        if beat.uses and recipients:
+            from girlframe.services.director_evidence import reference_map
+
+            grounded = reference_map(self.context._current(c, scene)).get(beat.uses.reference)
+            if (
+                grounded is None
+                or grounded.id not in citations
+                or not {listener.token for listener in recipients} <= set(grounded.known_by)
+            ):
+                raise WorkflowError("FICTION_ACTION_AUDIENCE: keep use with its known source.")
         chosen = {role.token for role in recipients}
         if beat.answers_offer:
             origin_offer = next(

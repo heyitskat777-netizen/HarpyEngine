@@ -41,6 +41,7 @@ from girlframe.engine.pilot_portrayal import PilotPortrayal
 from girlframe.services.campaign_difficulty import opening
 from girlframe.services.director_closeout import handler_experiences
 from girlframe.services.director_context import DirectorContextService
+from girlframe.services.director_evidence import visible_evidence
 from girlframe.services.director_knowledge import DirectorKnowledgeService
 from girlframe.services.director_observation import _digest
 from girlframe.services.director_worldbuilding import DirectorWorldbuildingService
@@ -318,6 +319,12 @@ class DirectorDossierService:
     ) -> None:
         context = self._context(c, scene, actor)
         visible = self._reference_ids(context)
+        if state.decision_evidence != visible_evidence(
+            self.context, c, scene, actor, state.decision_evidence, context.references
+        ):
+            raise WorkflowError(
+                "DECISION_EVIDENCE: cite current, authorized evidence for this status."
+            )
         perspectives = (
             *state.pressures,
             *state.promises,
@@ -1126,6 +1133,13 @@ class DirectorDossierService:
         entitled = head is not None and head.controller == actual.controller
         context = self._context(c, scene, actor)
         portrayal = head if entitled else None
+        if portrayal is not None and portrayal.state.decision_evidence:
+            evidence = visible_evidence(
+                self.context, c, scene, actor, portrayal.state.decision_evidence, context.references
+            )
+            portrayal = portrayal.model_copy(
+                update={"state": portrayal.state.model_copy(update={"decision_evidence": evidence})}
+            )
         profile_visible = portrayal is not None
         if portrayal is not None and actor.kind == "handler":
             # A structured setup confirmed on the private sheet is campaign-wide.

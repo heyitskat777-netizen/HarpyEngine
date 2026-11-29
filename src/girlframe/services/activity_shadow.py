@@ -723,7 +723,11 @@ class ActivityShadowReview:
             listener.actor for listener in view.packet.audience
         }:
             raise WorkflowError("AI_PILOT_AUDIENCE: select distinct eligible listeners.")
-        if decision.fiction.follows_offer or decision.fiction.answers_offer:
+        if (
+            decision.fiction.follows_offer
+            or decision.fiction.answers_offer
+            or decision.fiction.uses
+        ):
             self.fiction.check(
                 c, scene, view.packet.dossier.actor, view.packet.report.speaker, decision.fiction
             )
@@ -867,7 +871,7 @@ class ActivityShadowReview:
             if any(support not in eligible[actor] for actor in recipients):
                 raise WorkflowError("BATCH_AUDIENCE_INVALID: keep the cue with its listeners.")
             selected += (reports[support],)
-        if decision.fiction.follows_offer:
+        if decision.fiction.follows_offer or decision.fiction.uses:
             self.fiction.check(
                 c, batch.scene_id, view.packet.handler, view.source.actor, decision.fiction
             )
@@ -1032,6 +1036,24 @@ class ActivityShadowReview:
                             or addressed == {term.subject}
                             and set(term.knowledge_refs)
                             <= origins | {source.reference_id for source in term.memory_sources}
+                        )
+                    )
+                }
+            )
+        if state and state.decision_evidence:
+            visible = {
+                identity for ref in references for identity in (ref.id, ref.origin_reference)
+            }
+            state = state.model_copy(
+                update={
+                    "decision_evidence": tuple(
+                        item
+                        for item in state.decision_evidence
+                        if item.reference in visible
+                        and (item.acknowledgement is None or item.acknowledgement in visible)
+                        and (
+                            item.acceptance_reference is None
+                            or item.acceptance_reference in visible
                         )
                     )
                 }

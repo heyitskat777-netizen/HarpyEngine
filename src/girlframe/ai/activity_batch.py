@@ -8,7 +8,7 @@ from pydantic import Field, StringConstraints, model_validator
 from girlframe.ai.contracts import Contract
 from girlframe.ai.conversation import HandlerDecision, HandlerPersona
 from girlframe.ai.director import KnowledgeReference
-from girlframe.ai.director_dossiers import CharacterSetup, DossierPacket
+from girlframe.ai.director_dossiers import CharacterSetup, DecisionKey, DossierPacket
 from girlframe.ai.director_fronts import MissionAccess, PortrayalMove
 from girlframe.ai.handler_initiative import HandlerInitiative
 from girlframe.ai.pilot_initiative import PilotInitiative, PilotLenses
@@ -46,8 +46,17 @@ def scene_details(
     )[-limit:]
 
 
+class ActionUse(Contract):
+    """Request to portray use of an established option, never a native effect."""
+
+    key: DecisionKey
+    reference: str = Field(min_length=1, max_length=100)
+    subject: ActorRef | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class FictionBeat(Contract):
     own_action: str | None = Field(default=None, min_length=1, max_length=240)
+    uses: ActionUse | None = Field(default=None, exclude_if=lambda value: value is None)
     offers_help: bool = False
     follows_offer: str | None = Field(default=None, min_length=1, max_length=100)
     answers_offer: str | None = Field(
@@ -56,6 +65,8 @@ class FictionBeat(Contract):
 
     @model_validator(mode="after")
     def one_offer_link(self) -> "FictionBeat":
+        if self.uses and not self.own_action:
+            raise ValueError("Use a grounded option only when portraying your own current action")
         if self.answers_offer and self.follows_offer:
             raise ValueError("Answer another speaker's offer or follow through on one of your own")
         return self
@@ -192,7 +203,9 @@ class NpcSpeech(Contract):
         }
         if proposed or echo:
             return self.model_copy(
-                update={"fiction": self.fiction.model_copy(update={"own_action": None})}
+                update={
+                    "fiction": self.fiction.model_copy(update={"own_action": None, "uses": None})
+                }
             )
         return self
 
