@@ -1,0 +1,54 @@
+name: Verified Activity release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harpy-activity-package-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verification:
+    uses: ./.github/workflows/ci.yml
+    with:
+      full_suite: true
+
+  package:
+    needs: verification
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.19.0'
+          cache: npm
+          cache-dependency-path: harpy-activity-lab/package-lock.json
+      - name: Build SHA-bound Activity and engine
+        env:
+          HARPY_ACTIVITY_RUNTIME_ROOT: ${{ runner.temp }}/harpy-release-build
+        run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          npm ci --prefix harpy-activity-lab
+          node harpy-activity-lab/build-discord-sdk.cjs
+          mkdir -p var
+          python harpy-activity-lab/activity_release.py \
+            --sha "$RELEASE_SHA" \
+            --sdk "$HARPY_ACTIVITY_RUNTIME_ROOT/discord-sdk/embedded-app.js" \
+            --output "var/harpy-activity-$RELEASE_SHA.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: harpy-activity-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: var/harpy-activity-${{ github.sha }}.zip
+          if-no-files-found: error
