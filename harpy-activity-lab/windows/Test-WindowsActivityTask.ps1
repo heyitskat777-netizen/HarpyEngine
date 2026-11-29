@@ -3,7 +3,8 @@
 param([Parameter(Mandatory)][string]$Python)
 
 $ErrorActionPreference = 'Stop'
-$root = Join-Path ([IO.Path]::GetTempPath()) ('harpy-task-test-' + [guid]::NewGuid().ToString('N'))
+$tempParent = (Get-Item -LiteralPath ([IO.Path]::GetTempPath())).FullName.TrimEnd([IO.Path]::DirectorySeparatorChar)
+$root = Join-Path $tempParent ('harpy-task-test-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $root
 $savedWindowsDirectory = $env:windir
 $savedExpectedPid = $env:HARPY_ACTIVITY_EXPECT_PID
@@ -59,6 +60,8 @@ print(json.dumps({"state": state, "main_sha": "1" * 40}))
     Check (!(Test-ActivityProcess $script:fixtureProcess ($entry + '.other'))) 'Inexact path was accepted.'
     $script:didStart = $false
     $script:didStop = $false
+    $script:verifiedStop = $false
+    $script:stopWaitFailure = $false
     $script:waitedForStop = $false
     $script:hasListener = $false
     function Start-ScheduledTask($InputObject) { $script:didStart = $true; $script:hasListener = $true }
@@ -70,6 +73,10 @@ print(json.dumps({"state": state, "main_sha": "1" * 40}))
         switch ($Operation) {
             'task-prepare' { @{sha = $sha; reservation = 'same'; previous_epoch = 'old'} }
             'task-state' { @{sha = $sha; reservation = 'same'; epoch = 'new'; pid = 321} }
+            'task-stop-proof' {
+                if (!$script:verifiedStop) { throw 'No verified backup for the current attempt.' }
+                @{sha = $sha; reservation = 'same'; epoch = 'new'; pid = 321}
+            }
             default { throw 'Unexpected bridge call.' }
         }
     }
@@ -80,6 +87,7 @@ print(json.dumps({"state": state, "main_sha": "1" * 40}))
     function Wait-ActivityStopped($ExpectedId, $Entrypoint, $Created) {
         Check ($ExpectedId -eq 321 -and $Entrypoint -eq $entry -and
             $Created -eq $script:fixtureProcess.CreationDate) 'Wrong process teardown.'
+        if ($script:stopWaitFailure) { throw 'Synthetic stop acknowledgement failed.' }
         $script:waitedForStop = $true
     }
     $task.Actions[0].Arguments = 'legacy unreviewed launcher'
@@ -89,15 +97,27 @@ print(json.dumps({"state": state, "main_sha": "1" * 40}))
     $started = Start-ExpectedActivity $task | ConvertFrom-Json
     Check ($script:didStart -and $started.pid -eq 321) 'The expected listener was not returned.'
     $task.State = 'Running'
+    $env:HARPY_ACTIVITY_EXPECT_PID = '321'
+    $rejected = Stop-ExpectedActivity $task | ConvertFrom-Json
+    Check ($rejected.stopped -eq $false -and !$script:didStop) 'The service stopped without backup approval.'
+    $script:verifiedStop = $true
     $env:HARPY_ACTIVITY_EXPECT_PID = '999'
-    Throws { Stop-ExpectedActivity $task } 'No stop attempted'
-    Check (!$script:didStop) 'An unrelated process was stopped.'
+    $rejected = Stop-ExpectedActivity $task | ConvertFrom-Json
+    Check ($rejected.stopped -eq $false -and !$script:didStop) 'An unrelated process was stopped.'
     $env:HARPY_ACTIVITY_EXPECT_PID = '321'
     Stop-ExpectedActivity $task
     Check ($script:didStop -and $script:waitedForStop) 'Exact service stop was not verified.'
+    $script:stopWaitFailure = $true
+    Throws { Stop-ExpectedActivity $task } 'Synthetic stop acknowledgement failed'
     'Windows adapter contract passed with mocked tasks, processes and CI.'
 } finally {
     $env:windir = $savedWindowsDirectory
     $env:HARPY_ACTIVITY_EXPECT_PID = $savedExpectedPid
-    Remove-Item -LiteralPath $root -Recurse -Force
+    $scratch = Get-Item -LiteralPath $root
+    if ($scratch.Parent.FullName -ine $tempParent -or
+        $scratch.Name -notmatch '^harpy-task-test-[a-f0-9]{32}$' -or
+        ($scratch.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'The disposable task fixture path could not be verified for cleanup.'
+    }
+    Remove-Item -LiteralPath $scratch.FullName -Recurse -Force
 }

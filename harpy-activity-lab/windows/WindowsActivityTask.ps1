@@ -147,16 +147,22 @@ function Start-ExpectedActivity($Task) {
 }
 
 function Stop-ExpectedActivity($Task) {
-    Assert-ExpectedAction $Task
-    $expected = $env:HARPY_ACTIVITY_EXPECT_PID
-    $state = Invoke-TaskBridge 'task-state'
-    $listener = Read-Listener
-    if ($expected -notmatch '^[1-9][0-9]*$' -or !$state.reservation -or
-        [int]$expected -ne $state.pid -or ($listener -and $listener.OwningProcess -ne [int]$expected)) {
-        throw 'The service and its maintenance reservation could not be proved. No stop attempted.'
+    try {
+        Assert-ExpectedAction $Task
+        $expected = $env:HARPY_ACTIVITY_EXPECT_PID
+        $state = Invoke-TaskBridge 'task-stop-proof'
+        $listener = Read-Listener
+        if ($expected -notmatch '^[1-9][0-9]*$' -or !$state.reservation -or
+            [int]$expected -ne $state.pid -or ($listener -and $listener.OwningProcess -ne [int]$expected)) {
+            throw 'The service and its verified reservation could not be proved.'
+        }
+        $entry = Get-ReleaseEntrypoint $state.sha
+        $process = Read-ActivityProcess ([int]$expected) $entry
+    } catch {
+        # The updater can safely defer only when no stop has been attempted.
+        '{"stopped":false}'
+        return
     }
-    $entry = Get-ReleaseEntrypoint $state.sha
-    $process = Read-ActivityProcess ([int]$expected) $entry
     if ($Task.State -eq 'Running') { Stop-ScheduledTask -InputObject $Task }
     Wait-ActivityStopped ([int]$expected) $entry $process.CreationDate
 }

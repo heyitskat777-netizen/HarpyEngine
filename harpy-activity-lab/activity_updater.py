@@ -50,6 +50,10 @@ class EvidencePending(MaintenanceError):
         super().__init__("The current main revision has no completed full release evidence.")
 
 
+class StopNotAttempted(MaintenanceError):
+    """The service adapter proved it refused the stop before touching the process."""
+
+
 class LaunchNotStarted(MaintenanceError):
     """The host adapter proved the scheduler did not leave a candidate process."""
 
@@ -294,14 +298,22 @@ def verify_store_checksums(root: Path, rows: dict) -> None:
         raise MaintenanceError("The backup inventory or store checksums do not match.")
 
 
-def restore(runtime: Path, source: Path, quarantine: Path, *, manifest_sha: str) -> dict:
+def verified_manifest(source: Path, manifest_sha: str) -> dict:
     manifest = source / "backup.json"
-    if manifest.resolve(strict=True) != manifest or db_digest(manifest) != manifest_sha:
+    if manifest.resolve(strict=True) != manifest:
         raise MaintenanceError("The private backup manifest does not match its verified digest.")
-    record = json.loads(manifest.read_bytes())
-    rows = record["stores"]
-    if record["format"] != BACKUP_FORMAT or not rows:
+    raw = manifest.read_bytes()
+    if digest(raw) != manifest_sha:
+        raise MaintenanceError("The private backup manifest does not match its verified digest.")
+    record = json.loads(raw)
+    if record["format"] != BACKUP_FORMAT or not record["stores"]:
         raise MaintenanceError("The private backup inventory is incomplete.")
+    return record
+
+
+def restore(runtime: Path, source: Path, quarantine: Path, *, manifest_sha: str) -> dict:
+    record = verified_manifest(source, manifest_sha)
+    rows = record["stores"]
     verify_store_checksums(source / "stores", rows)
     originals = runtime_files(runtime)
     replacements = {}
@@ -412,14 +424,17 @@ class Host:
         return pid
 
     def stop(self, pid):
-        subprocess.run(
+        result = subprocess.run(
             self.config["stop"],
             cwd=self.control,
             env=os.environ | {"HARPY_ACTIVITY_EXPECT_PID": str(pid)},
             stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
             check=True,
             timeout=60,
         )
+        if result.stdout.strip() == b'{"stopped":false}':
+            raise StopNotAttempted("The adapter refused the update before stopping the Activity.")
         wait_for(lambda: not alive(pid))
 
     def ready(self, sha, key, pid, *, prior_epoch):
@@ -515,7 +530,12 @@ class Host:
             return "already-running"
         key, previous_pid, previous_epoch = claim.key, claim.pid, claim.epoch
         record = self.control / ("attempt-" + key)
-        status = {"previous": current, "candidate": sha, "pid": previous_pid}
+        status = {
+            "previous": current,
+            "candidate": sha,
+            "pid": previous_pid,
+            "epoch": previous_epoch,
+        }
         failure_phase = "deferred"
         try:
             record.mkdir(mode=0o700)
@@ -526,6 +546,7 @@ class Host:
             status.update(backup=checkpoint.name, manifest_sha256=manifest_sha)
             failure_phase = "deferred"
             write_json(record / "status.json", status | {"phase": "stopping"})
+            TaskLaunch(self).authorize_stop(previous_pid)
             self.gate.recheck(key, sha=current, epoch=previous_epoch)
             if not (self.control / "enable-auto-apply").is_file():
                 raise MaintenanceError("Automatic apply was disabled before stop.")
@@ -548,6 +569,21 @@ class Host:
         try:
             self.stop(previous_pid)
             self.gate.record_stopped(key, previous_pid)
+        except StopNotAttempted:
+            try:
+                if not alive(previous_pid):
+                    raise MaintenanceError("The original Activity is no longer running.")
+                self.gate.recheck(key, sha=current, epoch=previous_epoch)
+                self.gate.defer_before_stop(claim)
+            except Exception:
+                with suppress(OSError):
+                    write_json(record / "status.json", status | {"phase": "manual-recovery"})
+                raise MaintenanceError(
+                    "Cannot verify the original Activity after the stop refusal."
+                ) from None
+            with suppress(OSError):
+                write_json(record / "status.json", status | {"phase": "deferred"})
+            raise
         except Exception:
             with suppress(OSError):
                 write_json(record / "status.json", status | {"phase": "manual-recovery"})
@@ -586,6 +622,16 @@ class Host:
             try:
                 if candidate_pid:
                     if alive(candidate_pid):
+                        state = self.gate.status()
+                        write_json(
+                            record / "status.json",
+                            status
+                            | {
+                                "phase": "stopping-candidate",
+                                "candidate_epoch": state["epoch"],
+                                "candidate_pid": candidate_pid,
+                            },
+                        )
                         self.stop(candidate_pid)
                     self.gate.record_stopped(key, candidate_pid)
                 verify_install(self.releases / current, current)
@@ -593,6 +639,10 @@ class Host:
                     self.runtime, checkpoint, record / "failed-stores", manifest_sha=manifest_sha
                 )
                 write_json(self.pointer, {"sha": current})
+                write_json(
+                    record / "status.json",
+                    status | {"phase": "restored", "restored_epoch": self.gate.status()["epoch"]},
+                )
                 restored_pid = self.start(current, key)
                 recovered = self.ready(current, key, restored_pid, prior_epoch=previous_epoch)
                 self.gate.reopen(key, sha=current, epoch=recovered)
@@ -617,18 +667,92 @@ class TaskLaunch:
         self.host = host
         self.intent = host.control / "task-launch.json"
 
+    def verified_attempt(self, reservation, *, verify_files=False):
+        if not re.fullmatch(r"[a-f0-9]{32}", reservation or ""):
+            raise MaintenanceError("The task operation requires the active reservation.")
+        try:
+            directory = self.host.control / ("attempt-" + reservation)
+            status_path = directory / "status.json"
+            if status_path.resolve(strict=True) != status_path:
+                raise ValueError("Linked attempt status.")
+            attempt = json.loads(status_path.read_bytes())
+            if not re.fullmatch(r"backup-\d{8}T\d{12}Z", attempt["backup"]):
+                raise ValueError("Invalid backup path.")
+            checkpoint = directory / attempt["backup"]
+            manifest = verified_manifest(checkpoint, attempt["manifest_sha256"])
+            if (manifest["source_release"], manifest["target_release"]) != (
+                attempt["previous"],
+                attempt["candidate"],
+            ):
+                raise ValueError("The backup is for another release.")
+            if verify_files:
+                verify_store_checksums(checkpoint / "stores", manifest["stores"])
+            return attempt
+        except (KeyError, OSError, TypeError, ValueError, MaintenanceError):
+            raise MaintenanceError("The task operation requires its verified backup.") from None
+
+    def authorize_stop(self, pid):
+        state = self.host.gate.status()
+        key = state["reservation"]
+        attempt = self.verified_attempt(key)
+        if attempt["phase"] == "stopping":
+            current = attempt["previous"], attempt["epoch"], attempt["pid"]
+            if self.verified_attempt(key, verify_files=True) != attempt:
+                raise MaintenanceError("The verified backup approval changed before stop.")
+            state = self.host.gate.recheck(key, sha=current[0], epoch=current[1])
+            if not (self.host.control / "enable-auto-apply").is_file():
+                raise MaintenanceError("Automatic apply was disabled before stop.")
+        elif attempt["phase"] == "stopping-candidate":
+            current = attempt["candidate"], attempt["candidate_epoch"], attempt["candidate_pid"]
+        else:
+            raise MaintenanceError("The update has not authorized a service stop.")
+        if (
+            (state["sha"], state["epoch"], state["pid"]) != current
+            or pid != state["pid"]
+            or state["inflight"]
+            or json.loads(self.host.pointer.read_bytes())["sha"] != state["sha"]
+        ):
+            raise MaintenanceError("The backup approval does not match the service to stop.")
+        return state
+
+    def launch_approval(self, state, sha, verified):
+        attempt = self.verified_attempt(state["reservation"])
+        if attempt != verified:
+            raise MaintenanceError("The verified backup approval changed before launch.")
+        if state["ready"] is not None or state["active"] or state["unknown"] or state["inflight"]:
+            raise MaintenanceError("The previous Activity shutdown has not been confirmed.")
+        phase = attempt["phase"]
+        if phase == "switching":
+            allowed = sha == attempt["candidate"] and (
+                state["sha"],
+                state["epoch"],
+                state["pid"],
+            ) == (attempt["previous"], attempt["epoch"], attempt["pid"])
+        elif phase == "restored":
+            allowed = (
+                sha == attempt["previous"]
+                and state["epoch"] == attempt["restored_epoch"]
+                and state["sha"] in (attempt["previous"], attempt["candidate"])
+            )
+        else:
+            allowed = False
+        if not allowed:
+            raise MaintenanceError("The launch does not match the verified update or restore.")
+        return {"attempt_phase": phase, "manifest_sha256": attempt["manifest_sha256"]}
+
     def prepare(self, sha, reservation, *, cancel=False):
         if not SHA.fullmatch(sha or "") or not re.fullmatch(r"[a-f0-9]{32}", reservation or ""):
             raise MaintenanceError("The scheduled launch requires the active reservation.")
         if json.loads(self.host.pointer.read_bytes())["sha"] != sha:
             raise MaintenanceError("The scheduled launch does not match the active pointer.")
+        verified = self.verified_attempt(reservation, verify_files=True) if not cancel else None
         with self.host.gate.transaction() as db:
             state = self.host.gate._status(db)
-            if state["reservation"] != reservation or (
-                not cancel and (state["fresh"] or state["inflight"])
-            ):
+            if state["reservation"] != reservation:
                 raise MaintenanceError("The scheduled launch cannot use this reservation.")
             record = {"sha": sha, "reservation": reservation, "previous_epoch": state["epoch"]}
+            if verified is not None:
+                record.update(self.launch_approval(state, sha, verified))
             write_json(self.intent, record | {"phase": "cancelled" if cancel else "pending"})
             return record
 
@@ -643,15 +767,26 @@ class TaskLaunch:
             raise MaintenanceError("The active release pointer is invalid.")
         root = self.host.releases / sha
         verify_install(root, sha)
+        reservation = self.host.gate.status()["reservation"]
+        verified = self.verified_attempt(reservation, verify_files=True) if reservation else None
         with self.host.gate.transaction() as db:
             state = self.host.gate._status(db)
             if json.loads(self.host.pointer.read_bytes())["sha"] != sha:
                 raise MaintenanceError("The active pointer changed during launcher verification.")
             key = state["reservation"]
+            if key != reservation:
+                raise MaintenanceError("The active maintenance reservation changed before launch.")
             if state["fresh"]:
                 raise MaintenanceError("An Activity process still owns this launch gate.")
-            if key:
-                saved = json.loads(self.intent.read_bytes())
+            if not key and state["sha"] not in (None, sha):
+                raise MaintenanceError("An ordinary restart must use the previous release.")
+            if verified is not None:
+                try:
+                    saved = json.loads(self.intent.read_bytes())
+                except (OSError, ValueError):
+                    raise MaintenanceError(
+                        "No current reserved launch for the Activity task."
+                    ) from None
                 if (
                     saved["phase"] != "pending"
                     or saved["sha"] != sha
@@ -660,6 +795,9 @@ class TaskLaunch:
                     or state["inflight"]
                 ):
                     raise MaintenanceError("No current reserved launch for the Activity task.")
+                approval = self.launch_approval(state, sha, verified)
+                if any(saved.get(field) != value for field, value in approval.items()):
+                    raise MaintenanceError("The verified backup approval changed before launch.")
                 write_json(self.intent, saved | {"phase": "claimed"})
         return {
             "sha": sha,
@@ -682,6 +820,7 @@ def main():
             "apply-verified-main",
             "confirm-empty",
             "task-state",
+            "task-stop-proof",
             "task-prepare",
             "task-cancel",
             "task-claim",
@@ -701,6 +840,11 @@ def main():
         host.gate.confirm_empty()
     elif args.operation == "task-state":
         print(json.dumps(host.gate.status()))
+    elif args.operation == "task-stop-proof":
+        pid = os.getenv("HARPY_ACTIVITY_EXPECT_PID", "")
+        if not re.fullmatch(r"[1-9][0-9]*", pid):
+            raise MaintenanceError("The stop requires a verified Activity PID.")
+        print(json.dumps(TaskLaunch(host).authorize_stop(int(pid))))
     elif args.operation == "task-claim":
         print(json.dumps(TaskLaunch(host).claim()))
     elif args.operation in ("task-prepare", "task-cancel"):

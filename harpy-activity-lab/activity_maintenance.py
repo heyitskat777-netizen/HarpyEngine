@@ -77,6 +77,8 @@ class Gate:
             if host["ready"] is not None and self.clock() - host["ready"] <= MAX_HEARTBEAT_AGE:
                 raise MaintenanceError("Another Activity process still claims this gate.")
             if reservation is None:
+                if host["sha"] not in (None, sha):
+                    raise MaintenanceError("An ordinary restart must use the previous release.")
                 # Cold restart does not establish that lost browser instances departed.
                 db.execute("UPDATE host SET baseline=0")
             db.execute(

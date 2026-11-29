@@ -26,10 +26,14 @@ from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 
-from activity_paths import ACTIVITY_ROOT, RUNTIME, engine_root
+HERE = Path(__file__).resolve().parent
+# Windows can omit a long script directory from sys.path. Always use the
+# Activity modules beside this entry point, even when PYTHONPATH is set.
+sys.path.insert(0, str(HERE))
+
+from activity_paths import RUNTIME, engine_root
 from discord_session import DiscordConfig, DiscordSessions, SignInError
 
-HERE = ACTIVITY_ROOT
 ENGINE = engine_root(
     trial=any(arg == "--p2-trial" or arg.startswith("--p2-trial=") for arg in sys.argv)
 )

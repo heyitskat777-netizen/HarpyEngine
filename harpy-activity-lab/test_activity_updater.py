@@ -193,15 +193,68 @@ def test_windows_task_claim_checks_pointer_launcher_hash_and_single_use_intent(t
     clock = [1.0]
     host.gate.clock = lambda: clock[0]
     epoch = host.gate.start(BASE, 123, None)
+    host.gate.stop(epoch)
+    write_json(host.pointer, {"sha": NEXT})
+    with pytest.raises(MaintenanceError, match="ordinary restart"):
+        bridge.claim()
+    with pytest.raises(MaintenanceError, match="ordinary restart"):
+        host.gate.start(NEXT, 123, None)
+    write_json(host.pointer, {"sha": BASE})
+    assert bridge.claim()["sha"] == BASE
     host.gate.heartbeat(epoch)
     host.gate.confirm_empty()
     clock[0] += 2
     claim = host.gate.reserve(NEXT, 1, current=BASE)
-    host.gate.stop(epoch)
+    with pytest.raises(MaintenanceError, match="verified backup"):
+        bridge.authorize_stop(123)
     with pytest.raises(MaintenanceError, match="active pointer"):
         bridge.prepare(NEXT, claim.key)
     write_json(host.pointer, {"sha": NEXT})
+    with pytest.raises(MaintenanceError, match="verified backup"):
+        bridge.prepare(NEXT, claim.key)
+    write_json(host.pointer, {"sha": BASE})
+    with closing(sqlite3.connect(runtime / "missions.sqlite3")) as db:
+        db.execute("CREATE TABLE synthetic (id INTEGER PRIMARY KEY)")
+    directory = control / ("attempt-" + claim.key)
+    directory.mkdir()
+    checkpoint = directory / "backup-20261129T010000000000Z"
+    checksum = updater.backup(runtime, checkpoint, previous=BASE, candidate=NEXT)
+    attempt = {
+        "previous": BASE,
+        "candidate": NEXT,
+        "epoch": epoch,
+        "pid": 123,
+        "backup": checkpoint.name,
+        "manifest_sha256": checksum,
+    }
+    status = directory / "status.json"
+    write_json(status, attempt | {"phase": "stopping"})
+    with pytest.raises(MaintenanceError, match="disabled before stop"):
+        bridge.authorize_stop(123)
+    (control / "enable-auto-apply").touch()
+    assert bridge.authorize_stop(123)["pid"] == 123
+    with pytest.raises(MaintenanceError, match="does not match the service"):
+        bridge.authorize_stop(999)
+    host.gate.record_stopped(claim.key, 123)
+    write_json(host.pointer, {"sha": NEXT})
+    with pytest.raises(MaintenanceError, match="does not match the verified update"):
+        bridge.prepare(NEXT, claim.key)
+    write_json(status, attempt | {"phase": "switching"})
+    copied = checkpoint / "stores" / "missions.sqlite3"
+    original = copied.read_bytes()
+    copied.write_bytes(b"invalid isolated fixture")
+    with pytest.raises(MaintenanceError, match="verified backup"):
+        bridge.prepare(NEXT, claim.key)
+    copied.write_bytes(original)
     assert bridge.prepare(NEXT, claim.key)["previous_epoch"] == epoch
+    copied.unlink()
+    with pytest.raises(MaintenanceError, match="verified backup"):
+        bridge.claim()
+    copied.write_bytes(original)
+    write_json(status, attempt | {"phase": "manual-recovery"})
+    with pytest.raises(MaintenanceError, match="does not match the verified update"):
+        bridge.claim()
+    write_json(status, attempt | {"phase": "switching"})
     expected = bridge.claim()
     assert expected["reservation"] == claim.key and expected["launcher"] == str(launcher)
     assert expected["sha"] == NEXT
@@ -340,10 +393,19 @@ def install(tmp_path, monkeypatch):
     processes = {}
     new_release_failure = []
     log_handle = (tmp_path / "activity-errors.txt").open("w")
+    fixture_launcher = control / "fixture-launcher.ps1"
+    fixture_launcher.write_text(
+        "# The synthetic test stands in for Task Scheduler.", encoding="utf-8"
+    )
 
     class RehearsalHost(Host):
         def start(self, sha, key):
             prior_epoch = self.gate.status()["epoch"]
+            bridge = TaskLaunch(self)
+            if key:
+                bridge.prepare(sha, key)
+            plan = bridge.claim()
+            assert (plan["sha"], plan["reservation"]) == (sha, key)
             command = [
                 sys.executable,
                 "-B",
@@ -355,6 +417,7 @@ def install(tmp_path, monkeypatch):
                 "--stop-on-input-close",
             ]
             if sha == NEXT and new_release_failure == ["not-started"]:
+                bridge.prepare(sha, key, cancel=True)
                 raise LaunchNotStarted("Synthetic task left no candidate process.")
             if sha == NEXT and new_release_failure:
                 # Force a genuine startup failure before the process can signal readiness.
@@ -384,6 +447,7 @@ def install(tmp_path, monkeypatch):
             return pid
 
         def stop(self, pid):
+            TaskLaunch(self).authorize_stop(pid)
             proc = processes[pid]
             proc.stdin.close()
             proc.wait(timeout=15)
@@ -399,9 +463,18 @@ def install(tmp_path, monkeypatch):
 
     if sys.platform != "win32":
         monkeypatch.setattr(updater, "alive", running)
-    host = RehearsalHost(control, {"runtime": str(runtime), "releases": str(releases)})
-    pid = host.start(BASE, None)
+    host = RehearsalHost(
+        control,
+        {
+            "runtime": str(runtime),
+            "releases": str(releases),
+            "private_launcher": str(fixture_launcher),
+            "private_launcher_sha256": updater.db_digest(fixture_launcher),
+        },
+    )
+    monkeypatch.setenv("PYTHONSAFEPATH", "1")
     try:
+        pid = host.start(BASE, None)
         wait_for(lambda: host.gate.status()["fresh"], timeout=18)
         host.gate.confirm_empty()
         (control / "enable-auto-apply").touch()
@@ -448,6 +521,7 @@ def allowed(host, sha):
 
 
 def register_synthetic_campaign(host, *, provision):
+    activity = host.releases / BASE / "harpy-activity-lab"
     script = """
 import sys
 from campaign_registry import CampaignRegistry
@@ -466,8 +540,8 @@ print(binding.id)
 """
     result = subprocess.run(
         [sys.executable, "-B", "-c", script, "provision" if provision else "registry-only"],
-        cwd=host.releases / BASE / "harpy-activity-lab",
-        env=host.env(BASE, None),
+        cwd=activity,
+        env=host.env(BASE, None) | {"PYTHONPATH": str(activity)},
         capture_output=True,
         check=True,
         timeout=30,
@@ -595,7 +669,7 @@ def test_two_views_unknown_legacy_and_racing_writes_at_actual_entry_point(instal
     assert host.apply(NEXT, quiet_seconds=1) == "already-running"
 
 
-@pytest.mark.parametrize("reason", ("stale", "disabled"))
+@pytest.mark.parametrize("reason", ("stale", "disabled", "adapter-refused"))
 def test_pre_stop_deferral_keeps_the_running_activity_available(install, monkeypatch, reason):
     host, meta, _ = install
     before = host.gate.status()
@@ -609,17 +683,31 @@ def test_pre_stop_deferral_keeps_the_running_activity_available(install, monkeyp
             (host.control / "enable-auto-apply").unlink(missing_ok=True)
         return check(key, sha=sha, epoch=epoch)
 
-    monkeypatch.setattr(host.gate, "recheck", expire)
-    with pytest.raises(MaintenanceError, match=reason):
+    if reason == "adapter-refused":
+        host.config["stop"] = [
+            sys.executable,
+            "-B",
+            "-c",
+            "import json; print(json.dumps({'stopped':False}, separators=(',',':')))",
+        ]
+        monkeypatch.setattr(host, "stop", lambda pid: Host.stop(host, pid))
+    else:
+        monkeypatch.setattr(host.gate, "recheck", expire)
+    with pytest.raises(
+        MaintenanceError, match="refused the update" if reason == "adapter-refused" else reason
+    ):
         allowed(host, NEXT)
     after = host.gate.status()
     assert after["reservation"] is None and after["pid"] == before["pid"]
+    assert attempt_status(host)[1]["phase"] == "deferred"
     assert json.loads(host.pointer.read_bytes()) == {"sha": BASE}
     assert request(meta, str(uuid4()))[0] == 200
 
 
-@pytest.mark.parametrize("failure", ("migration", "startup", "not-started"))
-def test_failed_upgrade_reopens_prior_release_with_saved_campaign_state(install, failure):
+@pytest.mark.parametrize("failure", ("migration", "startup", "not-started", "health"))
+def test_failed_upgrade_reopens_prior_release_with_saved_campaign_state(
+    install, monkeypatch, failure
+):
     host, _, fail_start = install
     mission_db = next(host.runtime.rglob("missions.sqlite3"))
     with closing(sqlite3.connect(mission_db)) as db, db:
@@ -643,8 +731,18 @@ sys.exit(int(sys.argv[2]))
         "1" if failure == "migration" else "0",
         str(host.runtime / "local-settings.json"),
     ]
-    if failure != "migration":
+    if failure in ("startup", "not-started"):
         fail_start.append(failure)
+    elif failure == "health":
+        real_ready = host.ready
+
+        def reject_candidate(sha, key, pid, *, prior_epoch):
+            epoch = real_ready(sha, key, pid, prior_epoch=prior_epoch)
+            if sha == NEXT:
+                raise MaintenanceError("Synthetic readiness check refused the running candidate.")
+            return epoch
+
+        monkeypatch.setattr(host, "ready", reject_candidate)
     with pytest.raises(MaintenanceError, match="previous build and data were restored"):
         allowed(host, NEXT)
     restored = host.gate.status()

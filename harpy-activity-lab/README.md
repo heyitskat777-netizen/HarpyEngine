@@ -221,6 +221,8 @@ restores the backup separately and runs the previous release's offline storage
 check against the restored registry and campaign databases before stopping the
 Activity. A failed backup releases the reservation while the previous process
 keeps running. The attempt retains the verified backup after a successful update.
+The Windows task bridge checks the attempt and backup before stopping the service
+or starting a different release. A regular restart uses the last running release.
 
 If migration, startup, or readiness fails, recovery verifies the previous release
 and restores the sealed snapshot before starting it. Admission opens after that
