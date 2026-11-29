@@ -158,6 +158,15 @@ def denied(operation, reason):
         raise AssertionError("This update should have been denied.")
 
 
+def wait_for_idle(host):
+    # The HTTP response can arrive before the server leaves its in-flight guard.
+    def idle():
+        state = host.gate.status()
+        return state["fresh"] and not state["active"] and not state["inflight"]
+
+    wait_for(idle, timeout=10)
+
+
 def verify_views(host):
     active, hidden = (str(uuid4()) for _ in range(2))
     for view in (active, hidden):
@@ -175,6 +184,7 @@ def verify_views(host):
     denied(lambda: host.apply(NEXT, quiet_seconds=1), "not yet quiet")
     assert request(presence, hidden, {"action": "heartbeat"})[0] == 200
     assert request(presence, hidden, {"action": "leave"})[0] == 200
+    wait_for_idle(host)
     host.gate.confirm_empty()
 
     def reserve():
@@ -250,6 +260,7 @@ def main():
             command([*task, "-Operation", "Start"])
             first = assert_ready(host, inspect, BASE)
             print("Actual interactive Windows task read its protected test account.", flush=True)
+            wait_for_idle(host)
             outcome = json.loads(command([*task, "-Operation", "ProbeStop"]))
             assert outcome["listener_stopped"] and outcome["previous_pid"] == first["pid"]
             assert not alive(first["pid"])
@@ -258,6 +269,7 @@ def main():
             command([*task, "-Operation", "Start"])
             old = assert_ready(host, inspect, BASE)
             assert old["epoch"] != first["epoch"]
+            wait_for_idle(host)
             host.gate.confirm_empty()
             denied(lambda: host.apply(NEXT, quiet_seconds=1), "disabled")
             (host.control / "enable-auto-apply").touch()
