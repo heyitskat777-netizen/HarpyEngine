@@ -187,8 +187,12 @@ def test_budget_demotion_activates_original_girl_and_distinct_owned_successor(le
         PilotRef(user_id=uid, character_revision=roster["pilots"][uid]["revision"])
         for uid in (*state(game).order, 1)
     )
-    setup.rank(ADMIN, "actual-demoted-girl-status", roster["revision"], order)
     review = CreationReviewService(ledger)
+    assert any(issue.code == "status" for issue in review.get(ADMIN).sheet.issues)
+    invalid_order = (order[1], order[0], order[2])
+    setup.rank(ADMIN, "does-not-reorder-the-cadre", roster["revision"], invalid_order)
+    assert any(issue.code == "status" for issue in review.get(ADMIN).sheet.issues)
+    setup.rank(ADMIN, "actual-demoted-girl-status", setup.roster(ADMIN)["revision"], order)
     sheet = review.get(ADMIN)
     assert sheet.sheet.ready_for_rules_review, sheet.sheet.issues
     review.save(ADMIN, "original-girl-review", sheet.saved_revision, sheet.fingerprint)

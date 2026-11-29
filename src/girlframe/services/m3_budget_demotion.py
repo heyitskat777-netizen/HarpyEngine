@@ -65,8 +65,8 @@ def due(
     return value
 
 
-def girl_slot(state: GameState, owner: int, setup: HandlerSetup) -> rules.Demotion | None:
-    value = next(
+def pending_girl(state: GameState, owner: int) -> rules.Demotion | None:
+    return next(
         (
             x
             for x in rules.demotions(state)
@@ -74,11 +74,15 @@ def girl_slot(state: GameState, owner: int, setup: HandlerSetup) -> rules.Demoti
         ),
         None,
     )
-    if value is None:
-        return None
+
+
+def girl_status_order(
+    state: GameState, value: rules.Demotion, setup: HandlerSetup
+) -> tuple[int, ...] | None:
+    owner = int(value.handler.entity)
     order = tuple(x.user_id for x in setup.status_order)
     if (
-        owner not in order
+        order.count(owner) != 1
         or owner in state.order
         or active_handler(state) is not None
         or tuple(x for x in order if x != owner) != state.order
@@ -87,6 +91,16 @@ def girl_slot(state: GameState, owner: int, setup: HandlerSetup) -> rules.Demoti
             for x in state.handler_archives
         )
     ):
+        return None
+    return order
+
+
+def girl_slot(state: GameState, owner: int, setup: HandlerSetup) -> rules.Demotion | None:
+    value = pending_girl(state, owner)
+    if value is None:
+        return None
+    order = girl_status_order(state, value, setup)
+    if order is None:
         raise WorkflowError("Review the original Girl's actual Status among the current Cadre")
     state.order = order
     return value
