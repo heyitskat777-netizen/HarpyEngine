@@ -49,6 +49,13 @@ The original result can be recovered after reopen and changes the available
 route, without imposing a human decision, moving anyone, granting a Bond, or
 authoring reconciliation. Choices in this fixture are authored controls.
 
+The offline Activity batch test checks the same boundary through the real
+adapter and review/delivery services, with model response transport stubbed.
+Four cases passed. Invented use never drafts, a reference missing from one
+listener's scope cannot be approved, and supersession between approval and
+delivery prevents a stale action. Current shared use can be delivered and
+replayed after reopen without a duplicate, native effect, or clock change.
+
 `tools/director_rehearsal_trace.py` checks scope and keeps proposals, reviews,
 committed actions and reopened receipts distinct. Score behavior on separate
 axes. A change to coordination can coexist with keeping a personal boundary
@@ -69,6 +76,7 @@ convergent branches and justified silence. The earlier failed lift and a fresh
 independent model comparison are not validated by this change.
 
     uv run --no-sync pytest -q tests/test_director_decision_evidence.py
+    uv run --no-sync pytest -q tests/test_m5_activity_batch.py -k handler_action_use_rechecks
     uv run --no-sync pytest -q tests/test_director_dossiers.py tests/test_director_reactions.py \
       tests/test_director_conversation.py tests/test_activity_shadow_readiness.py \
       tests/test_m5_activity_batch.py tests/test_m5_activity_pilots.py \
