@@ -152,7 +152,15 @@ class CreationReviewService:
         canonical = load_state(connection, self.store.campaign_id)
         career = binding(canonical, owner)
         from girlframe.services.handler_setup import assigned_late_wing, princess_needs_ace
+        from girlframe.services.m3_budget_demotion import girl_status_order, pending_girl
         from girlframe.services.session_zero import SessionZeroService
+
+        demotion = pending_girl(canonical, owner)
+        demotion_order = (
+            girl_status_order(canonical, demotion, setup)
+            if demotion and rank_fresh and canonical.handler == setup.handler_id
+            else None
+        )
 
         planned_order = (
             SessionZeroService(self.store).enrollment_order(connection, roster)
@@ -177,6 +185,12 @@ class CreationReviewService:
                 status_dependencies = (
                     "replacement_status:" + career.status_event,
                     "canonical_status_order:" + ",".join(map(str, rank_ids)),
+                )
+        elif demotion is not None:
+            rank_ids = list(demotion_order or ())
+            if demotion_order:
+                status_dependencies = (
+                    "demotion_status:" + demotion.id + ":" + ",".join(map(str, rank_ids)),
                 )
         elif active_handler and assigned_late_wing(canonical, setup, owner, roster.get(owner)):
             rank_ids = [*canonical.order[:-1], owner, canonical.order[-1]]

@@ -13,18 +13,101 @@ on:
 permissions:
   contents: read
 
-# Push and PR runs for the same source branch share one queue, including forks.
+# Keep the PR's merge-tree run rather than replacing it with a head-only push.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  change-scope:
+    runs-on: ubuntu-latest
+    outputs:
+      head: ${{ steps.scope.outputs.head }}
+      base_verified: ${{ steps.scope.outputs.base_verified }}
+      mode: ${{ steps.scope.outputs.mode }}
+      engine: ${{ steps.scope.outputs.engine }}
+      activity: ${{ steps.scope.outputs.activity }}
+      integration: ${{ steps.scope.outputs.integration }}
+      browser: ${{ steps.scope.outputs.browser }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - name: Select verification scope
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          PUSH_REF: ${{ github.ref }}
+          BEFORE: ${{ github.event.before }}
+          REQUEST_HEAD: ${{ github.event.pull_request.head.sha }}
+          REQUEST_BASE: ${{ github.event.pull_request.base.ref }}
+          TESTED_HEAD: ${{ github.sha }}
+          FINAL_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && inputs.full_suite }}
+        run: |
+          set -euo pipefail
+          full_args=()
+          base_verified=true
+          if [[ "$FINAL_CANDIDATE" == true ]]; then full_args+=(--full); fi
+          if [[ "$EVENT" == push && "$PUSH_REF" == refs/heads/main ]]; then
+            base="$BEFORE"
+          elif [[ "$EVENT" == pull_request ]]; then
+            if git check-ref-format "refs/heads/$REQUEST_BASE" &&
+              git fetch --no-tags origin "+refs/heads/$REQUEST_BASE:refs/remotes/origin/current-pr-base"; then
+              base="$(git rev-parse refs/remotes/origin/current-pr-base)"
+              if [[ "$(git show -s --format=%P "$TESTED_HEAD")" != "$base $REQUEST_HEAD" ]]; then
+                echo "::warning::The PR integration tree is stale. Refresh the PR before approval."
+                base_verified=false
+                full_args=(--full)
+              fi
+            else
+              echo "::warning::The current PR base could not be verified. Running full diagnostics."
+              base=""
+              base_verified=false
+            fi
+          elif git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main; then
+            base="$(git rev-parse refs/remotes/origin/main)"
+          else
+            base=""
+          fi
+          python tools/ci_change_scope.py --base "$base" --head "$TESTED_HEAD" "${full_args[@]}"
+          cat var/ci-scope.txt >> "$GITHUB_STEP_SUMMARY"
+          echo "base_verified=$base_verified" >> "$GITHUB_OUTPUT"
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+
+          plan = json.loads(Path("var/ci-change-plan.json").read_text())
+          for key in ("head", "mode"):
+              print(f"{key}={plan[key]}")
+          for key in ("engine", "activity", "integration"):
+              print(f"{key}={'true' if plan['suites'].get(key) else 'false'}")
+          print(f"browser={'true' if plan['browser'] else 'false'}")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-change-plan
+          path: |
+            var/ci-change-plan.json
+            var/ci-scope.txt
+          if-no-files-found: error
+
   offline-foundation:
+    needs: change-scope
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          ref: ${{ needs.change-scope.outputs.head }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-change-plan
+          path: var
       - uses: actions/setup-python@v5
         with:
           python-version-file: .python-version
@@ -32,91 +115,21 @@ jobs:
         run: python -m pip install uv==0.12.23
       - name: Install locked dependencies
         run: uv sync --locked --all-groups
-      - name: Select verification scope
-        id: scope
-        env:
-          COMPARE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          FINAL_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && inputs.full_suite }}
-        run: |
-          python - <<'PY'
-          import os
-          import subprocess
-          from pathlib import Path
-
-          def git(*args):
-              return subprocess.check_output(["git", *args]).decode().strip()
-
-          base = os.environ.get("COMPARE_BASE", "")
-          if not base or set(base) == {"0"}:
-              base = git("merge-base", "HEAD", "origin/main")
-          paths = subprocess.check_output([
-              "git", "diff", "--no-renames", "--name-only", "--diff-filter=ACMD", "-z", base, "HEAD"
-          ]).decode().split("\0")
-          paths = [p for p in paths if p]
-          # Runtime rules/configuration and JSON contracts are never ordinary docs.
-          docs_only = bool(paths) and all(
-              p in {"README.md", "AGENTS.md"} or
-              p.endswith(".md") and p.startswith(("docs/", "reports/"))
-              for p in paths
-          )
-          full = os.environ.get("FINAL_CANDIDATE") == "true"
-          mode = "full" if full else "documentation" if docs_only else "focused"
-          Path("var").mkdir(exist_ok=True)
-          Path("var/ci-python-files.txt").write_text(
-              "\n".join(p for p in paths if p.endswith(".py") and Path(p).is_file())
-          )
-          evidence = f"Commit: {git('rev-parse', 'HEAD')}\nBase: {base}\nScope: {mode}\n"
-          Path("var/ci-scope.txt").write_text(evidence)
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              output.write(f"mode={mode}\n")
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-              summary.write("### Verification scope\n\n" + evidence + "\n")
-          PY
+      - name: Verify test selector
+        run: uv run --no-sync pytest -q tests/test_ci_change_scope.py --junitxml=var/ci-selector.xml
       - name: Lint, format and applicable types
-        env:
-          VERIFY_MODE: ${{ steps.scope.outputs.mode }}
-        run: |
-          python - <<'PY'
-          import os
-          import subprocess
-          from pathlib import Path
-
-          def run(*args):
-              subprocess.run(["uv", "run", "--no-sync", *args], check=True)
-
-          if os.environ["VERIFY_MODE"] == "full":
-              run("ruff", "check", ".")
-              run("ruff", "format", "--check", ".")
-              run("mypy")
-          else:
-              files = Path("var/ci-python-files.txt").read_text().splitlines()
-              if files:
-                  run("ruff", "check", *files)
-                  run("ruff", "format", "--check", *files)
-              typed = [p for p in files if p.startswith("src/girlframe/")]
-              if typed:
-                  run("mypy", *typed)
-          PY
-      - name: Focused expected gameplay
-        if: steps.scope.outputs.mode == 'focused'
-        run: |
-          mapfile -t tests < <(sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' .github/ci-tests.txt)
-          if [ "${#tests[@]}" -eq 0 ]; then
-            echo 'The focused selection must name the completed workflow checks.' >&2
-            exit 1
-          fi
-          for test in "${tests[@]}"; do
-            [[ "$test" == tests/* ]] || { echo 'Use explicit pytest paths under tests/.' >&2; exit 1; }
-          done
-          uv run --no-sync pytest -q "${tests[@]}" --junitxml=var/pytest.xml
+        run: uv run --no-sync python tools/ci_change_scope.py --run static
+      - name: Changed engine behavior and callers
+        if: needs.change-scope.outputs.engine == 'true' && needs.change-scope.outputs.mode == 'changed'
+        run: uv run --no-sync python tools/ci_change_scope.py --run engine
       - name: Full regression — final candidate
-        if: steps.scope.outputs.mode == 'full'
-        run: uv run --no-sync pytest -q --junitxml=var/pytest.xml
-      - name: Documentation scope
-        if: steps.scope.outputs.mode == 'documentation'
-        run: echo 'Ordinary documentation change — gameplay tests not scheduled.'
+        if: needs.change-scope.outputs.mode == 'full'
+        run: uv run --no-sync python tools/ci_change_scope.py --run engine
+      - name: Require planned engine coverage
+        if: ${{ !cancelled() && needs.change-scope.outputs.engine == 'true' }}
+        run: test -s var/engine.xml
       - name: CLI smoke
-        if: steps.scope.outputs.mode != 'documentation'
+        if: needs.change-scope.outputs.mode != 'documentation'
         run: |
           uv run --no-sync python -m girlframe --help
           uv run --no-sync python -m girlframe health
@@ -127,24 +140,33 @@ jobs:
       - name: Publishable file and manifest check
         if: ${{ !cancelled() }}
         run: python tools/check_repository.py
-      - name: Preserve synthetic verification scope and test results
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v4
         with:
           name: offline-test-results
           path: |
             var/ci-scope.txt
-            var/pytest.xml
+            var/ci-selector.xml
+            var/engine.xml
 
   offline-activity:
-    if: github.event_name == 'workflow_dispatch' && inputs.full_suite
-    runs-on: ubuntu-latest
+    needs: change-scope
+    if: needs.change-scope.outputs.activity == 'true' || needs.change-scope.outputs.integration == 'true' || needs.change-scope.outputs.browser == 'true'
+    # Locked Playwright chromium does not support the ubuntu-latest 26.04 image.
+    runs-on: ubuntu-24.04
     env:
       HARPY_ACTIVITY_ENGINE_ROOT: ${{ github.workspace }}
       HARPY_ACTIVITY_RUNTIME_ROOT: ${{ github.workspace }}/.sites-runtime/harpy-activity-regression
       PYTHONPATH: ${{ github.workspace }}/src:${{ github.workspace }}/tests:${{ github.workspace }}/tests/rules:${{ github.workspace }}/harpy-activity-lab:${{ github.workspace }}/tools:${{ github.workspace }}/tools/offline_activity
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.change-scope.outputs.head }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-change-plan
+          path: var
       - uses: actions/setup-python@v5
         with:
           python-version-file: .python-version
@@ -160,7 +182,6 @@ jobs:
           uv sync --locked --all-groups
           npm ci --prefix harpy-activity-lab
           node harpy-activity-lab/build-discord-sdk.cjs
-          mkdir -p var
       - name: Verify checkout provenance
         id: provenance
         run: |
@@ -176,17 +197,73 @@ jobs:
           assert Path(p2_scene.__file__).resolve() == checkout / "harpy-activity-lab/p2_scene.py"
           PY
       - name: Standalone Activity tests
+        id: activity
+        if: needs.change-scope.outputs.activity == 'true'
         env:
           HARPY_ACTIVITY_LOOPBACK_ONLY: '1'
-        run: uv run --no-sync pytest -q harpy-activity-lab --junitxml=var/activity-standalone.xml
+        run: uv run --no-sync python tools/ci_change_scope.py --run activity
       - name: Activity integration tests
-        if: ${{ !cancelled() && steps.prerequisites.outcome == 'success' && steps.provenance.outcome == 'success' }}
+        id: integration
+        if: ${{ !cancelled() && steps.prerequisites.outcome == 'success' && steps.provenance.outcome == 'success' && needs.change-scope.outputs.integration == 'true' }}
         env:
           HARPY_ACTIVITY_LOOPBACK_ONLY: '1'
-        run: uv run --no-sync pytest -q integrations/activity/tests --junitxml=var/activity-integration.xml
+        run: uv run --no-sync python tools/ci_change_scope.py --run integration
+      - name: Install Chromium for Activity smoke
+        id: chromium
+        if: ${{ !cancelled() && steps.prerequisites.outcome == 'success' && steps.provenance.outcome == 'success' && needs.change-scope.outputs.browser == 'true' }}
+        run: harpy-activity-lab/node_modules/.bin/playwright-core install --with-deps chromium
+      - name: Synthetic Activity browser smoke and recovery
+        id: browser
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' && needs.change-scope.outputs.browser == 'true' }}
+        env:
+          HARPY_ACTIVITY_LOOPBACK_ONLY: '1'
+        run: uv run --no-sync python tools/ci_change_scope.py --run browser
+      - name: Require all selected Activity lanes
+        if: ${{ !cancelled() }}
+        env:
+          EXPECT_ACTIVITY: ${{ needs.change-scope.outputs.activity }}
+          EXPECT_INTEGRATION: ${{ needs.change-scope.outputs.integration }}
+          EXPECT_BROWSER: ${{ needs.change-scope.outputs.browser }}
+          ACTIVITY: ${{ steps.activity.outcome }}
+          INTEGRATION: ${{ steps.integration.outcome }}
+          BROWSER: ${{ steps.browser.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ "$EXPECT_ACTIVITY" == true ]]; then test "$ACTIVITY" = success; test -s var/activity.xml; fi
+          if [[ "$EXPECT_INTEGRATION" == true ]]; then test "$INTEGRATION" = success; test -s var/integration.xml; fi
+          if [[ "$EXPECT_BROWSER" == true ]]; then test "$BROWSER" = success; test -s var/browser-results.json; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: offline-activity-results
-          path: var/activity-*.xml
-          if-no-files-found: ignore
+          path: |
+            var/ci-scope.txt
+            var/activity.xml
+            var/integration.xml
+            var/browser-results.json
+          if-no-files-found: error
+
+  integration-verification:
+    if: ${{ always() }}
+    needs: [change-scope, offline-foundation, offline-activity]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require the selected jobs
+        env:
+          PLAN: ${{ needs.change-scope.result }}
+          BASE_VERIFIED: ${{ needs.change-scope.outputs.base_verified }}
+          ENGINE: ${{ needs.offline-foundation.result }}
+          ACTIVITY: ${{ needs.offline-activity.result }}
+          EXPECT_ACTIVITY: ${{ needs.change-scope.outputs.activity == 'true' || needs.change-scope.outputs.integration == 'true' || needs.change-scope.outputs.browser == 'true' }}
+        run: |
+          echo "Scope: $PLAN, foundation: $ENGINE, Activity: $ACTIVITY" >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          test "$PLAN" = success
+          test "$ENGINE" = success
+          test "$BASE_VERIFIED" = true
+          if [[ "$EXPECT_ACTIVITY" == true ]]; then
+            test "$ACTIVITY" = success
+          else
+            test "$ACTIVITY" = skipped
+            echo "Activity suites were not selected. See the changed-area plan." >> "$GITHUB_STEP_SUMMARY"
+          fi

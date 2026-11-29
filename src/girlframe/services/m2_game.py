@@ -716,9 +716,17 @@ class GameService:
 
             roster = handler_setup._roster(c)
             late_wing = assigned_late_wing(state, setup, viewer.user_id, roster.get(viewer.user_id))
+            from girlframe.engine.m3_budget_demotion import demotions
             from girlframe.services.m3_budget_demotion import girl_slot
 
+            expected_roster.update(
+                int(case.girl.entity)
+                for case in demotions(state)
+                if case.girl and case.girl_activation and int(case.girl.entity) in state.order
+            )
             demotion = girl_slot(state, viewer.user_id, setup)
+            if demotion is not None:
+                expected_roster.add(viewer.user_id)
             if not state.order and not state.career_archives:
                 from girlframe.services.session_zero import SessionZeroService
 

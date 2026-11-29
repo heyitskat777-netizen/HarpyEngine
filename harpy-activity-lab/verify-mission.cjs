@@ -43,7 +43,8 @@ const playParityCheck = process.argv.includes("--play-parity-check");
 const p2Facility = process.argv.includes("--outpost") ? "outpost" : "hangar";
 const directorDiscordCheck = archiveCheck || intelCheck || sceneArtworkCheck || p2BattlefieldCheck || playParityCheck || rehearsalCheck || process.argv.includes("--director-discord-check");
 const enrollmentDraftCheck = process.argv.includes("--enrollment-draft-check");
-const boundRosterCheck = enrollmentDraftCheck || sceneOrdersCheck || missionDeskCheck || rosterBattlefieldCheck || campaignSwitchCheck || campaignDmCheck || handlerPlaysCheck || dmDeliveryCheck || campaignSetupMobileCheck || process.argv.includes("--bound-roster-check");
+const intakeRecoveryCheck = process.argv.includes("--intake-recovery-check");
+const boundRosterCheck = intakeRecoveryCheck || enrollmentDraftCheck || sceneOrdersCheck || missionDeskCheck || rosterBattlefieldCheck || campaignSwitchCheck || campaignDmCheck || handlerPlaysCheck || dmDeliveryCheck || campaignSetupMobileCheck || process.argv.includes("--bound-roster-check");
 const discordOffline = directorDiscordCheck || dmOffline || boundRosterCheck || pilotAssetsCheck || responsiveHudCheck || inboxFoldersCheck || process.argv.includes("--discord-offline");
 const chromePath = process.argv.slice(2).find(argument => !argument.startsWith("--"));
 const tacticalTier = process.argv.slice(2).find(argument => argument.startsWith("--tactical-tier="))?.split("=")[1];
@@ -3196,6 +3197,27 @@ async function mainTest() {
         return;
       }
       await verifyBoundRoster(browser, server, owner, other, playerSetup, setupPost);
+      if (intakeRecoveryCheck) {
+        await Promise.all(browser.contexts().map(context => context.close()));
+        await stopServer(server);
+        server = await startServer();
+        const handler = await openPilot(browser, server, "handler");
+        assert.equal((await playerSetup(handler)).stage, "handler");
+        for (const [role, callsign] of [["invited", "NIGHT RAIL"], ["other", "CONTOUR"]]) {
+          const pilot = await openPilot(browser, server, role);
+          const setup = await playerSetup(pilot);
+          assert.equal(setup.stage, "active");
+          assert.equal(setup.callsign, callsign);
+          const briefing = setup.handler_notices.filter(notice => notice.play === "brief");
+          if (role === "invited") {
+            assert.equal(briefing.length, 1);
+            assert.equal(briefing[0].account, "The west relay has lost power.");
+          } else {
+            assert.deepEqual(briefing, []);
+          }
+        }
+        console.log("Recovered both pilot enrollments and the Handler's private Brief after restart.");
+      }
       if (sceneOrdersCheck) await verifySceneOrders(browser, server, setupPost, playerSetup);
       if (missionDeskCheck) {
         const objective = await verifyMissionDesk(browser, server);
