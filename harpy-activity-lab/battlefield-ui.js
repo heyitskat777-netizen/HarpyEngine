@@ -496,6 +496,86 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork)
     };
   }
 
+  function coreReplyButton(parent, input, link, current = () => true) {
+    const draft = node("button", "Draft AI Core reply");
+    draft.type = "button";
+    const feedback = node("p");
+    feedback.setAttribute("role", "status");
+    draft.addEventListener("click", async () => {
+      draft.disabled = true;
+      const previous = input.value;
+      feedback.textContent = "Drafting on the private link…";
+      try {
+        const result = await send("core-reply", link, crypto.randomUUID());
+        if (!input.isConnected || !current()) return;
+        if (input.value !== previous) {
+          feedback.textContent = "Your edited reply is still in the field.";
+        } else if (result.text) {
+          input.value = result.text;
+          feedback.textContent = "Review or edit the draft before filing.";
+        } else {
+          feedback.textContent = "The Core has no reply to offer.";
+        }
+      } catch (error) {
+        feedback.textContent = error.message;
+      } finally {
+        draft.disabled = false;
+      }
+    });
+    parent.append(draft, feedback);
+  }
+
+  function renderNeuralLink(panel, card) {
+    const link = card.private_link;
+    const body = node("article");
+    const roleLabel = actor => JSON.stringify(actor) === JSON.stringify(link.caster)
+      ? "Linked pilot" : "Harpy Core";
+    body.append(node("h3", "Private neural channel"));
+    for (const [who, text] of [
+      ["Linked pilot", link.question],
+      ["Harpy Core", link.answer],
+      ...link.messages.map(message => [roleLabel(message.actor), message.text]),
+    ]) {
+      if (!text) continue;
+      const entry = node("p");
+      entry.append(node("strong", who + " · "), document.createTextNode(text));
+      body.append(entry);
+    }
+    if (link.can_send) {
+      const form = node("form");
+      const actor = select(link.actors.map(ref => [JSON.stringify(ref), roleLabel(ref)]), "Send as");
+      actor.remove(0);
+      if (link.actors.length > 1) form.append(label("Send as", actor));
+      const [caption, input] = account("Private neural message");
+      input.name = "mind-message-" + card.id;
+      input.maxLength = 1200;
+      const allow = node("input");
+      allow.type = "checkbox";
+      const consent = label("Allow an AI Core draft from this message", allow);
+      const tools = node("div");
+      const canShare = () => actor.value === JSON.stringify(link.caster);
+      if (link.core_ai_reply) {
+        coreReplyButton(tools, input, {id:card.id, revision:card.revision}, () => !canShare());
+      }
+      const sync = () => {
+        consent.hidden = !canShare();
+        tools.hidden = canShare();
+        allow.checked = false;
+      };
+      actor.addEventListener("change", sync);
+      sync();
+      form.append(caption, consent, tools, node("button", "File neural message", "primary"));
+      form.addEventListener("submit", event => {
+        event.preventDefault();
+        submit("frame-work", {id:card.id, revision:card.revision, action:card.action,
+          answer:{operation:"send", values:{actor:JSON.parse(actor.value), text:input.value,
+            allow_core_ai:canShare() && allow.checked}}});
+      });
+      body.append(form);
+    }
+    panel.append(body);
+  }
+
   function handlerForm(form, fields) {
     const play = select(fields.plays.map(item => [item.id, item.label]), "Select a Handler Play");
     const [wrapped, note] = account("Handler’s briefing");
@@ -633,6 +713,7 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork)
       const refusal = choice.kind.endsWith("_disobey");
       const flirtTitle = {actor_flirt:"Choose a question", target_flirt:"Answer the question", actor_flirt_answer:"Answer the return question", flirt_escape:"Choose a way out", flirt_owe_tag:"Record a Tag", handler_brief:"File Handler brief", followthrough_confirm:"File follow-through decision"}[choice.kind];
       const beneath = {beneath_select:"File confrontation effects", beneath_details:"File your private choice", beneath_pin_response:"File your response"}[choice.kind];
+      if (choice.core_ai_reply) coreReplyButton(form, form.querySelector("textarea"), choice.core_ai_reply);
       form.append(node("button", defeat ?? beneath ?? battery ?? flirtTitle ?? (refusal ? "File refusal choice" : keep ? "File Keep Your Head choice" : ask ? "Send sensor questions" : "File sensor answers"), "primary"));
       form.addEventListener("submit", event => {
         event.preventDefault();
@@ -1068,7 +1149,10 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork)
     if (playDialog.open && selection === "frame-work") {
       document.getElementById("tactical-action-title").textContent = "Frame controls";
       const cards = (state.frame_work ?? []).filter(card => !frameSelection || card.id === frameSelection);
-      renderFrameWork(playFields, cards, submit, "frame-work");
+      for (const card of cards) {
+        if (card.private_link) renderNeuralLink(playFields, card);
+      }
+      renderFrameWork(playFields, cards.filter(card => !card.private_link), submit, "frame-work");
       if (!cards.length) playFields.append(node("p", "No Frame decisions are currently assigned here."));
       const rouseOrCounter = state.choices.filter(choice => !orderChoices.has(choice.kind));
       for (const choice of rouseOrCounter) renderChoice(choice, playFields);

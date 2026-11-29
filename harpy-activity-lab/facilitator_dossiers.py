@@ -6,6 +6,7 @@ from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.engine.m3_actors import resolve
 from girlframe.engine.m3_clone_am import copies
 from girlframe.engine.m3_handler_consequences import active_handler
+from girlframe.services.director_dossiers import DirectorDossierService
 from girlframe.services.m2_state import load_state, public_sheet
 from girlframe.services.m3_actors import profiles
 from girlframe.services.onboarding import WorkflowError
@@ -77,12 +78,21 @@ def cast_records(state, bindings):
         except ValueError:
             yield {"kind": kind, "name": name, "status": "Sheet unavailable"}
             continue
-        native = SheetPortrayalService.native_record(state, actor) or {}
+        history = DirectorDossierService._records(state, ref) if kind == "JANUS Core" else ()
+        profile = (
+            history[-1].profile if history and history[-1].controller == actor.controller else None
+        )
+        native = SheetPortrayalService.native_record(state, actor, profile) or {}
         yield {
-            "kind": "Harpy" if native.get("kind") == "harpy" else kind,
+            "kind": kind
+            if native.get("core")
+            else "Harpy"
+            if native.get("kind") == "harpy"
+            else kind,
             "name": actor.label,
             "status": "Active" if actor.alive else "Inactive",
-            "description": description,
+            "description": native.get("appearance", description),
+            "recovered_profile": native.get("profile_label"),
             "girl": actor.girl,
             "frame": actor.frame,
             "jobs": actor.jobs,

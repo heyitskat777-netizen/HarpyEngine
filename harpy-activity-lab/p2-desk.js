@@ -231,7 +231,7 @@ export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
     ["voice_on_repair", "Voice when repairing trust", 500],
   ];
 
-  function editCharacterSetup(parent, sheet) {
+  function editCharacterSetup(parent, sheet, view) {
     const panel = details(parent, kind === "alternate" ? "Character direction" : "Session Zero · Character direction");
     const pending = sheet.pending?.kind === "character_setup" && !sheet.pending.stale
       ? sheet.pending : null;
@@ -242,6 +242,23 @@ export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
       return [key, area(panel, label, Array.isArray(value) ? value.join("\n") : value, length)];
     });
     let speech;
+    let recovered;
+    if (sheet.native_record?.core && view.recovered_profiles?.length) {
+      const profiles = view.recovered_profiles;
+      const [caption, select] = choiceField("Recovered Harpy profile",
+        profiles.map(item => [item.id, item.label]), values.recovered_profile ?? sheet.native_record.profile);
+      select.remove(0);
+      recovered = select;
+      panel.prepend(caption);
+      recovered.addEventListener("change", () => {
+        const direction = profiles.find(item => item.id === recovered.value)?.direction;
+        if (!direction) return;
+        for (const [key, input] of inputs) {
+          const value = direction[key];
+          input.value = Array.isArray(value) ? value.join("\n") : value ?? "";
+        }
+      });
+    }
     if (sheet.actor.kind === "gorgon") {
       const caption = element("label", "Allow spoken replies for this Gorgon");
       speech = element("input");
@@ -259,6 +276,7 @@ export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
             : input.value.trim(),
         ])),
         ...(speech ? {gorgon_speech: speech.checked} : {}),
+        ...(recovered ? {recovered_profile: recovered.value} : {}),
       },
     });
     action(panel, "File direction for review", async key => {
@@ -270,6 +288,7 @@ export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
       const approve = writeConfirm(panel, sheet, pending.id, "Approve character direction");
       for (const [, input] of inputs) input.addEventListener("input", () => { approve.disabled = true; });
       speech?.addEventListener("change", () => { approve.disabled = true; });
+      recovered?.addEventListener("change", () => { approve.disabled = true; });
     }
   }
 
@@ -540,7 +559,8 @@ export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
     const label = value => value.replaceAll("_", " ");
     const harpy = record.kind === "harpy";
     const panel = element("section");
-    panel.append(element("h4", harpy ? "Harpy service record" : "Gorgon specimen record"));
+    panel.append(element("h4", record.core ? "Harpy Core service record"
+      : harpy ? "Harpy service record" : "Gorgon specimen record"));
     const fields = element("dl");
     const state = harpy ? [
       ["Frame", record.frame?.toUpperCase() ?? "Unlinked"],
@@ -548,6 +568,7 @@ export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
       ["Body", record.incapacitated ? "Incapacitated" : "Active"],
       ["Frame state", record.frame_shutdown ? "Shut down" : record.piloting ? "Piloting" : "Idle"],
       ["Custody", label(record.custody)],
+      ["Recovery profile", record.profile_label],
     ] : [
       ["Class", label(record.gorgon_class)],
       ["Types", record.types.map(label).join(" · ")],
@@ -560,6 +581,7 @@ export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
       if (value != null && value !== "") fields.append(element("dt", name), element("dd", value));
     }
     panel.append(fields);
+    if (record.appearance) panel.append(element("p", record.appearance));
     if (record.assets.length) {
       const assets = details(panel, "Assets");
       assets.open = true;
@@ -608,6 +630,7 @@ export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
       element("h3", sheet.label),
       element("p", sheet.approved ? "Approved portrayal · Revision " + sheet.approved
         : sheet.actor.kind === "handler" ? "Handler portrayal comes from your private sheet notes."
+        : sheet.native_record?.core ? "Portrayal comes from its approved recovery record."
         : "Portrayal awaits your approval."),
     );
     if (sheet.native_record) nativeRecord(body, sheet.native_record);
@@ -615,7 +638,7 @@ export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
     else if (["experience", "memory", "continuity"].includes(sheet.pending?.kind)) body.append(element("p", "A character change awaits your approval in its source scene."));
     else if (sheet.pending) body.append(element("p", "A portrayal draft awaits your approval."));
     if (sheet.actor.kind !== "handler") editPortrayal(body, sheet, view);
-    editCharacterSetup(body, sheet);
+    editCharacterSetup(body, sheet, view);
     const preview = details(body, "What the AI can see");
     const changes = details(body, "What changed in play");
     if (scene) {

@@ -34,12 +34,15 @@ from girlframe.engine.m3_handler_consequences import active_handler
 from girlframe.engine.m3_harpy_advancements import ADVANCEMENTS, advances
 from girlframe.engine.m3_harpy_defeat import harpy
 from girlframe.engine.m3_harpy_resources import assets as harpy_assets
+from girlframe.engine.m3_janus import find as find_core
 from girlframe.engine.m3_void_state import HarpyState
 from girlframe.engine.pilot_portrayal import PilotPortrayal
 from girlframe.engine.playbooks import FRAME_TYPES, GIRL_TYPES
 from girlframe.services.campaign_difficulty import opening
 from girlframe.services.director_closeout import handler_reports
 from girlframe.services.director_dossiers import DirectorDossierService
+from girlframe.services.janus_portrayal import PROFILES as CORE_PROFILES
+from girlframe.services.janus_portrayal import core_sheet, recovery_profile
 from girlframe.services.m2_state import load_state
 from girlframe.services.m3_actors import profiles
 from girlframe.services.m3_handler_creation import HandlerCreationService
@@ -258,7 +261,11 @@ class SheetPortrayalService:
             raise WorkflowError("PRESSURE_UNAVAILABLE: recover its known sources.")
 
     @staticmethod
-    def native_record(canon: GameState, actor: ActorView) -> dict[str, Any] | None:
+    def native_record(
+        canon: GameState, actor: ActorView, approved: DossierProfile | None = None
+    ) -> dict[str, Any] | None:
+        if core := find_core(canon, actor.ref):
+            return core_sheet(canon, actor, core, approved)
         if actor.ref.kind == "external_pilot" and actor.girl == "harpy":
             try:
                 original = harpy(canon, actor.ref)
@@ -314,7 +321,7 @@ class SheetPortrayalService:
             c.exec_driver_sql("BEGIN")
             self.game.authorize(c, viewer, game=False)
             canon = load_state(c, self.store.campaign_id)
-            sheets = []
+            sheets: list[dict[str, Any]] = []
             for actor in owned_refs(canon, viewer.user_id, profiles(c, self.store.campaign_id)):
                 try:
                     actual = self._own(c, viewer, canon, actor)
@@ -327,14 +334,17 @@ class SheetPortrayalService:
                 pending = draft and not any(r.proposal_id == draft.proposal.id for r in history)
                 version = head.version if head else 0
                 portrayal = self._portrayal(c, approved)
-                setup = approved.profile.character_setup if approved else None
+                profile = approved.profile if approved else None
+                setup = profile.character_setup if profile else None
+                if core := find_core(canon, actor):
+                    setup = recovery_profile(core, profile).character_setup
                 pending_portrayal = draft.proposal.profile.pilot_portrayal if draft else None
                 pending_setup = (
                     draft.proposal.profile.character_setup
                     if pending and draft and draft.kind == "character_setup"
                     else None
                 )
-                record = self.native_record(canon, actual)
+                record = self.native_record(canon, actual, profile)
                 sheets.append(
                     {
                         "actor": actor.model_dump(mode="json"),
@@ -361,7 +371,21 @@ class SheetPortrayalService:
                         else None,
                     }
                 )
-            return {"sheets": sheets, "girl_types": GIRL_TYPES, "frame_types": FRAME_TYPES}
+            return {
+                "sheets": sheets,
+                "girl_types": GIRL_TYPES,
+                "frame_types": FRAME_TYPES,
+                "recovered_profiles": [
+                    {
+                        "id": key,
+                        "label": seed.label,
+                        "direction": seed.direction.model_dump(mode="json"),
+                    }
+                    for key, seed in CORE_PROFILES.items()
+                ]
+                if any((sheet.get("native_record") or {}).get("core") for sheet in sheets)
+                else [],
+            }
 
     def preview(self, viewer: GuildViewer, scene: str, token: str) -> dict[str, Any]:
         with self.store.engine.connect() as c:
@@ -481,7 +505,14 @@ class SheetPortrayalService:
         scene_scoped = kind in ("experience", "memory", "continuity")
 
         def access(c: Connection) -> None:
-            self._own(c, viewer, load_state(c, self.store.campaign_id), actor)
+            canon = load_state(c, self.store.campaign_id)
+            self._own(c, viewer, canon, actor)
+            if (
+                character_setup
+                and character_setup.recovered_profile
+                and find_core(canon, actor) is None
+            ):
+                raise WorkflowError("Choose the recovered profile on the actual JANUS Core sheet.")
             if scene_scoped:
                 self.dossiers._scope(c, viewer, scene)
 

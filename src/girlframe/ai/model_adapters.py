@@ -680,12 +680,19 @@ class ModelReactions:
             return ReactionProposal(request_id=packet["request_id"], **reply.model_dump())
         if initiative:
             direction = (role["dossier"].get("profile") or {}).get("character_setup") or {}
+            containment = (role["dossier"].get("core_sheet") or {}).get("containment") or {}
             description = (
                 "Describe this Gorgon's attempted movement in third person, with concrete "
                 "physical details and no speech. Leave its effect for the native Play. "
                 if role["actor"]["kind"] == "gorgon" and not direction.get("gorgon_speech")
                 else "Write their first-person line or gesture without a speaker tag. "
             )
+            if containment.get("muzzled"):
+                description = (
+                    "Describe only the Core's observable attempt in third person. "
+                    "The Core is Muzzled. Omit speech and any private neural impressions. "
+                    "Leave the result to the native Play. "
+                )
             draft = self.client.generate(
                 instructions
                 + "For this initiative, work from the approved opening or event and the current "

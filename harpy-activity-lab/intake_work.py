@@ -163,18 +163,18 @@ class IntakeWork:
         fields = {"operation", "id", "revision", "game_revision"}
         if operation == "facts" and data.keys() == fields | {"facts"}:
             raw = data["facts"]
+            required = {
+                "appearance",
+                "heat",
+                "identities",
+                "girl_assets",
+                "exposed",
+                "account",
+                "facts_confirmed",
+            }
             if (
                 not isinstance(raw, dict)
-                or raw.keys()
-                != {
-                    "appearance",
-                    "heat",
-                    "identities",
-                    "girl_assets",
-                    "exposed",
-                    "account",
-                    "facts_confirmed",
-                }
+                or not required <= raw.keys() <= required | {"recovered_profile"}
                 or not isinstance(raw["identities"], list)
                 or not isinstance(raw["girl_assets"], list)
             ):

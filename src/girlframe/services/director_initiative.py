@@ -12,6 +12,7 @@ from girlframe.ai.observation import Observation
 from girlframe.database import tables as t
 from girlframe.engine.m2 import GameState
 from girlframe.engine.m3_actor_state import ActorRef, ActorView, CastRole
+from girlframe.engine.m3_janus import can_speak
 from girlframe.engine.pilot_portrayal import PilotPortrayal
 from girlframe.services.activity_dialogue import npc_owned
 from girlframe.services.activity_scene_opening import ActivitySceneOpening
@@ -280,6 +281,10 @@ class DirectorInitiative:
         from girlframe.services.director_npc_delivery import NpcDeliveryService, heard_episode
 
         delivery = NpcDeliveryService(self.context)
+        try:
+            can_speak(canon, actor)
+        except ValueError:
+            return None
         for source in sources:
             if source.actor == actor:
                 continue

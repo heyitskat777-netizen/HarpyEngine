@@ -132,6 +132,7 @@ KEY = re.compile(r"[A-Za-z0-9._-]{8,100}")
 SESSION_ZERO_PATH = "/api/campaign-opening/session-zero"
 INTAKE_RULINGS_PATH = "/api/campaign-opening/intake-rulings"
 CORE_SETUP_PATH = "/api/campaign-opening/core-setup"
+CORE_REPLY_PATH = "/api/battlefield/core-reply"
 CAMPAIGN_SAFETY_PATH = "/api/activity/safety"
 DOSSIER_PATH = "/api/facilitator-dossiers"
 SPECIALIST_WORK_PATH = "/api/specialist-work"
@@ -1979,6 +1980,41 @@ def serve(
                 campaign.battlefield,
             )
             handler = setup.handler
+            if path == CORE_REPLY_PATH:
+                from girlframe.ai.model_transport import ModelUnavailable
+
+                try:
+                    core_director = campaign.reviewed_director or fixture_director
+                    if (
+                        core_director is None
+                        or core_director.core_replies is None
+                        or core_director.session.store.campaign_id != service.store.campaign_id
+                    ):
+                        raise WorkflowError("AI Core replies are unavailable in this campaign.")
+                    data = self.read_object(1024, {"id", "revision"})
+                    if (
+                        not isinstance(data["id"], str)
+                        or not 0 < len(data["id"]) <= 80
+                        or type(data["revision"]) is not int
+                        or data["revision"] < 0
+                    ):
+                        raise ValueError
+                    self.send_json(
+                        HTTPStatus.OK,
+                        core_director.core_replies.draft(session[1], data["id"], data["revision"]),
+                    )
+                except ModelUnavailable:
+                    self.send_json(
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        {"error": "The Core AI is unavailable. You can write the reply yourself."},
+                    )
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
+                except (TypeError, ValueError):
+                    self.send_json(
+                        HTTPStatus.BAD_REQUEST, {"error": "Open the current private neural reply."}
+                    )
+                return
             if path == CAMPAIGN_SAFETY_PATH:
                 try:
                     key = self.headers.get("Idempotency-Key", "")

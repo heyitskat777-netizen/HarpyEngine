@@ -13,6 +13,7 @@ from girlframe.engine.m2 import ChoiceAnswer, PlayInput, spend_heat
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.services.m2_state import load_state
 from girlframe.services.m3_frame_control import FrameControlService
+from girlframe.services.m3_janus_play import BatteryService
 from girlframe.services.m3_janus_play import preview as battery_preview
 from girlframe.services.m3_sprite import SpriteService
 from girlframe.services.m3_wyvern import WyvernService
@@ -83,6 +84,7 @@ class BattlefieldFrameWork:
         self.game = game
         self.channel = channel
         self.neural = FrameControlService(game)
+        self.mind = BatteryService(game)
         self.wyvern = WyvernService(game)
         self.combat = WyvernCombatService(game)
         self.sprites = SpriteService(game.store)
@@ -99,7 +101,25 @@ class BattlefieldFrameWork:
             connected = {
                 value.id for value in state.neural_connections if value.cast.channel == self.channel
             }
+            private_links = [
+                value.id
+                for value in state.battery_links
+                if value.core_source
+                and value.source_cast.channel == self.channel
+                and value.phase == "connected"
+                and "question" in value.selected
+                and viewer.user_id in (value.caster_controller, value.battery_controller)
+            ]
         cards = []
+        for identity in private_links:
+            private = self.mind.get(viewer, identity)
+            private["messages"] = [
+                {"actor": x["actor"], "text": x["text"]} for x in private["messages"]
+            ]
+            cards.append(
+                card(identity, private["revision"], "janus_mind", "JANUS · Private neural link", [])
+                | {"private_link": private}
+            )
         for task in connections:
             if task["id"] not in connected:
                 continue
@@ -379,6 +399,28 @@ class BattlefieldFrameWork:
     def perform(self, viewer, key, data):
         action, identity, revision = (data[k] for k in ("action", "id", "revision"))
         op, values = (data["answer"][k] for k in ("operation", "values"))
+        if action == "janus_mind" and op == "send":
+            if (
+                not isinstance(values, dict)
+                or values.keys() != {"actor", "text", "allow_core_ai"}
+                or not isinstance(values["text"], str)
+                or type(values["allow_core_ai"]) is not bool
+                or type(revision) is not int
+            ):
+                raise ValueError("Use the current private neural conversation.")
+            with self.game.store.engine.connect() as c:
+                _, value = self.mind._get(c, viewer, identity)
+                if value.source_cast.channel != self.channel or not value.core_source:
+                    raise WorkflowError("Open the original Harpy Core connection.")
+            return self.mind.send(
+                viewer,
+                key,
+                identity,
+                revision,
+                ActorRef.model_validate(values["actor"]),
+                values["text"],
+                allow_core_ai=values["allow_core_ai"],
+            )
         if action in (PARTAKE, ROUSE_COST, INTERCEPT):
             table = tables.m2["m2_choices"]
             with self.game.store.engine.connect() as c:

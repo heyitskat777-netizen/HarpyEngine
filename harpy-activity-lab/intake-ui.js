@@ -194,6 +194,7 @@ export function intakeUI(read, write, element, dialog, refresh, scope, viewer) {
         appearance:values.get("appearance"), heat:Number(values.get("heat")),
         identities:values.get("identities").split("\n").map(value => value.trim()).filter(Boolean),
         exposed:values.get("exposed") === "yes", account:values.get("account"), facts_confirmed:confirm.checked,
+        recovered_profile:values.get("preset") || "custom",
         girl_assets:Array.from({length:Number(count.value)}, (_, n) => ({
           name:values.get("name" + n), description:values.get("description" + n),
           damaged:values.get("damaged" + n) === "yes",
@@ -251,6 +252,8 @@ export function intakeUI(read, write, element, dialog, refresh, scope, viewer) {
         if (setup.phase === "controller" && data.controller) coreFacts(contents, feedback, record, done);
         if (setup.phase === "review" && data.judge) {
           const facts = setup.facts;
+          const profile = corePresets[facts.recovered_profile]?.label;
+          if (profile) contents.append(element("p", "Recovery profile · " + profile));
           contents.append(element("p", facts.appearance),
             element("p", "Heat " + facts.heat + " · " + (facts.exposed ? "Exposed" : "Unexposed")),
             element("p", "Source · " + facts.account));

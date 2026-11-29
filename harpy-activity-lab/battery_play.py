@@ -27,6 +27,7 @@ def battery_choice(game, viewer, identity, kind):
         return {
             "schema": [asdict(text("text", "Your private brain response"))],
             "prompt": detail["question"],
+            **({"core_ai_reply": detail["core_ai_reply"]} if detail.get("core_ai_reply") else {}),
         }
     if kind == "janus_erase":
         tags = tuple((row["id"], row["label"]) for row in detail["tags"])
@@ -46,6 +47,15 @@ def battery_choice(game, viewer, identity, kind):
         menu("number", "Heat only if selected", range(5)),
         text("text", "Private brain question, only if selected", False),
     ]
+    if detail["original_core"]:
+        fields.append(
+            Field(
+                "fields.allow_core_ai",
+                "AI access to this question",
+                (("yes", "Allow an AI Core draft"),),
+                required=False,
+            )
+        )
     if detail["universal"]:
         fields.append(text("fields.tag", "Optional Universal Plug Tag", False))
     identities = tuple((row["id"], row["label"]) for row in detail["identities"])

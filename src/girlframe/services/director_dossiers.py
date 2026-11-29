@@ -35,6 +35,7 @@ from girlframe.engine.m2 import GameState
 from girlframe.engine.m3_actor_state import ActorRef, ActorView
 from girlframe.engine.m3_actors import resolve
 from girlframe.engine.m3_handler_consequences import active_handler
+from girlframe.engine.m3_janus import find as find_core
 from girlframe.engine.m3_world_development import current as current_developments
 from girlframe.engine.pilot_portrayal import PilotPortrayal
 from girlframe.services.campaign_difficulty import opening
@@ -43,6 +44,7 @@ from girlframe.services.director_context import DirectorContextService
 from girlframe.services.director_knowledge import DirectorKnowledgeService
 from girlframe.services.director_observation import _digest
 from girlframe.services.director_worldbuilding import DirectorWorldbuildingService
+from girlframe.services.janus_portrayal import core_sheet, recovery_profile
 from girlframe.services.m2_state import load_state
 from girlframe.services.m3_actors import ActorService, profiles
 from girlframe.services.m3_missions import MissionService
@@ -1211,11 +1213,17 @@ class DirectorDossierService:
                     if agreed
                     else None,
                 )
+        profile = portrayal.profile if portrayal and profile_visible else None
+        core_record = None
+        if core := find_core(canon, actor):
+            core_record = core_sheet(canon, actual, core, profile)
+            profile = recovery_profile(core, profile)
         payload = {
             "actor": actor.model_dump(mode="json"),
             "controller": actual.controller,
             "dossier": portrayal.model_dump(mode="json") if portrayal else None,
             "context": context.model_dump(mode="json"),
+            **({"core_sheet": core_record} if core_record else {}),
             **(
                 {"continuity": [entry.model_dump(mode="json") for entry in continuity]}
                 if portrayal is None and continuity
@@ -1232,7 +1240,8 @@ class DirectorDossierService:
             actor=actor,
             dossier_version=head.version if head else 0,
             dossier_id=portrayal.id if portrayal else None,
-            profile=portrayal.profile if portrayal and profile_visible else None,
+            profile=profile,
+            core_sheet=core_record,
             state=(
                 portrayal.state
                 if portrayal

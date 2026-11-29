@@ -12,6 +12,7 @@ from girlframe.ai.conversation import RULES_IN_PROSE
 from girlframe.ai.director import KnowledgeReference
 from girlframe.database import tables as t
 from girlframe.engine.m3_actor_state import ActorRef
+from girlframe.engine.m3_janus import can_speak
 from girlframe.services.activity_fiction import ActivityFiction
 from girlframe.services.director_context import DirectorContextService, next_contribution_ordinal
 from girlframe.services.director_knowledge import DirectorKnowledgeService
@@ -143,10 +144,16 @@ class NpcDeliveryService:
                     for listener in recipients
                 ):
                     raise WorkflowError("NPC_DELIVERY_AUDIENCE: choose known cast listeners.")
+                canon = load_state(c, self.store.campaign_id)
+                if proposal["kind"] == "DIALOGUE":
+                    try:
+                        can_speak(canon, actor)
+                    except ValueError as error:
+                        raise WorkflowError(str(error)) from None
                 require_communication(
                     c,
                     self.store.campaign_id,
-                    load_state(c, self.store.campaign_id),
+                    canon,
                     actor,
                     recipients,
                 )

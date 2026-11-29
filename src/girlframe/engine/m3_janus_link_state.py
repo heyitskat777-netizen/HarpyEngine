@@ -34,6 +34,7 @@ class BrainMessage(Model):
     controller: int = Field(gt=0)
     text: str = Field(min_length=1, max_length=1200)
     source_event: str = Field(min_length=1)
+    allow_core_ai: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class BatteryLink(Model):
@@ -60,6 +61,7 @@ class BatteryLink(Model):
     erasure_event: str | None = None
     effects_event: str | None = None
     question: str = Field(default="", max_length=1200)
+    question_for_core_ai: bool = Field(default=False, exclude_if=lambda value: not value)
     answer: str = Field(default="", max_length=1200)
     answer_event: str | None = None
     target_tag: str | None = Field(default=None, max_length=120)
@@ -87,6 +89,8 @@ class BatteryLink(Model):
             raise ValueError("Apply exactly this actual final result's printed choices")
         if self.answer_event and (not self.question.strip() or not self.answer.strip()):
             raise ValueError("A private brain answer needs the actual question and human source")
+        if self.question_for_core_ai and (not self.core_source or "question" not in self.selected):
+            raise ValueError("AI permission is for the selected private Harpy Core question")
         if (self.phase in ("unplugged", "ended")) != (self.end_event is not None):
             raise ValueError("A link ends only through actual unplug or source-proved interruption")
         return self

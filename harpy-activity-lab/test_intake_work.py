@@ -195,6 +195,7 @@ def test_two_bonded_pilots_activate_in_a_short_campaign_and_admit_a_core(tmp_pat
             "exposed": False,
             "account": "Original inspection fixture.",
             "facts_confirmed": True,
+            "recovered_profile": "bereaved",
         }
         post(cores, first, change | {"operation": "facts", "facts": facts}, HTTPStatus.CONFLICT)
         post(cores, second, change | {"operation": "facts", "facts": facts})
@@ -202,6 +203,7 @@ def test_two_bonded_pilots_activate_in_a_short_campaign_and_admit_a_core(tmp_pat
         request(host, detail, late, status=HTTPStatus.FORBIDDEN)
         source = request(host, detail, organizer)
         assert source["judge"] and source["setup"]["facts"]["account"] == facts["account"]
+        assert source["setup"]["facts"]["recovered_profile"] == "bereaved"
         approve = {
             "id": core,
             "revision": source["revision"],
@@ -218,9 +220,12 @@ def test_two_bonded_pilots_activate_in_a_short_campaign_and_admit_a_core(tmp_pat
 
     with role_activity(tmp_path, bot_handler=True) as reopened:
         first = login(reopened, "role-pilot")
+        second = login(reopened, "invited")
         result = request(reopened, cores + query, first)
         assert len(result["cores"]) == 1
         assert result["tasks"][0]["phase"] == "admitted"
+        stored = request(reopened, detail, second)["setup"]["facts"]
+        assert stored["recovered_profile"] == "bereaved"
         assert (
             request(reopened, setup + query, first)["profile"]["starting_requisition"]
             == "Universal Plug"

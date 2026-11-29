@@ -16,6 +16,7 @@ BASELINE = (
     ("muzzled", "Muzzled"),
     ("surgery", "Recovering from Surgery"),
 )
+CoreProfile = Literal["bereaved", "evangelist", "cadre-hunter", "rift-runner", "custom"]
 
 
 class CoreFacts(Model):
@@ -28,6 +29,9 @@ class CoreFacts(Model):
     exposed: bool
     account: str = Field(min_length=1, max_length=1200)
     facts_confirmed: bool
+    recovered_profile: CoreProfile | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def original_facts(self) -> "CoreFacts":

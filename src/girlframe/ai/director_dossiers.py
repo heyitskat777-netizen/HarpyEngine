@@ -1,12 +1,13 @@
 """Controller-authored character perspectives, separate from canonical mechanics."""
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, StringConstraints, model_validator
 
 from girlframe.ai.contracts import Contract
 from girlframe.ai.director import DirectorContext
 from girlframe.engine.m3_actor_state import ActorRef
+from girlframe.engine.m3_janus_state import CoreProfile
 from girlframe.engine.pilot_portrayal import PilotPortrayal
 
 
@@ -200,6 +201,9 @@ class CharacterSetup(Contract):
     voice_under_pressure: SetupCue = ""
     voice_on_repair: SetupCue = ""
     gorgon_speech: bool = Field(default=False, exclude_if=lambda value: not value)
+    recovered_profile: CoreProfile | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 PortrayalLine = Annotated[
@@ -349,6 +353,7 @@ class DossierPacket(Contract):
     dossier_id: str | None = None
     profile: DossierProfile | None = None
     state: DossierState | None = None
+    core_sheet: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
     handler_identity: HandlerIdentity | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

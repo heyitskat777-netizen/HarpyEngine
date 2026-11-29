@@ -276,7 +276,11 @@ def projection(
         return birth_projection(game, c, state, action)
     value = prove_link(game, c, state, action["data"]["janus"]["link"])
     if request["kind"] == "janus_answer":
-        return dict(question=value.question, private=True)
+        return dict(question=value.question, private=True) | (
+            {"core_ai_reply": {"id": value.id, "revision": state.revision}}
+            if value.question_for_core_ai
+            else {}
+        )
     own = state.sheets[value.caster.entity]
     return dict(
         count={"low": 1, "mid": 2, "high": 4}[str(value.tier)],
@@ -294,6 +298,7 @@ def projection(
         tags=[dict(id=x[0], label=x[1]) for x in rules.battery_tags(state, value.battery)],
         identities=[dict(id=x.id, label=x.name) for x in own.identities if x.marked],
         universal=value.universal and value.tier != "low",
+        original_core=value.core_source is not None,
     )
 
 
@@ -343,8 +348,15 @@ def apply(
         _copy(state, changed)
         game.request(c, action, value.caster_controller, "janus_select")
     elif kind == "janus_select":
-        if set(answer.fields) - {"identities", "tag"}:
-            raise WorkflowError("Use only the real selected Identities field")
+        if set(answer.fields) - {"identities", "tag", "allow_core_ai"}:
+            raise WorkflowError("Use only the fields for the selected battery benefits")
+        allow_core_ai = answer.fields.get("allow_core_ai", "")
+        if allow_core_ai and (
+            allow_core_ai != "yes" or "question" not in answer.options or not value.core_source
+        ):
+            raise WorkflowError(
+                "Choose a private question for the actual Harpy Core before allowing AI."
+            )
         identities = tuple(json.loads(answer.fields.get("identities", "[]")))
         changed = rules.choices(
             state,
@@ -358,6 +370,10 @@ def apply(
             bindings=profiles(c, game.store.campaign_id),
         )
         _copy(state, changed)
+        if allow_core_ai:
+            rules.put(
+                state, rules.get(state, value.id).model_copy(update={"question_for_core_ai": True})
+            )
         if "question" in answer.options:
             game.request(c, action, value.battery_controller, "janus_answer")
         else:
@@ -782,6 +798,15 @@ class BatteryService:
                 question=value.question,
                 answer=value.answer,
                 messages=[x.model_dump(mode="json") for x in value.messages],
+                caster=value.caster.model_dump(mode="json"),
+                battery=value.battery.model_dump(mode="json"),
+                core_ai_reply=can_send
+                and viewer.user_id == value.battery_controller
+                and bool(
+                    value.messages
+                    and value.messages[-1].allow_core_ai
+                    and value.messages[-1].actor == value.caster
+                ),
                 actors=[
                     x.model_dump(mode="json")
                     for x, owner in (
@@ -801,6 +826,8 @@ class BatteryService:
         revision: int,
         actor: ActorRef,
         text: str,
+        *,
+        allow_core_ai: bool = False,
     ) -> dict[str, Any]:
         if not text.strip() or len(text) > 1200:
             raise WorkflowError("Write your own bounded private brain message")
@@ -812,6 +839,11 @@ class BatteryService:
         def operation(c: Connection) -> dict[str, Any]:
             self.game.unpaused(c)
             state, value = self._get(c, viewer, identity)
+            self.game.scene_unpaused(c, value.source_cast.id)
+            if allow_core_ai and (not value.core_source or actor != value.caster):
+                raise WorkflowError(
+                    "Only the linked pilot may allow an AI reply to its own message."
+                )
             if state.revision != revision or value.phase != "connected":
                 raise WorkflowError("Refresh the actual active brain-link conversation")
             assert value.connection is not None
@@ -848,6 +880,7 @@ class BatteryService:
                                 controller=viewer.user_id,
                                 text=text.strip(),
                                 source_event=event,
+                                allow_core_ai=allow_core_ai,
                             ),
                         )
                     }
@@ -868,7 +901,8 @@ class BatteryService:
             viewer,
             key,
             "m3.janus_mind_message",
-            dict(link=identity, actor=actor.model_dump(mode="json"), text=text.strip()),
+            dict(link=identity, actor=actor.model_dump(mode="json"), text=text.strip())
+            | ({"allow_core_ai": True} if allow_core_ai else {}),
             operation,
             auto_audit=False,
             authorize=authorize_write,

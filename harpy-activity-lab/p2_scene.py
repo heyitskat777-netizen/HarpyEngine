@@ -71,6 +71,7 @@ from girlframe.services.director_time import scene_time
 from girlframe.services.director_timing_review import DirectorTimingReview
 from girlframe.services.gm_outcomes import GMOutcomeService, SourceKind
 from girlframe.services.handler_setup import HandlerService
+from girlframe.services.janus_neural_reply import CoreNeuralReplies
 from girlframe.services.m2_game import GameService
 from girlframe.services.m2_state import load_state
 from girlframe.services.m3_handler_creation import HandlerCreationService
@@ -271,6 +272,7 @@ class P2Scene:
     ):
         self.session = session
         self.models = models
+        self.core_replies = CoreNeuralReplies(session, models) if models is not None else None
         self.opening = CampaignOpeningService(
             session.knowledge,
             facilitator_id=facilitator_id,
