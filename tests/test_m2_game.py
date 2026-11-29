@@ -81,7 +81,10 @@ class Gateway:
 
 
 def setup_game(store, girl="MOCKINGBIRD", frame="JANUS", faces=(4, 5), *, incoming_bond=False):
-    review, creation, _ = ready(store, girl, frame, incoming_bond=incoming_bond)
+    if incoming_bond:
+        review, creation, _ = ready(store, girl, frame, incoming_bond=True)
+    else:
+        review, creation, _ = ready(store, girl, frame)
     store.policy = store.policy.model_copy(
         update={
             "owner_intense_tag_bonus": 2,
