@@ -7,6 +7,44 @@ const coreStatus = {
   admitted:"Admitted", declined:"Declined", withdrawn:"Withdrawn",
 };
 
+const corePresets = {
+  "relay-watch": {
+    label:"Relay Watch",
+    appearance:"A smoked-glass Core with three pale bands that pulse in sequence.",
+    heat:0,
+    identities:["Watchful","Signalbound"],
+    exposed:false,
+    account:"Draft source · Controller inspection and prior relay log.",
+    assets:[
+      {name:"Signal Lens",description:"A faceted lens that flashes when a relay answers.",damaged:false},
+    ],
+  },
+  "field-retrieval": {
+    label:"Field Retrieval",
+    appearance:"An amber Core exposed in a chipped cradle wrapped in recovery mesh.",
+    heat:2,
+    identities:["Persistent","Search and Retrieve"],
+    exposed:true,
+    account:"Draft source · Controller inspection and recovery inventory.",
+    assets:[
+      {name:"Retrieval Clamp",description:"A folding equipment clamp with a split hinge.",damaged:true},
+      {name:"Guide Line",description:"A braided lead marked with three reflective knots.",damaged:false},
+    ],
+  },
+  "perimeter-hold": {
+    label:"Perimeter Hold",
+    appearance:"A matte ceramic Core behind a shutter etched with concentric rings.",
+    heat:1,
+    identities:["Steadfast","Territorial"],
+    exposed:false,
+    account:"Draft source · Controller inspection and perimeter shift record.",
+    assets:[
+      {name:"Anchor Harness",description:"A worn harness with a stiff locking buckle.",damaged:false},
+      {name:"Threshold Marker",description:"A luminous marker whose outer casing is cracked.",damaged:true},
+    ],
+  },
+};
+
 export function intakeUI(read, write, element, dialog, refresh, scope, viewer) {
   function control(form, name, label, {options, multiline, required = true, value = "", maxLength} = {}) {
     const field = element("label", label);
@@ -58,28 +96,37 @@ export function intakeUI(read, write, element, dialog, refresh, scope, viewer) {
 
   function coreFacts(contents, feedback, record, done) {
     const form = element("form");
-    control(form, "appearance", "Original Core appearance", {multiline:true,maxLength:1200});
+    const preset = control(form, "preset", "Core preset", {
+      options:[["","Custom"], ...Object.entries(corePresets).map(([id, entry]) => [id,entry.label])],
+      required:false,
+    });
+    form.append(element("p", "Selecting a preset or Custom replaces the draft. Edit the facts before filing."));
+    const appearance = control(form, "appearance", "Original Core appearance", {multiline:true,maxLength:1200});
     const heat = control(form, "heat", "Current Heat");
     heat.type = "number";
     heat.min = "0";
     heat.step = "1";
-    control(form, "identities", "Existing Identities, one per line",
+    const identities = control(form, "identities", "Existing Identities, one per line",
       {multiline:true,required:false,maxLength:1500});
-    control(form, "exposed", "Is the Core exposed?", {options:[["","Select…"],["no","No"],["yes","Yes"]]});
-    control(form, "account", "Source for these facts", {multiline:true,maxLength:1200});
+    const exposed = control(form, "exposed", "Is the Core exposed?", {
+      options:[["","Select…"],["no","No"],["yes","Yes"]],
+    });
+    const account = control(form, "account", "Source for these facts", {multiline:true,maxLength:1200});
     const count = control(form, "count", "Existing Girl Assets", {
       options:Array.from({length:5}, (_, n) => [String(n),String(n)]), value:"0",
     });
     const assets = element("div");
+    const assetFields = [];
     form.append(assets);
     for (let n = 0; n < 4; n++) {
       const row = element("fieldset");
       row.append(element("legend", "Girl Asset " + (n + 1)));
-      control(row, "name" + n, "Asset name", {maxLength:80});
-      control(row, "description" + n, "Description", {multiline:true,maxLength:700});
-      control(row, "damaged" + n, "Condition", {
+      const name = control(row, "name" + n, "Asset name", {maxLength:80});
+      const description = control(row, "description" + n, "Description", {multiline:true,maxLength:700});
+      const damaged = control(row, "damaged" + n, "Condition", {
         options:[["","Select…"],["no","Operational"],["yes","Damaged"]],
       });
+      assetFields.push({name, description, damaged});
       assets.append(row);
     }
     function visibleAssets() {
@@ -95,6 +142,27 @@ export function intakeUI(read, write, element, dialog, refresh, scope, viewer) {
     confirm.required = true;
     label.prepend(confirm);
     form.append(label);
+    function yesNo(value) {
+      if (value === undefined) return "";
+      return value ? "yes" : "no";
+    }
+    preset.addEventListener("change", () => {
+      const selected = corePresets[preset.value];
+      appearance.value = selected?.appearance ?? "";
+      heat.value = selected?.heat ?? "";
+      identities.value = selected?.identities.join("\n") ?? "";
+      exposed.value = yesNo(selected?.exposed);
+      account.value = selected?.account ?? "";
+      count.value = String(selected?.assets.length ?? 0);
+      for (const [index, fields] of assetFields.entries()) {
+        const asset = selected?.assets[index];
+        fields.name.value = asset?.name ?? "";
+        fields.description.value = asset?.description ?? "";
+        fields.damaged.value = yesNo(asset?.damaged);
+      }
+      visibleAssets();
+      confirm.checked = false;
+    });
     submit(form, "File Core facts", corePath, values => ({
       ...record, operation:"facts",
       facts:{
