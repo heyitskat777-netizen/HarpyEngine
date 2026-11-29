@@ -17,10 +17,12 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version-file: .python-version
+          python-version: '3.12'
       - name: Install locked rehearsal dependencies
         run: |
           python -m pip install uv==0.12.23
+          $env:UV_PYTHON = python -c 'import sys; print(sys.executable)'
+          "UV_PYTHON=$env:UV_PYTHON" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           uv sync --locked --all-groups
       - name: Verify protected settings, Task Scheduler, backup and rollback
         env:
