@@ -41,6 +41,7 @@ from girlframe.engine.playbooks import FRAME_TYPES, GIRL_TYPES
 from girlframe.services.campaign_difficulty import opening
 from girlframe.services.director_closeout import handler_reports
 from girlframe.services.director_dossiers import DirectorDossierService
+from girlframe.services.director_evidence import reference_map, visible_evidence
 from girlframe.services.janus_portrayal import PROFILES as CORE_PROFILES
 from girlframe.services.janus_portrayal import core_sheet, recovery_profile
 from girlframe.services.m2_state import load_state
@@ -554,7 +555,37 @@ class SheetPortrayalService:
                 if not set(memory.knowledge_refs) <= references.keys():
                     raise WorkflowError("DOSSIER_UNKNOWN_SOURCE: cite an authorized memory.")
                 refs = tuple(dict.fromkeys(references[ref] for ref in memory.knowledge_refs))
-                if memory.pressure is not None:
+                if memory.decision is not None:
+                    sources = reference_map(context.references)
+                    new = memory.decision
+                    if not visible_evidence(
+                        self.dossiers.context, c, scene, actor, (new,), context.references
+                    ):
+                        raise WorkflowError("DECISION_EVIDENCE: cite current scoped evidence.")
+                    prior_evidence = next(
+                        (item for item in state.decision_evidence if item.identity == new.identity),
+                        None,
+                    )
+                    if prior_evidence is not None:
+                        new_source = sources[new.reference]
+                        old_source = sources.get(prior_evidence.reference)
+                        if (
+                            old_source and new_source.id == old_source.id
+                        ) or new.reference == prior_evidence.reference:
+                            raise WorkflowError("DECISION_EVIDENCE: cite a new actual event.")
+                    state = state.model_copy(
+                        update={
+                            "decision_evidence": (
+                                *(
+                                    item
+                                    for item in state.decision_evidence
+                                    if item != prior_evidence
+                                ),
+                                new,
+                            )[-12:],
+                        }
+                    )
+                elif memory.pressure is not None:
                     if memory.pressure_id:
                         self._pressure_available(
                             c,
@@ -723,6 +754,12 @@ class SheetPortrayalService:
                     raise WorkflowError("STALE_DOSSIER: review the current scene and source.")
                 if draft.continuity:
                     self.dossiers._continuity_updates(c, scene, actor, draft.continuity)
+                if draft.memory and (decision := draft.memory.decision):
+                    context = self.dossiers._context(c, scene, actor)
+                    if not visible_evidence(
+                        self.dossiers.context, c, scene, actor, (decision,), context.references
+                    ):
+                        raise WorkflowError("DECISION_EVIDENCE: review the current scoped source.")
                 if draft.memory and draft.memory.pressure_id and head:
                     self._pressure_available(
                         c,

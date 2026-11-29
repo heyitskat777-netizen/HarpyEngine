@@ -81,3 +81,7 @@ tests/rules/test_director_handler_character.py::test_all_printed_types_shape_the
 tests/rules/test_handler_personality_pairs.py::test_approved_pilot_experience_changes_the_same_handlers_next_mission
 tests/test_m5_activity_batch.py::test_relay_batch_rehearsal
 tests/test_m5_activity_batch.py::test_reviewed_activity_trial_has_fresh_opt_in_and_owner_scoped_play
+
+# Actor decision evidence, grounding and staged fallout through restart.
+tests/test_director_decision_evidence.py
+tests/test_m5_activity_batch.py::test_handler_action_use_rechecks_attestation_through_review_and_reopen

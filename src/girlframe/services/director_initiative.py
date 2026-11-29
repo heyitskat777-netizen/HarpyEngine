@@ -19,6 +19,7 @@ from girlframe.services.activity_scene_opening import ActivitySceneOpening
 from girlframe.services.campaign_difficulty import opening
 from girlframe.services.director_context import DirectorContextService
 from girlframe.services.director_dossiers import DirectorDossierService
+from girlframe.services.director_evidence import reference_map
 from girlframe.services.director_fronts import DirectorFrontService
 from girlframe.services.director_knowledge import DirectorKnowledgeService
 from girlframe.services.director_observation import _digest
@@ -366,6 +367,7 @@ class DirectorInitiative:
                         dossier=dossier.model_dump(mode="json"),
                         references=[ref.model_dump(mode="json") for ref in refs],
                         agenda=agenda,
+                        competing=[other for _, other in agendas[1:3]],
                         role_identity=identity,
                         native_guard=native_guard,
                         alternate=delegated,
@@ -470,6 +472,12 @@ class DirectorInitiative:
                             "dossier": dossier.model_dump(mode="json"),
                             "references": [ref.model_dump(mode="json") for ref in refs],
                             "agenda": agenda,
+                            "competing": [
+                                other
+                                for _, other in agendas
+                                if other != agenda
+                                and (kind == "opening" or source_id in other["evidence"])
+                            ][:2],
                             "trigger": trigger,
                             "native_guard": native_guard,
                         }
@@ -485,7 +493,8 @@ class DirectorInitiative:
         portrayal: PilotPortrayal | None,
         handler_goals: str,
     ) -> list[tuple[str, dict[str, Any]]]:
-        visible = {ref.id for ref in references}
+        source_map = reference_map(references)
+        visible = set(source_map)
         pressures = dossier.state.pressures if dossier.state else ()
         active = [
             (
@@ -493,7 +502,7 @@ class DirectorInitiative:
                 {
                     "id": item.pressure_id,
                     "plan": item.pressure.model_dump(mode="json"),
-                    "evidence": list(item.knowledge_refs),
+                    "evidence": [source_map[identity].id for identity in item.knowledge_refs],
                 },
             )
             for item in pressures
@@ -561,6 +570,8 @@ class DirectorInitiative:
                 else initiative_play_options(self.context, c, scene, actor)
             ),
         }
+        if candidate.get("competing"):
+            role["initiative"]["competing_priorities"] = candidate["competing"]
         if dialogue:
             role["question"] = selected["quote"]
         revision = _digest((role, candidate["native_guard"]))

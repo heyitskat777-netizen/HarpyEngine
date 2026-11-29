@@ -314,6 +314,12 @@ class DirectorReactionService:
                 raise WorkflowError("NATIVE_ROUTE_REQUIRED: identify actual pending native work.")
         elif proposal.route != "none" or proposal.source_work_id is not None:
             raise WorkflowError("REACTION_AUTHORITY: dialogue cannot carry native execution.")
+        if proposal.fiction and proposal.fiction.uses:
+            from girlframe.services.activity_fiction import ActivityFiction
+
+            ActivityFiction(self.context).check_use(
+                c, scene, ActorRef.model_validate(packet["actor"]), proposal.fiction
+            )
         self._route(c, gm, scene, proposal)
         if packet.get("initiative") and (prior := self._initiative_proposal(c, scene, request)):
             return {"id": prior, "effects_applied": False}

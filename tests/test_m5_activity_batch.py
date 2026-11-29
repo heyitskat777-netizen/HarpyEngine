@@ -882,6 +882,137 @@ def deliver_handler(relay, draft, key):
     return relay.app.write(ADMIN, key, relay.scene, "handler-deliver", {"draft": draft})
 
 
+@pytest.mark.parametrize("scenario", ["invented", "private", "superseded", "available"])
+def test_handler_action_use_rechecks_attestation_through_review_and_reopen(relay, scenario):
+    world = relay.session.worldbuilding
+    approval = relay.store.policy.m3_approval
+    assert approval is not None
+    relay.store.policy = relay.store.policy.model_copy(
+        update={
+            "m3_approval": approval.model_copy(
+                update={"subsystems": approval.subsystems | {"world"}}
+            )
+        }
+    )
+    subject = {"kind": "faction", "id": "maintenance"}
+    world.world.faction(
+        ADMIN,
+        "fixture-maintenance",
+        state(relay.game).revision,
+        Faction(id=subject["id"], name="Maintenance", kind="political", cells=()),
+    )
+    key = "service-panel"
+    location = "The maintenance service panel is within reach."
+    relay.line("panel-question", PLAYER, "Is there anything we can inspect from here?")
+    relay.output = lambda packet: {
+        "kind": "WORLD_EVENT_PROPOSAL",
+        "action": detail(key=key, subject=subject, text=location).model_dump(mode="json"),
+        "source_refs": [packet["references"][0]["id"]],
+    }
+    outcome = relay.run_batch()
+    assert outcome["status"] == "world_review"
+    proposal = outcome["proposal_id"]
+    world.review(ADMIN, "panel-review", relay.scene, proposal, "approve", "Set the scene.")
+    committed = world.confirm(ADMIN, "panel-confirm", relay.scene, proposal)
+    handler, pilot = roles(relay.observer, relay.scene)
+    with relay.store.engine.connect() as c:
+        row = relay.observer._scene(c, relay.scene)
+        room = relay.session.knowledge._actors(c, row)
+    visible = (handler, pilot) if scenario == "private" else room
+    [reference] = world.disclose(
+        ADMIN, "panel-disclosure", relay.scene, committed["id"], location, visible
+    )["reference_ids"]
+    portrayal = relay.app.read(ADMIN, relay.scene, "portrayal-preview", handler.token)
+    actor = handler.model_dump(mode="json")
+    memory = relay.app.write(
+        ADMIN,
+        "panel-memory",
+        relay.scene,
+        "portrayal-memory",
+        {
+            "actor": actor,
+            "version": portrayal["dossier_version"],
+            "memory": {
+                "kind": "decision_evidence",
+                "text": "The maintenance service panel.",
+                "decision": {
+                    "kind": "route",
+                    "status": "available",
+                    "key": key,
+                    "reference": reference,
+                },
+            },
+        },
+    )
+    relay.app.write(
+        ADMIN, "panel-memory-confirm", "", "portrayal-confirm", {"actor": actor, "id": memory["id"]}
+    )
+    initial = relay.canon_and_time()
+
+    def act(packet):
+        [entry] = packet["persona"]["state"]["decision_evidence"]
+        assert (entry["key"], entry["reference"]) == (key, reference)
+        result = relay.readback(packet)
+        action = "I turn the tide dial." if scenario == "invented" else "I inspect the panel."
+        return result | {
+            "source_refs": [*result["source_refs"], reference],
+            "fiction": {
+                "own_action": action,
+                "uses": {
+                    "key": "tide-dial" if scenario == "invented" else key,
+                    "reference": reference,
+                },
+            },
+        }
+
+    relay.output = act
+    relay.reports(prefix="panel-report")
+    result = relay.run_batch()
+    if scenario == "invented":
+        assert result == {"status": "rejected", "reason": "fiction_action_unavailable"}
+    else:
+        assert result["status"] == "draft"
+        draft = result["draft_id"]
+        if scenario == "private":
+            with pytest.raises(WorkflowError, match="HANDLER_DELIVERY_KNOWLEDGE"):
+                relay.approve(draft)
+        else:
+            approved = relay.approve(draft)
+            assert approved["delivery_pending"] and not approved["effects_applied"]
+            if scenario == "superseded":
+                world.world.develop(
+                    ADMIN,
+                    "panel-closed",
+                    state(relay.game).revision,
+                    detail(
+                        key=key,
+                        subject=subject,
+                        text="The shutter now covers the panel.",
+                        supersedes=committed["native"]["id"],
+                    ).development,
+                    source_proposal="fixture-panel-closure",
+                )
+                initial = relay.canon_and_time()
+                with pytest.raises(
+                    WorkflowError, match="STALE_HANDLER_DRAFT|FICTION_ACTION_UNAVAILABLE"
+                ):
+                    deliver_handler(relay, draft, "blocked-panel")
+            else:
+                delivery = deliver_handler(relay, draft, "delivered-panel")
+                assert not delivery["effects_applied"]
+                relay.store.engine.dispose()
+                relay.connect()
+                assert deliver_handler(relay, draft, "retry-panel") == delivery
+
+    count = 1 if scenario == "available" else 0
+    for listener in (ADMIN, PLAYER, OTHER):
+        contributions = relay.session.conversation.delivery.contributions(listener, relay.scene)
+        assert len(contributions) == count
+        if contributions:
+            assert contributions[0]["action"] == "I inspect the panel."
+    assert relay.canon_and_time() == initial
+
+
 @pytest.mark.parametrize("keep_reference", [True, False])
 def test_reviewed_cue_survives_later_unrelated_pilot_turn(relay, keep_reference):
     line = "The clerk looked at my empty line and read out what she figured I'd say."

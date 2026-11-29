@@ -42,6 +42,74 @@ class DossierMemorySource(Contract):
     consent_generation: int = Field(ge=0)
 
 
+DecisionKey = Annotated[
+    str, StringConstraints(min_length=1, max_length=80, pattern=r"^[a-z0-9][a-z0-9:_-]*$")
+]
+
+
+class DecisionEvidence(Contract):
+    """A reviewed index into known sources, not an additional event or permission."""
+
+    key: DecisionKey
+    kind: Literal["commitment", "custody", "work", "route", "boundary"]
+    status: Literal[
+        "offered",
+        "accepted",
+        "kept",
+        "missed",
+        "withdrawn",
+        "renegotiated",
+        "proposed",
+        "completed",
+        "available",
+        "unavailable",
+        "refused",
+        "released",
+    ]
+    reference: str = Field(min_length=1, max_length=100)
+    # Earlier independent acknowledgement, not a second copy of the same source.
+    acknowledgement: str | None = Field(
+        default=None, min_length=1, max_length=100, exclude_if=lambda value: value is None
+    )
+    acceptance_reference: str | None = Field(
+        default=None, min_length=1, max_length=100, exclude_if=lambda value: value is None
+    )
+    subject: ActorRef | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def scoped_status(self) -> "DecisionEvidence":
+        allowed = {
+            "commitment": {"offered", "accepted", "kept", "missed", "withdrawn", "renegotiated"},
+            "custody": {"offered", "accepted"},
+            "work": {"proposed", "completed"},
+            "route": {"available", "unavailable"},
+            "boundary": {"refused", "released"},
+        }
+        needs_reply = self.kind == "commitment" and self.status in {
+            "accepted",
+            "kept",
+            "missed",
+            "renegotiated",
+        }
+        if (
+            self.status not in allowed[self.kind]
+            or self.kind in ("commitment", "boundary")
+            and self.subject is None
+            or needs_reply != (self.acknowledgement is not None)
+            or (self.kind == "commitment" and self.status in ("kept", "missed"))
+            != (self.acceptance_reference is not None)
+            or self.acknowledgement == self.reference
+            or self.acceptance_reference is not None
+            and self.acceptance_reference in (self.reference, self.acknowledgement)
+        ):
+            raise ValueError("Use the evidence and counterpart required for this decision status.")
+        return self
+
+    @property
+    def identity(self) -> tuple[str, str, ActorRef | None]:
+        return self.kind, self.key, self.subject
+
+
 class RelationshipTerm(RelationshipPerspective):
     term: TermKind
     knowledge_refs: tuple[str, ...] = Field(min_length=1, max_length=10)
@@ -109,7 +177,14 @@ class DossierPressure(DossierPerspective):
 
 class DossierMemoryEdit(DossierPerspective):
     kind: Literal[
-        "pressures", "promises", "beliefs", "obligations", "experiences", "relationships", "terms"
+        "pressures",
+        "promises",
+        "beliefs",
+        "obligations",
+        "experiences",
+        "relationships",
+        "terms",
+        "decision_evidence",
     ]
     subject: ActorRef | None = None
     term: TermKind | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -117,9 +192,14 @@ class DossierMemoryEdit(DossierPerspective):
         default=None, min_length=1, max_length=100, exclude_if=lambda value: value is None
     )
     pressure: PressurePlan | None = Field(default=None, exclude_if=lambda value: value is None)
+    decision: DecisionEvidence | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def memory_shape(self) -> "DossierMemoryEdit":
+        if (self.kind == "decision_evidence") != (self.decision is not None):
+            raise ValueError("File a decision status with its actual evidence.")
+        if self.decision and self.knowledge_refs:
+            raise ValueError("Decision evidence carries its own exact references.")
         if (self.kind in ("relationships", "terms")) != (self.subject is not None):
             raise ValueError("A relationship perspective names the other character")
         if (self.kind == "terms") != (self.term is not None) or (
@@ -267,12 +347,17 @@ class DossierState(Contract):
     terms: tuple[RelationshipTerm, ...] = Field(
         default=(), max_length=10, exclude_if=lambda value: not value
     )
+    decision_evidence: tuple[DecisionEvidence, ...] = Field(
+        default=(), max_length=12, exclude_if=lambda value: not value
+    )
     continuity: tuple[DossierContinuity, ...] = Field(
         default=(), max_length=12, exclude_if=lambda value: not value
     )
 
     @model_validator(mode="after")
     def distinct_goals_and_relationships(self) -> "DossierState":
+        if len({item.identity for item in self.decision_evidence}) != len(self.decision_evidence):
+            raise ValueError("Keep one current status per actor and decision.")
         if len(set(self.goal_refs)) != len(self.goal_refs) or any(
             not x.strip() or len(x) > 100 for x in self.goal_refs
         ):
