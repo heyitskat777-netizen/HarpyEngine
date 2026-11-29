@@ -24,7 +24,9 @@ if ($Operation -eq 'Register') {
         throw 'This disposable VM already has a task or listener using the test identity.'
     }
     $account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $secure = ConvertTo-SecureString 'synthetic-rehearsal-only' -AsPlainText -Force
+    $secure = [System.Security.SecureString]::new()
+    foreach ($character in 'synthetic-rehearsal-only'.ToCharArray()) { $secure.AppendChar($character) }
+    $secure.MakeReadOnly()
     [pscredential]::new($account, $secure) |
         Export-Clixml -LiteralPath (Join-Path $controlPath 'fixture-credentials.clixml')
     $actionArgs = @{

@@ -25,6 +25,7 @@ jobs:
           "UV_PYTHON=$env:UV_PYTHON" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           uv sync --locked --all-groups
       - name: Verify protected settings, Task Scheduler, backup and rollback
+        shell: powershell
         env:
           HARPY_ACTIVITY_LOOPBACK_ONLY: '1'
           PYTHONPATH: ${{ github.workspace }}/harpy-activity-lab;${{ github.workspace }}/harpy-activity-lab/windows;${{ github.workspace }}/src
