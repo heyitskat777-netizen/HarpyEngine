@@ -501,7 +501,10 @@ class PrivateBattlefield(Battlefield):
                     if current.revision != state.revision:
                         raise BattlefieldChanged("Battlefield changed while loading. Please retry.")
                     self.project_destinations(
-                        connection, viewer, current, view["actions"],
+                        connection,
+                        viewer,
+                        current,
+                        view["actions"],
                         map_view.get("board", view["board"]),
                         (lambda cell: walkable(plan, cell)) if plan else None,
                     )

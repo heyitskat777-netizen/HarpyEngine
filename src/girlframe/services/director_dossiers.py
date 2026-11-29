@@ -716,8 +716,7 @@ class DirectorDossierService:
                 source = "handler"
             table = t.director_context["shadow"]
             c.execute(
-                table.insert()
-                .values(
+                table.insert().values(
                     campaign_id=self.store.campaign_id,
                     scene_id=scene,
                     id=identity,
@@ -727,7 +726,7 @@ class DirectorDossierService:
                             "proposal": proposal.model_dump(mode="json")
                             | {"portrayal_source": source},
                         }
-                    )
+                    ),
                 )
             )
         return source
@@ -858,9 +857,7 @@ class DirectorDossierService:
                     campaign_id=self.store.campaign_id,
                     scene_id=scene,
                     id=record_id,
-                    body_json=json.dumps(
-                        draft | {"proposal": proposal.model_dump(mode="json")}
-                    ),
+                    body_json=json.dumps(draft | {"proposal": proposal.model_dump(mode="json")}),
                 )
             )
             return {"id": proposal.id, "application": "controller_review_only"}

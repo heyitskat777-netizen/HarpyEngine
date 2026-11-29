@@ -1132,7 +1132,8 @@ def serve(
 
         def intake(self, campaign, viewer):
             return IntakeWork(
-                campaign.setup, viewer,
+                campaign.setup,
+                viewer,
                 lambda connection: self.may_manage_enrollment(campaign, connection, viewer),
             )
 
@@ -1592,7 +1593,8 @@ def serve(
                     _, viewer = self.session()
                     with setup.store.engine.connect() as connection:
                         record = setup.enrollment_choices.mentor_bonds(
-                            connection, viewer,
+                            connection,
+                            viewer,
                             may_observe=self.may_manage_enrollment(campaign, connection, viewer),
                         )
                     for row in record["records"]:
@@ -1627,12 +1629,11 @@ def serve(
                     if match[1] == "session-zero" and record.get("bot_managed"):
                         visible = set(record["members"]) | set(record.get("group_options", ()))
                         people = [
-                            person for person in setup.campaign_members(viewer)
+                            person
+                            for person in setup.campaign_members(viewer)
                             if person["id"] in visible
                         ]
-                        record["member_names"] = {
-                            person["id"]: person["name"] for person in people
-                        }
+                        record["member_names"] = {person["id"]: person["name"] for person in people}
                         if record.get("can_set_group") and setup.records:
                             artwork = setup.records.artwork()
                             record["member_portraits"] = {}
@@ -2456,12 +2457,16 @@ def serve(
                                 },
                             )
                         elif (
-                            campaign.managed and step == "creation-choice"
+                            campaign.managed
+                            and step == "creation-choice"
                             and data.get("operation") == "mentor"
                         ):
                             viewer = session[1]
                             receipt = setup.enrollment_choices.assign_mentor(
-                                viewer, key, data, handler=setup.handler,
+                                viewer,
+                                key,
+                                data,
+                                handler=setup.handler,
                                 may_manage=lambda c: self.may_manage_enrollment(
                                     campaign, c, viewer
                                 ),

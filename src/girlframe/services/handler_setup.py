@@ -23,11 +23,11 @@ if TYPE_CHECKING:
     from girlframe.engine.m2 import GameState
 
 
-def princess_needs_ace(
-    setup: HandlerSetup, owner: int, profile: dict[str, Any] | None
-) -> bool:
+def princess_needs_ace(setup: HandlerSetup, owner: int, profile: dict[str, Any] | None) -> bool:
     return bool(
-        profile and profile["girl_playbook"] == "PRINCESS" and not any(
+        profile
+        and profile["girl_playbook"] == "PRINCESS"
+        and not any(
             item.pilot.user_id == owner and item.pilot.character_revision == profile["revision"]
             for item in setup.princess_exceptions
         )
@@ -419,12 +419,15 @@ class HandlerService:
             roster = self._roster(connection)
             profile = roster.get(pilot.user_id)
             if (
-                profile is None or profile["revision"] != pilot.character_revision
+                profile is None
+                or profile["revision"] != pilot.character_revision
                 or profile["callsign"].casefold() == "recruit"
                 or str(pilot.user_id) in state.sheets
                 or not princess_needs_ace(previous, pilot.user_id, profile)
             ):
-                raise WorkflowError("Choose a Princess enrollment awaiting a current Status ruling.")
+                raise WorkflowError(
+                    "Choose a Princess enrollment awaiting a current Status ruling."
+                )
             if state.order:
                 conflict = state.order[0] != pilot.user_id
             else:
@@ -434,18 +437,35 @@ class HandlerService:
                 )
             if not conflict:
                 raise WorkflowError("This Princess can still take the starting Ace slot.")
-            changed = previous.model_copy(update={"princess_exceptions": tuple(
-                item for item in previous.princess_exceptions if item.pilot.user_id != pilot.user_id
-            ) + (ruling,)})
+            changed = previous.model_copy(
+                update={
+                    "princess_exceptions": tuple(
+                        item
+                        for item in previous.princess_exceptions
+                        if item.pilot.user_id != pilot.user_id
+                    )
+                    + (ruling,)
+                }
+            )
             if late_wing_eligible(state, changed, pilot.user_id, profile):
-                changed = changed.model_copy(update={"late_wings": tuple(
-                    item for item in changed.late_wings if item.user_id != pilot.user_id
-                ) + (pilot,)})
+                changed = changed.model_copy(
+                    update={
+                        "late_wings": tuple(
+                            item for item in changed.late_wings if item.user_id != pilot.user_id
+                        )
+                        + (pilot,)
+                    }
+                )
             return changed
 
         return self._save(
-            viewer, key, expected, "campaign.princess_status_ruled", ruling.model_dump(mode="json"),
-            lambda c: self.authorize(c, viewer), change,
+            viewer,
+            key,
+            expected,
+            "campaign.princess_status_ruled",
+            ruling.model_dump(mode="json"),
+            lambda c: self.authorize(c, viewer),
+            change,
         )
 
     def late_wing_requests(self, viewer: GuildViewer) -> list[dict[str, Any]]:

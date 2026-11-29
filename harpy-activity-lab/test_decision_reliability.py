@@ -210,7 +210,10 @@ def test_declined_bond_is_filed_privately_after_restart(tmp_path):
             assert not state["bonds"]
             (record,) = state["bond_history"]
             assert (record["id"], record["state"], record["context"], record["incoming"]) == (
-                bond["id"], "declined", PRIVATE_BOND, incoming,
+                bond["id"],
+                "declined",
+                PRIVATE_BOND,
+                incoming,
             )
         outsider = request(host, path + query, login(host, "other"))
         assert PRIVATE_BOND not in json.dumps(outsider)
@@ -224,24 +227,46 @@ def test_optional_second_starting_bond_follows_enrollment_into_profile(tmp_path)
         query = "?campaign=" + campaign
         primary = prepare_bond(host, first, second, query)
         brief = request(host, path + query, third)
-        request(host, path + "/profile" + query, third, {
-            "revision": brief["revision"], "callsign": "RELAY TWO",
-        })
+        request(
+            host,
+            path + "/profile" + query,
+            third,
+            {
+                "revision": brief["revision"],
+                "callsign": "RELAY TWO",
+            },
+        )
         state = request(host, path + query, first)
-        peer, = state["bond_setup"]["targets"]
-        extra = request(host, path + "/bond" + query, first, {
-            "target": peer["id"], "source_revision": state["bond_setup"]["source_revision"],
-            "target_revision": peer["revision"], "prompt": 0, "context": "",
-        })
+        (peer,) = state["bond_setup"]["targets"]
+        extra = request(
+            host,
+            path + "/bond" + query,
+            first,
+            {
+                "target": peer["id"],
+                "source_revision": state["bond_setup"]["source_revision"],
+                "target_revision": peer["revision"],
+                "prompt": 0,
+                "context": "",
+            },
+        )
         for token, offer in ((second, primary), (third, extra)):
-            request(host, path + "/bond-decision" + query, token, {
-                "id": offer["id"], "revision": offer["revision"], "decision": "accept",
-            })
+            request(
+                host,
+                path + "/bond-decision" + query,
+                token,
+                {
+                    "id": offer["id"],
+                    "revision": offer["revision"],
+                    "decision": "accept",
+                },
+            )
 
         def choose(bond_id, *, additional=False, status=HTTPStatus.OK):
             current = request(host, path + query, first)
             payload = {
-                "id": bond_id, "revision": current["revision"],
+                "id": bond_id,
+                "revision": current["revision"],
                 "character_revision": current["character_revision"],
             }
             if additional:
@@ -251,8 +276,10 @@ def test_optional_second_starting_bond_follows_enrollment_into_profile(tmp_path)
         choose(primary["id"])
         slots = request(host, path + query, first)["review"]["starting_bonds"]
         assert slots == {
-            "primary": primary["id"], "second": None,
-            "second_required": False, "second_options": [extra["id"]],
+            "primary": primary["id"],
+            "second": None,
+            "second_required": False,
+            "second_options": [extra["id"]],
         }
         choose(primary["id"], additional=True, status=HTTPStatus.CONFLICT)
         choose(extra["id"], additional=True)
@@ -266,35 +293,60 @@ def test_optional_second_starting_bond_follows_enrollment_into_profile(tmp_path)
     with role_activity(tmp_path, PILOT, bot_handler=True) as host:
         first = login(host, "role-pilot")
         live = request(host, path + query, first)["live_bonds"]
-        assert live["starting_waiting"] == [{
-            "callsign": "RELAY TWO", "depth": 1,
-            "origin": "Second starting Bond", "status": "Awaiting activation",
-        }]
-        pilot, = [row for row in live["options"] if row["depth"]]
+        assert live["starting_waiting"] == [
+            {
+                "callsign": "RELAY TWO",
+                "depth": 1,
+                "origin": "Second starting Bond",
+                "status": "Awaiting activation",
+            }
+        ]
+        (pilot,) = [row for row in live["options"] if row["depth"]]
         assert pilot["callsign"] == "RELAY ONE" and pilot["origin"] == "Starting Bond"
         assert live["npc_bonds"][0]["status"] == "Awaiting NPC assignment"
         third = login(host, "other")
         current = request(host, path + query, third)
         draft = selected("MOCKINGBIRD", "JANUS").model_dump(mode="json")
-        request(host, path + "/build" + query, third, {
-            "revision": current["revision"], "character_revision": current["character_revision"],
-            "draft": {key: value for key, value in draft.items() if key in OWNER_CREATION_FIELDS},
-        })
+        request(
+            host,
+            path + "/build" + query,
+            third,
+            {
+                "revision": current["revision"],
+                "character_revision": current["character_revision"],
+                "draft": {
+                    key: value for key, value in draft.items() if key in OWNER_CREATION_FIELDS
+                },
+            },
+        )
         current = request(host, path + query, third)
-        request(host, path + "/select-bond" + query, third, {
-            "id": extra["id"], "revision": current["revision"],
-            "character_revision": current["character_revision"],
-        })
+        request(
+            host,
+            path + "/select-bond" + query,
+            third,
+            {
+                "id": extra["id"],
+                "revision": current["revision"],
+                "character_revision": current["character_revision"],
+            },
+        )
         review = request(host, path + query, third)["review"]
         assert review["ready"]
-        request(host, path + "/review" + query, third, {
-            "revision": review["revision"], "fingerprint": review["fingerprint"],
-        })
+        request(
+            host,
+            path + "/review" + query,
+            third,
+            {
+                "revision": review["revision"],
+                "fingerprint": review["fingerprint"],
+            },
+        )
         request(host, path + "/activate" + query, third, {"fingerprint": review["fingerprint"]})
         live = request(host, path + query, first)["live_bonds"]
         assert not live["starting_waiting"]
         assert {(row["callsign"], row["origin"], row["depth"]) for row in live["options"]} == {
-            ("RELAY ONE", "Starting Bond", 1), ("RELAY TWO", "Second starting Bond", 1),
+            ("RELAY ONE", "Starting Bond", 1),
+            ("RELAY TWO", "Second starting Bond", 1),
         }
 
 
@@ -305,43 +357,56 @@ def test_profile_bond_change_is_private_and_survives_reopening(tmp_path):
         campaign = request(host, "/api/campaigns", first)["campaigns"][0]["id"]
         query = "?campaign=" + campaign
         bond = prepare_bond(host, first, second, query)
-        request(host, path + "/bond-decision" + query, second, {
-            "id": bond["id"], "revision": bond["revision"], "decision": "accept",
-        })
+        request(
+            host,
+            path + "/bond-decision" + query,
+            second,
+            {
+                "id": bond["id"],
+                "revision": bond["revision"],
+                "decision": "accept",
+            },
+        )
         activate(host, first, second, query, bond["id"])
         live = request(host, path + query, first)["live_bonds"]
-        peer, = live["options"]
+        (peer,) = live["options"]
         assert peer["depth"] == 1
-        offer = request(host, path + "/live-bond" + query, first, {
-            "actor": live["actor"], "peer": peer["token"], "revision": live["revision"],
-            "after": 2,
-        })
+        offer = request(
+            host,
+            path + "/live-bond" + query,
+            first,
+            {
+                "actor": live["actor"],
+                "peer": peer["token"],
+                "revision": live["revision"],
+                "after": 2,
+            },
+        )
         assert offer["dm_receipt"]
         payload = {"id": offer["id"], "decision": "accept"}
         request(host, path + "/live-bond-decision" + query, outsider, payload, HTTPStatus.CONFLICT)
     with role_activity(tmp_path, PILOT, bot_handler=True, inbox=True) as host:
         first, second = [login(host, code) for code in ("role-pilot", "invited")]
         before = request(host, path + query, second)["live_bonds"]
-        waiting, = before["requests"]
+        (waiting,) = before["requests"]
         assert waiting["id"] == offer["id"] and waiting["incoming"]
         assert waiting["status"] == "pending" and before["options"][0]["depth"] == 1
         filed = request(
             host, path + "/live-bond-decision" + query, second, payload, key="file-depth"
         )
-        assert request(
-            host, path + "/live-bond-decision" + query, second, payload, key="file-depth"
-        ) == filed
+        assert (
+            request(host, path + "/live-bond-decision" + query, second, payload, key="file-depth")
+            == filed
+        )
     with role_activity(tmp_path, PILOT, bot_handler=True) as host:
         for code in ("role-pilot", "invited"):
             token = login(host, code)
             saved = request(host, path + query, token)
-            new_peer, = saved["live_bonds"]["options"]
-            record, = saved["live_bonds"]["requests"]
+            (new_peer,) = saved["live_bonds"]["options"]
+            (record,) = saved["live_bonds"]["requests"]
             assert new_peer["depth"] == 2 and record["status"] == "accepted"
             assert record["id"] == offer["id"] and saved["bonds"][0]["id"] == bond["id"]
-            assert all(
-                pilot["relationships"][0]["depth"] == "Intense" for pilot in saved["cadre"]
-            )
+            assert all(pilot["relationships"][0]["depth"] == "Intense" for pilot in saved["cadre"])
 
 
 def test_mission_decisions_are_private_and_revision_checked_across_restarts(tmp_path):
@@ -548,7 +613,8 @@ def test_scene_invite_is_private_and_joins_only_on_owner_acceptance(tmp_path):
         for participant in (first, second):
             state = request(host, path + query, participant)
             assert all(row["id"] != room for row in state["scene_activity"])
-            assert next(row for row in state["directory"]["rooms"] if row["id"] == room)["archived_at"]
+            archived = next(row for row in state["directory"]["rooms"] if row["id"] == room)
+            assert archived["archived_at"]
 
 
 def local_pilot(host, label):

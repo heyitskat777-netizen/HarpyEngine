@@ -107,9 +107,13 @@ def cadre_relationships(state, roster):
         for own, other in ((first, second), (second, first)):
             labels = roles.get((own, other), [])
             if level or labels:
-                links[own].append({
-                    "callsign": state.sheets[other].callsign, "depth": level, "roles": labels,
-                })
+                links[own].append(
+                    {
+                        "callsign": state.sheets[other].callsign,
+                        "depth": level,
+                        "roles": labels,
+                    }
+                )
     return {
         uid: sorted(items, key=lambda item: item["callsign"].casefold())
         for uid, items in links.items()
@@ -124,7 +128,8 @@ def starting_bond_choices(sheet):
         "second": sheet.creation.additional_starting_bond_id,
         "second_required": sheet.required_starting_bonds == 2,
         "second_options": [
-            bond.id for bond in sheet.bonds
+            bond.id
+            for bond in sheet.bonds
             if primary and bond.counterpart != primary.counterpart and bond.depth == "Personal"
         ],
     }
@@ -1033,9 +1038,9 @@ class PlayerSetup:
     def live_bond_requests(self, viewer, identity=None):
         with self.store.engine.connect() as c:
             state = load_state(c, self.store.campaign_id)
-            return self.live_bonds.view(
-                c, viewer, state, identity=identity, include_options=False
-            )["requests"]
+            return self.live_bonds.view(c, viewer, state, identity=identity, include_options=False)[
+                "requests"
+            ]
 
     def starting_bonds_on_profile(self, c, viewer, state, sheet, result):
         own = str(viewer.user_id)
@@ -1056,8 +1061,7 @@ class PlayerSetup:
         # Older enrollments could countersign a second agreement after activation.
         # Only label it as the additional slot when the approved peer is unambiguous.
         extra = [
-            peer for peer, level in approved.items()
-            if peer not in starters and level == "Personal"
+            peer for peer, level in approved.items() if peer not in starters and level == "Personal"
         ]
         if primary and "Second starting Bond" not in starters.values() and len(extra) == 1:
             starters[extra[0]] = "Second starting Bond"
@@ -1071,12 +1075,14 @@ class PlayerSetup:
             profile = self.bonds._profile(c, peer)
             if not profile:
                 continue
-            waiting.append({
-                "callsign": json.loads(profile["public_json"])["callsign"],
-                "depth": 1 if level == "Personal" else 2,
-                "origin": starters.get(peer, "Starting Bond agreement"),
-                "status": "Awaiting activation",
-            })
+            waiting.append(
+                {
+                    "callsign": json.loads(profile["public_json"])["callsign"],
+                    "depth": 1 if level == "Personal" else 2,
+                    "origin": starters.get(peer, "Starting Bond agreement"),
+                    "status": "Awaiting activation",
+                }
+            )
         result["starting_waiting"] = sorted(waiting, key=lambda row: row["callsign"].casefold())
 
     def profile_bonds(self, c, viewer, state):
@@ -1087,22 +1093,29 @@ class PlayerSetup:
         sheet = state.sheets[str(viewer.user_id)]
         self.starting_bonds_on_profile(c, viewer, state, sheet, result)
         actor = current_ref(state, viewer.user_id)
-        links = {
-            link.slot: link.npc for link in state.world.starting_npc_links
-            if link.owner == viewer.user_id and link.character_id == actor.incarnation
-        } if state.world else {}
+        links = (
+            {
+                link.slot: link.npc
+                for link in state.world.starting_npc_links
+                if link.owner == viewer.user_id and link.character_id == actor.incarnation
+            }
+            if state.world
+            else {}
+        )
         draft = sheet.review.creation
         roles = NPC_ROLES.get(draft.girl_playbook, ())
         for entry in draft.npc_bonds:
             if entry.slot in links:
                 continue
             role = roles[entry.slot] if entry.slot < len(roles) else "Starting NPC"
-            result["npc_bonds"].append({
-                "callsign": entry.name.strip() or role,
-                "depth": 1,
-                "origin": "Starting NPC Bond",
-                "status": "Awaiting NPC assignment",
-            })
+            result["npc_bonds"].append(
+                {
+                    "callsign": entry.name.strip() or role,
+                    "depth": 1,
+                    "origin": "Starting NPC Bond",
+                    "status": "Awaiting NPC assignment",
+                }
+            )
         if result["npc_bonds"] and state.world:
             result["npc_assignment"] = WorldService(MissionService(self.store)).bond_options(viewer)
         handler_bond = state.handler not in (None, viewer.user_id) and state.bonds.get(
@@ -1140,7 +1153,8 @@ class PlayerSetup:
                 state = load_state(connection, self.store.campaign_id)
                 live_bonds = (
                     self.live_bonds.view(connection, viewer, state, include_options=False)
-                    if self.bound_roster else None
+                    if self.bound_roster
+                    else None
                 )
             record = {
                 "stage": "handler",
@@ -1157,9 +1171,13 @@ class PlayerSetup:
                 "live_bonds": live_bonds,
             }
             if self.records:
-                pilot_callsigns = {identity: sheet.callsign for identity, sheet in state.sheets.items()}
+                pilot_callsigns = {
+                    identity: sheet.callsign for identity, sheet in state.sheets.items()
+                }
                 try:
-                    relay_pilots = [str(uid) for uid in self.game.scene_info(viewer, SCENE).get("pilots", ())]
+                    relay_pilots = [
+                        str(uid) for uid in self.game.scene_info(viewer, SCENE).get("pilots", ())
+                    ]
                 except WorkflowError:
                     relay_pilots = []
                 record["scene_activity"] = scene_activity(
@@ -1231,7 +1249,12 @@ class PlayerSetup:
             with self.store.engine.connect() as connection:
                 mentor = self.handler_setup.mentor_for(connection, viewer.user_id)
         for item in self.bonds.list(viewer):
-            if item["stale"] or item["state"] not in ("pending", "accepted", "declined", "withdrawn"):
+            if item["stale"] or item["state"] not in (
+                "pending",
+                "accepted",
+                "declined",
+                "withdrawn",
+            ):
                 continue
             if not self.bound_roster and str(self.recruit.user_id) not in (
                 item["source_id"],
@@ -1284,7 +1307,8 @@ class PlayerSetup:
                 )
                 live_bonds = (
                     self.profile_bonds(connection, viewer, game_state)
-                    if self.bound_roster else None
+                    if self.bound_roster
+                    else None
                 )
             pilot_callsigns = {actor: sheet.callsign for actor, sheet in game_state.sheets.items()}
         else:
@@ -1462,14 +1486,14 @@ class PlayerSetup:
                     "frame": own_sheet["frame"],
                     "upgrades": frame_upgrades(self.play_registry, own_sheet.get("frame_runtime")),
                     "starting_requisition": self.play_registry.entry(requisition.rule_id).title
-                    if requisition else None,
+                    if requisition
+                    else None,
                     "frame_name": (
                         own_sheet.get("frame_runtime") or own_sheet["review"]["creation"]
                     )["frame_name"],
                     "tags": [tag["label"] for tag in own_sheet["tags"]],
                     "tag_states": [
-                        {"name": tag["label"], "marked": tag["marked"]}
-                        for tag in own_sheet["tags"]
+                        {"name": tag["label"], "marked": tag["marked"]} for tag in own_sheet["tags"]
                     ],
                     "identities": [
                         {"name": identity["name"], "marked": identity["marked"]}

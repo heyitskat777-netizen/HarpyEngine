@@ -732,9 +732,7 @@ class SessionZeroService:
                 statuses[uid] = "attached" if sheet == submission.sheet else "refresh"
         return statuses
 
-    def _input_status(
-        self, c: Connection, current: SessionZero, game: GameState
-    ) -> dict[str, str]:
+    def _input_status(self, c: Connection, current: SessionZero, game: GameState) -> dict[str, str]:
         statuses = {}
         for uid in current.pilots:
             owner = str(uid)
