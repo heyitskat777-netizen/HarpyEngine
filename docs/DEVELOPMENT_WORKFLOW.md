@@ -99,42 +99,56 @@ deployment and publication remain outside this path; the bot stays off.
 
 ## Continuous integration
 
-Keep the existing `offline-foundation` job/check name and release gates. The CI
-workflow uses an explicit, short pytest selection in `.github/ci-tests.txt`; update
-it at each bounded integration handoff with the required normal branches and
-affected integrity checks. This is a list of existing pytest paths/node IDs, not
-an automatic dependency-selection framework. A missing/empty selection fails.
+For merges to `main`, verify the exact integration tree against the current main
+base. Record the base SHA, candidate SHA, affected behavior and dependent
+engine/Activity workflows. Changes to the candidate or its base invalidate any
+previous claim of verification for that pair. Evidence can be reused for an
+unchanged source tree and scope when the exact differences and separately
+verified additions are recorded. Never assume a previous green check applies
+to a different tree.
 
-Normal pushes/PRs run that focused selection and static checks on the changed
-Python files, including tests and shared modules. Ordinary Markdown under
-`docs/`/`reports/`, README and AGENTS skips gameplay tests; runtime rules, JSON
-contracts, configuration, Python changes, deletions and moves across that boundary
-do not qualify as ordinary documentation. Runtime-registry, original planning
-and publishable/manifest checks remain. Branch concurrency cancels superseded
-push/PR runs for the same source branch; it does not reuse a completed result.
+`tools/ci_change_scope.py` is the standing changed-area map. It maps feature
+writers and shared boundaries to explicit engine, standalone Activity,
+Activity integration and browser checks. A changed test can add coverage, but
+test-file names alone do not decide which dependent behavior to run. A
+runtime deletion or rename uses the old path as well as any new path. Ordinary
+Markdown-only changes may skip gameplay with a recorded reason. Unmapped
+runtime changes, missing or ambiguous diffs, and changes to broad authority,
+rules, persistence or test infrastructure select full verification. The
+legacy `.github/ci-tests.txt` list is not the merge gate.
 
-For the final M3 candidate, run the workflow manually with `full_suite=true`
-against the exact candidate, or run the full local commands if dispatch is not
-available on that branch. Dispatch availability depends on the workflow existing
-on GitHub's default branch; do not change `main` merely to expose it. Full mode
-runs global lint/format/types, the complete pytest regression and the same CLI,
-contract and repository checks. The focused job's green result never substitutes
-for this required final verification or for independent/player review. No branch
-protection or required-check settings are changed by this workflow adjustment.
+PR runs verify the merge tree for the requested head against a freshly fetched
+target. A stale or unavailable PR base triggers full diagnostics and cannot satisfy the
+merge gate. Refresh the PR and its checks before approval.
+A main push compares the event's pre-push SHA with the actual pushed SHA.
+A non-main push tests its exact head against fetched main, but cannot substitute
+for the PR merge tree. A PR and a branch push are independent runs. Keep the
+existing `offline-foundation` and `offline-activity` check names. Completion
+requires every selected suite. An unexpected skipped required job is a failure.
 
-Required local final-candidate commands (run against the frozen source; retain
-CLI, registry, planning and repository checks from CI as well):
+For local candidate reproduction and scope evidence:
 
 ```bash
-.venv/bin/ruff check .
-.venv/bin/ruff format --check .
-.venv/bin/mypy
-.venv/bin/pytest -q --junitxml=var/m3-final-candidate.xml
+base=$(git rev-parse origin/main)
+head=$(git rev-parse HEAD)
+uv run --no-sync python tools/ci_change_scope.py --base "$base" --head "$head"
+uv run --no-sync python tools/ci_change_scope.py --run static
 ```
 
-CI artifacts record the checked commit, comparison base and focused/documentation/
-full scope alongside actual JUnit results. Latest remote failure and repairs
-belong in the existing acceptance report; do not call local checks remote CI.
+Read `var/ci-scope.txt` and run the selected `--run engine`, `--run activity`,
+`--run integration` and `--run browser` lanes with the same checkout and
+fixture environment defined in CI. CI uploads the plan, JUnit results and browser check outcomes.
+Record skipped or incomplete coverage explicitly, including an unfinished
+lane or a real-service operation not validated by synthetic tests. Do not
+re-run old main simply to repeat existing evidence.
+
+Manual `workflow_dispatch` with `full_suite=true` still selects an independent
+full candidate run, regardless of changes. Preserve global static checks,
+repository and rules contracts, runtime provenance and offline fixtures. A
+merge-gate result is not release eligibility. The separate updater's hosted
+full-release evidence, confirmed-empty installation window and verified backup
+requirements remain in place, as do independent/player review responsibilities.
+No branch protection settings or deployment authority are changed here.
 
 ## Context and reporting
 
