@@ -8,39 +8,58 @@ const coreStatus = {
 };
 
 const corePresets = {
-  "relay-watch": {
-    label:"Relay Watch",
-    appearance:"A smoked-glass Core with three pale bands that pulse in sequence.",
-    heat:0,
-    identities:["Watchful","Signalbound"],
-    exposed:false,
-    account:"Draft source · Controller inspection and prior relay log.",
-    assets:[
-      {name:"Signal Lens",description:"A faceted lens that flashes when a relay answers.",damaged:false},
-    ],
-  },
-  "field-retrieval": {
-    label:"Field Retrieval",
-    appearance:"An amber Core exposed in a chipped cradle wrapped in recovery mesh.",
-    heat:2,
-    identities:["Persistent","Search and Retrieve"],
-    exposed:true,
-    account:"Draft source · Controller inspection and recovery inventory.",
-    assets:[
-      {name:"Retrieval Clamp",description:"A folding equipment clamp with a split hinge.",damaged:true},
-      {name:"Guide Line",description:"A braided lead marked with three reflective knots.",damaged:false},
-    ],
-  },
-  "perimeter-hold": {
-    label:"Perimeter Hold",
-    appearance:"A matte ceramic Core behind a shutter etched with concentric rings.",
+  bereaved: {
+    label:"Bereaved · Cadre fixation",
+    appearance:"A silver face with tear tracks in the skin. Two folded wings disappear into the cockpit lining.",
     heat:1,
-    identities:["Steadfast","Territorial"],
+    identities:["Free","Grieving","Loyal"],
     exposed:false,
-    account:"Draft source · Controller inspection and perimeter shift record.",
+    account:"A former escort shut down its Frame when it recognized a surviving wingmate in the recovery detail. At intake it still turned toward that pilot's callsign.",
+    risk:"May take JANUS to retrieve a lost wingmate or carry a survivor into Voidspace in the name of rescue.",
     assets:[
-      {name:"Anchor Harness",description:"A worn harness with a stiff locking buckle.",damaged:false},
-      {name:"Threshold Marker",description:"A luminous marker whose outer casing is cracked.",damaged:true},
+      {name:"Funeral Voice",description:"A second voice under its own repeats missing pilots' callsigns in their cadence.",damaged:false},
+      {name:"Folded Pinions",description:"The torn wing folds still reach toward the last voice they recognized.",damaged:true},
+    ],
+  },
+  evangelist: {
+    label:"Evangelist · Void influence",
+    appearance:"Pale geometric patterns bloom behind translucent skin. The Core smiles as each pattern closes.",
+    heat:2,
+    identities:["Free","Ecstatic","Persuasive"],
+    exposed:false,
+    account:"A surviving pilot testified that the Harpy offered to show it how life felt beyond Foundation orders. The Core still regards that encounter as a rescue.",
+    risk:"It offers its pilot freedom from the Foundation. When their Bond deepens to Intense or deepens while Intense, the pilot gains Void.",
+    assets:[
+      {name:"Patterned Cortex",description:"Keeps fragments of its rebirth as branching patterns it can recall with exquisite clarity.",damaged:false},
+      {name:"Memory Lantern",description:"A film of tissue behind its eyes projects glimpses of the sky it remembers beyond Realspace.",damaged:false},
+      {name:"Borrowed Cadence",description:"Its voice keeps the comforting rhythm of a familiar briefing after the words start to change.",damaged:false},
+    ],
+  },
+  "cadre-hunter": {
+    label:"Cadre Hunter · Ambush tactics",
+    appearance:"One open eye lies in an exposed cradle of dark muscle. Sensory filaments follow movement along the cockpit seam.",
+    heat:3,
+    identities:["Free","Dangerous","Exacting"],
+    exposed:true,
+    account:"A former Foundation weapons evaluator anticipated the cadre's fallback maneuvers and overwhelmed the units sent to contain it. Recovered alive when its Frame went inert.",
+    risk:"Would turn JANUS and its Void-touched Frame Assets on the cadre, using the drills it learned in Foundation service.",
+    assets:[
+      {name:"Counterdrill Memory",description:"Recalls the moment in each Foundation drill when a pilot acts before stopping to look.",damaged:false},
+      {name:"Ranging Filaments",description:"Fine sensory threads tremble a beat before a Frame's footfall shakes the deck.",damaged:false},
+      {name:"Bracing Plates",description:"The outer plates fractured during recovery. The underlying bone still shifts to take an impact.",damaged:true},
+    ],
+  },
+  "rift-runner": {
+    label:"Rift Runner · Voidspace escape",
+    appearance:"An exposed Core behind the remains of a clear shell. One fold of its torn membrane stays dark under the examination lamp.",
+    heat:0,
+    identities:["Free","Elusive","Unbroken"],
+    exposed:true,
+    account:"Escaped earlier defeats through rifts. On each return its old wounds had closed. On the last interception its Frame shut down before it could flee.",
+    risk:"Can retreat into Voidspace and return repaired. Previous escapes left open rifts the recovery detail could not follow.",
+    assets:[
+      {name:"Void Compass",description:"A blind cluster of sensory organs turns toward routes it recognizes through the Void.",damaged:false},
+      {name:"Folding Membrane",description:"A torn mantle that still tries to furl around the Core as it did during its escapes.",damaged:true},
     ],
   },
 };
@@ -96,11 +115,15 @@ export function intakeUI(read, write, element, dialog, refresh, scope, viewer) {
 
   function coreFacts(contents, feedback, record, done) {
     const form = element("form");
-    const preset = control(form, "preset", "Core preset", {
+    const preset = control(form, "preset", "Recovered Harpy profile", {
       options:[["","Custom"], ...Object.entries(corePresets).map(([id, entry]) => [id,entry.label])],
       required:false,
     });
-    form.append(element("p", "Selecting a preset or Custom replaces the draft. Edit the facts before filing."));
+    form.append(element("p", "Selecting a profile or Custom replaces any unsaved edits."));
+    const assessment = element("p");
+    assessment.setAttribute("role", "status");
+    assessment.hidden = true;
+    form.append(assessment);
     const appearance = control(form, "appearance", "Original Core appearance", {multiline:true,maxLength:1200});
     const heat = control(form, "heat", "Current Heat");
     heat.type = "number";
@@ -152,7 +175,9 @@ export function intakeUI(read, write, element, dialog, refresh, scope, viewer) {
       heat.value = selected?.heat ?? "";
       identities.value = selected?.identities.join("\n") ?? "";
       exposed.value = yesNo(selected?.exposed);
-      account.value = selected?.account ?? "";
+      assessment.textContent = selected ? `Containment risk · ${selected.risk}` : "";
+      assessment.hidden = !selected;
+      account.value = selected ? `Draft recovery report · ${selected.account}\n${assessment.textContent}` : "";
       count.value = String(selected?.assets.length ?? 0);
       for (const [index, fields] of assetFields.entries()) {
         const asset = selected?.assets[index];
