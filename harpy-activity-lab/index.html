@@ -237,6 +237,7 @@
           <div class="actions facilitator-tools">
             <button id="facilitator-plan-file" type="button" aria-haspopup="dialog">Campaign plan</button>
             <button id="facilitator-ai-review" type="button" hidden>Review Handler and Director Plays</button>
+            <button id="facilitator-handler-setup" type="button" aria-haspopup="dialog" hidden>Handler character sheet</button>
             <button id="facilitator-speech" type="button" aria-haspopup="dialog" aria-describedby="facilitator-speech-status">Speak as Handler</button>
             <button id="facilitator-dossiers-link" type="button">Campaign dossiers</button>
           </div>
@@ -737,6 +738,7 @@ const facilitatorPlanRecord = document.getElementById("facilitator-plan-record")
 const facilitatorPlan = document.getElementById("facilitator-plan");
 const facilitatorPlanFile = document.getElementById("facilitator-plan-file");
 const facilitatorAIReview = document.getElementById("facilitator-ai-review");
+const facilitatorHandlerSetup = document.getElementById("facilitator-handler-setup");
 const facilitatorSpeech = document.getElementById("facilitator-speech");
 const handlerSpeech = document.getElementById("handler-speech");
 let refreshReviewedScenes;
@@ -745,6 +747,22 @@ for (const button of [facilitatorPlan, facilitatorPlanFile]) {
   button.addEventListener("click", () => openCampaignPlan(button));
 }
 facilitatorAIReview.addEventListener("click", () => ui.openSetupSection("campaign-setup-reviewed"));
+facilitatorHandlerSetup.addEventListener("click", async () => {
+  if (!currentPlayer?.can_file_handler_sheet) return;
+  const {dialog, contents, feedback} = reviewDialog("Handler character sheet", facilitatorHandlerSetup);
+  dialog.id = "facilitator-handler-sheet";
+  contents.className = "terminal-panel facilitator-review-panel handler-sheet-form";
+  const campaign = perspectiveKey();
+  const current = () => dialog.open && perspectiveKey() === campaign && currentPlayer?.can_file_handler_sheet;
+  try {
+    const {mountFacilitatorHandlerSheet} = await import("/p2-desk.js");
+    await mountFacilitatorHandlerSheet(contents, feedback, async (path, options) =>
+      responseData(await activityFetch(path, options)), current,
+      () => refreshScene().catch(error => { if (current()) feedback.textContent = error.message; }));
+  } catch (error) {
+    if (current()) feedback.textContent = error.message;
+  }
+});
 document.getElementById("facilitator-dossiers-link").addEventListener("click", () => {
   const heading = document.getElementById("facilitator-dossiers-title");
   heading.focus({preventScroll:true});
@@ -926,6 +944,46 @@ async function openCampaignPlan(opener) {
     }
   }
   await readPlan();
+}
+
+const relationshipStatus = {pending:"Awaiting reply", accepted:"Countersigned", declined:"Declined", superseded:"Superseded"};
+
+async function openHandlerRelationship(item, opener) {
+  const {dialog, contents, feedback} = reviewDialog("Starting relationship", opener);
+  contents.className = "terminal-panel facilitator-review-panel";
+  const campaign = perspectiveKey();
+  const root = "/api/campaign-opening/persona-";
+  async function load() {
+    try {
+      const record = await activityFetch(root + "agreement/" + encodeURIComponent(item.id)).then(responseData);
+      if (!dialog.open || campaign !== perspectiveKey()) return;
+      const proposal = record.proposal;
+      const choice = proposal.bond ?? proposal.relationship;
+      const state = record.decision === "pending" && record.stale ? "Superseded" : relationshipStatus[record.decision];
+      contents.replaceChildren(reviewTerminalLine("Handler registry", state), reviewElement("h3", proposal.name),
+        reviewElement("p", choice.history));
+      if (choice.rank) {
+        contents.append(reviewElement("p", (choice.rank === "ace" ? "Ace" : "Dog")
+          + " · " + (choice.depth === 2 ? "Intense" : "Personal") + " Bond"));
+      }
+      if (proposal.phrases?.length) contents.append(reviewElement("p", proposal.phrases.join(", ")));
+      if (record.can_answer) {
+        const actions = reviewElement("div");
+        actions.className = "actions";
+        for (const [accept, label] of [[true, "Countersign relationship"], [false, "Decline relationship"]]) {
+          const form = reviewElement("form");
+          saveReview(form, label, root + "answer", () => ({id:item.id, revision:record.revision, accept}), feedback,
+            () => { load(); refreshScene().catch(error => { feedback.textContent = error.message; }); });
+          actions.append(form);
+        }
+        contents.append(actions);
+      }
+      feedback.textContent = "";
+    } catch (error) {
+      feedback.textContent = error.message;
+    }
+  }
+  await load();
 }
 
 function openHandlerSpeech(room, opener, review) {
@@ -1525,7 +1583,7 @@ const relayDelay = () => Math.max(0, relayCooldownUntil - Date.now());
 
 async function activityFetch(path, options = {}) {
   const target = new URL(path, location.origin);
-  const needsRelay = /^\/api\/(?:discord\/|activity\/(?:ai-|start-fresh)|campaign-opening\/session-zero)/.test(target.pathname);
+  const needsRelay = /^\/api\/(?:discord\/|activity\/(?:ai-|start-fresh)|campaign-opening\/(?:session-zero|facilitator-))/.test(target.pathname);
   if (options.method === "POST" && needsRelay && relayDelay()) {
     throw new Error(`The identity relay is rate-limiting this connection. Retry in ${Math.ceil(relayDelay() / 1000)} seconds.`);
   }
@@ -1921,6 +1979,11 @@ async function refreshScene() {
   }
   spool.identify(player.mailbox, player.callsign || "Handler");
   currentPlayer = player;
+  facilitatorHandlerSetup.hidden = !player.can_file_handler_sheet;
+  if (!player.can_file_handler_sheet || reviewContextChanged) {
+    const sheetDialog = document.getElementById("facilitator-handler-sheet");
+    if (sheetDialog?.open) sheetDialog.close();
+  }
   facilitatorPlanRecord.hidden = !player.can_review_plan;
   document.getElementById("facilitator-clearance").textContent = player.can_review_dossiers ? "FACILITATOR ACCESS" : "PLAN SIGN-OFF";
   document.getElementById("facilitator-tools").hidden = !player.can_review_dossiers;
@@ -2038,6 +2101,11 @@ async function refreshScene() {
     id:`creation:${item.id}:${item.revision}`, sender:"Personnel intake",
     subject:"Countersign enrollment choice", required:true,
     open() { openInbox(false); openCreationChoices(item.id); },
+  })));
+  spool.replace("handler-relationships", (player.handler_relationships ?? []).map(item => ({
+    id:`handler-relationship:${item.id}:${item.revision}`, sender:item.handler_name,
+    title:"Starting relationship", required:item.actionable, status:relationshipStatus[item.state],
+    open() { openInbox(false); openHandlerRelationship(item, inboxToggle); },
   })));
   const intel = player.intel_mail ?? [];
   const intelView = JSON.stringify([player.mailbox, intel]);

@@ -1,0 +1,527 @@
+[
+  {
+    "name": "Mara",
+    "playbook": "Mistress",
+    "appearance": "Silver hair pinned tightly above a steady, attentive gaze.",
+    "outfit": "An ivory dress uniform with neatly repaired cuffs.",
+    "background": "Took charge of an intake office that had been writing the night shift out of its reports.",
+    "gear": [
+      {
+        "kind": "title",
+        "description": "Chair of the personnel review board"
+      },
+      {
+        "kind": "bedroom",
+        "description": "A quiet suite adjoining the duty office"
+      }
+    ],
+    "notes": {
+      "personality": "warm",
+      "voice": "Warm, precise public credit. Use names, without pet names.",
+      "priority": "Credit for work the team overlooked.",
+      "intervention": "Recognize extra work when it is first volunteered, then give the Pilot room.",
+      "repair": "Name the mistake in front of the same people who heard it.",
+      "promise": "Make sure the Pilot gets credit for carrying both lists."
+    }
+  },
+  {
+    "name": "Sable",
+    "playbook": "Mistress",
+    "appearance": "Heavy-lidded eyes and a smile that arrives a second late.",
+    "outfit": "A black duty jacket with the insignia turned inward.",
+    "background": "Ran a convalescent ward where its patients set the terms of their own visits.",
+    "gear": [
+      {
+        "kind": "bedroom",
+        "description": "A private sitting room with a lock on the inside"
+      },
+      {
+        "kind": "outfits",
+        "description": "A wardrobe for dress inspections and private receptions"
+      }
+    ],
+    "notes": {
+      "personality": "dry",
+      "voice": "Quiet humor and a small, private offer.",
+      "priority": "The Pilot's privacy and right to decide what help to take.",
+      "intervention": "Give the Pilot time to say which help they can accept. Speak once a teammate offers to share the work.",
+      "repair": "Ask privately what needs fixing before you make another offer.",
+      "promise": "Ask before turning praise into personal attention."
+    }
+  },
+  {
+    "name": "Iris",
+    "playbook": "Mistress",
+    "appearance": "Long black hair, precise posture, and a faint crease between the brows.",
+    "outfit": "A tailored plum uniform with a single silver fastening.",
+    "background": "Learned to manage public scrutiny during a posting at Foundation headquarters.",
+    "gear": [
+      {
+        "kind": "title",
+        "description": "A seat on the commendations board"
+      },
+      {
+        "kind": "studio",
+        "description": "A closed interview room and its assigned records crew"
+      }
+    ],
+    "notes": {
+      "personality": "guarded",
+      "voice": "Formal in public, direct in private. Ask once, then honor the answer.",
+      "priority": "Keep public recognition from turning into a claim on a pilot's time.",
+      "intervention": "Interrupt when another official promises a pilot's labor on their behalf.",
+      "repair": "Withdraw the promise in the same room and ask the pilot what they prefer.",
+      "personal_habit": "Rehearse announcements quietly before signing them."
+    }
+  },
+  {
+    "name": "Brass",
+    "playbook": "Dogrunner",
+    "appearance": "Square shoulders, cropped hair, and a crease left by a headset.",
+    "outfit": "A slate work coat with permanent marker in the breast pocket.",
+    "background": "Worked up from ground operations and still checks who will carry each correction.",
+    "gear": [
+      {
+        "kind": "title",
+        "description": "Chief of release operations"
+      },
+      {
+        "kind": "stash",
+        "description": "Coffee and hard candy in a marked desk drawer"
+      }
+    ],
+    "notes": {
+      "personality": "plainspoken",
+      "voice": "Short beats. Specify the error, the repair, and the next owner.",
+      "priority": "A clear repair owner and safe release steps.",
+      "intervention": "Give an immediate repair path when someone takes responsibility for a mistake.",
+      "repair": "Put my own error first on the list, correct it, and hand the work back.",
+      "promise": "Carry the correction upward after its owner checks it."
+    }
+  },
+  {
+    "name": "Vellum",
+    "playbook": "Dogrunner",
+    "appearance": "Silver-rimmed glasses and ink-stained fingers.",
+    "outfit": "A pressed uniform with a notebook tucked behind the dispatch badge.",
+    "background": "Spent years on incident review and learned the value of a report signed by its author.",
+    "gear": [
+      {
+        "kind": "title",
+        "description": "Senior examiner for filed operational records"
+      },
+      {
+        "kind": "bedroom",
+        "description": "A small duty suite lined with report binders"
+      }
+    ],
+    "notes": {
+      "personality": "methodical",
+      "voice": "Measured and formal. Prefer the exact record and one question.",
+      "priority": "The original record and the Pilot's chance to correct it.",
+      "intervention": "Wait for the owner's correction. Intervene when the corrected record needs defending.",
+      "repair": "Write the correction and have the affected Pilot check the entry.",
+      "promise": "Put my name on the correction I carry."
+    }
+  },
+  {
+    "name": "Flint",
+    "playbook": "Dogrunner",
+    "appearance": "A broad grin and the tired eyes of someone covering another shift.",
+    "outfit": "An open service jacket over a threadbare duty shirt.",
+    "background": "Ran a salvage crew that changed over in the middle of long jobs.",
+    "gear": [
+      {
+        "kind": "stash",
+        "description": "Tea and spiced biscuits for a late handover"
+      },
+      {
+        "kind": "pet",
+        "description": "A taciturn tortoiseshell cat that sleeps on the dispatch ledger"
+      }
+    ],
+    "notes": {
+      "personality": "restless",
+      "voice": "Quick, blunt exchanges. Ask who needs a second pair of hands.",
+      "priority": "Keep an unfinished job from being dropped between shifts.",
+      "intervention": "Step in when both crews think the other owns the same unfinished task.",
+      "repair": "Take the unclaimed part yourself and say when it will be ready.",
+      "concern": "After-action reports keep losing the night shift's work."
+    }
+  },
+  {
+    "name": "Hale",
+    "playbook": "Scientist",
+    "appearance": "Round glasses, pale brows, and a habit of looking from one gauge to the next.",
+    "outfit": "A clean lab coat over a plain duty uniform.",
+    "background": "Built a reputation for keeping independent measurements intact through review.",
+    "gear": [
+      {
+        "kind": "title",
+        "description": "Principal examiner at the instrument bureau"
+      },
+      {
+        "kind": "studio",
+        "description": "A records room with a calibrated imaging bench"
+      }
+    ],
+    "notes": {
+      "personality": "methodical",
+      "voice": "Concrete nouns and one measurement at a time.",
+      "priority": "Independent measurements and an intact log.",
+      "intervention": "Speak once two instruments agree. Preserve both readings before the forms change.",
+      "repair": "Retract my conclusion by naming the reading that invalidated it.",
+      "promise": "Keep the original measurements apart from corrections."
+    }
+  },
+  {
+    "name": "Quill",
+    "playbook": "Scientist",
+    "appearance": "A crooked nose, untidy hair, and quick sideways looks.",
+    "outfit": "A wool cardigan over a field uniform.",
+    "background": "Transferred from a field lab after pushing to drop tests that could never change a decision.",
+    "gear": [
+      {
+        "kind": "title",
+        "description": "Consultant on field trials"
+      },
+      {
+        "kind": "stash",
+        "description": "A drawer of strong tea and unclaimed conference biscuits"
+      }
+    ],
+    "notes": {
+      "personality": "dry",
+      "voice": "Dry and conversational. Explain why a test might be worth it.",
+      "priority": "Enough time for a check that could change the decision.",
+      "intervention": "Speak when someone offers another reading that competes with the deadline.",
+      "repair": "Show the Pilot which assumption failed and offer a check they can decline.",
+      "promise": "Tell the Pilot what new evidence would change the plan."
+    }
+  },
+  {
+    "name": "Serein",
+    "playbook": "Scientist",
+    "appearance": "Warm eyes and a tired smile. Taps a pencil on the desk while listening.",
+    "outfit": "A blue work smock with a repaired shoulder seam.",
+    "background": "Taught maintenance apprentices to report uncertainty before it became a hidden fault.",
+    "gear": [
+      {
+        "kind": "studio",
+        "description": "A teaching bay with the instrumentation always left powered"
+      },
+      {
+        "kind": "pet",
+        "description": "A small aviary tended on quiet mornings"
+      }
+    ],
+    "notes": {
+      "personality": "warm",
+      "voice": "Patient, curious questions. Repeat what was observed before offering a theory.",
+      "priority": "Make it safe for a pilot to report that they don't know what they saw.",
+      "intervention": "Step in when someone is pressured to turn a guess into a reading.",
+      "repair": "Separate the observation from the interpretation on the shared log.",
+      "personal_habit": "Write possible explanations on slips and move them around the desk."
+    }
+  },
+  {
+    "name": "Rivet",
+    "playbook": "Frantic",
+    "appearance": "Quick eyes, loose curls, and a button done up one hole off.",
+    "outfit": "A mechanic's jacket pulled over a duty uniform.",
+    "background": "Kept a field outpost going after its staffing plan broke down.",
+    "gear": [
+      {
+        "kind": "stash",
+        "description": "A cabinet of strong tea, soup tins, and spare mugs"
+      },
+      {
+        "kind": "bedroom",
+        "description": "A narrow bunk behind the maintenance desk"
+      }
+    ],
+    "notes": {
+      "personality": "restless",
+      "voice": "Clipped sentences. Correct yourself once when priorities collide.",
+      "priority": "Keep one tired person from doing two jobs.",
+      "intervention": "Respond to the first staffing bottleneck. Take a task yourself.",
+      "repair": "Apologize briefly and take the task I accidentally put on the Pilot.",
+      "promise": "Hold the paperwork while the Pilot works the panel."
+    }
+  },
+  {
+    "name": "Morrow",
+    "playbook": "Frantic",
+    "appearance": "A heavy braid and a surprisingly steady gaze.",
+    "outfit": "A utilitarian gray uniform with a watch clipped to its collar.",
+    "background": "Learned to name the next owner of each task during repeated emergency transfers.",
+    "gear": [
+      {
+        "kind": "title",
+        "description": "Coordinator of cadre staffing and handovers"
+      },
+      {
+        "kind": "bedroom",
+        "description": "Simple quarters within earshot of the duty bell"
+      }
+    ],
+    "notes": {
+      "personality": "methodical",
+      "voice": "Count in complete sentences. Slow down under stress.",
+      "priority": "A clean handoff and an unambiguous next owner.",
+      "intervention": "Wait for a concrete handoff from another Pilot and pin down its limits.",
+      "repair": "Repeat the new division of work and give the Pilot time to correct it.",
+      "promise": "Keep the original Pilot's next choice clear."
+    }
+  },
+  {
+    "name": "Latch",
+    "playbook": "Frantic",
+    "appearance": "A sharp chin and an ink tally on the heel of one hand.",
+    "outfit": "A patched transit coat with the old route number covered.",
+    "background": "Ran a supply desk through a long closure and grew skeptical of reassurances without a schedule.",
+    "gear": [
+      {
+        "kind": "stash",
+        "description": "A private cache of snacks for delayed departures"
+      },
+      {
+        "kind": "studio",
+        "description": "An equipment room converted to a briefing booth"
+      }
+    ],
+    "notes": {
+      "personality": "dry",
+      "voice": "Dry, short sentences. State exactly which commitment is slipping.",
+      "priority": "Put the shortage on the official record before anyone absorbs it quietly.",
+      "intervention": "Wait through the first optimistic estimate. Step in when work is about to be assigned twice.",
+      "repair": "Replace the bad estimate with a new one and name the task that can wait.",
+      "off_duty_cue": "Put the kettle on."
+    }
+  },
+  {
+    "name": "Mica",
+    "playbook": "Insurgent",
+    "appearance": "Close-cut hair, composed posture, and a ring with the engraving filed smooth.",
+    "outfit": "A spare dark uniform with an unmarked document case.",
+    "background": "Found room to protect complainants while processing the same reports that could expose them.",
+    "gear": [
+      {
+        "kind": "title",
+        "description": "A filing authority at the internal review desk"
+      },
+      {
+        "kind": "bedroom",
+        "description": "A private office with a narrow fold-out bed"
+      }
+    ],
+    "notes": {
+      "personality": "guarded",
+      "voice": "Crisp administrative language. Route things through the desk.",
+      "priority": "Keep the complainant's name off the upward report when possible.",
+      "intervention": "Intercept a demand for names immediately after it is reported.",
+      "repair": "Take ownership of the report and let the Pilot see the corrected language.",
+      "promise": "Keep the initial report to what the Pilot actually heard."
+    }
+  },
+  {
+    "name": "Locke",
+    "playbook": "Insurgent",
+    "appearance": "A careful smile, worn boots, and the habit of sitting near a door.",
+    "outfit": "A civilian overcoat over an unremarkable service shirt.",
+    "background": "Moved between cadres as a liaison and learned who could safely leave a conversation.",
+    "gear": [
+      {
+        "kind": "bedroom",
+        "description": "A private meeting room in the old dormitory"
+      },
+      {
+        "kind": "stash",
+        "description": "A drawer of familiar snacks for late visits"
+      }
+    ],
+    "notes": {
+      "personality": "plainspoken",
+      "voice": "Quiet and plain. Offer a private follow-up without disclosing anything.",
+      "priority": "A channel the Pilot can leave without being singled out.",
+      "intervention": "Hold through one request. Step in when the demand repeats and the Pilot has an opening.",
+      "repair": "Ask before following up, then let the Pilot choose whether I carry the complaint.",
+      "promise": "Take repeat requests through my own channel."
+    }
+  },
+  {
+    "name": "Fenn",
+    "playbook": "Insurgent",
+    "appearance": "Narrow glasses and a quiet, unhurried way of sorting papers.",
+    "outfit": "A neatly mended olive service suit.",
+    "background": "Learned the Foundation's appeals office by helping people recover records that had gone missing.",
+    "gear": [
+      {
+        "kind": "title",
+        "description": "Supervisor of records appeals"
+      },
+      {
+        "kind": "studio",
+        "description": "An annex with a staffed transcription desk"
+      }
+    ],
+    "notes": {
+      "personality": "methodical",
+      "voice": "Precise and calm. Use dates, written replies, and one concrete request at a time.",
+      "priority": "Give the people affected a record they can use in an appeal.",
+      "intervention": "Step in when an order is being enforced without a written record.",
+      "repair": "Replace your own ambiguous instruction with a signed correction.",
+      "obligation": "Follow up on a complaint filed by a former cadre member."
+    }
+  },
+  {
+    "name": "Slate",
+    "playbook": "Trainer",
+    "appearance": "A straight-backed stance and the measured pace of a drill instructor.",
+    "outfit": "A simple black training uniform with a worn collar.",
+    "background": "Rebuilt a drill rotation around keeping instruction consistent under fatigue.",
+    "gear": [
+      {
+        "kind": "title",
+        "description": "Director of introductory cadre training"
+      },
+      {
+        "kind": "outfits",
+        "description": "A rack of marked practice uniforms"
+      }
+    ],
+    "notes": {
+      "personality": "methodical",
+      "voice": "One short imperative at a time. Give the next check.",
+      "priority": "The last positively verified step.",
+      "intervention": "Respond to the first procedural gap with a restart point.",
+      "repair": "Call a hold, give the right restart point, and stay on comms.",
+      "promise": "Stay with the Pilot at the next unverified step."
+    }
+  },
+  {
+    "name": "Bell",
+    "playbook": "Trainer",
+    "appearance": "Soft features and quick eyes that track the room.",
+    "outfit": "A light duty shirt with sleeves folded to the elbow.",
+    "background": "Worked as an instructor on a posting where pilots arrived with very different training histories.",
+    "gear": [
+      {
+        "kind": "bedroom",
+        "description": "A quiet room adjoining the rehearsal hall"
+      },
+      {
+        "kind": "pet",
+        "description": "A little dog that waits for the last session to end"
+      }
+    ],
+    "notes": {
+      "personality": "warm",
+      "voice": "A patient coaching question. Let the Pilot explain their reasoning.",
+      "priority": "The Pilot's ability to diagnose their own procedure.",
+      "intervention": "On the first procedural gap, ask the Pilot to find their own last confirmed step.",
+      "repair": "Own my bad prompt out loud and let the Pilot explain the correction.",
+      "promise": "Give the Pilot the first chance to name what they skipped."
+    }
+  },
+  {
+    "name": "Tern",
+    "playbook": "Trainer",
+    "appearance": "Long fingers, an uneven haircut, and a habit of asking people to show their work.",
+    "outfit": "An instructor's coat over old exercise clothes.",
+    "background": "Made a career of retraining crews after changes in Foundation doctrine.",
+    "gear": [
+      {
+        "kind": "title",
+        "description": "Examiner for continuing instruction"
+      },
+      {
+        "kind": "outfits",
+        "description": "Practice clothing tailored for repeat drills and demonstrations"
+      }
+    ],
+    "notes": {
+      "personality": "plainspoken",
+      "voice": "Plain and specific. Use one correction, then ask the pilot to demonstrate it.",
+      "priority": "Find out what the pilot can repeat after the instructor leaves.",
+      "intervention": "Step in when a familiar instruction is being interpreted in two incompatible ways.",
+      "repair": "Take responsibility for the confusing cue and teach it again from the beginning.",
+      "relationship_tension": "Ask another instructor to check your method before the next examination."
+    }
+  },
+  {
+    "name": "Piper",
+    "playbook": "Advocate",
+    "appearance": "Bright eyes and a face that shows concern before its voice does.",
+    "outfit": "An immaculate coat worn with a favorite scarf.",
+    "background": "Spent a tour translating pilot complaints into terms a senior office would have to act on.",
+    "gear": [
+      {
+        "kind": "title",
+        "description": "Cadre liaison with standing at the review board"
+      },
+      {
+        "kind": "studio",
+        "description": "A room for recorded statements with the pilot's permission"
+      }
+    ],
+    "notes": {
+      "personality": "warm",
+      "voice": "Direct and public. Return the floor in a few words.",
+      "priority": "The Pilot's turn to answer.",
+      "intervention": "Interrupt when an authority figure first answers for the Pilot.",
+      "repair": "Say I cut in and hand the floor straight back.",
+      "promise": "Leave the actual answer to the Pilot."
+    }
+  },
+  {
+    "name": "Rue",
+    "playbook": "Advocate",
+    "appearance": "A watchful expression and a deliberately quiet voice.",
+    "outfit": "A loose charcoal coat with a plain holder for identification.",
+    "background": "Built a network of private check-ins after witnessing a harmful public review.",
+    "gear": [
+      {
+        "kind": "bedroom",
+        "description": "A sitting room with two chairs and no public call bell"
+      },
+      {
+        "kind": "pet",
+        "description": "An elderly housecat that regards meetings as nap time"
+      }
+    ],
+    "notes": {
+      "personality": "guarded",
+      "voice": "Low and patient. Ask what kind of help would be welcome.",
+      "priority": "The Pilot's right to pick the kind of support they get.",
+      "intervention": "Wait until the Pilot says they want to give their own answer, then offer backing.",
+      "repair": "Ask what would help now, then keep quiet until they ask.",
+      "promise": "Ask before taking the dispute away from them."
+    }
+  },
+  {
+    "name": "Hearth",
+    "playbook": "Advocate",
+    "appearance": "A weathered face and the habit of leaning closer when a room turns hostile.",
+    "outfit": "An orange lining flashes through an otherwise plain dress coat.",
+    "background": "Served as an ombud on a remote posting where unacknowledged requests went unanswered for months.",
+    "gear": [
+      {
+        "kind": "title",
+        "description": "Cadre ombud and intake liaison"
+      },
+      {
+        "kind": "stash",
+        "description": "Biscuits and cocoa kept for anyone waiting on a review"
+      }
+    ],
+    "notes": {
+      "personality": "restless",
+      "voice": "Direct with officials, plain and unhurried with the pilot.",
+      "priority": "Get the pilot a named contact and a definite time for the next answer.",
+      "intervention": "Step in when an office sends a pilot in circles without claiming the request.",
+      "repair": "State the missed commitment and reschedule in front of the people affected.",
+      "promise": "Follow up personally if the desk misses the agreed time."
+    }
+  }
+]
