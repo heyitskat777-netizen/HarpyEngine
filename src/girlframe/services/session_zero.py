@@ -317,13 +317,14 @@ class SessionZeroService:
             or current != SessionZero(revision=current.revision, members=current.members)
         ):
             return None
-        members = dict(
-            c.execute(
+        members: dict[str, bool] = {
+            user_id: active
+            for user_id, active in c.execute(
                 sa.select(t.members.c.user_id, t.members.c.active).where(
                     t.members.c.campaign_id == self.store.campaign_id
                 )
-            ).all()
-        )
+            )
+        }
         bot = str(self.store.policy.application_id)
         options = (
             [bot]

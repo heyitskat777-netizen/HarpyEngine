@@ -140,7 +140,7 @@ def relay(ledger, request):
     trial = RelayRehearsal(ledger, "Advocate" if variant in {"unframed", "reviewed"} else variant)
     trial.calls = []
     trial.output = WAIT
-    zero, approved = trial.setup(facilitator=ADMIN.user_id if variant == "reviewed" else None)
+    zero, approved = trial.setup(facilitator=ADMIN if variant == "reviewed" else None)
     trial.dispatch(zero, approved)
     if variant != "unframed":
         publish_opening(trial.app, trial.scene, FACILITATOR)

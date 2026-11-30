@@ -1,6 +1,7 @@
 """Exercise guided Discord setup against an in-process Discord provider."""
 
 import asyncio
+import json
 from dataclasses import dataclass
 from http import HTTPStatus
 from types import SimpleNamespace
@@ -14,8 +15,10 @@ from discord_setup import ServerSetup
 
 APP = 111111111111111111
 GUILD = 222222222222222222
-OWNER = 333333333333333333
-PILOT = 444444444444444444
+OWNER = 555555555555555555
+PILOT = 333333333333333333
+REVIEWER = 444444444444444444
+UNASSIGNED = 777777777777777777
 PARTICIPANTS = (OWNER, PILOT)
 
 
@@ -57,7 +60,9 @@ class Guild:
         self.bot = Member(APP, bot=True)
         self.bot.guild_permissions = discord.Permissions(manage_roles=True, manage_channels=True)
         self.bot.top_role = Role(APP, "bot", self, discord.Permissions.none(), position=10)
-        self.members = {user_id: Member(user_id) for user_id in PARTICIPANTS} | {APP: self.bot}
+        self.members = {uid: Member(uid) for uid in (*PARTICIPANTS, REVIEWER, UNASSIGNED)} | {
+            APP: self.bot
+        }
         self.roles = {GUILD: self.default_role, APP: self.bot.top_role}
         self.channels = {}
         self.writes = []
@@ -68,6 +73,9 @@ class Guild:
 
     async def fetch_roles(self):
         return list(self.roles.values())
+
+    def get_role(self, role_id):
+        return self.roles.get(role_id)
 
     async def fetch_channels(self):
         return list(self.channels.values())
@@ -98,15 +106,21 @@ class Guild:
         return channel
 
     def interaction(self, user_id=OWNER, guild_id=GUILD):
-        client = SimpleNamespace(user=self.bot, fetch_guild=AsyncMock(return_value=self))
+        client = SimpleNamespace(
+            user=self.bot,
+            fetch_guild=AsyncMock(return_value=self),
+            fetch_channel=self.fetch_channel,
+        )
         return SimpleNamespace(
             client=client,
             application_id=APP,
             guild_id=guild_id,
             user=self.members[user_id],
             guild=self,
-            id=777777777777777777,
-            response=SimpleNamespace(defer=AsyncMock()),
+            id=888888888888888888,
+            response=SimpleNamespace(
+                defer=AsyncMock(), send_message=AsyncMock(), launch_activity=AsyncMock()
+            ),
             followup=SimpleNamespace(send=AsyncMock()),
         )
 
@@ -215,17 +229,55 @@ def test_wrong_owner_wrong_server_missing_permissions_and_drift_stop_writes(tmp_
     asyncio.run(run())
 
 
-def test_empty_activity_host_can_bind_and_open_its_first_campaign_without_restart(
-    tmp_path, monkeypatch
-):
+def test_first_discord_setup_to_activity_plan_approval_without_restart(tmp_path, monkeypatch):
     import mission_lab
-    from discord_test_host import CONFIG, MANAGED_CHANNELS, MANAGED_ROLES
+    from discord_test_host import CONFIG
     from test_artwork_activity import offline_activity, request, sign_in
 
     monkeypatch.setattr(mission_lab, "RUNTIME", tmp_path)
     for name in ("GIRLFRAME_DATABASE_URL", "GIRLFRAME_RULES_REGISTRY", "GIRLFRAME_ENGINE_SANDBOX"):
         monkeypatch.setenv(name, "")
     registry = CampaignRegistry(tmp_path / "activity-campaigns.sqlite3")
+    bot = SetupBot(
+        APP, GUILD, registry, allow_dm=True, provision=mission_lab.provision_managed_campaign
+    )
+    guild = Guild()
+
+    async def provision_from_discord():
+        setup = guild.interaction()
+        await bot.discord_setup.callback(setup, "First Campaign", None)
+        picker = setup.followup.send.call_args.kwargs["view"].children[0]
+        selection = guild.interaction()
+        picker._values = [guild.members[uid] for uid in (*PARTICIPANTS, REVIEWER)]
+        await picker.callback(selection)
+        assert "Role added to 3" in selection.followup.send.call_args.args[0]
+        role = guild.get_role(picker.setup.role)
+        channel = await guild.fetch_channel(picker.setup.channel)
+        binding_request = guild.interaction()
+        await bot.command.get_command("create").callback(
+            binding_request, "First Campaign", role, channel
+        )
+        assert "Saved **First Campaign**" in binding_request.followup.send.call_args.args[0]
+
+        for uid in (PILOT, UNASSIGNED):
+            launch = guild.interaction(uid)
+            launch.channel_id = channel.id
+            member = Mock(spec=discord.Member, id=uid)
+            member.get_role.side_effect = guild.members[uid].get_role
+            launch.user = member
+            await bot.command.get_command("launch").callback(launch)
+            if uid == PILOT:
+                launch.response.launch_activity.assert_awaited_once()
+            else:
+                launch.response.launch_activity.assert_not_awaited()
+                assert "Discord role" in launch.response.send_message.call_args.args[0]
+        (tmp_path / "offline-setup-role-grants.json").write_text(
+            json.dumps(
+                {uid: list(map(str, member.roles)) for uid, member in guild.members.items()}
+            ),
+            encoding="utf-8",
+        )
+        return registry.bindings(CONFIG.client_id, CONFIG.guild_id)[0]
 
     with offline_activity(
         tmp_path, "--bound-roster", "--managed-campaigns", "--empty-managed"
@@ -240,25 +292,79 @@ def test_empty_activity_host_can_bind_and_open_its_first_campaign_without_restar
             data={"nonce": nonce, "code": "invited", "guild_id": CONFIG.guild_id},
             status=HTTPStatus.FORBIDDEN,
         )
-        binding = registry.register(
-            application_id=CONFIG.client_id,
-            guild_id=CONFIG.guild_id,
-            owner_id=CONFIG.handler_user_id,
-            actor_id=CONFIG.handler_user_id,
-            role_id=MANAGED_ROLES[0],
-            role_guild_id=CONFIG.guild_id,
-            handler_id=CONFIG.handler_user_id,
-            interaction_id="777777777777777777",
-            name="First Campaign",
-            channel_id=MANAGED_CHANNELS[0],
-            channel_guild_id=CONFIG.guild_id,
-            provision=mission_lab.provision_managed_campaign,
+        binding = asyncio.run(provision_from_discord())
+        nonce = request(host, "/api/discord/challenge", data={})["nonce"]
+        request(
+            host,
+            "/api/discord/session",
+            data={"nonce": nonce, "code": "unapproved", "guild_id": CONFIG.guild_id},
+            status=HTTPStatus.FORBIDDEN,
         )
-        token = sign_in(host, "invited")
-        available = request(host, "/api/campaigns?channel=" + MANAGED_CHANNELS[0], token)
+        owner, pilot, reviewer = (
+            sign_in(host, identity) for identity in ("handler", "invited", "other")
+        )
+        available = request(host, "/api/campaigns?channel=" + binding.channel_id, pilot)
         assert available["campaigns"] == [{"id": binding.id, "name": "First Campaign"}]
         assert available["preferred"] == binding.id
-        assert (
-            request(host, "/api/player-setup?campaign=" + binding.id, token)["perspective"]
-            == "pilot"
+        scope = "?campaign=" + binding.id
+        for token in (owner, pilot, reviewer):
+            request(host, "/api/player-setup" + scope, token)
+
+        def session_zero(token=owner):
+            return request(host, "/api/campaign-opening/session-zero" + scope, token)
+
+        def write(action, token, data, status=HTTPStatus.OK, *, key=None):
+            return request(
+                host,
+                "/api/campaign-opening/session-zero-" + action + scope,
+                token,
+                data,
+                status,
+                key=key,
+            )
+
+        group = write(
+            "group",
+            owner,
+            {
+                "revision": session_zero()["revision"],
+                "members": list(map(str, (*PARTICIPANTS, REVIEWER))),
+            },
         )
+        write(
+            "propose",
+            owner,
+            {
+                "revision": group["revision"],
+                "profile": {
+                    "member": str(OWNER),
+                    "control": "player",
+                    "name": "Anchor",
+                    "archetype": "Advocate",
+                    "appearance": "A plain uniform.",
+                    "personality": "Patient.",
+                },
+            },
+        )
+        handler_offer = {"proposal": session_zero()["proposal"], "approve": True}
+        for token in (owner, pilot, reviewer):
+            write("handler-vote", token, handler_offer)
+        write(
+            "plan",
+            owner,
+            {
+                "revision": session_zero()["revision"],
+                "goals": "Listen for the relay.",
+                "difficulty": "normal",
+                "facilitator": str(REVIEWER),
+                "seats": {"player_count": 3, "ai_pilots": []},
+            },
+        )
+        before = session_zero()
+        vote = {"proposal": before["plan_proposal"], "approve": True}
+        assert not before["can_approve_plan"] and session_zero(reviewer)["can_approve_plan"]
+        rejected = write("plan-vote", owner, vote, HTTPStatus.CONFLICT)
+        assert "nominated facilitator" in rejected["error"] and session_zero() == before
+        approved = write("plan-vote", reviewer, vote, key="synthetic-plan-approval")
+        assert write("plan-vote", reviewer, vote, key="synthetic-plan-approval") == approved
+        assert session_zero(pilot)["plan_approved"] is True

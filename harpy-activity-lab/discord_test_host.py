@@ -340,12 +340,20 @@ if __name__ == "__main__":
         def offline_commands(*_args, **_kwargs):
             return nullcontext()
 
+        def setup_discord_request(path, *, token=None, form=None):
+            result = offline_discord_request(path, token=token, form=form)
+            if path.endswith("/member") and not result["pending"]:
+                roster = mission_lab.RUNTIME / "offline-setup-role-grants.json"
+                grants = json.loads(roster.read_bytes()) if roster.is_file() else {}
+                result["roles"] = grants.get(result["user"]["id"], [])
+            return result
+
         campaign_bot.serve_commands = offline_commands
         serve(
             None,
             0,
             True,
-            DiscordSessions(CONFIG, managed_discord_request),
+            DiscordSessions(CONFIG, setup_discord_request),
             bound_roster=True,
             campaign_roles_only=True,
             campaign_registry=CampaignRegistry(mission_lab.RUNTIME / "activity-campaigns.sqlite3"),
