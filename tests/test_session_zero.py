@@ -17,6 +17,7 @@ from girlframe.discord_adapter.session_zero import (
     open_panel,
 )
 from girlframe.engine.session_zero import CHARACTER_NOTES_LIMIT, CharacterNotes, HandlerProfile
+from girlframe.services.character_direction import CharacterDirectionService, DirectionEdit
 from girlframe.services.onboarding import WorkflowError
 from girlframe.services.read_only_bot import GuildViewer
 from girlframe.services.session_zero import SessionZeroService
@@ -191,6 +192,46 @@ def test_saved_sheets_gate_generation_and_private_notes_reach_only_group_downloa
     assert "Recover a missing teammate" not in str(restarted.view(OUTSIDE))
     with pytest.raises(WorkflowError, match="group"):
         restarted.generate(PLAYER, exact_revision)
+
+
+def test_profile_direction_reads_legacy_answers_and_updates_the_group_view(ledger):
+    game, *_ = setup_game(ledger)
+    ledger.join(OUTSIDE, "outside-group-member")
+    session = SessionZeroService(ledger)
+    approve(session, group(session))
+    session.attach(PLAYER, "attach-first", session.view(PLAYER)["revision"])
+    session.attach(OTHER, "attach-second", session.view(OTHER)["revision"])
+    session.notes(
+        PLAYER,
+        "legacy-direction",
+        session.view(PLAYER)["revision"],
+        CharacterNotes(goal="Return to the ice field", relationships="Trusts the lookout"),
+    )
+    canon = state(game)
+    direction = CharacterDirectionService(ledger)
+    with ledger.engine.connect() as c:
+        profile = direction.owner_view(c, PLAYER, canon)
+    assert profile is not None and profile["notes"]["relationships"] == "Trusts the lookout"
+    change = DirectionEdit(
+        character=profile["character"],
+        revision=profile["revision"],
+        notes=CharacterNotes(goal="Hold the watch", portrayal="Speaks quietly"),
+        draft_update="Only the Handler may see this update",
+        sharing="share",
+    )
+    direction.save(PLAYER, "profile-direction", change)
+    workbook = session.activity_worksheet(OTHER, session.view(OTHER)["revision"])
+    answers = next(
+        pilot["answers"] for pilot in workbook["pilots"] if pilot["id"] == str(PLAYER.user_id)
+    )
+    assert answers["goal"] == "Hold the watch"
+    assert answers["portrayal"] == "Speaks quietly"
+    assert change.draft_update not in str(workbook)
+    assert session.view(OTHER)["input_status"][str(PLAYER.user_id)] == "filed"
+    assert session.view(OTHER)["input_status"][str(OTHER.user_id)] == "pending"
+    with pytest.raises(WorkflowError, match="group"):
+        session.activity_worksheet(OUTSIDE, session.view(OTHER)["revision"])
+    assert state(game) == canon
 
 
 def test_native_generate_button_sends_private_file_from_real_active_sheets(ledger, monkeypatch):

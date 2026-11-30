@@ -57,6 +57,7 @@ from girlframe.engine.m3_mentorship import active_mentors
 from girlframe.engine.playbooks import FRAME_TYPES, GIRL_TYPES, canonical_frame
 from girlframe.services.activity_timing import _snowflake
 from girlframe.services.bonds import BondService
+from girlframe.services.character_direction import CharacterDirectionService, DirectionEdit
 from girlframe.services.creation import CreationService
 from girlframe.services.creation_review import CreationReviewService
 from girlframe.services.handler_setup import HandlerService
@@ -304,6 +305,7 @@ class PlayerSetup:
         self.off_duty = OffDutyFollowups(self.game)
         self.off_duty.strain.rooms = self.handler_rooms
         self.handler_setup = HandlerService(store)
+        self.direction = CharacterDirectionService(store)
         self.bot_enrollment = BotEnrollment(store, handler)
         self.creation = CreationService(store)
         self.bonds = BondService(store, enrollment=bound_roster)
@@ -1371,6 +1373,7 @@ class PlayerSetup:
         if canonical:
             with self.store.engine.connect() as connection:
                 game_state = load_state(connection, self.store.campaign_id)
+                direction = self.direction.owner_view(connection, viewer, game_state)
                 intel_pilots = self.intel_pilots(connection, game_state)
                 relationships = cadre_relationships(
                     game_state, self.handler_setup._roster(connection)
@@ -1553,6 +1556,7 @@ class PlayerSetup:
                 )
                 + (self.records.archived_receipts(viewer, archived_rooms) if self.records else []),
                 "profile": {
+                    "character_direction": direction,
                     "status": next(pilot["status"] for pilot in cadre if pilot["own"]),
                     "heat": own_sheet["heat"],
                     "frame": own_sheet["frame"],
@@ -1724,6 +1728,8 @@ class PlayerSetup:
         }
 
     def perform(self, viewer, key, step, data):
+        if step == "character-direction":
+            return self.direction.save(viewer, key, DirectionEdit.model_validate(data))
         if step == "npc-bond" and self.bound_roster:
             if (
                 data.keys() != {"target", "revision"}

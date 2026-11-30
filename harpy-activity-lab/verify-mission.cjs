@@ -1166,6 +1166,27 @@ async function verifyResponsiveHud(browser, server) {
           if (id === "profile") {
             const marked = current.locator('.sheet-marks li:has([data-condition="marked"])');
             assert.deepEqual(await marked.allTextContents(), ["Under reviewMarked", "ProgrammedMarked"]);
+            const direction = current.locator(".profile-direction");
+            await direction.getByRole("heading", {name:"Character Direction", exact:true}).waitFor();
+            assert.equal(await direction.getByText("Optional", {exact:true}).count(), 0);
+            assert.doesNotMatch(await current.locator(".dossier-grid dd .link-button").textContent(), /[›→↗]/);
+            if (theme === "dark" && [1440, 320].includes(width)) {
+              const editor = view.locator("#utility-dialog");
+              await direction.getByRole("button", {name:"Edit direction", exact:true}).click();
+              await checkPanel(editor, "Character Direction editor", true);
+              const goal = editor.getByLabel("Character goal", {exact:true});
+              await goal.fill("Keep the relay crew together.");
+              const note = "Synthetic Handler note at " + width + "px.";
+              await editor.getByLabel("What changed and why?", {exact:true}).fill(note);
+              await editor.getByRole("checkbox", {name:"Include this note in the Handler brief"}).check();
+              await editor.getByRole("button", {name:"Save direction", exact:true}).click();
+              await editor.waitFor({state:"hidden"});
+              await direction.getByText("Keep the relay crew together.", {exact:true}).waitFor();
+              await direction.getByRole("button", {name:"Preview Handler brief", exact:true}).click();
+              await checkPanel(editor, "Handler brief", true);
+              assert.deepEqual(await editor.locator(".profile-handler-note").allTextContents(), [note]);
+              await editor.getByRole("button", {name:"Close action", exact:true}).click();
+            }
             const actions = current.getByRole("group", {name:"Pilot file actions"});
             const buttons = actions.getByRole("button");
             assert.deepEqual(await buttons.allTextContents(), ["Bonds", "Restart character"]);
@@ -1223,24 +1244,27 @@ async function verifyResponsiveHud(browser, server) {
             await modal(current.getByRole("button", {name:"Personnel records",exact:true}), "#character-files-dialog", "Close Personnel records", "Personnel records");
           }
           if (id === "profile" || id === "frame") {
-            const dossier = current.locator(".dossier-grid");
-            const art = dossier.locator(".record-artwork img");
-            await art.waitFor();
-            const fit = await dossier.evaluate(node => {
+            const geometry = await activity.waitForFunction(id => {
+              const node = document.querySelector('[data-pane="' + id + '"]:not([hidden]) .dossier-grid');
+              if (!node) return false;
               const header = node.querySelector(".dossier-header");
               const artwork = node.querySelector(".record-artwork");
-              const [name, picture, edit, facts] = [
-                header.querySelector("h3"),
-                artwork.querySelector("img"),
-                artwork.querySelector("button"),
+              const fields = [
+                header?.querySelector("h3"),
+                artwork?.querySelector("img"),
+                artwork?.querySelector("button"),
                 node.querySelector(".data-list"),
-              ].map(element => element.getBoundingClientRect());
+              ];
+              if (fields.some(field => !field?.getClientRects().length)) return false;
+              const [name, picture, edit, facts] = fields.map(field => field.getBoundingClientRect());
               const outer = header.getBoundingClientRect();
               return {
                 order:name.bottom <= picture.top && picture.bottom <= edit.top && facts.left >= outer.right,
                 centered:Math.abs((picture.left + picture.right) - (outer.left + outer.right)) <= 3,
               };
-            });
+            }, id);
+            const fit = await geometry.jsonValue();
+            await geometry.dispose();
             if (!fit.order || !fit.centered) issues.push({context,name:label + " artwork and facts",fit});
             const buttons = current.locator(':is([data-popup^="girl-asset:"], [data-popup^="frame-asset:"]):visible');
             await buttons.first().waitFor();

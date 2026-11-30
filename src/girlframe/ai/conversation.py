@@ -20,6 +20,7 @@ from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.engine.m3_handler_character import Cue, PlaybookProfile
 from girlframe.engine.m3_handler_play_state import Play
 from girlframe.engine.m3_handler_state import HandlerNotes
+from girlframe.engine.session_zero import HandlerUpdate
 from girlframe.scenes.campaign_time import Identity
 
 Route = Literal["gm", "handler"]
@@ -84,6 +85,8 @@ class HandlerRequest(Contract):
     persona: HandlerPersona | None = Field(default=None, exclude_if=lambda x: x is None)
     playbook_profile: PlaybookProfile | None = Field(default=None, exclude_if=lambda x: x is None)
     character_notes: HandlerNotes | None = Field(default=None, exclude_if=lambda x: x is None)
+    pilot_update: HandlerUpdate | None = Field(default=None, exclude=True)
+    pilot_update_revision: str | None = Field(default=None, exclude_if=lambda x: x is None)
     fictional_time: SceneTime | None = Field(default=None, exclude_if=lambda x: x is None)
     response_need: HandlerDecision | None = Field(default=None, exclude_if=lambda x: x is None)
     open_concerns: tuple[HandlerConcern, ...] = Field(default=(), exclude_if=lambda x: not x)

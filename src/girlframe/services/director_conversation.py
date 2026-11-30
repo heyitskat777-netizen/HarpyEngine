@@ -45,6 +45,7 @@ from girlframe.engine.m3_advocate_alone import Order as AdvocateOrder
 from girlframe.engine.m3_handler_character import PROFILES
 from girlframe.engine.m3_handler_play_state import BASIC, Play
 from girlframe.services.activity_dialogue import npc_owned
+from girlframe.services.character_direction import CharacterDirectionService
 from girlframe.services.director_closeout import handler_reports
 from girlframe.services.director_context import DirectorContextService
 from girlframe.services.director_observation import _digest
@@ -222,6 +223,11 @@ class DirectorConversationService:
             )
             if activity and handler_updates(role, include_carried=False):
                 addressed = self.delivery.acknowledged_updates(c, role, source.actor)
+            pilot_update = (
+                CharacterDirectionService(self.store).handler_update(c, canon, source.actor)
+                if canon is not None and question != "Scene update."
+                else None
+            )
             request: GMRequest | HandlerRequest = HandlerRequest(
                 question=question,
                 context=role,
@@ -233,6 +239,10 @@ class DirectorConversationService:
                 else None,
                 playbook_profile=PROFILES[playbook] if playbook else None,
                 character_notes=notes,
+                pilot_update=pilot_update,
+                pilot_update_revision=_digest(pilot_update.model_dump(mode="json"))
+                if pilot_update
+                else None,
                 fictional_time=handler_time(c, self.store, scene_id, source.actor)
                 if self.handler_mode == "reviewed" and question != "Scene update."
                 else None,
@@ -975,7 +985,8 @@ class DirectorConversationService:
         if portrayal_only:
             prior = draft["request"]
             if any(
-                current.get(key) != prior.get(key) for key in ("persona", "character_notes")
+                current.get(key) != prior.get(key)
+                for key in ("persona", "character_notes", "pilot_update_revision")
             ) or any(
                 ref not in current.get("closed_scene_reports", [])
                 for ref in prior.get("closed_scene_reports", [])

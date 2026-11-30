@@ -196,6 +196,62 @@ button.play-card:hover, button.play-card:focus-visible { background: var(--rail)
   padding: 12px 0;
   border-block-end: 1px solid var(--line);
 }
+#profile-data { container: pilot-profile / inline-size; }
+.profile-detail-grid {
+  display: grid;
+  gap: 14px;
+  margin-block-start: 14px;
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--line);
+}
+.profile-detail-grid > section { min-inline-size: 0; }
+.profile-detail-grid > section > h3:first-child { margin-block: 0 9px; }
+.profile-direction-summary {
+  grid-template-columns: minmax(0, 7.5rem) minmax(0, 1fr);
+  margin-block: 0 8px;
+}
+.profile-direction-summary dd {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: pre-wrap;
+}
+.profile-direction-update {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  background: var(--rail);
+}
+.profile-direction .profile-actions { margin-block-end: 0; }
+.profile-direction-sharing {
+  margin-block-start: 12px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--line);
+}
+.profile-direction-fields { display: grid; gap: 8px; }
+.profile-direction-editor label.field { display: grid; gap: 4px; min-inline-size: 0; }
+.profile-direction-editor textarea { inline-size: 100%; min-inline-size: 0; box-sizing: border-box; }
+.profile-direction-editor .profile-direction-consent {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-block-size: 44px;
+}
+.profile-direction-consent input { flex: none; }
+.profile-handler-brief time { font-family: var(--mono); color: var(--quiet-ink); }
+.profile-handler-note { white-space: pre-wrap; overflow-wrap: anywhere; }
+@container pilot-profile (min-width: 38rem) {
+  .profile-detail-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
+}
+@media (min-width: 650px) {
+  .profile-direction-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .profile-direction-fields > label:last-child { grid-column: 1 / -1; }
+}
+@media (max-width: 410px) {
+  .profile-direction-summary { grid-template-columns: minmax(0, 1fr); row-gap: 2px; }
+  .profile-direction-summary dd:not(:last-child) { margin-block-end: 6px; }
+}
+
 #cadre-data { display: grid; gap: 6px; }
 #cadre-data .presence-file { min-block-size: 52px; }
 #cadre-data .presence-portrait { inline-size: 42px; block-size: 42px; }
