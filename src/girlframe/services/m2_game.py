@@ -711,6 +711,18 @@ class GameService:
                 if session_order is not None
                 else {x.user_id for x in setup.status_order}
             ) - absent_careers
+            if session_order is not None:
+                from girlframe.engine.m3_budget_demotion import demotions
+
+                # The Session Zero receipt stays immutable. A committed demotion
+                # may have added its original Girl to the roster since launch.
+                expected_roster.update(
+                    int(case.girl.entity)
+                    for case in demotions(state)
+                    if case.girl is not None
+                    and case.girl_activation
+                    and int(case.girl.entity) in state.order
+                )
             expected_roster.update(x.user_id for x in setup.late_wings if x.user_id in state.order)
             from girlframe.services.handler_setup import assigned_late_wing
 

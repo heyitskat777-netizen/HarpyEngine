@@ -6240,10 +6240,17 @@ succession. Only activation commits the insertion, preserving the other Pilots'
 relative ranks. Appointment and the successor's separately owned sheet and
 starting relationship still use their existing workflows.
 
-The requested locked pytest node passed locally (**1 passed in 15.17s**) with an
-expanded synthetic end-to-end test. It covers missing and stale Status, an
-unrelated Pilot, mismatched archive provenance, conflicting and newly filed
+The locked pytest node passed locally for both starting Status sources
+(**2 passed in 34.07s**). The synthetic workflow covers missing and stale Status,
+an unrelated Pilot, mismatched archive provenance, conflicting and newly filed
 orders, consent and appointment ownership, duplicate activation, and reopened
 completion. Both initial insertion and the separately consented Scientist Ace
-choice are verified. The node is now in focused CI. This receipt is not a full
-regression, independent rules sign-off, live Discord test, or release artifact.
+choice are verified.
+
+A follow-up probe on the first repair showed that the original starting roster
+from Session Zero could block a later Wing even after valid demotion. Activation
+now counts the committed demotion seat without rewriting the historical
+Session Zero order. The Session Zero variant verifies otherwise-ordinary late
+enrollment after succession. The demotion test file is now in focused CI.
+These receipts are not full regression, independent rules sign-off, live Discord
+testing, or release packaging.

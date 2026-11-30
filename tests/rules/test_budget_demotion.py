@@ -1,6 +1,7 @@
 """The Endgame binds the original living Handler to their new owned Girl."""
 
 import asyncio
+import json
 
 import pytest
 from test_budget_persistent_tag import source
@@ -36,8 +37,17 @@ from girlframe.services.onboarding import WorkflowError
 from girlframe.services.read_only_bot import GuildViewer
 
 
-def test_budget_demotion_activates_original_girl_and_distinct_owned_successor(ledger):
+@pytest.mark.parametrize("session_zero", (False, True), ids=("filed-status", "session-zero-status"))
+def test_budget_demotion_activates_original_girl_and_distinct_owned_successor(ledger, session_zero):
     _, game, strain, work, period = source(ledger, option=2, without_void=True)
+    initial_order = state(game).order
+    initial_status = {"kind": "session_zero_starting_status", "order": json.dumps(initial_order)}
+    if session_zero:
+        # A campaign can have established the same existing Cadre through Session Zero.
+        with ledger.transaction() as c:
+            canon = state(game)
+            canon.facts.append(initial_status)
+            game.event(c, ADMIN.user_id, "session-zero-original-status", "test.prepared", canon)
     approval, policy = ledger.policy.m3_approval, ledger.policy.owner_m3_rulings
     ledger.policy = ledger.policy.model_copy(
         update=dict(
@@ -302,3 +312,34 @@ def test_budget_demotion_activates_original_girl_and_distinct_owned_successor(le
     assert active_handler(reopened).entity == "4"
     assert service.get(successor, work)["phase"] == "complete"
     assert strain.periods.begin(successor, "authorized-next-off-duty")["phase"] == "preparing"
+
+    if session_zero:
+        late = GuildViewer(6, 200, True, False)
+        ledger.join(late, "next-late-girl-joins")
+        ledger.save_draft(
+            late, "next-late-girl-profile", 0, profile.model_copy(update={"callsign": "LATE"})
+        )
+        roster = setup.roster(successor)
+        setup.assign_late_wing(
+            successor,
+            "next-late-girl-placement",
+            roster["revision"],
+            PilotRef(user_id=late.user_id, character_revision=1),
+        )
+        pending = bond.propose(
+            late,
+            "next-girl-shared-bond",
+            1,
+            roster["pilots"][PLAYER.user_id]["revision"],
+            BondProposal(target_id=PLAYER.user_id, prompt=0, context="We trained together."),
+        )
+        bond.decide(PLAYER, "next-girl-bond-accepted", pending["id"], 1, "accept")
+        CreationService(ledger).save(late, "next-girl-owned-draft", 0, 1, selected())
+        draft = review.get(late)
+        assert draft.sheet.ready_for_rules_review and draft.sheet.status == "Wings"
+        review.save(late, "next-girl-owns-review", draft.saved_revision, draft.fingerprint)
+        game.activate(late, "next-girl-activates", draft.fingerprint)
+        assert state(game).order == (*reopened.order[:-1], late.user_id, reopened.order[-1])
+        assert [x for x in state(game).facts if x["kind"] == initial_status["kind"]] == [
+            initial_status
+        ]
