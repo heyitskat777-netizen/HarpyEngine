@@ -104,18 +104,34 @@ def test_facilitator_activates_bot_sheet_and_starting_pilot_bonds_without_counte
         model = request(host, sheet_path, first)
         sheet = model["sheet"]
         assert sheet["pilot_countersigns_required"] is False
+        assert sheet["npc_countersigns_required"] is False
+        bond_options = model["starting_bonds"]
+        assert {name: value["depths"] for name, value in bond_options.items()} == dict.fromkeys(
+            PLAYBOOKS, [1, 1]
+        ) | {"Mistress": [1, 2], "Scientist": [1]}
+        assert [book for book, value in bond_options.items() if value["npc_labels"]] == [
+            "Insurgent"
+        ]
+        mistress_histories = bond_options["Mistress"]["histories"]
+        assert mistress_histories[2]["text"] == "You saw my last ‘pet’ die."
         preset = next(row for row in model["presets"] if row["name"] == "Mara")
         draft = preset | {
             "name": "Mara · 試験",
             "background": "PRIVATE_HANDLER_DOSSIER",
             "notes": preset["notes"] | {"priority": "PRIVATE_HANDLER_PRIORITY"},
             "starting": [
-                {"pilot": pilot["ref"], "rank": rank, "depth": depth, "history": history}
-                for pilot, rank, depth, history in zip(
+                {
+                    "pilot": pilot["ref"],
+                    "rank": rank,
+                    "depth": depth,
+                    "prompt": prompt,
+                    "history": mistress_histories[prompt]["text"],
+                }
+                for pilot, rank, depth, prompt in zip(
                     sheet["pilots"],
                     ("ace", "dog"),
                     (2, 1),
-                    ("You signed the first log.", "You found the missing log."),
+                    (2, 0),
                     strict=True,
                 )
             ],
@@ -127,6 +143,27 @@ def test_facilitator_activates_bot_sheet_and_starting_pilot_bonds_without_counte
             "draft": draft,
         }
         request(host, save_path, second, saved, HTTPStatus.CONFLICT)
+        request(host, ROOT + "persona-save" + query, second, saved, status=HTTPStatus.CONFLICT)
+        ace, dog = draft["starting"]
+        wrong_depths = draft | {"starting": [ace | {"depth": 1}, dog]}
+        incomplete = request(host, save_path, first, saved | {"draft": wrong_depths})
+        review = request(host, sheet_path, first)["sheet"]
+        assert "one Personal and one Intense starting Bond" in review["missing"]
+        assert (
+            "one Personal and one Intense starting Bond"
+            in request(
+                host,
+                activate_path,
+                first,
+                {
+                    "revision": review["revision"],
+                    "game_revision": review["game_revision"],
+                    "confirmed": True,
+                },
+                status=HTTPStatus.CONFLICT,
+            )["error"]
+        )
+        saved["revision"] = incomplete["revision"]
         save_key = str(uuid4())
         receipt = request(host, save_path, first, saved, key=save_key)
         assert request(host, save_path, first, saved, key=save_key) == receipt

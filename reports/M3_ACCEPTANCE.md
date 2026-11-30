@@ -6272,3 +6272,17 @@ Handler's editable Off-Duty cue, habit, and ambition.
   and Intense Bonds on the right sheets and duplicate activation replay.
 - The Activity emulator passed mobile preset selection and editing, direct
   activation, and the desktop Pilot inbox check. Model replies were synthetic.
+
+### Playbook-specific starting Bond selectors
+
+The Activity uses the same starting depths as engine validation. The facilitator
+can select different Girls, assign Ace or Dog where the playbook allows it, and
+load or edit a playbook history. The managed setup files starting Pilot and NPC
+Bonds at activation. Legacy signed proposals retain their original records.
+
+The focused Activity and engine suites passed 27 checks on Windows. The API
+rejected activation with two Personal Mistress Bonds and rejected an ordinary
+Pilot attempting to file the sheet. The engine filed the Insurgent's starting
+NPC Bond and both selected labels and retired the old pending request. The
+Discord Activity emulator checked all seven layouts, the mobile Mistress
+picker through activation, and the desktop Pilot inbox.

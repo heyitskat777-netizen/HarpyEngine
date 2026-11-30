@@ -74,10 +74,13 @@ class HandlerCreationService:
     def __init__(self, store: OnboardingStore):
         self.store, self.game = store, GameService(store)
 
-    @property
-    def pilot_countersigns_required(self) -> bool:
+    def _needs_countersign(self, *, npc: bool) -> bool:
         rulings = self.store.policy.owner_m3_rulings
-        return rulings is None or rulings.handler_creation != "pilot_bonds_at_activation"
+        if rulings is None or rulings.handler_creation is None:
+            return True
+        if rulings.handler_creation == "starting_bonds_at_activation":
+            return False
+        return npc or rulings.handler_creation != "pilot_bonds_at_activation"
 
     def _policy(self, c: Connection, viewer: GuildViewer) -> None:
         Access(self.store).authorize(c, viewer, "playbooks", director_response=True)
@@ -85,6 +88,7 @@ class HandlerCreationService:
         if rulings is None or rulings.handler_creation not in (
             "owned_shared_choices_preserve_existing",
             "pilot_bonds_at_activation",
+            "starting_bonds_at_activation",
         ):
             raise WorkflowError("UNRESOLVED_RULING: record the Handler creation interpretation.")
 
@@ -264,9 +268,7 @@ class HandlerCreationService:
                 )
                 < 1
             ):
-                raise WorkflowError(
-                    "Describe and request the new persona's Personal NPC relationship."
-                )
+                raise WorkflowError("Describe the new persona's Personal NPC relationship.")
 
     def _view(self, c: Connection, viewer: GuildViewer) -> dict[str, Any]:
         self.game.authorize(c, viewer, game=False)
@@ -365,7 +367,8 @@ class HandlerCreationService:
                 and x["id"] not in {n.npc.entity for n in draft.npc_starting}
             ],
             pilots=pilots,
-            pilot_countersigns_required=self.pilot_countersigns_required,
+            pilot_countersigns_required=self._needs_countersign(npc=False),
+            npc_countersigns_required=self._needs_countersign(npc=True),
             npcs=npcs if appointment is not None else [],
             game_revision=state.revision,
             activated=bool(
@@ -665,19 +668,20 @@ class HandlerCreationService:
                 )
             self._actual(c, saved)
             offers: list[tuple[str, Offer]] = []
-            if self.pilot_countersigns_required:
+            if self._needs_countersign(npc=False):
                 for choice in saved.draft.starting:
                     pc_offer = rules.agreement(saved, viewer.user_id, choice)
                     identity = str(
                         uuid5(NAMESPACE_URL, saved.persona_id + ":" + fingerprint(pc_offer))
                     )
                     offers.append((identity, pc_offer))
-            for npc_choice in saved.draft.npc_starting:
-                npc_offer = rules.npc_agreement(saved, viewer.user_id, npc_choice)
-                identity = str(
-                    uuid5(NAMESPACE_URL, saved.persona_id + ":" + fingerprint(npc_offer))
-                )
-                offers.append((identity, npc_offer))
+            if self._needs_countersign(npc=True):
+                for npc_choice in saved.draft.npc_starting:
+                    npc_offer = rules.npc_agreement(saved, viewer.user_id, npc_choice)
+                    identity = str(
+                        uuid5(NAMESPACE_URL, saved.persona_id + ":" + fingerprint(npc_offer))
+                    )
+                    offers.append((identity, npc_offer))
             existing = {x["id"]: x for x in self._requests(c, saved.persona_id)}
             source = self.game.event(
                 c,
@@ -795,7 +799,7 @@ class HandlerCreationService:
         return row, offer
 
     def _current_offer(self, c: Connection, offer: Offer) -> bool:
-        if isinstance(offer, Agreement) and not self.pilot_countersigns_required:
+        if not self._needs_countersign(npc=isinstance(offer, NpcAgreement)):
             return False
         try:
             if self._appointment_source(c, offer.handler) != offer.appointment:
@@ -938,8 +942,10 @@ class HandlerCreationService:
             succession = prepare_successor(c, self, state, viewer, saved)
             accepted: list[Agreement] = []
             npc_accepted: list[NpcAgreement] = []
+            pilot_countersign = self._needs_countersign(npc=False)
+            npc_countersign = self._needs_countersign(npc=True)
             for request in self._requests(c, saved.persona_id):
-                if request["kind"] == AGREEMENT and not self.pilot_countersigns_required:
+                if not (npc_countersign if request["kind"] == NPC_AGREEMENT else pilot_countersign):
                     continue
                 body = json.loads(request["body_json"])
                 if body["decision"] != "accepted":
@@ -968,7 +974,8 @@ class HandlerCreationService:
                 tuple(accepted),
                 source,
                 npc_accepted=tuple(npc_accepted),
-                require_pilot_countersigns=self.pilot_countersigns_required,
+                require_pilot_countersigns=pilot_countersign,
+                require_npc_countersigns=npc_countersign,
             )
             if not state.handler_archives:
                 from girlframe.services.m3_battle_director import bind_legacy_context_bodies
@@ -996,7 +1003,8 @@ class HandlerCreationService:
                 event_id=source,
                 work_id=row["id"],
                 body_sha256=fingerprint(saved),
-                pilot_countersigns_required=self.pilot_countersigns_required,
+                pilot_countersigns_required=pilot_countersign,
+                npc_countersigns_required=npc_countersign,
             )
             self._save_work(c, row, source, saved.model_dump(mode="json"), state="resolved")
             if succession is not None:

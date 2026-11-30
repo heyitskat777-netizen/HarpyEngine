@@ -337,12 +337,15 @@ def restore_windows_fixture_approval(policy, registry, registry_bytes):
 
 def managed_handler_creation_policy(policy: BotPolicy) -> BotPolicy:
     rulings = policy.owner_m3_rulings
-    if rulings is None or rulings.handler_creation != "owned_shared_choices_preserve_existing":
+    if rulings is None or rulings.handler_creation not in (
+        "owned_shared_choices_preserve_existing",
+        "pilot_bonds_at_activation",
+    ):
         return policy
     return policy.model_copy(
         update={
             "owner_m3_rulings": rulings.model_copy(
-                update={"handler_creation": "pilot_bonds_at_activation"}
+                update={"handler_creation": "starting_bonds_at_activation"}
             )
         }
     )

@@ -101,9 +101,7 @@ def test_actual_death_starts_new_generation_and_rejects_old_native_form(ledger):
     assert len(state(game).handler_archives) == 1
 
 
-def test_post_death_insurgent_needs_npc_consent_even_without_starting_pilot_countersigns(
-    ledger,
-):
+def test_insurgent_activation_can_file_all_starting_bonds_when_the_campaign_ruling_allows(ledger):
     svc, game = ready(ledger)
     old = end_original(svc, game)
     archived_depth = depth(state(game), old, ActorRef(kind="npc", entity="actual-npc"))
@@ -167,16 +165,25 @@ def test_post_death_insurgent_needs_npc_consent_even_without_starting_pilot_coun
         svc.activate(
             ADMIN, "same-human-not-auto-consent", view["revision"], view["game_revision"], True
         )
+    ledger.policy = ledger.policy.model_copy(
+        update={
+            "owner_m3_rulings": rulings.model_copy(
+                update={"handler_creation": "starting_bonds_at_activation"}
+            )
+        }
+    )
     response = svc.get_agreement(ADMIN, task["id"])
-    svc.answer(ADMIN, "actual-npc-controller-accepts", task["id"], response["revision"], True)
+    assert response["stale"] and not response["can_answer"]
     view = svc.view(ADMIN)
     svc.activate(ADMIN, "new-insurgent-activation", view["revision"], view["game_revision"], True)
+    assert svc.get_agreement(ADMIN, task["id"])["decision"] == "superseded"
     actual = state(game)
     fresh = current_ref(actual, 1)
     assert fresh != old and depth(actual, fresh, ActorRef(kind="npc", entity="actual-npc")) == 1
     for starting in draft.starting:
         assert depth(actual, fresh, starting.pilot) == starting.depth
     assert depth(actual, old, ActorRef(kind="npc", entity="actual-npc")) == archived_depth
+    assert {tag.label for tag in actual.world.npcs[0].tags} >= {"Surveilled", "Sympathizer"}
     assert len(actual.world.npcs) == 1 and actual.handler_heat == 0 and actual.handler_tags == []
 
 
