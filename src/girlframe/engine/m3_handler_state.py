@@ -92,6 +92,7 @@ HANDLER_NOTE_FIELDS = (
     ("intervention", "When do you step in or wait?"),
     ("repair", "How do you repair trust after a mistake?"),
     ("concern", "Current concern"),
+    ("advancement_focus", "Advancement ambition"),
     ("obligation", "An obligation outside the current mission"),
     ("promise", "Your view of a relationship or promise"),
     ("personal_habit", "A small habit you fall back on Off-Duty"),
@@ -111,6 +112,7 @@ class HandlerNotes(Model):
     intervention: str = Field(default="", max_length=400, exclude_if=lambda value: not value)
     repair: str = Field(default="", max_length=400, exclude_if=lambda value: not value)
     concern: str = Field(default="", max_length=400, exclude_if=lambda value: not value)
+    advancement_focus: str = Field(default="", max_length=400, exclude_if=lambda value: not value)
     obligation: str = Field(default="", max_length=400, exclude_if=lambda value: not value)
     promise: str = Field(default="", max_length=400, exclude_if=lambda value: not value)
     personal_habit: str = Field(default="", max_length=400, exclude_if=lambda value: not value)

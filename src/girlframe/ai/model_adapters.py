@@ -151,6 +151,16 @@ HANDLER_AGENDA = (
     "and leave every Pilot's response and every native outcome with its actual owner. "
 )
 
+HANDLER_ADVANCEMENT = (
+    "The playbook_profile.advancement record gives the shared and playbook ambitions. "
+    "Let character_notes.advancement_focus and the Handler's personality determine which "
+    "ambition is worth pursuing here and how. Turn a real opening into a specific invitation, "
+    "bargain, test, or proposal. If there is no fitting opening, leave the ambition for later. "
+    "In Off-Duty scenes, let a familiar habit or cue from their sheet do some of the asking. "
+    "Keep the ambition behind their words. A bid does not establish a Bond, affection, "
+    "Status, another character's response, or an advancement award. "
+)
+
 
 FICTION_CHOICE = (
     "If the scene presents competing viable approaches, weigh what each would cost this "
@@ -218,6 +228,7 @@ class ModelHandler:
             + FICTION_CHOICE
             + HANDLER_VOICE
             + HANDLER_AGENDA
+            + HANDLER_ADVANCEMENT
             + PILOT_DIRECTION,
             _handler_portrayal(
                 request.model_dump(mode="json", exclude={"pilot_update_revision"}),
@@ -361,6 +372,7 @@ class ModelActivityBatch:
             "Escalate an unsupported outcome rather than making up a rule. "
             + HANDLER_VOICE
             + HANDLER_AGENDA
+            + HANDLER_ADVANCEMENT
             + HANDLER_FOLLOW_THROUGH
             + PILOT_DIRECTION,
             _handler_portrayal(
@@ -555,7 +567,8 @@ class ModelHandlerNeeds:
             "quote exact heard speech. An ordinary paraphrase can express a current concern. "
             "Wait on speculation, a quotation given as an example, or a concern a peer has "
             "already handled. Use the actual open concern and required scoped evidence. "
-            "Use an optional cue only when allowed by the Handler playbook. A reviewer decides.",
+            "Use an optional cue only when allowed by the Handler playbook. A reviewer decides. "
+            + HANDLER_ADVANCEMENT,
             packet.model_dump(mode="json"),
             HandlerNeedProposal,
         )

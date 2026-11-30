@@ -11,6 +11,7 @@ from test_bot_enrollment import enroll_two_discord_pilots
 from test_campaign_role_access import CONFIG, request, role_activity
 from test_handler_pilot_view import login
 
+from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.engine.m3_handler_state import PLAYBOOKS, Draft
 
 ROOT = "/api/campaign-opening/"
@@ -27,14 +28,21 @@ def test_handler_profiles_keep_the_catalog_and_give_each_preset_distinct_stakes(
     assert Counter(row["playbook"] for row in catalog) == dict.fromkeys(PLAYBOOKS, 3)
     assert len({row["name"] for row in catalog}) == len(catalog)
     priorities = set()
+    off_duty_cues = set()
+    ambitions = set()
     for row in catalog:
         sheet = Draft.model_validate_json(json.dumps(row))
         assert sheet.notes and sheet.notes.personality
         assert not sheet.starting and not sheet.npc_starting
         assert sheet.notes.voice and sheet.notes.priority and sheet.notes.intervention
         assert sheet.notes.concern and sheet.notes.repair
+        assert sheet.notes.off_duty_cue and sheet.notes.personal_habit
+        assert sheet.notes.advancement_focus
         priorities.add(sheet.notes.priority)
+        off_duty_cues.add(sheet.notes.off_duty_cue)
+        ambitions.add(sheet.notes.advancement_focus)
     assert len(priorities) == len(catalog)
+    assert len(off_duty_cues) == len(ambitions) == len(catalog)
     assert {(book, name) for book, entries in tested.items() for name in entries} <= {
         (row["playbook"], row["name"]) for row in catalog
     }
@@ -76,7 +84,7 @@ def prepare_handler_campaign(host, first, second, query):
     )
 
 
-def test_facilitator_files_bot_sheet_and_only_each_owner_can_answer(tmp_path):
+def test_facilitator_activates_bot_sheet_and_starting_pilot_bonds_without_countersigns(tmp_path):
     with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as host:
         first = login(host, "handler")
         second = login(host, "invited")
@@ -87,7 +95,6 @@ def test_facilitator_files_bot_sheet_and_only_each_owner_can_answer(tmp_path):
         save_path = ROOT + "facilitator-persona-save" + query
         send_path = ROOT + "facilitator-persona-propose" + query
         activate_path = ROOT + "facilitator-persona-activate" + query
-        answer_path = ROOT + "persona-answer" + query
         request(host, sheet_path, first, status=HTTPStatus.FORBIDDEN)
         prepare_handler_campaign(host, first, second, query)
         assert request(host, SETUP + query, first)["can_file_handler_sheet"]
@@ -96,16 +103,18 @@ def test_facilitator_files_bot_sheet_and_only_each_owner_can_answer(tmp_path):
 
         model = request(host, sheet_path, first)
         sheet = model["sheet"]
-        preset = next(row for row in model["presets"] if row["name"] == "Brass")
+        assert sheet["pilot_countersigns_required"] is False
+        preset = next(row for row in model["presets"] if row["name"] == "Mara")
         draft = preset | {
-            "name": "Brass · 試験",
+            "name": "Mara · 試験",
             "background": "PRIVATE_HANDLER_DOSSIER",
             "notes": preset["notes"] | {"priority": "PRIVATE_HANDLER_PRIORITY"},
             "starting": [
-                {"pilot": pilot["ref"], "rank": rank, "depth": 1, "history": history}
-                for pilot, rank, history in zip(
+                {"pilot": pilot["ref"], "rank": rank, "depth": depth, "history": history}
+                for pilot, rank, depth, history in zip(
                     sheet["pilots"],
                     ("ace", "dog"),
+                    (2, 1),
                     ("You signed the first log.", "You found the missing log."),
                     strict=True,
                 )
@@ -140,55 +149,34 @@ def test_facilitator_files_bot_sheet_and_only_each_owner_can_answer(tmp_path):
 
         send = {"revision": receipt["revision"], "generation": sheet["generation"]}
         send_key = str(uuid4())
-        requests = request(host, send_path, first, send, key=send_key)["ids"]
-        assert request(host, send_path, first, send, key=send_key)["ids"] == requests
-        assert len(requests) == 2
-        assert request(host, SETUP + query, outsider)["handler_relationships"] == []
-        own, peer = (
-            request(host, SETUP + query, viewer)["handler_relationships"][0]
-            for viewer in (first, second)
-        )
-        assert {own["id"], peer["id"]} == set(requests)
-        assert own["actionable"] and peer["actionable"]
-        review = ROOT + "persona-agreement/" + peer["id"] + query
-        request(host, review, first, status=HTTPStatus.FORBIDDEN)
-        visible = request(host, review, second)
-        assert visible["proposal"]["handler"] == CONFIG.client_id
-        assert "PRIVATE_HANDLER" not in json.dumps(visible)
-        request(
-            host,
-            answer_path,
-            first,
-            {"id": peer["id"], "revision": peer["revision"], "accept": True},
-            HTTPStatus.CONFLICT,
-        )
+        assert request(host, send_path, first, send, key=send_key)["ids"] == []
+        assert request(host, send_path, first, send, key=send_key)["ids"] == []
+        for viewer in (first, second, outsider):
+            assert request(host, SETUP + query, viewer)["handler_relationships"] == []
         sheet = request(host, sheet_path, first)["sheet"]
         activation = {
             "revision": sheet["revision"],
             "game_revision": sheet["game_revision"],
             "confirmed": True,
         }
-        request(host, activate_path, first, activation, HTTPStatus.CONFLICT)
+        request(host, activate_path, second, activation, status=HTTPStatus.CONFLICT)
         request(
-            host, answer_path, first, {"id": own["id"], "revision": own["revision"], "accept": True}
+            host,
+            activate_path,
+            first,
+            activation | {"game_revision": sheet["game_revision"] - 1},
+            status=HTTPStatus.CONFLICT,
         )
+        key = str(uuid4())
+        result = request(host, activate_path, first, activation, key=key)
+        assert result["activated"]
+        assert request(host, activate_path, first, activation, key=key) == result
 
     with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as host:
         first, second = (login(host, code) for code in ("handler", "invited"))
-        assert request(host, review, second)["can_answer"]
-        assert request(host, SETUP + query, second)["handler_relationships"] == [peer]
         model = request(host, sheet_path, first)
         assert model["sheet"]["draft"]["name"] == draft["name"]
-        assert {item["state"] for item in model["requests"]} >= {"pending", "accepted"}
-
-        key = str(uuid4())
-        data = {"id": peer["id"], "revision": peer["revision"], "accept": True}
-        response = request(host, answer_path, second, data, key=key)
-        assert request(host, answer_path, second, data, key=key) == response
-        activation["game_revision"] = request(host, sheet_path, first)["sheet"]["game_revision"]
-        result = request(host, activate_path, first, activation)
-        model = request(host, sheet_path, first)
-        assert result["activated"] and model["sheet"]["activated"]
+        assert model["sheet"]["activated"]
         assert model["sheet"]["persona_id"] == result["id"]
         assert model["sheet"]["draft"]["notes"] == draft["notes"]
         updated_notes = draft["notes"] | {"voice": "Ask the pilot who checked the relay log."}
@@ -205,8 +193,14 @@ def test_facilitator_files_bot_sheet_and_only_each_owner_can_answer(tmp_path):
         active = request(host, sheet_path, first)["sheet"]
         assert active["persona_id"] == result["id"]
         assert active["draft"] == model["sheet"]["draft"] | {"notes": updated_notes}
-        for viewer in (first, second):
+        handler = ActorRef(kind="handler", entity=CONFIG.client_id, incarnation=result["id"])
+        starting = {item["pilot"]["entity"]: item for item in draft["starting"]}
+        for viewer, owner in ((first, CONFIG.handler_user_id), (second, CONFIG.invited_user_id)):
             record = request(host, SETUP + query, viewer)
             assert record["stage"] == "active"
-            (mail,) = record["handler_relationships"]
-            assert mail["state"] == "accepted" and not mail["actionable"]
+            assert record["handler_relationships"] == []
+            assert record["profile"]["status"] == starting[owner]["rank"].capitalize()
+            assert any(
+                row["token"] == handler.token and row["depth"] == starting[owner]["depth"]
+                for row in record["live_bonds"]["other_bonds"]
+            )

@@ -6254,3 +6254,21 @@ Session Zero order. The Session Zero variant verifies otherwise-ordinary late
 enrollment after succession. The demotion test file is now in focused CI.
 These receipts are not full regression, independent rules sign-off, live Discord
 testing, or release packaging.
+
+### Activity Handler advancement and starting Pilot Bonds
+
+The managed Activity files starting Pilot Bonds and ranks at confirmed Handler
+activation. Insurgent NPC controllers answer their own requests. Earlier Pilot
+requests become stale and can be retired without creating a response.
+The AI packet carries the playbook's advancement triggers and the selected
+Handler's editable Off-Duty cue, habit, and ambition.
+
+- The first Activity API run found that an active Handler's Bond was saved but
+  absent from Pilot Profile. The known-actor projection now uses the current
+  Handler's incarnation.
+- The focused Handler creation, succession, role projection, and AI guidance
+  pytest selection passed 36 tests on Windows with loopback available. The
+  Facilitator sheet API suite passed two tests, including a restart with Personal
+  and Intense Bonds on the right sheets and duplicate activation replay.
+- The Activity emulator passed mobile preset selection and editing, direct
+  activation, and the desktop Pilot inbox check. Model replies were synthetic.

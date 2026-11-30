@@ -335,6 +335,19 @@ def restore_windows_fixture_approval(policy, registry, registry_bytes):
     )
 
 
+def managed_handler_creation_policy(policy: BotPolicy) -> BotPolicy:
+    rulings = policy.owner_m3_rulings
+    if rulings is None or rulings.handler_creation != "owned_shared_choices_preserve_existing":
+        return policy
+    return policy.model_copy(
+        update={
+            "owner_m3_rulings": rulings.model_copy(
+                update={"handler_creation": "pilot_bonds_at_activation"}
+            )
+        }
+    )
+
+
 def open_managed_campaign(binding: CampaignBinding, *, initialize=True) -> MissionService:
     sandbox = (RUNTIME / "playtest-campaigns" / ("activity-" + UUID(binding.id).hex)).resolve()
     if initialize:
@@ -358,7 +371,10 @@ def open_managed_campaign(binding: CampaignBinding, *, initialize=True) -> Missi
             raise RuntimeError("The registered campaign’s storage binding is invalid.")
         policy = restore_windows_fixture_approval(policy, registry, registry_bytes)
         return MissionService(
-            OnboardingStore(create_database_engine(Settings(database_url=url)), policy),
+            OnboardingStore(
+                create_database_engine(Settings(database_url=url)),
+                managed_handler_creation_policy(policy),
+            ),
             registry,
         )
     if not initialize:
@@ -406,7 +422,7 @@ def open_managed_campaign(binding: CampaignBinding, *, initialize=True) -> Missi
     handler = GuildViewer(int(binding.handler_id), policy.guild_id, True, False)
     seed_roster(store, handler)
     service = MissionService(store, configure_m3_fixture(store))
-    # New managed campaigns use the established owner ruling for original Handler creation.
+    # Provision the same trusted creation approval for newly bound campaigns.
     rulings = store.policy.owner_m3_rulings
     store.policy = store.policy.model_copy(
         update={
@@ -425,6 +441,7 @@ def open_managed_campaign(binding: CampaignBinding, *, initialize=True) -> Missi
     pending = policy_file.with_suffix(".pending")
     pending.write_text(store.policy.model_dump_json(indent=2), encoding="utf-8")
     pending.replace(policy_file)
+    store.policy = managed_handler_creation_policy(store.policy)
     return service
 
 

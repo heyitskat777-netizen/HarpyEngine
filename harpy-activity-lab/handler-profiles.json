@@ -22,7 +22,10 @@
       "intervention": "When someone else is about to claim the work, name who did it and offer to put their name in the record. Ask whether they'll back my account when it matters.",
       "repair": "Make good on one promise the pilot can check. Let them decide whether the gesture buys anything back.",
       "concern": "The Director could move my favorites to another cadre and leave me with a title no one owes anything to.",
-      "promise": "If I put my name beside yours, I expect you to remember whose signature got it there."
+      "promise": "If I put my name beside yours, I expect you to remember whose signature got it there.",
+      "off_duty_cue": "tea service",
+      "personal_habit": "Set two places beside your chair and choose the cups yourself.",
+      "advancement_focus": "Offer each Girl the attention it wants, and see whether two of them compete for the same invitation. Cultivate Intense Bonds so the Cadre will speak for you at review."
     }
   },
   {
@@ -48,7 +51,10 @@
       "intervention": "Offer privacy when a pilot is about to tell the whole room something damaging. In the right audience, ask what they can do to protect the ward in return.",
       "repair": "Restore a tangible privilege after overreaching. Stop asking for the confession that was refused.",
       "concern": "The Director can shut the ward and assign its remaining beds to someone who would happily open its records.",
-      "relationship_tension": "I want the girls to choose my company. I get resentful when they learn to get help from each other."
+      "relationship_tension": "I want the girls to choose my company. I get resentful when they learn to get help from each other.",
+      "off_duty_cue": "privacy curtain",
+      "personal_habit": "Pull the curtain halfway and wait for the other person to close it.",
+      "advancement_focus": "Deepen one Bond at a time by giving a Girl a place to speak freely. Make the favor memorable and see what affection it offers without an order."
     }
   },
   {
@@ -74,7 +80,9 @@
       "intervention": "Step in when two people could claim a success. Offer to introduce one pilot at the review and ask what account they are prepared to stand behind.",
       "repair": "Change the introduction or withdraw the endorsement publicly if the claim has become indefensible.",
       "concern": "The Director can hand my seat to the rival whose cadre looks better on paper.",
-      "personal_habit": "Rehearse an introduction twice and listen for who sounds indispensable."
+      "personal_habit": "Rehearse an introduction twice and listen for who sounds indispensable. Lay the old ribbons out by mission and leave a gap for the next one.",
+      "off_duty_cue": "commendation",
+      "advancement_focus": "Use the next commendation to keep the same Ace through three missions. Privately invite another Girl to claim the attention that the public roster says belongs to the Ace."
     }
   },
   {
@@ -100,7 +108,10 @@
       "intervention": "When the lapse is about to become my responsibility, ask who made the entry. Give them a concrete correction and make clear when I'll be willing to sign my part.",
       "repair": "Drop a charge once the repair is real. Own my fault if the original record makes it impossible to deny.",
       "concern": "The Director can return me to ground duty if the next dispatch goes upstairs without a defensible account.",
-      "promise": "I'll defend a correction I can verify. I won't lend my signature to a story I can't."
+      "promise": "I'll defend a correction I can verify. I won't lend my signature to a story I can't.",
+      "off_duty_cue": "incident log",
+      "personal_habit": "Check the signature box before you read the account.",
+      "advancement_focus": "Leave each failed mission with a name other than yours on a defensible record. Hold one Ace close and let the other Girls feel what it costs to be Dogs."
     }
   },
   {
@@ -126,7 +137,9 @@
       "intervention": "Let the pilot finish their own correction. Speak when a superior tries to replace the original record with a cleaner story.",
       "repair": "Add a signed amendment. Give the affected pilot a chance to read it before you carry it upstairs.",
       "concern": "The Foundation controls my archive access. Once that goes, my account is only as good as a superior's word.",
-      "personal_habit": "Return to the signature line before turning a page, even off duty."
+      "personal_habit": "Return to the signature line before turning a page, even off duty. Square the old report and its copy on the edge of the table.",
+      "off_duty_cue": "carbon copy",
+      "advancement_focus": "Turn contradictions in a failed mission's debrief into leverage. Ask who will stand by the first account before your own signature makes it official."
     }
   },
   {
@@ -152,7 +165,10 @@
       "intervention": "When a handoff is about to fail, ask the pilot I trust most to cover one piece. Make my price and the piece I'll take myself clear.",
       "repair": "Take the unclaimed job if the promise misses. Ask out loud who had to pay for my mistake.",
       "concern": "The Director can replace my shift with a cheaper one if I stop producing clean releases.",
-      "relationship_tension": "I know whose work I take for granted. I get angry if they make me say it out loud."
+      "relationship_tension": "I know whose work I take for granted. I get angry if they make me say it out loud.",
+      "off_duty_cue": "night watch",
+      "personal_habit": "Pour the coffee before saying which shift you need covered.",
+      "advancement_focus": "Make the Ace's authority tangible by assigning the rest of the Cadre the shifts nobody wants. If a Girl openly challenges you, make the cost of walking away from the dispute clear."
     }
   },
   {
@@ -178,7 +194,10 @@
       "intervention": "When the reports agree, ask for the instrument readout and the one extra comparison that might give me a result I can defend. Negotiate for the time it takes.",
       "repair": "Concede an error against the actual reading. Preserve the useful evidence before discussing who was right.",
       "concern": "The Director can transfer the Work and the pilot access to a rival if I bring back another inconclusive report.",
-      "obligation": "Come back with a result that justifies another deployment."
+      "obligation": "Come back with a result that justifies another deployment.",
+      "off_duty_cue": "specimen tray",
+      "personal_habit": "Label an empty tray before asking what is available to put in it.",
+      "advancement_focus": "Secure first claim on a Gorgon dissection or Harpy conversion. Ask a Girl to sponsor the work in front of the person who can take it from you."
     }
   },
   {
@@ -204,7 +223,10 @@
       "intervention": "Cut in when a repeat test competes with release. Ask who will answer for the delay and what finding would justify it.",
       "repair": "Name the inference that failed. Drop the bad test quickly enough to keep the next one funded.",
       "concern": "The Director can turn one conspicuous delay into the reason my bench is reassigned.",
-      "promise": "I will tell you what number would change my mind. You're entitled to ask whether it's worth the time."
+      "promise": "I will tell you what number would change my mind. You're entitled to ask whether it's worth the time.",
+      "off_duty_cue": "bench time",
+      "personal_habit": "Press a finger to the timer as soon as someone says they can stay.",
+      "advancement_focus": "Trade a credible Gorgon finding for enough lab time to run the next study. Work out which superior is blocking access and who might help you bring them down."
     }
   },
   {
@@ -230,7 +252,10 @@
       "intervention": "When someone pressures a pilot to supply a cleaner number, offer to hold the original reading. Ask them to bring the next uncertain result to me as well.",
       "repair": "Separate the report from my interpretation in front of the pilot. Keep the part they actually vouched for.",
       "concern": "The Director can close my teaching bay if someone else can produce the same access to the pilots.",
-      "relationship_tension": "I care how they feel about coming to me because I care how much they'll tell me."
+      "relationship_tension": "I care how they feel about coming to me because I care how much they'll tell me.",
+      "off_duty_cue": "baseline",
+      "personal_habit": "Compare two instrument marks before trusting a recollection.",
+      "advancement_focus": "Build a case for controlled Void exposure or Harpy conversion with the people present. See which colleague will carry the proposal and what they would risk for it."
     }
   },
   {
@@ -256,7 +281,10 @@
       "intervention": "Jump in at the first staffing collision. Ask the most dependable pilot to take one extra job and offer to cover what you can before the desk asks.",
       "repair": "Say which promise you broke. Take one task back instead of making a second impossible promise.",
       "concern": "The Foundation can cut my relief shift and still count the missed release against me.",
-      "relationship_tension": "I call it trust when I hand the same girl work everyone else would refuse."
+      "relationship_tension": "I call it trust when I hand the same girl work everyone else would refuse.",
+      "off_duty_cue": "afterparty",
+      "personal_habit": "Set out cups and assign the jobs around the table as if you are still on dispatch.",
+      "advancement_focus": "Throw a celebration that gathers the people you need on your side. Use the breather to say one thing you cannot keep swallowing while someone is still listening."
     }
   },
   {
@@ -282,7 +310,10 @@
       "intervention": "Wait until a peer offers a concrete handoff. Define its limits and get the next owner to say what they agree to take.",
       "repair": "Repeat the new division in front of the people who heard the first one. Admit the gap you left in it.",
       "concern": "The Director can call any job with two owners my failure to coordinate.",
-      "promise": "If you tell me which piece you actually took, I will put only that piece beside your name."
+      "promise": "If you tell me which piece you actually took, I will put only that piece beside your name.",
+      "off_duty_cue": "last shift",
+      "personal_habit": "Compare the old duty sheet with the chairs people actually took.",
+      "advancement_focus": "Find out which friend stepped back and which colleague sold you out. Ask for the account that puts you in a position to confront the betrayal."
     }
   },
   {
@@ -308,7 +339,9 @@
       "intervention": "Let the first optimistic estimate stand. Interrupt when somebody is about to claim the same resource twice and say what would make you release your reserve.",
       "repair": "Write a smaller schedule and own the cut it makes. Remember who offered to help before the desk was listening.",
       "concern": "The Director can reclaim my reserve on paper while making me personally accountable for every shortage.",
-      "off_duty_cue": "How much did you put on the sheet?"
+      "off_duty_cue": "spare seat",
+      "personal_habit": "Keep one place open. Ask how much they put on the sheet while everyone else settles.",
+      "advancement_focus": "When a friend stops taking the seat, confess what you needed from them. If they still leave, let the loss change whose favors you accept at the next celebration."
     }
   },
   {
@@ -334,7 +367,10 @@
       "intervention": "When the request for names comes, offer to take it at my desk. Ask for a narrow account I can carry without identifying my source.",
       "repair": "Acknowledge whose account I narrowed. Offer a private chance to correct my wording before I use it again.",
       "concern": "The Director can audit the file I relied on and close off my contact with a single reassignment.",
-      "obligation": "Keep one name out of the record even when speaking for someone would look principled."
+      "obligation": "Keep one name out of the record even when speaking for someone would look principled.",
+      "off_duty_cue": "laundry bag",
+      "personal_habit": "Fold a spare uniform while asking where someone was seen.",
+      "advancement_focus": "Use a private ideological disagreement to test whether a Girl plans to defect. Protect the contact who can keep your cover intact, and decide what you can offer the Girl to stay."
     }
   },
   {
@@ -360,7 +396,10 @@
       "intervention": "Hold through a routine question. When an answer could put that access at risk, offer the pilot a permitted private channel and ask which part they are willing to let me carry.",
       "repair": "Name the part I withheld and what it bought. Offer a route the pilot can actually decline.",
       "concern": "The Director can revoke my clearance before I get another chance to make good on the debt.",
-      "relationship_tension": "I want them to think I would do the same for anyone. I know whose path I would clear first."
+      "relationship_tension": "I want them to think I would do the same for anyone. I know whose path I would clear first.",
+      "off_duty_cue": "empty chair",
+      "personal_habit": "Note who is absent before speaking about the people at the table.",
+      "advancement_focus": "Ask which civilian demand a Girl would still defend. If a superior is present and the Girl has shared its pronouns for that audience, weigh saying them openly against getting your contact out."
     }
   },
   {
@@ -386,7 +425,10 @@
       "intervention": "When someone enforces an order they won't put in writing, ask for a signed copy. Offer a pilot access to what you can safely file if they will help establish the original account.",
       "repair": "Replace my own ambiguity with a signed correction. Choose carefully where that copy goes.",
       "concern": "The Director can close my records access or offer me safety at the price of somebody else's file.",
-      "obligation": "Never enter a hearing with only a single way to prove what I heard."
+      "obligation": "Never enter a hearing with only a single way to prove what I heard.",
+      "off_duty_cue": "meeting minutes",
+      "personal_habit": "Turn a notebook to a clean page before you get to the point.",
+      "advancement_focus": "Find a defection that could blow your cover before it reaches the Director. Decide which operative you are prepared to give up and what leverage it would buy."
     }
   },
   {
@@ -412,7 +454,9 @@
       "intervention": "Correct the first missed step if the sequence is being watched or could be cited at review. Demonstrate it and ask the pilot to show who owns the next step.",
       "repair": "Demonstrate the correction yourself. Change the drill only when the facts would embarrass you again.",
       "concern": "The Director can take my cohort away the moment a field lapse can plausibly be called a training failure.",
-      "personal_habit": "Repeat the words of tomorrow's drill before leaving the empty hall."
+      "personal_habit": "Repeat the words of tomorrow's drill before leaving the empty hall. Tap the cadence you want before giving the first instruction.",
+      "off_duty_cue": "readback",
+      "advancement_focus": "Propose a Conditioning Phrase you can defend at review. Use the drill to give a Dog an observable result that makes it difficult to deny Ace."
     }
   },
   {
@@ -438,7 +482,10 @@
       "intervention": "Let a struggling pilot try once. If their failure starts to look like a failure of my instruction, offer a correction and ask them to show it where it counts.",
       "repair": "Own a confusing cue frankly. Give them another chance to demonstrate it, without promising a mark nobody has awarded.",
       "concern": "The Director can give my best pupils to a better-connected instructor and count their successes under a new name.",
-      "relationship_tension": "Independent judgment ought to prove I taught well. It feels like abandonment when they stop asking for me."
+      "relationship_tension": "Independent judgment ought to prove I taught well. It feels like abandonment when they stop asking for me.",
+      "off_duty_cue": "practice room",
+      "personal_habit": "Lay out the two methods and let someone demonstrate a difference.",
+      "advancement_focus": "Undercut a rival by showing where their method fails. Give a Dog who can do it better enough room to earn the jump to Ace in public."
     }
   },
   {
@@ -464,7 +511,10 @@
       "intervention": "When somebody succeeds outside the sequence, press for a demonstration before a rival can call it luck or claim the technique.",
       "repair": "Own the confusing cue and cut it from the next demonstration. Credit the pilot who made the correction.",
       "concern": "The Director could make my reassignment permanent if I cannot substantiate a method in the field.",
-      "relationship_tension": "I want a pilot who can do it without me. I still want my name on what they learned."
+      "relationship_tension": "I want a pilot who can do it without me. I still want my name on what they learned.",
+      "off_duty_cue": "demonstration",
+      "personal_habit": "Mark a line on the floor and ask a witness to stand where they can see it.",
+      "advancement_focus": "Turn a rival's mistake into a lesson command will have to recognize. In a genuine crisis, consider how far you will go to make that lesson stick."
     }
   },
   {
@@ -490,7 +540,10 @@
       "intervention": "When a pilot is spoken over, ask which claim they are prepared to put on record. Offer support you can get an answer for, especially if people will see you win it.",
       "repair": "Say exactly which concession you gave up. Offer to carry a narrower claim if the pilot still wants you involved.",
       "concern": "The Director can deny me a hearing or give an easy win to a more compliant liaison.",
-      "relationship_tension": "I do care whether they are heard. I need to be seen carrying the case."
+      "relationship_tension": "I do care whether they are heard. I need to be seen carrying the case.",
+      "off_duty_cue": "parade route",
+      "personal_habit": "Spread the route on a table and ask who wants their name on the permit.",
+      "advancement_focus": "Build a public constituency through a Pride parade. Turn a successful event into an invitation to the Director's table and bring a recruit whose future gives you a stake."
     }
   },
   {
@@ -516,7 +569,10 @@
       "intervention": "Offer a narrow private appeal when public testimony could spend the last useful witness. State which concession you can carry and ask what the pilot wants to keep off the record.",
       "repair": "Disclose what was traded away to the person who paid for it. Ask whether they still want the smaller deal.",
       "concern": "The Director can close the private route and make my next objection public before I have support.",
-      "obligation": "Keep an old complaint alive long enough to be heard under terms I can survive."
+      "obligation": "Keep an old complaint alive long enough to be heard under terms I can survive.",
+      "off_duty_cue": "dinner invitation",
+      "personal_habit": "Arrange the place cards before deciding what you will ask each guest.",
+      "advancement_focus": "Get the Director to give you a seat and use the audience to advance a grievance or recruit a Girl. Decide whose case you can afford to postpone in return."
     }
   },
   {
@@ -542,7 +598,10 @@
       "intervention": "Step in when a request is being sent in circles. Ask which person will sign the next answer and what deadline the pilot is willing to stand behind.",
       "repair": "Name the missed commitment in the room where it was made. Take one follow-up personally if it will put my office back in play.",
       "concern": "The Director can let my appointment expire as soon as complaints stop looking expensive to ignore.",
-      "promise": "If this desk misses the time, I will ask for its answer myself in the channel where it promised one."
+      "promise": "If this desk misses the time, I will ask for its answer myself in the channel where it promised one.",
+      "off_duty_cue": "open seat",
+      "personal_habit": "Leave a chair at the desk for whoever wants to put something on the record.",
+      "advancement_focus": "Find a Girl the Foundation would take seriously as a recruit and let its answer set the terms. If a rebel tries to discredit the effort, decide how hard you will press the case."
     }
   }
 ]

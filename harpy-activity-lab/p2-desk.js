@@ -748,6 +748,7 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
       guidance.push(["Foundation assignment", profile.stakes.assignment],
         ["What they want", profile.stakes.self_interest], ["Director leverage", profile.stakes.director_leverage]);
     }
+    if (profile.advancement) guidance.push(["Advancement agenda", profile.advancement.approach]);
     guidance.push(["Routine voice", profile.voice], ["When to step in", profile.initiative]);
     if (profile.behavior) {
       guidance.push(["When to hold back", profile.behavior.wait], ["Under pressure", profile.behavior.under_pressure],
@@ -866,6 +867,7 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
     return;
   }
   const draft = sheet.draft;
+  const pilotCountersigns = sheet.pilot_countersigns_required !== false;
   const initialPlaybook = draft.playbook ?? approvedProfile?.archetype;
   const [playbookLabel, playbook] = choiceField(
     "Handler playbook", setup.playbooks.map(x => [x, x]), initialPlaybook);
@@ -930,6 +932,9 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
   }
   const relationships = timeForm(row, "Starting relationships");
   if (!sheet.pilots.length) relationships.append(element("p", "Pilots can be selected after they activate their sheets."));
+  if (!pilotCountersigns && sheet.pilots.length) {
+    relationships.append(element("p", "Starting Pilot Bonds and ranks are filed at Handler activation."));
+  }
   const [rankLabel, scientistRank] = choiceField("Scientist starting role", [["ace", "Ace"], ["dog", "Dog"]], draft.starting[0]?.rank ?? "ace");
   if (facilitator) relationships.append(rankLabel);
   const bondInputs = ["ace", "dog"].map(rank => {
@@ -1023,27 +1028,31 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
     row.append(element("p", "Still needed · " + sheet.missing.join(", ")));
   } else {
     const reviewed = JSON.stringify(values());
-    const propose = button("Send starting relationship requests", async key => {
-      await write("persona-propose", {revision: sheet.revision, generation: sheet.generation}, key);
-      await refresh();
-    });
-    row.append(propose);
+    const requiredCountersigns = (pilotCountersigns ? draft.starting.length : 0) + draft.npc_starting.length;
+    const propose = requiredCountersigns ? button(pilotCountersigns
+      ? "Send starting relationship requests" : "Send NPC relationship requests", async key => {
+        await write("persona-propose", {revision: sheet.revision, generation: sheet.generation}, key);
+        await refresh();
+      }) : null;
+    if (propose) row.append(propose);
     const confirmation = timeForm(row, "Review Handler activation");
-    confirmation.append(element("p", "Activation files the Handler and applies the countersigned starting Bonds and ranks."));
+    confirmation.append(element("p", "Activation files the Handler and applies the starting Bonds and ranks."));
     const activate = button("Activate approved Handler", async key => {
       await write("persona-activate", {revision: sheet.revision, game_revision: sheet.game_revision, confirmed: true}, key);
       await refresh();
     });
     confirmation.append(activate);
-    const waitingForOwners = facilitator && decisions.filter(item => item.state === "accepted").length
-      !== draft.starting.length + draft.npc_starting.length;
+    const waitingForOwners = facilitator && requiredCountersigns > 0
+      && decisions.filter(item => item.state === "accepted").length !== requiredCountersigns;
     activate.disabled = waitingForOwners;
     if (waitingForOwners) confirmation.prepend(element("p", decisions.some(item => item.state === "declined")
       ? "A relationship was declined. Revise that proposal and dispatch it again."
-      : "Waiting for the selected relationship owners to countersign. Synchronize to check for replies."));
+      : pilotCountersigns ? "Waiting for the selected relationship owners to countersign."
+      : "Waiting for the selected NPC controllers to answer."));
     const update = () => {
-      propose.disabled = JSON.stringify(values()) !== reviewed;
-      activate.disabled = propose.disabled || waitingForOwners;
+      const changed = JSON.stringify(values()) !== reviewed;
+      if (propose) propose.disabled = changed;
+      activate.disabled = changed || waitingForOwners;
     };
     row.addEventListener("input", update);
     row.addEventListener("change", update);

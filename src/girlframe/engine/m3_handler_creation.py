@@ -80,6 +80,7 @@ def activate(
     event: str,
     *,
     npc_accepted: tuple[NpcAgreement, ...] = (),
+    require_pilot_countersigns: bool = True,
 ) -> GameState:
     state = GameState.model_validate_json(original.model_dump_json())
     if state.handler != owner or state.handler_persona is not None:
@@ -94,7 +95,7 @@ def activate(
     if draft.missing:
         raise ValueError("Complete Handler creation: " + ", ".join(draft.missing))
     expected = tuple(agreement(saved, owner, x) for x in draft.starting)
-    if sorted(x.model_dump_json() for x in accepted) != sorted(
+    if require_pilot_countersigns and sorted(x.model_dump_json() for x in accepted) != sorted(
         x.model_dump_json() for x in expected
     ):
         raise ValueError("Every original Girl must accept the exact current shared proposal")

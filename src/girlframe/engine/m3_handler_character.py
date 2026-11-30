@@ -19,6 +19,59 @@ Cue = Literal[
 ]
 
 
+SHARED_ADVANCEMENT_TRIGGERS = (
+    "Capture and convert a Rebel or Harpy.",
+    "Hold a successful public relations event with your Cadre.",
+    "Have a Girl's starting Identities fully replaced with Identities useful to you.",
+)
+
+
+ADVANCEMENT_TRIGGERS: dict[Playbook, tuple[str, ...]] = {
+    "Mistress": (
+        "Have an Intense Bond with every member of your Cadre.",
+        "Pull strings to create a love triangle.",
+        "Have a Girl say it loves you without being threatened.",
+        "Have a Girl be your Ace at the start and end of 3 consecutive missions.",
+    ),
+    "Dogrunner": (
+        "Have all Girls except the Ace be Dogs.",
+        "Fail a mission and put the blame on someone else.",
+        "Survive a Girl's attempt on your life.",
+        "Continue a Punishment after a Girl begs you to stop.",
+    ),
+    "Scientist": (
+        "Arrange for a Girl to become a Harpy.",
+        "Expose an NPC Bond to pure Void.",
+        "Dissect a Gorgon.",
+        "Bring down someone obstructing the plan.",
+    ),
+    "Frantic": (
+        "Lose a friend.",
+        "Face and ruthlessly crush a betrayal.",
+        "Confess feelings to someone.",
+        "Throw a celebration.",
+    ),
+    "Insurgent": (
+        "Have a heated ideological argument.",
+        "Stop a Girl from defecting to keep your cover.",
+        "Use a Girl's illegal pronouns in front of a superior.",
+        "Sacrifice a fellow rebel or Girl for your goals.",
+    ),
+    "Trainer": (
+        "Destabilize a rival Handler.",
+        "Have a Girl earn the move from Dog to Ace in one session.",
+        "Kill someone as a lesson.",
+        "Develop and install a new Conditioning Phrase during Off-Duty.",
+    ),
+    "Advocate": (
+        "Throw a Pride parade.",
+        "Dine with the Director.",
+        "Recruit a new Girl to the squad.",
+        "Break a rebel.",
+    ),
+}
+
+
 class Behavior(Model):
     wait: str
     under_pressure: str
@@ -33,6 +86,20 @@ class HandlerStakes(Model):
     director_leverage: str
 
 
+class AdvancementGuidance(Model):
+    shared_triggers: tuple[str, ...]
+    playbook_triggers: tuple[str, ...]
+    approach: str
+
+
+def _advancement(playbook: Playbook, approach: str) -> AdvancementGuidance:
+    return AdvancementGuidance(
+        shared_triggers=SHARED_ADVANCEMENT_TRIGGERS,
+        playbook_triggers=ADVANCEMENT_TRIGGERS[playbook],
+        approach=approach,
+    )
+
+
 class PlaybookProfile(Model):
     playbook: Playbook
     voice: str
@@ -41,6 +108,9 @@ class PlaybookProfile(Model):
     printed_page: int
     behavior: Behavior | None = Field(default=None, exclude_if=lambda value: value is None)
     stakes: HandlerStakes | None = Field(default=None, exclude_if=lambda value: value is None)
+    advancement: AdvancementGuidance | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 PROFILES: dict[Playbook, PlaybookProfile] = {
@@ -55,6 +125,12 @@ PROFILES: dict[Playbook, PlaybookProfile] = {
                 "public praise, or access that gives the Pilot a reason to come back to you."
             ),
             cues=("cooperation", "personal"),
+            advancement=_advancement(
+                "Mistress",
+                "Use favors to deepen each Bond. Invite two Girls to compete for the same place "
+                "beside you. Make room for affection to be offered freely, and use your influence "
+                "to keep your chosen Ace in position across missions.",
+            ),
             stakes=HandlerStakes(
                 assignment="Keep the Cadre loyal and useful with the privileges you administer.",
                 self_interest=(
@@ -85,6 +161,12 @@ PROFILES: dict[Playbook, PlaybookProfile] = {
                 "a precise fix and make clear which part you will have to sign."
             ),
             cues=("accountability",),
+            advancement=_advancement(
+                "Dogrunner",
+                "Build a single Ace's authority over the Dogs and use a debrief to put failure "
+                "on another officer's record. Treat insubordination, threats to your life, and "
+                "pleas during a Punishment as tests of how far you will go to keep command.",
+            ),
             stakes=HandlerStakes(
                 assignment="Keep the Cadre deployable and sign for what it does.",
                 self_interest=(
@@ -115,6 +197,12 @@ PROFILES: dict[Playbook, PlaybookProfile] = {
                 "the one check that could secure your claim on the result."
             ),
             cues=("research",),
+            advancement=_advancement(
+                "Scientist",
+                "Press for access to Harpy conversion work, a Void-exposure study, or a Gorgon "
+                "dissection. Use a disputed result to isolate someone obstructing the plan. "
+                "Decide whose risk is worth the data and put that choice on the table.",
+            ),
             stakes=HandlerStakes(
                 assignment="Turn field deployments and failure reports into usable research.",
                 self_interest="Keep access to the subjects and put your name on the discovery.",
@@ -151,6 +239,12 @@ PROFILES: dict[Playbook, PlaybookProfile] = {
                 "someone to shoulder what would expose your desk if it slipped."
             ),
             cues=("capacity", "personal"),
+            advancement=_advancement(
+                "Frantic",
+                "Use a lull to say what you have been putting off or throw a celebration "
+                "that buys the shift some loyalty. When a friend slips away or someone sells "
+                "you out, choose which relationship you will spend to protect yourself.",
+            ),
             stakes=HandlerStakes(
                 assignment="Keep dispatch running on the Foundation's staffing and time allotment.",
                 self_interest="Stay indispensable enough to survive the next staffing review.",
@@ -183,6 +277,12 @@ PROFILES: dict[Playbook, PlaybookProfile] = {
                 "narrow account. Find out whose name can stay out of it."
             ),
             cues=("institution",),
+            advancement=_advancement(
+                "Insurgent",
+                "Use an ideological argument to find out where the Girls stand. Weigh speaking "
+                "a Girl's shared pronouns before a superior against exposure. If a defection "
+                "threatens your cover, decide whose safety or loyalty you will trade to keep it.",
+            ),
             stakes=HandlerStakes(
                 assignment="Deliver a compliant Cadre and a report Command will accept.",
                 self_interest="Keep your cover and preserve the sources your own plan depends on.",
@@ -214,6 +314,12 @@ PROFILES: dict[Playbook, PlaybookProfile] = {
                 "Get a repeat you would be willing to show an examiner."
             ),
             cues=("procedure",),
+            advancement=_advancement(
+                "Trainer",
+                "Give a Dog a drill it can use to make a case for Ace, or use an Off-Duty "
+                "session to propose a new Conditioning Phrase. Make a rival's doctrine "
+                "fail in public. A lethal lesson is a bid for control with a cost of its own.",
+            ),
             stakes=HandlerStakes(
                 assignment="Produce pilots who can repeat Foundation doctrine under stress.",
                 self_interest="Use the Cadre's performance to keep your methods in authority.",
@@ -244,6 +350,12 @@ PROFILES: dict[Playbook, PlaybookProfile] = {
                 "Take a case up the chain when it advances a real claim you can make stick."
             ),
             cues=("agency", "personal"),
+            advancement=_advancement(
+                "Advocate",
+                "Build a constituency with a recruitment or a Pride parade. Use a complaint "
+                "to get an invitation to the Director's table. When a rebel puts that deal "
+                "at risk, decide which demands you are willing to put your name behind.",
+            ),
             stakes=HandlerStakes(
                 assignment="Keep grievances answerable enough that the Cadre stays deployable.",
                 self_interest="Be the person the Foundation must bargain with when a Girl objects.",
@@ -290,13 +402,6 @@ SHARED_PLAY_TRIGGERS: dict[str, str] = {
     "expectation": "When setting a rule or objective and stating the consequences of disobedience.",
     "off_duty": "When the Cadre Goes Off-Duty. Set a scene and follow through to Status review.",
 }
-
-SHARED_ADVANCEMENT_TRIGGERS = (
-    "Capture and convert a Rebel or Harpy.",
-    "Hold a successful public relations event with your Cadre.",
-    "Have a Girl's starting Identities fully replaced with Identities useful to you.",
-)
-
 
 BOOK_RULES: dict[Playbook, tuple[BookRule, ...]] = {
     "Mistress": (
@@ -400,51 +505,5 @@ BOOK_RULES: dict[Playbook, tuple[BookRule, ...]] = {
             "Passive or triggered effect",
             "Check successful Disobey and obedience during your Orders or Punishment.",
         ),
-    ),
-}
-
-
-ADVANCEMENT_TRIGGERS: dict[Playbook, tuple[str, ...]] = {
-    "Mistress": (
-        "Have an Intense Bond with every Cadre member.",
-        "Use your influence to create a love triangle.",
-        "Hear a Girl say it loves you freely.",
-        "Keep the same Ace at the beginning and end of three consecutive missions.",
-    ),
-    "Dogrunner": (
-        "Have all Girls except the Ace be Dogs.",
-        "Fail a mission and put the blame on someone else.",
-        "Survive a Girl's attempt on your life.",
-        "Continue a Punishment after a Girl begs you to stop.",
-    ),
-    "Scientist": (
-        "Arrange for a Girl to become a Harpy.",
-        "Expose an NPC Bond to pure Void.",
-        "Dissect a Gorgon.",
-        "Bring down someone obstructing the plan.",
-    ),
-    "Frantic": (
-        "Lose a friend.",
-        "Face and ruthlessly crush a betrayal.",
-        "Confess feelings to someone.",
-        "Throw a celebration.",
-    ),
-    "Insurgent": (
-        "Have a heated ideological argument.",
-        "Stop a Girl from defecting to keep your cover.",
-        "Use a Girl's illegal pronouns in front of a superior.",
-        "Sacrifice a fellow rebel or Girl for your goals.",
-    ),
-    "Trainer": (
-        "Destabilize a rival Handler.",
-        "Have a Girl earn the move from Dog to Ace in one session.",
-        "Kill someone as a lesson.",
-        "Develop and install a new Conditioning Phrase during Off-Duty.",
-    ),
-    "Advocate": (
-        "Throw a Pride parade.",
-        "Dine with the Director.",
-        "Recruit a new Girl to the squad.",
-        "Break a rebel.",
     ),
 }

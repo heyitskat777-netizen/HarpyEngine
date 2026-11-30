@@ -267,7 +267,14 @@ def off_duty_initiative(
     """Offer a personal beat only when the Handler's cue has a current shared source."""
     if not opening.off_duty or notes is None or not notes.off_duty_cue:
         return None
-    if not any((notes.personal_habit, notes.obligation, notes.relationship_tension)):
+    if not any(
+        (
+            notes.personal_habit,
+            notes.obligation,
+            notes.relationship_tension,
+            notes.advancement_focus,
+        )
+    ):
         return None
     phrase = " ".join(_WORD.findall(notes.off_duty_cue.casefold()))
     if not phrase:
@@ -284,9 +291,10 @@ def off_duty_initiative(
         prompt=OFF_DUTY_PERSONAL,
         issue=sha256(f"{OFF_DUTY_PERSONAL}\n{phrase}".encode()).hexdigest(),
         opportunity=(
-            "The heard turn or shared setting touches something personal. If the Pilots have "
-            "left room, share one small habit, own concern, or honest ask as a person. "
-            "Leave the Girls' relationships and decisions with them. Wait if the moment is theirs."
+            "A private habit or concern has a foothold in this shared scene. If the Pilots "
+            "leave room, use it to make a specific ask or offer that fits the Handler's "
+            "ambition. Leave the Girls' relationships and decisions with them. "
+            "Wait if the moment is theirs."
         ),
     )
 

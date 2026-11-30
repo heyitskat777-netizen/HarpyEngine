@@ -152,6 +152,10 @@ def test_all_printed_types_shape_the_saved_sheet_prompt_and_intervention(ledger,
     assert all(stakes.values())
     assert len(preview["rules"]["shared"]) == 7
     assert len(preview["rules"]["advancement_triggers"]) == 4
+    advancement = preview["playbook_profile"]["advancement"]
+    assert advancement["playbook_triggers"] == list(preview["rules"]["advancement_triggers"])
+    assert advancement["shared_triggers"] == list(preview["rules"]["shared_advancement_triggers"])
+    assert advancement["approach"]
     assert any(x["kind"] == "Signature Play" for x in preview["rules"]["playbook"])
     assert all(x["access"] == "draft" for x in preview["rules"]["playbook"])
     creation.activate(
