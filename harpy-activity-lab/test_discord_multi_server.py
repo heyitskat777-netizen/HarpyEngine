@@ -6,6 +6,7 @@ from http import HTTPStatus
 from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.request import urlopen
 
 import pytest
 from campaign_bot import SetupBot
@@ -92,6 +93,25 @@ def test_multi_server_configuration_does_not_require_one_fixed_guild():
         multi_server=True,
     )
     assert config.multi_server and not config.guild_id
+
+
+def test_managed_activity_serves_browser_bootstrap_before_campaign_selection(tmp_path):
+    options = ("--bound-roster", "--managed-campaigns", "--empty-managed", "--multi-managed")
+    with offline_activity(tmp_path, *options) as host:
+        for path, media_type in (
+            ("/", "text/html"),
+            ("/foundation.css", "text/css"),
+            ("/foundation-ova.css", "text/css"),
+            ("/foundation-ui.js", "text/javascript"),
+            ("/discord-sdk.js", "text/javascript"),
+            ("/rulebook-text.json", "application/json"),
+        ):
+            with urlopen(host["origin"] + path, timeout=5) as response:
+                assert response.getheader("Content-Type").split(";")[0] == media_type
+                assert response.read()
+        request(host, "/missing.js", status=HTTPStatus.NOT_FOUND)
+        request(host, "/foundation.css?v=old", status=HTTPStatus.GONE)
+        request(host, "/api/player-setup", status=HTTPStatus.UNAUTHORIZED)
 
 
 def test_two_guild_activity_isolation_and_owned_dm_metadata(tmp_path, monkeypatch):

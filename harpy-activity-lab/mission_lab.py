@@ -1782,6 +1782,26 @@ def serve(
                         "multi_server": bool(discord and discord.config.multi_server),
                     },
                 )
+            elif path.removeprefix("/") in assets and path != "/index.html":
+                version = parse_qs(request.query).get("v")
+                if version and version != [asset_version]:
+                    self.send_json(
+                        HTTPStatus.GONE,
+                        {"error": "Reload the Activity to use the current files."},
+                    )
+                else:
+                    self.send_payload(
+                        HTTPStatus.OK,
+                        assets[path.removeprefix("/")],
+                        {
+                            ".css": "text/css; charset=utf-8",
+                            ".json": "application/json; charset=utf-8",
+                        }.get(Path(path).suffix, "text/javascript; charset=utf-8"),
+                    )
+            elif campaign is None:
+                # A managed host has no default campaign. Its public launch page and
+                # assets must work before sign-in, without opening campaign state.
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
             elif path == CAMPAIGN_SAFETY_PATH:
                 try:
                     _, viewer = self.session()
@@ -2083,22 +2103,6 @@ def serve(
                     self.send_access_error(error)
                 except WorkflowError as error:
                     self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
-            elif path.removeprefix("/") in assets and path != "/index.html":
-                version = parse_qs(request.query).get("v")
-                if version and version != [asset_version]:
-                    self.send_json(
-                        HTTPStatus.GONE,
-                        {"error": "Reload the Activity to use the current files."},
-                    )
-                else:
-                    self.send_payload(
-                        HTTPStatus.OK,
-                        assets[path.removeprefix("/")],
-                        {
-                            ".css": "text/css; charset=utf-8",
-                            ".json": "application/json; charset=utf-8",
-                        }.get(Path(path).suffix, "text/javascript; charset=utf-8"),
-                    )
             elif path.startswith("/api/artwork/"):
                 try:
                     _, viewer = self.session()
