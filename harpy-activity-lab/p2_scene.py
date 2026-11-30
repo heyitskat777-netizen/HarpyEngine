@@ -9,6 +9,7 @@ from alternate_battle import AlternateBattle
 from alternate_work import WORK as ALTERNATE_WORK
 from alternate_work import AlternateWork
 from gorgon_followups import fields_for_gorgon, normalize_choice
+from handler_control import HandlerControl
 from harpy_followups import dive_form
 from sqlalchemy import Connection
 
@@ -203,6 +204,17 @@ MODEL_WRITES = frozenset(
         "reaction-generate",
         "ruling-generate",
         "world-generate",
+    }
+)
+BOT_HANDLER_WRITES = frozenset(
+    {
+        "handler-approve",
+        "handler-deliver",
+        "handler-need-generate",
+        "handler-start-brief",
+        "mission-briefing-queue",
+        "mission-briefing-run",
+        "mission-briefing-offer",
     }
 )
 REVIEW_WRITES = frozenset(
@@ -883,6 +895,16 @@ class P2Scene:
         if self.session.observer.reviewed_activity_trial and route in REVIEW_WRITES:
             with self.session.store.engine.connect() as c:
                 viewer = self._review_viewer(c, viewer)
+        human_handler = False
+        if self.session.observer.reviewed_activity_trial and (
+            route in BOT_HANDLER_WRITES or route == "activity-review-run"
+        ):
+            with self.session.store.engine.connect() as c:
+                human_handler = HandlerControl(self.session.store).human_control(c)
+            if human_handler and route in BOT_HANDLER_WRITES:
+                raise WorkflowError(
+                    "The player Handler is on duty. Bot Handler drafts are on hold."
+                )
         if (
             self.session.observer.reviewed_activity_trial
             and route in MODEL_WRITES
@@ -1105,7 +1127,7 @@ class P2Scene:
                 viewer, key, data["revision"], data["enabled"]
             )
         if route == "activity-review-run" and not data:
-            return {"batch": self.shadow.process(viewer, scene)}
+            return {"batch": self.shadow.process(viewer, scene, include_handler=not human_handler)}
         if route == "activity-review-refer" and scene and data.keys() == {"run"}:
             if not isinstance(data["run"], str) or not 1 <= len(data["run"]) <= 100:
                 raise ValueError("Select a current flagged review.")

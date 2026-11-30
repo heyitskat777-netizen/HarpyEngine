@@ -152,8 +152,10 @@ def test_activity_session_zero_opens_private_roleplay_and_freezes_approved_seats
         adapter.authorize_provider(raw_handler)
     with pytest.raises(WorkflowError, match="trial facilitator"):
         adapter.authorize_provider(OTHER)
-    for viewer in (ADMIN, PLAYER, OTHER):
-        command("plan-vote", viewer, "plan:" + str(viewer.user_id), proposal=proposal, approve=True)
+    assert view()["plan_approval_required"] == 1 and not view()["can_approve_plan"]
+    with pytest.raises(WorkflowError, match="nominated facilitator"):
+        command("plan-vote", PLAYER, "wrong-plan-owner", proposal=proposal, approve=True)
+    command("plan-vote", OTHER, "facilitator-approval", proposal=proposal, approve=True)
     args = {"revision": view()["revision"], "introduction": "Check in as you arrive.", "days": 2}
     completed = command("open", ADMIN, "activity-intro", **args)
     assert command("open", ADMIN, "activity-intro", **args) == completed
@@ -272,7 +274,7 @@ def test_native_completion_opens_private_roleplay_scene_before_character_activat
     assert session.view(PLAYER)["plan_approvals"] == 0
     with pytest.raises(WorkflowError, match="STALE_PLAN"):
         session.decide_plan(OTHER, "stale-difficulty", stale, approve=True)
-    with pytest.raises(WorkflowError, match="Every group member"):
+    with pytest.raises(WorkflowError, match="still need approval"):
         complete(session)
     agree(session)
 

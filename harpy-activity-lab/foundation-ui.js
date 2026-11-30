@@ -225,10 +225,10 @@ const folderNotices = {
   frame:"Log equipment variances before handover.",
 };
 
-export function foundationUI(send, readTranscript, showBattlefield, battlefield, renderRoomPlays, refreshPlayer, artwork, renderPilotBonds, resumeEnrollment, openSheetReset, requestCancellation, openCore) {
+export function foundationUI(send, readTranscript, showBattlefield, battlefield, renderRoomPlays, refreshPlayer, artwork, renderPilotBonds, resumeEnrollment, openSheetReset, requestCancellation, openCore, openHandlerSpeech) {
   let openCampaignSetup;
   let setDossierVisible;
-  let dossierVisible = false;
+  let dossierAccess;
   const folderBar = document.querySelector(".folders");
   const folders = [...folderBar.querySelectorAll("[data-folder]")];
   function revealActiveFolder() {
@@ -1490,6 +1490,10 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       return;
     }
     roomActions.append(dialogButton("Scene access", openSceneAccess));
+    if (hasComposer && player.handler_speech_rooms?.some(scene => scene.id === room.id)) {
+      const speak = dialogButton("Speak as Handler", () => openHandlerSpeech(room.id, speak));
+      roomActions.append(speak);
+    }
     if (room.can_invite) roomActions.append(button("Invite to room", () => showInvite(room.id, room.name)));
     const share = document.getElementById("compose-share-intel");
     if (share) share.hidden = !hasComposer || !player.intel_targets?.length;
@@ -1940,25 +1944,27 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const canHandover = handler || player?.stage === "active";
     const canCampaignSetup = Boolean(player && openCampaignSetup);
     const canReviewDossiers = Boolean(player?.can_review_dossiers && setDossierVisible);
+    const canFacilitate = canReviewDossiers || Boolean(player?.can_review_plan);
     const handlerFolders = ["handover", "scenes", "missions", ...(battlefield.enabled() ? ["battlefield"] : []),
-      ...(canCampaignSetup ? ["campaign-setup"] : []), ...(canReviewDossiers ? ["dossiers"] : [])];
+      ...(canCampaignSetup ? ["campaign-setup"] : []), ...(canFacilitate ? ["dossiers"] : [])];
     if (handler && !handlerFolders.includes(view.folder)) {
       view = {...view, folder:"scenes", tacticalPilot:null};
     }
-    if (view.folder === "dossiers" && !canReviewDossiers) view = {...view, folder:"scenes"};
+    if (view.folder === "dossiers" && !canFacilitate) view = {...view, folder:"scenes"};
     const root = document.documentElement;
     const folderChanged = root.dataset.activityFolder !== view.folder;
     root.dataset.activityFolder = view.folder;
     const showDossiers = view.folder === "dossiers";
-    if (showDossiers !== dossierVisible) {
-      dossierVisible = showDossiers;
-      setDossierVisible?.(showDossiers);
+    const access = !showDossiers ? "closed" : canReviewDossiers ? "approved" : "plan";
+    if (access !== dossierAccess) {
+      dossierAccess = access;
+      setDossierVisible?.(showDossiers, canReviewDossiers);
     }
     for (const folder of folders) {
       const name = folder.dataset.folder;
       folder.hidden = name === "handover" ? !canHandover
         : name === "campaign-setup" ? !canCampaignSetup
-        : name === "dossiers" ? !canReviewDossiers : handler && !handlerFolders.includes(name);
+        : name === "dossiers" ? !canFacilitate : handler && !handlerFolders.includes(name);
       if (name === "scenes") folder.textContent = handler ? "Handler desk" : "Scenes";
       if (name === view.folder) folder.setAttribute("aria-current", "page");
       else folder.removeAttribute("aria-current");
@@ -1986,7 +1992,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       const onMissions = view.folder === "missions";
       if (onMissions) deskContext.textContent = "Handler · Dispatch desk";
       if (view.folder === "campaign-setup") deskContext.textContent = "Handler · Campaign Setup";
-      if (showDossiers) deskContext.textContent = "Campaign Dossiers";
+      if (showDossiers) deskContext.textContent = "Facilitator";
       for (const item of panes) item.hidden = !(item.dataset.pane === view.folder && view.folder !== "scenes");
       showBattlefield(onBattlefield);
       return;
@@ -2016,6 +2022,10 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
   return {
     updateHandoverAssignments:handover.updateAssignments,
     setCampaignSetup(open) { openCampaignSetup = open; if (player) render(); },
+    openSetupSection(section) {
+      if (view.folder !== "campaign-setup") navigate({folder:"campaign-setup", tacticalPilot:null});
+      return openCampaignSetup?.(section);
+    },
     setDossierReview(setVisible) { setDossierVisible = setVisible; if (player) render(); },
     playSelection() { return playSelection; },
     renderCancellations(target,records) {

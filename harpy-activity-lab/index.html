@@ -61,7 +61,7 @@
   <button type="button" data-folder="cadre">Cadre Status</button>
   <button type="button" data-folder="frame">Frame Status</button>
   <button type="button" data-folder="campaign-setup" hidden>Campaign Setup</button>
-  <button type="button" data-folder="dossiers" hidden>Campaign Dossiers</button>
+  <button type="button" data-folder="dossiers" hidden>Facilitator</button>
 </nav>
 <section id="inbox" class="inbox" aria-label="Inbox" hidden>
   <header class="inbox-title"><h2>Foundation mail spool</h2><button type="button" id="close-inbox" aria-label="Close inbox">×</button></header>
@@ -211,14 +211,25 @@
         <a href="#campaign-setup-session-zero">Session Zero</a>
         <a href="#campaign-setup-mentor">Mentor Bonds</a>
         <a href="#campaign-setup-input">My input</a>
-        <a href="#campaign-setup-plan">Plan</a>
+        <a href="#campaign-setup-plan">Group worksheet</a>
         <a href="#campaign-setup-ai">AI setup</a>
       </nav>
       <div id="campaign-setup-panels"></div>
     </section>
     <section data-pane="dossiers" class="record-card" aria-labelledby="dossier-page-title" hidden>
-      <h2 id="dossier-page-title">Campaign Dossiers</h2>
+      <h2 id="dossier-page-title">Facilitator</h2>
       <div class="terminal-line"><span>Foundation / Campaign records</span><span class="terminal-state">FACILITATOR ACCESS</span></div>
+      <section aria-labelledby="facilitator-decisions-title">
+        <h3 id="facilitator-decisions-title">Decisions for review</h3>
+        <div class="actions">
+          <button id="facilitator-plan" type="button" hidden>Review campaign plan</button>
+          <button id="facilitator-ai-review" type="button" hidden>Review Handler and Director Plays</button>
+          <button id="facilitator-speech" type="button" aria-haspopup="dialog" hidden>Speak as Handler</button>
+        </div>
+        <ul id="facilitator-decisions" class="records"></ul>
+      </section>
+      <section id="facilitator-dossiers" aria-labelledby="facilitator-dossiers-title" hidden>
+      <h3 id="facilitator-dossiers-title">Campaign Dossiers</h3>
       <div class="actions dossier-filters">
         <label class="field">Search dossiers<input id="dossier-search" type="search" autocomplete="off" disabled></label>
         <label class="field">Record type<select id="dossier-kind" disabled><option value="">All record types</option></select></label>
@@ -226,6 +237,7 @@
       </div>
       <p id="dossier-feedback" role="status"></p>
       <ul id="dossier-list" class="records"></ul>
+      </section>
     </section>
     <section id="handler-desk" hidden>
       <p>Select a character in Communications to open a private thread.</p>
@@ -233,6 +245,7 @@
       <div id="handler-cancellations" class="actions"></div>
       <div id="handler-specialist-forms" class="actions"></div>
       <div id="replacement-status"></div>
+      <button id="handler-speech" type="button" aria-haspopup="dialog" hidden>Speak as Handler</button>
       <button id="open-handler-plays" type="button" aria-haspopup="dialog" hidden>Open Handler Plays</button>
     </section>
     <button id="open-punishment-work" type="button" aria-haspopup="dialog" hidden>Punishment assignments</button>
@@ -489,18 +502,23 @@ let sceneRefreshApplied = 0;
 let battlefieldEnabled = false;
 let rosterEnabled = false;
 let pilotPerspective = false;
+let operatorPerspective = false;
 let perspectiveOwner;
 const perspectiveToggle = document.getElementById("handler-pilot-toggle");
 function perspectiveKey() { return `foundation-perspective:${campaignId}:${discordUserId ?? "local"}`; }
+function savePerspective() {
+  try { localStorage.setItem(perspectiveKey(), operatorPerspective ? "operator" : pilotPerspective ? "pilot" : "handler"); }
+  catch {}
+}
 perspectiveToggle.addEventListener("click", async () => {
   perspectiveToggle.disabled = true;
-  pilotPerspective = !pilotPerspective;
-  try {
-    localStorage.setItem(perspectiveKey(),pilotPerspective ? "pilot" : "handler");
-  } catch {}
+  if (currentPlayer?.can_operate_handler) operatorPerspective = !operatorPerspective;
+  else pilotPerspective = !pilotPerspective;
+  savePerspective();
   try { await refresh(); } catch (error) { status.textContent = error.message; }
   finally { perspectiveToggle.disabled = false; }
 });
+window.addEventListener("campaign-setup-changed", () => refresh().catch(error => { status.textContent = error.message; }));
 let campaignSwitcher = false;
 let campaignId = new URL(location.href).searchParams.get("campaign") ?? "default";
 const safetyButton = document.getElementById("campaign-safety");
@@ -647,7 +665,7 @@ const ui = foundationUI(sendRecord, readTranscript, open => {
   openFrame: tactical.openFramePlay,
   enabled: () => battlefieldEnabled,
 }, renderRoomPlays, refreshScene, artwork, (target, player) => renderPilotBondSetup(target, player, saveSetup, refreshScene), enrollment.open, openSheetReset, requestPlayCancellation,
-  opener => intake.openCore(null, opener));
+  opener => intake.openCore(null, opener), openHandlerSpeech);
 const inbox = document.getElementById("inbox");
 const activityHeader = inbox.closest(".activity-header");
 function sizeInbox() {
@@ -696,6 +714,17 @@ function openInbox(open) {
   refreshDmDelivery();
 }
 const facilitatorReviewPath = "/api/facilitator-reviews";
+const facilitatorDecisions = document.getElementById("facilitator-decisions");
+const facilitatorPlan = document.getElementById("facilitator-plan");
+const facilitatorAIReview = document.getElementById("facilitator-ai-review");
+const facilitatorSpeech = document.getElementById("facilitator-speech");
+const handlerSpeech = document.getElementById("handler-speech");
+let refreshReviewedScenes;
+facilitatorPlan.addEventListener("click", () => ui.openSetupSection("campaign-setup-plan"));
+facilitatorAIReview.addEventListener("click", () => ui.openSetupSection("campaign-setup-reviewed"));
+for (const button of [facilitatorSpeech, handlerSpeech]) {
+  button.addEventListener("click", () => openHandlerSpeech(null, button));
+}
 const reviewStatus = {
   configuration_required:"Awaiting facilitator assignment",
   awaiting_ruling:"Awaiting facilitator ruling",
@@ -705,11 +734,29 @@ const reviewStatus = {
   declined:"Review withdrawn",
 };
 
+function renderFacilitatorDecisions(reviews) {
+  const assigned = reviews.filter(review => review.can_rule && !["resolved", "declined"].includes(review.status));
+  facilitatorDecisions.replaceChildren(...assigned.map(review => {
+    const row = reviewElement("li");
+    row.className = "stamped-row";
+    const button = reviewElement("button", "Open facilitator review");
+    button.type = "button";
+    button.setAttribute("aria-haspopup", "dialog");
+    button.addEventListener("click", () => openFacilitatorReview(review.id, button));
+    row.append(button, reviewElement("span", reviewStatus[review.status]));
+    return row;
+  }));
+  if (!assigned.length && facilitatorPlan.hidden) {
+    facilitatorDecisions.append(reviewElement("li", "No decisions awaiting review."));
+  }
+}
+
 async function refreshFacilitatorReviews() {
   if (!campaignSwitcher || !session || !currentPlayer) return;
   const mailbox = currentPlayer.mailbox;
   const {reviews} = await activityFetch(facilitatorReviewPath).then(responseData);
   if (mailbox !== currentPlayer?.mailbox) return;
+  renderFacilitatorDecisions(reviews);
   spool.replace("facilitator-reviews", reviews.map(review => ({
     id:"review:" + review.id + ":" + review.revision, title:"Facilitator review",
     sender:review.own ? "You" : "Scene participant", status:reviewStatus[review.status],
@@ -752,6 +799,56 @@ function reviewDialog(title, opener) {
   document.body.append(dialog);
   dialog.showModal();
   return {dialog, contents, feedback};
+}
+
+function openHandlerSpeech(room, opener, review) {
+  const eligible = (currentPlayer?.handler_speech_rooms ?? []).filter(scene => !room || scene.id === room);
+  if (!eligible.length && !review) return;
+  const {dialog, contents, feedback} = reviewDialog("Handler transmission", opener);
+  contents.className = "terminal-panel";
+  const form = reviewElement("form");
+  const label = reviewElement("label", "Scene");
+  const scene = reviewElement("select");
+  label.className = "field";
+  scene.setAttribute("aria-label", "Scene");
+  scene.replaceChildren(...eligible.map(item => new Option(item.name, item.id)));
+  label.append(scene);
+  const textLabel = reviewElement("label", "Message as Handler");
+  textLabel.className = "field";
+  const message = reviewElement("textarea");
+  message.required = true;
+  message.rows = 4;
+  message.maxLength = 1200;
+  textLabel.append(message);
+  const submit = reviewElement("button", "File transmission");
+  submit.type = "submit";
+  submit.className = "primary";
+  form.append(review ? reviewElement("p", "Destination · Scene in this review") : label, textLabel, submit);
+  contents.append(form);
+  feedback.textContent = "The selected scene will show this transmission as Handler dialogue.";
+  const identity = currentPlayer.mailbox;
+  let pending;
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (identity !== currentPlayer?.mailbox) {
+      feedback.textContent = "Reopen the transmission under your current assignment.";
+      return;
+    }
+    const body = JSON.stringify({...(review ? {review} : {room:scene.value}), text:message.value});
+    if (pending?.body !== body) pending = {body, key:crypto.randomUUID()};
+    submit.disabled = true;
+    try {
+      await responseData(await activityFetch("/api/activity/handler-speech", {
+        method:"POST", headers:{"Content-Type":"application/json", "Idempotency-Key":pending.key}, body,
+      }));
+      dialog.close();
+      await refreshScene();
+    } catch (error) {
+      feedback.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  });
 }
 
 const intake = intakeUI(
@@ -1190,10 +1287,17 @@ async function openFacilitatorReview(id, opener = inboxToggle) {
   const {dialog, contents, feedback} = reviewDialog("Facilitator review", opener);
   const path = facilitatorReviewPath + "/" + encodeURIComponent(id);
   try {
-    const {request, own, can_rule, revision, game_revision} = await activityFetch(path).then(responseData);
+    const {request, own, can_rule, shared_with_reviewer, revision, game_revision} = await activityFetch(path).then(responseData);
     if (!dialog.open) return;
     contents.append(reviewElement("p", reviewStatus[request.status]), reviewElement("p", request.reason));
     if (request.ruling) contents.append(reviewElement("h3", "Ruling"), reviewElement("p", request.ruling));
+    if (currentPlayer?.can_review_dossiers && shared_with_reviewer && !["resolved", "declined"].includes(request.status)) {
+      const speak = reviewElement("button", "Speak as Handler in this scene");
+      speak.type = "button";
+      speak.setAttribute("aria-haspopup", "dialog");
+      speak.addEventListener("click", () => openHandlerSpeech(null, speak, id));
+      contents.append(speak);
+    }
     feedback.textContent = "";
     const receive = () => {
       dialog.close();
@@ -1296,6 +1400,9 @@ async function activityFetch(path, options = {}) {
   const headers = new Headers(options.headers);
   if (session) headers.set("Authorization", `Bearer ${session}`);
   if (pilotPerspective && /^\/api\/player-setup(?:\/|\?|$)/.test(path)) target.searchParams.set("perspective","pilot");
+  if (operatorPerspective && /^\/api\/(?:player-setup|battlefield|mission-offers|mission-desk|specialist-work|campaign-opening\/intake-rulings)(?:\/|$)/.test(target.pathname)) {
+    target.searchParams.set("perspective", "handler");
+  }
   if (campaignId !== "default" && !/^\/api\/(?:activity\/config|campaigns|discord\/)/.test(path)) {
     target.searchParams.set("campaign", campaignId);
   }
@@ -1646,22 +1753,32 @@ async function refreshScene() {
   clearTimeout(playPoll);
   if (perspectiveOwner !== perspectiveKey()) {
     perspectiveOwner = perspectiveKey();
-    try { pilotPerspective = localStorage.getItem(perspectiveOwner) === "pilot"; } catch { pilotPerspective = false; }
+    let saved;
+    try { saved = localStorage.getItem(perspectiveOwner); } catch {}
+    pilotPerspective = saved === "pilot";
+    operatorPerspective = saved === "operator";
   }
   const selection = ui.playSelection();
   const perspective = perspectiveKey();
   const pilotMode = pilotPerspective;
+  const operatorMode = operatorPerspective;
   const request = ++sceneRefresh;
   const stale = () => selection !== ui.playSelection() || perspective !== perspectiveKey()
-    || pilotMode !== pilotPerspective || request < sceneRefreshApplied;
+    || pilotMode !== pilotPerspective || operatorMode !== operatorPerspective || request < sceneRefreshApplied;
   const response = await playerSetupRequest(selection.room);
   if (stale()) return null;
+  if (operatorMode && response.status === 409 && (await response.clone().json().catch(() => null))?.handler_control_changed) {
+    if (stale()) return null;
+    operatorPerspective = false;
+    savePerspective();
+    return refreshScene();
+  }
   const player = await responseData(response);
   if (stale()) return null;
   sceneRefreshApplied = request;
-  perspectiveToggle.hidden = !player.handler_account;
-  perspectiveToggle.setAttribute("aria-pressed",String(player.perspective === "pilot"));
-  perspectiveToggle.textContent = player.perspective === "pilot" ? "Return to Handler desk" : "Pilot mode";
+  perspectiveToggle.hidden = !player.handler_account && !player.can_operate_handler;
+  perspectiveToggle.setAttribute("aria-pressed", String(player.stage === "handler"));
+  perspectiveToggle.textContent = player.stage === "handler" ? "Pilot mode" : "Open Handler desk";
   if (currentPlayer?.mailbox !== player.mailbox) {
     dmDeliveryRecords.replaceChildren();
     dmDelivery.hidden = true;
@@ -1669,6 +1786,11 @@ async function refreshScene() {
   }
   spool.identify(player.mailbox, player.callsign || "Handler");
   currentPlayer = player;
+  facilitatorPlan.hidden = !player.can_review_plan;
+  facilitatorAIReview.hidden = !player.can_review_dossiers || !refreshReviewedScenes;
+  facilitatorSpeech.hidden = !player.can_review_dossiers || !player.handler_speech_rooms?.length;
+  handlerSpeech.hidden = player.stage !== "handler" || !player.handler_speech_rooms?.length;
+  document.getElementById("facilitator-dossiers").hidden = !player.can_review_dossiers;
   specialistWorkButton.hidden = !campaignSwitcher;
   popupContext(player.mailbox);
   const sceneDialog = document.getElementById("scene-action-dialog");
@@ -2582,9 +2704,15 @@ async function start() {
   campaignSwitcher = Boolean(config.campaign_switcher);
   if (campaignSwitcher) {
     const {mountFacilitatorDossiers} = await import("/facilitator-dossiers.js");
-    ui.setDossierReview(mountFacilitatorDossiers(
+    const showDossiers = mountFacilitatorDossiers(
       async () => responseData(await activityFetch("/api/facilitator-dossiers"))
-    ));
+    );
+    ui.setDossierReview((visible, canRead) => {
+      showDossiers(visible && canRead);
+      if (visible) refreshFacilitatorReviews().catch(error => {
+        facilitatorDecisions.replaceChildren(reviewElement("li", error.message));
+      });
+    });
   }
   if (config.director_scene || config.campaign_setup) {
     const {mountDirectorDesk, mountActivityAISetup, mountActivityAITrial, mountStartFresh} = await import("/p2-desk.js");
@@ -2600,26 +2728,38 @@ async function start() {
         const openReview = config.reviewed_ai_trial ? () => review.open() : null;
         refreshAiSetup = mountActivityAISetup(pane, activityFetch, openReview);
       }
-      if (config.reviewed_ai_trial) review = mountActivityAITrial(pane, activityFetch, openApprovedNativePlay);
+      if (config.reviewed_ai_trial) {
+        review = mountActivityAITrial(pane, activityFetch, openApprovedNativePlay);
+        refreshReviewedScenes = review.refresh;
+      }
       const refreshStartFresh = campaignSwitcher ? mountStartFresh(pane, activityFetch, switchCampaign) : null;
-      pane.closest('[data-pane="campaign-setup"]').addEventListener("click", event => {
-        const link = event.target.closest("#campaign-setup-links a, .campaign-setup-next");
-        if (!link) return;
-        const section = document.getElementById(link.hash.slice(1));
+      function focusSetupSection(id) {
+        const section = document.getElementById(id);
         if (!section) return;
-        event.preventDefault();
         const heading = section.querySelector("h3");
         heading.tabIndex = -1;
         heading.focus({preventScroll:true});
         section.scrollIntoView({block:"start"});
+      }
+      pane.closest('[data-pane="campaign-setup"]').addEventListener("click", event => {
+        const link = event.target.closest("#campaign-setup-links a, .campaign-setup-next");
+        if (!link) return;
+        const id = link.hash.slice(1);
+        if (!document.getElementById(id)) return;
+        event.preventDefault();
+        focusSetupSection(id);
       });
-      ui.setCampaignSetup(() => {
+      ui.setCampaignSetup(async section => {
         refreshMentorBonds?.();
         refreshIntakeRulings?.().catch(() => {});
-        showSetup();
+        const setupReady = showSetup();
         refreshAiSetup?.();
         review?.refresh();
         refreshStartFresh?.();
+        if (section) {
+          await setupReady;
+          if (document.documentElement.dataset.activityFolder === "campaign-setup") focusSetupSection(section);
+        }
       });
     }
   }

@@ -8,6 +8,7 @@ import json
 from threading import RLock
 
 import sqlalchemy as sa
+from handler_control import HandlerControl
 
 from girlframe.database import tables
 from girlframe.engine.creation_details import DESIRES, STANDARDS, DesireChoice, StandardChoice
@@ -37,9 +38,12 @@ class BotEnrollment:
         if self.bot.user_id != self.store.policy.application_id:
             return False
         with self.store.engine.connect() as c:
-            return self.handler.current(c)[
-                1
-            ].handler_id == self.bot.user_id and self.handler._member(c, self.bot.user_id)
+            control = HandlerControl(self.store)
+            return (
+                control.supported(c)
+                and self.handler._member(c, self.bot.user_id)
+                and control.current(c)[1] == self.bot.user_id
+            )
 
     def snapshot(self):
         with self.store.engine.connect() as c:

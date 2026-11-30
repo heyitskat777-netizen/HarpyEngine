@@ -98,8 +98,14 @@ class SessionZero(Model):
         return (ace, *wings, dog)
 
     @property
+    def plan_approvers(self) -> tuple[Snowflake, ...]:
+        return (self.facilitator,) if self.facilitator is not None else self.members
+
+    @property
     def plan_approved(self) -> bool:
-        return self.plan_proposal is not None and set(self.members) == set(self.plan_approvals)
+        return self.plan_proposal is not None and set(self.plan_approvers).issubset(
+            self.plan_approvals
+        )
 
     @property
     def approved(self) -> bool:

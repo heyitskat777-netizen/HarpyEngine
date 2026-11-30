@@ -632,6 +632,10 @@ class SessionZeroService:
                 )
             ):
                 raise WorkflowError("STALE_PLAN: review the group's current goals and difficulty.")
+            if viewer.user_id not in current.plan_approvers:
+                raise WorkflowError(
+                    "Only the nominated facilitator may approve this campaign plan."
+                )
             approvals = set(current.plan_approvals)
             if (viewer.user_id in approvals) == approve:
                 raise WorkflowError("Your plan approval is already in that state.")
@@ -668,9 +672,7 @@ class SessionZeroService:
                     raise WorkflowError("Only the approved facilitator can open the introduction.")
                 raise WorkflowError("The approved and appointed Handler opens the introduction.")
             if not current.plan_approved:
-                raise WorkflowError(
-                    "Every group member must approve the same goals and difficulty."
-                )
+                raise WorkflowError("The current goals and difficulty still need approval.")
             if any(status != "attached" for status in self._submissions(c, current).values()):
                 raise WorkflowError("Every Pilot must attach a current character sheet first.")
             introduction.launch(
@@ -902,7 +904,13 @@ class SessionZeroService:
                     is_pilot=viewer.user_id in current.pilots,
                     seats=current.seats.model_dump(mode="json") if current.seats else None,
                     plan_proposal=current.plan_proposal,
-                    plan_approvals=len(current.plan_approvals),
+                    plan_approvals=len(
+                        set(current.plan_approvers).intersection(current.plan_approvals)
+                    ),
+                    plan_approval_required=len(current.plan_approvers),
+                    can_approve_plan=record is None
+                    and current.plan_proposal is not None
+                    and viewer.user_id in current.plan_approvers,
                     plan_approved=current.plan_approved,
                     starting_status=(
                         {
@@ -967,13 +975,17 @@ class SessionZeroService:
             state = load_state(c, self.store.campaign_id)
             roster = self.handler._roster(c)
             statuses = self._submissions(c, current) if self._ready_handler(c, current) else {}
+            record = opening(c, self.store.campaign_id)
+            filed = self._input_status(c, current, state) if record else {}
             pilots = []
             for uid in current.pilots:
                 owner = str(uid)
                 if not self.handler._member(c, uid):
                     continue
                 submission = (
-                    current.submissions.get(owner) if statuses.get(uid) == "attached" else None
+                    current.submissions.get(owner)
+                    if statuses.get(uid) == "attached" or filed.get(owner) == "filed"
+                    else None
                 )
                 sheet = submission.sheet if submission else state.sheets.get(owner)
                 callsign = sheet.callsign if sheet else roster.get(uid, {}).get("callsign")
@@ -994,7 +1006,6 @@ class SessionZeroService:
             profile = (
                 current.handler if current.handler and current.handler.member == appointed else None
             )
-            record = opening(c, self.store.campaign_id)
             is_bot = appointed == self.store.policy.application_id
             return {
                 "handler": {

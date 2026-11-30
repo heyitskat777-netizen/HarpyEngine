@@ -58,6 +58,7 @@ from campaign_registry import (
     CampaignRegistry,
 )
 from facilitator_dossiers import may_review, review_dossiers
+from handler_control import HandlerControl
 from handler_playbook import HANDLER_PLAY_STEPS
 from intake_work import IntakeWork
 from mission_desk import MissionDesk
@@ -81,11 +82,13 @@ from girlframe.engine.rules_registry import Registry
 from girlframe.engine.session_zero import CHARACTER_NOTES_LIMIT, CharacterNotes
 from girlframe.services.handler_setup import HandlerService
 from girlframe.services.ledger import CampaignLedger
+from girlframe.services.m2_state import load_state
 from girlframe.services.m3_access import digest, load_registry
 from girlframe.services.m3_missions import MissionService
 from girlframe.services.onboarding import OnboardingStore, WorkflowError
 from girlframe.services.p1_facilitator import UNLISTED_ACTION, FacilitatorService
 from girlframe.services.read_only_bot import GuildViewer
+from girlframe.services.session_zero import SessionZeroService
 
 GUILD = 200
 HANDLER = GuildViewer(1, GUILD, True, True)
@@ -133,6 +136,8 @@ KEY = re.compile(r"[A-Za-z0-9._-]{8,100}")
 SESSION_ZERO_PATH = "/api/campaign-opening/session-zero"
 INITIAL_HANDLER_PATH = SESSION_ZERO_PATH + "-handler-select"
 INITIAL_HANDLER_KEY = "activity-initial-handler:"
+HANDLER_CONTROL_PATH = SESSION_ZERO_PATH + "-handler-control"
+HANDLER_SPEECH_PATH = "/api/activity/handler-speech"
 INTAKE_RULINGS_PATH = "/api/campaign-opening/intake-rulings"
 CORE_SETUP_PATH = "/api/campaign-opening/core-setup"
 CORE_REPLY_PATH = "/api/battlefield/core-reply"
@@ -140,6 +145,18 @@ CAMPAIGN_SAFETY_PATH = "/api/activity/safety"
 DOSSIER_PATH = "/api/facilitator-dossiers"
 SPECIALIST_WORK_PATH = "/api/specialist-work"
 FACILITATOR_ROUTE = re.compile(r"/api/facilitator-reviews(?:/([0-9a-f-]{36}))?")
+HANDLER_DESK_STEPS = frozenset(HANDLER_PLAY_STEPS) | {
+    "off-duty-followup",
+    "scene-cancel",
+    "keep-choice",
+    "scene-choice",
+    "scene-beneath-work",
+    "scene-specialist",
+    "scene-orders",
+    "career-status",
+    "creation-choice",
+    "handler-punishment",
+}
 START_FRESH_PATH = "/api/activity/start-fresh"
 FRESH_JOB_ROUTE = re.compile(r"/api/activity/start-fresh/([0-9a-f]{32})")
 UI_FILES = (
@@ -1131,6 +1148,8 @@ def serve(
                 )
                 or session_zero
                 or path == INITIAL_HANDLER_PATH
+                or path in (HANDLER_CONTROL_PATH, HANDLER_SPEECH_PATH)
+                or parse_qs(query).get("perspective") == ["handler"]
                 or FACILITATOR_ROUTE.fullmatch(path)
             ):
                 identity = discord.resolve(self.headers.get("Authorization", ""), fresh=True)
@@ -1172,6 +1191,122 @@ def serve(
 
         def may_preview_setup(self, campaign, viewer):
             return bot_setup_organizer(campaign) == viewer.user_id
+
+        def activate_handler_desk(self, request, campaign):
+            if not campaign.managed or parse_qs(request.query).get("perspective") != ["handler"]:
+                return
+            path = request.path
+            if self.command == "GET":
+                owned = path in (
+                    "/api/player-setup",
+                    "/api/battlefield",
+                    "/api/mission-offers",
+                    SPECIALIST_WORK_PATH,
+                    INTAKE_RULINGS_PATH,
+                )
+            else:
+                owned = (
+                    path in ("/api/mission-desk", SPECIALIST_WORK_PATH, INTAKE_RULINGS_PATH)
+                    or BATTLEFIELD_ROUTE.fullmatch(path) is not None
+                    or path.removeprefix("/api/player-setup/") in HANDLER_DESK_STEPS
+                )
+            if not owned:
+                return
+            _, viewer = self.session()
+            store = campaign.setup.store
+            with store.engine.connect() as c:
+                if not HandlerControl(store).allows(c, viewer):
+                    raise WorkflowError("The Handler assignment changed. Return to pilot view.")
+            self.handler_operator = viewer
+            self.selected_session = "Handler", campaign.setup.handler
+
+        def desk_command_key(self, key):
+            if self.handler_operator is None:
+                return key
+            return f"activity-handler:{self.handler_operator.user_id}:{key}"
+
+        def handler_controller(self, campaign, viewer, names):
+            store = campaign.setup.store
+            control = HandlerControl(store)
+            with store.engine.connect() as c:
+                if not control.supported(c):
+                    return None
+                revision, current = control.current(c)
+            people = {item["id"]: item for item in campaign.setup.campaign_members(viewer)}
+
+            def label(user):
+                if user == str(control.bot):
+                    return "HarpyEngine · Bot"
+                person = people.get(user)
+                if person and not person["name"].startswith("Recruit · "):
+                    return person["name"] + " · Player"
+                return (
+                    names.get(user) or (person or {}).get("name") or "Unavailable player"
+                ) + " · Player"
+
+            return {
+                "revision": revision,
+                "current": str(current),
+                "label": label(str(current)),
+                "options": [
+                    {"id": user, "label": label(user)}
+                    for user in dict.fromkeys((str(control.bot), *people))
+                ]
+                if viewer.user_id == campaign_owner(campaign)
+                else [],
+            }
+
+        def handler_speech(self, campaign, viewer, key, message, *, room=None, review=None):
+            setup = campaign.setup
+            with setup.store.engine.connect() as c:
+                setup.game.authorize(c, viewer, game=False)
+                if not (
+                    may_review(c, setup.game, viewer)
+                    or HandlerControl(setup.store).allows(c, viewer)
+                    or viewer == setup.handler
+                ):
+                    raise SignInError(
+                        HTTPStatus.FORBIDDEN,
+                        "Handler voice is restricted to its controller and facilitator.",
+                    )
+                setup.game.unpaused(c)
+            reviewed_channel = None
+            if review is not None:
+                record = FacilitatorService(setup.game).view(viewer, review)
+                request = record["request"]
+                if not record["shared_with_reviewer"] or request["status"] in (
+                    "resolved",
+                    "declined",
+                ):
+                    raise WorkflowError("Use an open request shared with the facilitator.")
+                channel = reviewed_channel = request["channel"]
+                source = setup.handler_rooms().get(channel)
+                if source is None:
+                    raise WorkflowError("The reviewed scene is unavailable.")
+                room = source[0]
+            elif room == "relay":
+                if not setup.relay_member(viewer):
+                    raise WorkflowError("Join the scene to file a Handler transmission.")
+                channel = SCENE
+            else:
+                _, channel = setup.records.play_room(viewer, room)
+            if director_room(room):
+                raise WorkflowError(
+                    "Use the reviewed Handler dialogue controls in this training scene."
+                )
+            if channel is not None:
+                with setup.store.engine.connect() as c:
+                    scene = setup.game.scene(c, channel, check_slot=False)
+                    setup.game.scene_unpaused(c, scene["id"])
+            return setup.records.post_dialogue(
+                viewer,
+                f"handler-speech:{viewer.user_id}:{key}",
+                "Handler",
+                room,
+                message,
+                character="handler",
+                reviewed_channel=reviewed_channel,
+            )
 
         def initial_handler_picker(self, campaign, viewer, zero, names):
             owner = campaign_owner(campaign)
@@ -1497,6 +1632,7 @@ def serve(
 
         def do_GET(self):
             self.selected_session = None
+            self.handler_operator = None
             if not discord and self.headers.get("Host") != self.server.origin_host:
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid local host."})
                 return
@@ -1526,6 +1662,13 @@ def serve(
                     self.send_json(
                         HTTPStatus.GONE,
                         {"error": campaign.retired},
+                    )
+                    return
+                try:
+                    self.activate_handler_desk(request, campaign)
+                except WorkflowError as error:
+                    self.send_json(
+                        HTTPStatus.CONFLICT, {"error": str(error), "handler_control_changed": True}
                     )
                     return
                 self.get_activity(request, campaign)
@@ -1747,6 +1890,9 @@ def serve(
                         record["handler_picker"] = picker
                     if is_zero:
                         record["campaign_id"] = setup.store.campaign_id
+                        record["handler_controller"] = self.handler_controller(
+                            campaign, viewer, names
+                        )
                     if match[1] == "session-zero" and record.get("bot_managed"):
                         visible = set(record["members"]) | set(record.get("group_options", ()))
                         people = [
@@ -1835,8 +1981,6 @@ def serve(
             elif path == "/api/presence":
                 try:
                     _, viewer = self.session()
-                    from girlframe.services.m2_state import load_state
-
                     with setup.store.engine.connect() as connection:
                         setup.game.authorize(connection, viewer, game=False)
                         state = load_state(connection, setup.store.campaign_id)
@@ -1928,20 +2072,53 @@ def serve(
                         record["bot_enrollment"] = setup.bot_enrollment.view(viewer)
                     if bound_roster and "communications" not in record:
                         with setup.store.engine.connect() as connection:
-                            from girlframe.services.m2_state import load_state
-
                             state = load_state(connection, setup.store.campaign_id)
                         record["communications"] = setup.communication_view(viewer, state)
                     if campaign.managed:
+                        account = self.handler_operator or viewer
                         with setup.store.engine.connect() as connection:
-                            record["can_review_dossiers"] = may_review(
-                                connection, setup.game, viewer
+                            control = HandlerControl(setup.store)
+                            can_operate = control.allows(connection, account)
+                            can_review = may_review(connection, setup.game, account)
+                            zero = SessionZeroService(setup.store)
+                            plan = zero._latest(connection)
+                            can_review_plan = (
+                                plan.facilitator == account.user_id
+                                and plan.plan_proposal is not None
+                                and not plan.plan_approved
+                                and zero._active_group(connection, plan)
                             )
+                            if self.handler_operator:
+                                state = load_state(connection, setup.store.campaign_id)
+                        record.update(
+                            can_review_dossiers=can_review,
+                            can_review_plan=can_review_plan,
+                            can_operate_handler=can_operate,
+                        )
+                        if can_review or can_operate or account == handler:
+                            rooms = (record.get("directory") or {}).get("rooms")
+                            if rooms is None:
+                                rooms = setup.records.directory(account, {})
+                                if setup.relay_member(account):
+                                    rooms.append(
+                                        {"id": "relay", "name": "Relay operations", "joined": True}
+                                    )
+                            record["handler_speech_rooms"] = [
+                                {"id": room["id"], "name": room["name"]}
+                                for room in rooms
+                                if room["joined"] and room.get("archived_at") is None
+                            ]
+                        if self.handler_operator:
+                            record["communications"] = setup.communication_view(account, state)
                     self.send_json(
                         HTTPStatus.OK,
                         record
                         | {
-                            "mailbox": f"{setup.store.campaign_id}:{viewer.user_id}",
+                            "mailbox": (
+                                f"{setup.store.campaign_id}:{self.handler_operator.user_id}:handler"
+                                if self.handler_operator
+                                else f"{setup.store.campaign_id}:{viewer.user_id}"
+                            ),
                             "handler_account": bound_roster and viewer == handler,
                             "perspective": "pilot"
                             if pilot_mode
@@ -1994,8 +2171,6 @@ def serve(
                             else {"receipts": setup.scene_plays.receipts(viewer, {"900": match[1]})}
                         )
                         with service.store.engine.connect() as connection:
-                            from girlframe.services.m2_state import load_state
-
                             state = load_state(connection, service.store.campaign_id)
                         transcript["entries"] = []
                         for entry in timeline["entries"]:
@@ -2064,6 +2239,7 @@ def serve(
 
         def do_POST(self):
             self.selected_session = None
+            self.handler_operator = None
             expected_origin = discord.config.origin if discord else self.server.origin
             origin = self.headers.get("Origin")
             approved = origin == expected_origin or (
@@ -2084,7 +2260,7 @@ def serve(
                 return
             try:
                 campaign = self.campaign_context(request_path.query)
-                session = self.session()
+                self.session()
             except SignInError as error:
                 self.send_access_error(error)
                 return
@@ -2098,7 +2274,26 @@ def serve(
                         {"error": campaign.retired},
                     )
                     return
-                self.post_activity(request_path, campaign, session)
+                try:
+                    self.activate_handler_desk(request_path, campaign)
+                except WorkflowError as error:
+                    self.send_json(
+                        HTTPStatus.CONFLICT, {"error": str(error), "handler_control_changed": True}
+                    )
+                    return
+                guard = nullcontext()
+                if self.handler_operator:
+                    control = HandlerControl(campaign.setup.store)
+
+                    def require_controller(connection):
+                        if not control.allows(connection, self.handler_operator):
+                            raise WorkflowError(
+                                "The Handler assignment changed. Return to pilot view."
+                            )
+
+                    guard = control.store.source_guard(require_controller)
+                with guard:
+                    self.post_activity(request_path, campaign, self.session())
 
         def post_activity(self, request_path, campaign, session):
             path = request_path.path
@@ -2108,6 +2303,63 @@ def serve(
                 campaign.battlefield,
             )
             handler = setup.handler
+            if campaign.managed and path in (HANDLER_CONTROL_PATH, HANDLER_SPEECH_PATH):
+                try:
+                    key = self.headers.get("Idempotency-Key", "")
+                    if not KEY.fullmatch(key):
+                        raise ValueError
+                    if path == HANDLER_CONTROL_PATH:
+                        owner = campaign_owner(campaign)
+                        if session[1].user_id != owner:
+                            raise SignInError(
+                                HTTPStatus.FORBIDDEN,
+                                "Only the campaign owner can change the Handler controller.",
+                            )
+                        data = self.read_object(1024, {"revision", "controller"})
+                        if (
+                            type(data["revision"]) is not int
+                            or data["revision"] < 0
+                            or not isinstance(data["controller"], str)
+                            or not SNOWFLAKE.fullmatch(data["controller"])
+                        ):
+                            raise ValueError
+                        result = HandlerControl(setup.store).change(
+                            session[1],
+                            "activity-handler-control:" + key,
+                            data["revision"],
+                            int(data["controller"]),
+                            owner=owner,
+                        )
+                    else:
+                        data = self.read_object(8192)
+                        if (
+                            data.keys() == {"room", "text"}
+                            and isinstance(data["room"], str)
+                            and re.fullmatch(r"relay|[0-9a-f]{16}", data["room"])
+                        ):
+                            result = self.handler_speech(
+                                campaign, session[1], key, data["text"], room=data["room"]
+                            )
+                        elif data.keys() == {"review", "text"} and isinstance(data["review"], str):
+                            result = self.handler_speech(
+                                campaign,
+                                session[1],
+                                key,
+                                data["text"],
+                                review=str(UUID(data["review"])),
+                            )
+                        else:
+                            raise ValueError
+                    self.send_json(HTTPStatus.OK, result)
+                except SignInError as error:
+                    self.send_json(error.status, {"error": str(error)})
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
+                except (TypeError, ValueError, UnicodeError):
+                    self.send_json(
+                        HTTPStatus.BAD_REQUEST, {"error": "Use the current Handler form."}
+                    )
+                return
             if path == INITIAL_HANDLER_PATH and campaign.managed:
                 try:
                     self.send_json(HTTPStatus.OK, self.file_initial_handler(campaign, session[1]))
@@ -2186,7 +2438,7 @@ def serve(
                     data = self.read_object(32768)
                     if path == INTAKE_RULINGS_PATH:
                         with campaign.enrollment_lock:
-                            result = intake.file_ruling(key, data)
+                            result = intake.file_ruling(self.desk_command_key(key), data)
                             setup.bot_enrollment.reconcile()
                     else:
                         result = intake.file_core(key, data)
@@ -2246,7 +2498,7 @@ def serve(
                     if not KEY.fullmatch(key):
                         raise ValueError
                     result = SpecialistWork(setup.game, setup.handler_rooms()).write(
-                        session[1], key, self.read_object(16384)
+                        session[1], self.desk_command_key(key), self.read_object(16384)
                     )
                     self.send_json(HTTPStatus.OK, result)
                 except (TypeError, ValueError):
@@ -2464,7 +2716,9 @@ def serve(
                     if not KEY.fullmatch(key):
                         raise ValueError
                     data = self.read_object(16384)
-                    receipt = MissionDesk(service).perform(session[1], key, data)
+                    receipt = MissionDesk(service).perform(
+                        session[1], self.desk_command_key(key), data
+                    )
                     if data.get("action") == "offer":
                         receipt = self.queue_notice("mission", service, session[1], receipt)
                     self.send_json(HTTPStatus.OK, receipt)
@@ -2523,7 +2777,7 @@ def serve(
                         raise ValueError
                     value = battlefield.perform(
                         DRILL_OPPONENT if not native and session[1] == OTHER else session[1],
-                        command_key,
+                        self.desk_command_key(command_key),
                         battle[1],
                         self.read_object(8192),
                     )
@@ -2538,6 +2792,7 @@ def serve(
                     key = self.headers.get("Idempotency-Key", "")
                     if not KEY.fullmatch(key):
                         raise ValueError
+                    key = self.desk_command_key(key)
                     step = path.rsplit("/", 1)[1]
                     data = self.read_object(
                         32768

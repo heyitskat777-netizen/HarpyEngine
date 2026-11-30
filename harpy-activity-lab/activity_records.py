@@ -484,12 +484,23 @@ class ActivityRecords:
             )
             return {"room": target, "archived_at": closed_at}
 
-    def post_dialogue(self, viewer, key, callsign, target, text, *, character):
+    def post_dialogue(
+        self, viewer, key, callsign, target, text, *, character, reviewed_channel=None
+    ):
         if not isinstance(text, str) or not 1 <= len(text.strip()) <= 1200:
             raise WorkflowError("Enter dialogue or narration of 1 to 1200 characters.")
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            self.require_member(db, viewer, target)
+            if reviewed_channel is None:
+                self.require_member(db, viewer, target)
+            elif (
+                target != RELAY["id"]
+                and not db.execute(
+                    "SELECT 1 FROM room_channels WHERE room = ? AND channel = ?",
+                    (target, reviewed_channel),
+                ).fetchone()
+            ):
+                raise WorkflowError("The reviewed scene is unavailable.")
             previous = db.execute(
                 "SELECT rowid, room, actor, body FROM dialogue WHERE request_key = ?",
                 (key,),

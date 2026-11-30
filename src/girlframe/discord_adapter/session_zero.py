@@ -110,7 +110,9 @@ def plan_embed(data: dict[str, Any]) -> discord.Embed | None:
         description=clean(data["goals"]),
     )
     embed.add_field(name="Difficulty", value=f"{mode.title()} · {DIFFICULTY_DESCRIPTIONS[mode]}")
-    embed.add_field(name="Approvals", value=f"{data['plan_approvals']} of {len(data['members'])}")
+    embed.add_field(
+        name="Approvals", value=f"{data['plan_approvals']} of {data['plan_approval_required']}"
+    )
     return embed
 
 
@@ -179,7 +181,7 @@ class SessionZeroView(discord.ui.View):
         if record:
             for item in (self.group, self.propose, self.approve, self.goals):
                 self.remove_item(item)
-        if record or not data.get("plan_proposal"):
+        if not data.get("can_approve_plan"):
             self.remove_item(self.approve_plan)
         elif data.get("own_plan_approval"):
             self.approve_plan.label = "Withdraw plan approval"

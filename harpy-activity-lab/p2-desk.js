@@ -961,24 +961,30 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         .some(input => !input.reportValidity())) return;
       await write(route, values(), key);
       await refresh();
+      if (route === "session-zero-plan" || route === "session-zero-plan-vote") {
+        window.dispatchEvent(new Event("campaign-setup-changed"));
+      }
     }, () => JSON.stringify(values()));
     action.classList.add("primary");
     panel.append(action);
   }
 
-  function handlerPicker(picker) {
+  function handlerPicker(picker, handover = false) {
     const form = element("div");
     form.className = "worksheet-handler-picker";
     const [label, select] = choiceField(
-      "Handler",
+      handover ? "Handler controller" : "Handler",
       picker.options.map(option => [option.id, option.label]),
       picker.current,
     );
-    const submit = button("Set Handler", async key => {
+    const submit = button(handover ? "Save Handler controller" : "Set Handler", async key => {
       if (!select.value || select.value === picker.current) return;
-      await write("session-zero-handler-select", {revision:picker.revision, handler:select.value}, key);
+      if (handover) {
+        await write("session-zero-handler-control", {revision:picker.revision, controller:select.value}, key);
+      } else await write("session-zero-handler-select", {revision:picker.revision, handler:select.value}, key);
       await refresh();
-      status.textContent = "Handler filed. Reopen the Activity to load its desk.";
+      if (handover) window.dispatchEvent(new Event("campaign-setup-changed"));
+      status.textContent = handover ? "Handler controller filed." : "Handler filed. Reopen the Activity to load its desk.";
     }, () => select.value);
     const sync = () => { submit.disabled = !select.value || select.value === picker.current; };
     select.addEventListener("change", sync);
@@ -990,7 +996,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
   function worksheetView(result) {
     const record = element("section");
     record.className = "worksheet-record";
-    const heading = element("h4", "Group worksheet");
+    const heading = element("h4", "Campaign and pilot records");
     heading.tabIndex = -1;
     const columns = element("div");
     columns.className = "worksheet-grid";
@@ -998,9 +1004,10 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     const pilots = element("section");
     const info = result.handler;
     details.append(element("h5", "Campaign details"));
-    if (result.handler_picker) details.append(handlerPicker(result.handler_picker));
+    if (!result.handler_controller && result.handler_picker) details.append(handlerPicker(result.handler_picker));
     details.append(campaignFacts([
-      ...(result.handler_picker ? [] : [["Handler",
+      ...(result.handler_controller ? [["Current Handler controller", result.handler_controller.label]]
+      : result.handler_picker ? [] : [["Handler",
         info ? (info.name || "Player Handler") + (info.kind === "bot" ? " · Bot" : "") : "Unassigned"]]),
       ["Difficulty", result.difficulty],
       ["Human players", result.human_players],
@@ -1047,12 +1054,13 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       if (!row.isConnected || result.campaign_id !== scope) return;
       const next = worksheetView(result);
       if (worksheet) worksheet.replaceWith(next);
-      else row.append(next);
+      else trigger.after(next);
       worksheet = next;
       openWorksheetFor = scope;
       if (focus) worksheet.querySelector("h4").focus();
     }
-    row.append(button("View group worksheet", () => show(true)));
+    const trigger = button("View group worksheet", () => show(true));
+    row.append(trigger);
     if (scope && openWorksheetFor === scope) {
       show(false).catch(error => { if (row.isConnected) status.textContent = error.message; });
     }
@@ -1067,8 +1075,9 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       if (!state.members.length && state.can_set_group) next = "Choose the Session Zero group";
       else if (state.is_pilot && missing.some(([id]) => id === state.viewer)) next = "Attach your current pilot sheet";
       else if (state.plan_proposal && !state.plan_approved) {
-        const remaining = state.members.length - state.plan_approvals;
-        next = !state.own_plan_approval ? "Review the campaign plan"
+        const remaining = state.plan_approval_required - state.plan_approvals;
+        next = state.can_approve_plan && !state.own_plan_approval ? "Review the campaign plan"
+          : state.facilitator ? "Waiting on " + nameFor(state.facilitator) + " to approve the plan"
           : remaining === 1 ? "One plan approval outstanding" : remaining + " plan approvals outstanding";
         destination = "campaign-setup-plan";
       } else if (missing.length) {
@@ -1100,17 +1109,16 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       );
       return;
     }
-    if (state.handler_picker && (!state.in_group || !state.members.length)) {
-      row.append(handlerPicker(state.handler_picker));
+    if (!state.in_group || !state.members.length) {
+      if (state.handler_controller?.options.length) row.append(handlerPicker(state.handler_controller, true));
+      else if (state.handler_picker) row.append(handlerPicker(state.handler_picker));
     }
     const revision = state.revision;
     const member = id => id === state.viewer
       ? (state.member_names?.[id] ? state.member_names[id] + " · You" : "You")
       : state.member_names?.[id] ?? "Discord member " + id;
     const isHandler = state.handler_ready === state.viewer;
-    if (state.bot_managed) {
-      row.append(campaignFacts([["Handler", "HarpyEngine bot"]]));
-    }
+    if (state.bot_managed) row.append(campaignFacts([["Handler", state.handler_controller?.label ?? "HarpyEngine bot"]]));
     const profile = state.profile;
     const open = state.opening;
     const inIntro = open && state.opening_day < open.first_mission_day;
@@ -1155,7 +1163,6 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       }));
     }
     if (!state.in_group) return;
-    if (state.members.length) mountWorksheet(row, state);
     if (profile && !state.bot_managed) {
       const handler = card(row, "Handler");
       handler.append(
@@ -1253,7 +1260,10 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         }
       }
     }
-    const plan = setupSection(body, "Campaign plan", "campaign-setup-plan");
+    const worksheet = setupSection(body, "Group worksheet", "campaign-setup-plan");
+    if (state.handler_controller?.options.length) worksheet.append(handlerPicker(state.handler_controller, true));
+    if (state.members.length) mountWorksheet(worksheet, state);
+    const plan = card(worksheet, "Campaign plan");
     const title = value => value[0].toUpperCase() + value.slice(1);
     const players = state.seats?.player_count ?? state.player_count;
     plan.append(
@@ -1285,10 +1295,14 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       }
     }
     if (state.plan_proposal && !open) {
-      plan.append(element("p", state.plan_approvals + "/" + state.members.length + " plan approvals"));
-      const voting = element("div");
-      plan.append(voting);
-      vote(voting, "the campaign plan", "session-zero-plan-vote", state.plan_proposal, state.own_plan_approval);
+      plan.append(element("p", state.facilitator
+        ? (state.plan_approved ? "Approved by " : "Awaiting approval from ") + member(state.facilitator)
+        : state.plan_approvals + "/" + state.plan_approval_required + " plan approvals"));
+      if (state.can_approve_plan) {
+        const voting = element("div");
+        plan.append(voting);
+        vote(voting, "the campaign plan", "session-zero-plan-vote", state.plan_proposal, state.own_plan_approval);
+      }
     }
     if ((isHandler || state.can_edit_plan) && !open) {
       const panel = timeForm(plan, "Draft campaign roles, difficulty, and goals");
@@ -3687,12 +3701,11 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     body.append(button(scene ? "Refresh Director work" : "Refresh campaign setup", refresh));
   }
 
-  const loadDesk = () => {
+  const loadDesk = () =>
     refresh().catch(error => {
       body.replaceChildren();
       status.textContent = error.message;
     });
-  };
   if (!scene) return loadDesk;
   desk.addEventListener("toggle", () => {
     if (desk.open) loadDesk();

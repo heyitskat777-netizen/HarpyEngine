@@ -1325,13 +1325,15 @@ class ActivityShadowReview:
             },
         )
 
-    def _model_review(self, gm: GuildViewer, batch: ReviewBatch) -> dict[str, Any]:
+    def _model_review(
+        self, gm: GuildViewer, batch: ReviewBatch, *, include_handler: bool
+    ) -> dict[str, Any]:
         scene = batch.scene_id
         try:
             with self.store.engine.connect() as c:
                 c.exec_driver_sql("BEGIN")
                 self._ensure_pending(c, gm, batch)
-                handler = self.conversation.activity_batch
+                handler = self.conversation.activity_batch if include_handler else None
                 provider = self.pilot_provider
                 initial = self._projection(c, gm, batch) if handler else None
             result = pilot_result = None
@@ -1408,10 +1410,12 @@ class ActivityShadowReview:
             "model_outcome": outcome,
         }
 
-    def process(self, gm: GuildViewer, scene: str) -> dict[str, Any] | None:
+    def process(
+        self, gm: GuildViewer, scene: str, *, include_handler: bool = True
+    ) -> dict[str, Any] | None:
         model_enabled = (
-            self.conversation.activity_batch is not None or self.pilot_provider is not None
-        )
+            include_handler and self.conversation.activity_batch is not None
+        ) or self.pilot_provider is not None
         with self.store.engine.connect() as c:
             self._scope(c, gm, scene)
             if model_enabled:
@@ -1431,7 +1435,7 @@ class ActivityShadowReview:
         if batch is None:
             return None
         if model_enabled:
-            return self._model_review(gm, batch)
+            return self._model_review(gm, batch, include_handler=include_handler)
         with self.store.transaction() as c:
             self._scope(c, gm, scene)
             # Verifies the frozen claim and current role/consent in the same transaction

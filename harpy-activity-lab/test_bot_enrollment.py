@@ -142,13 +142,19 @@ def test_bot_assigns_status_and_both_owners_activate_and_reopen(ledger, session_
         desk.write(ADMIN, "manual-status-plan", "session-zero-plan", plan)
         proposal = desk.read(ADMIN, "session-zero")["plan_proposal"]
         assert not review.get(OTHER).sheet.ready_for_rules_review
-        for participant in (ADMIN, OTHER, PLAYER):
+        with pytest.raises(WorkflowError, match="nominated facilitator"):
             desk.write(
-                participant,
-                "approve-status:" + str(participant.user_id),
+                OTHER,
+                "wrong-plan-voter",
                 "session-zero-plan-vote",
                 {"proposal": proposal, "approve": True},
             )
+        desk.write(
+            ADMIN,
+            "approve-status",
+            "session-zero-plan-vote",
+            {"proposal": proposal, "approve": True},
+        )
         assert desk.read(OTHER, "session-zero")["starting_status"] == {"ace": "3", "dog": "2"}
         assert review.get(OTHER).sheet.status == "Ace"
         assert review.get(PLAYER).sheet.status == "Dog"
@@ -691,13 +697,14 @@ def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_rest
     from http import HTTPStatus
 
     from player_setup import OWNER_CREATION_FIELDS
-    from test_campaign_role_access import CONFIG, TESTER, request, role_activity
+    from test_campaign_role_access import CONFIG, request, role_activity
     from test_handler_pilot_view import login
+    from test_handler_scene_choices import wait_for
 
     zero = "/api/campaign-opening/session-zero"
     worksheet = zero + "-worksheet"
-    unfiled = {TESTER: "pending", CONFIG.invited_user_id: "pending"}
-    filed = unfiled | {TESTER: "filed"}
+    unfiled = {CONFIG.handler_user_id: "pending", CONFIG.invited_user_id: "pending"}
+    filed = unfiled | {CONFIG.handler_user_id: "filed"}
     # Four full fields of supplementary characters exercise the escaped JSON byte limit.
     notes = {
         "goal": "🧭" * CHARACTER_NOTES_LIMIT,
@@ -706,7 +713,7 @@ def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_rest
         "relationships": "🤝" * CHARACTER_NOTES_LIMIT,
     }
     with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as host:
-        first = login(host, "role-pilot")
+        first = login(host, "handler")
         second = login(host, "invited")
         campaign = request(host, "/api/campaigns", first)["campaigns"][0]["id"]
         query = "?campaign=" + campaign
@@ -796,14 +803,13 @@ def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_rest
             )
         assert request(host, "/api/player-setup" + query, first)["callsign"] == "BOT ZERO"
         assert request(host, "/api/player-setup" + query, second)["callsign"] == "BOT ONE"
-        organizer = login(host, "handler")
-        request(host, "/api/player-setup" + query, organizer)
+        organizer = first
         state = request(host, zero + query, organizer)
         request(
             host,
             zero + "-group" + query,
             organizer,
-            {"revision": state["revision"], "members": [CONFIG.handler_user_id, *unfiled]},
+            {"revision": state["revision"], "members": list(unfiled)},
         )
         state = request(host, zero + query, organizer)
         request(
@@ -815,7 +821,7 @@ def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_rest
                 "difficulty": "normal",
                 "goals": "Make contact with the relay.",
                 "facilitator": CONFIG.handler_user_id,
-                "facilitator_only": True,
+                "facilitator_only": False,
                 "seats": {
                     "player_count": 2,
                     "ai_pilots": [
@@ -860,8 +866,163 @@ def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_rest
         outsider = login(host, "other")
         request(host, "/api/player-setup" + query, outsider)
         request(host, worksheet + query, outsider, status=HTTPStatus.FORBIDDEN)
-    with role_activity(tmp_path, bot_handler=True) as reopened:
-        for code, callsign in (("role-pilot", "BOT ZERO"), ("invited", "BOT ONE")):
+        state = request(host, zero + query, organizer)
+        vote = {"proposal": state["plan_proposal"], "approve": True}
+        assert state["can_approve_plan"] and state["plan_approval_required"] == 1
+        request(host, zero + "-plan-vote" + query, second, vote, HTTPStatus.CONFLICT)
+        request(host, zero + "-plan-vote" + query, organizer, vote)
+        state = request(host, zero + query, organizer)
+        assert state["plan_approved"] and state["plan_approvals"] == 1
+        setup = "/api/player-setup"
+        desk = setup + query + "&perspective=handler"
+        speech = "/api/activity/handler-speech" + query
+        scene = request(
+            host,
+            setup + "/room-create" + query,
+            first,
+            {"name": "Synthetic Watch", "location": "Synthetic Relay"},
+        )["room"]
+        transcript = f"/api/rooms/{scene}/transcript" + query
+        message = {"room": scene, "text": "Watch the gantry. <b>Hold position.</b>"}
+        request(host, speech, second, message, HTTPStatus.FORBIDDEN)
+        entry_key = str(uuid4())
+        entry = request(host, speech, organizer, message, key=entry_key)
+        assert request(host, speech, organizer, message, key=entry_key) == entry
+        (row,) = request(host, transcript, first)["entries"]
+        assert row["callsign"] == "Handler" and row["body"] == message["text"]
+        request(host, transcript, second, status=HTTPStatus.FORBIDDEN)
+
+        private = request(
+            host,
+            setup + "/room-create" + query,
+            second,
+            {"name": "Private watch", "location": "Synthetic Annex"},
+        )["room"]
+        request(host, setup + "/enter-scene" + query, second, {"room": private})
+        requests = "/api/facilitator-reviews"
+        candidates = request(host, requests + query + "&room=" + private, second)
+        report = request(
+            host,
+            requests + query,
+            second,
+            {
+                "room": private,
+                "source": candidates["sources"][0][0],
+                "rule": candidates["unlisted_rule"],
+                "revision": candidates["game_revision"],
+                "reason": "Can the Handler give us a go or no-go?",
+            },
+        )
+        report_view = request(host, requests + "/" + report["id"] + query, organizer)
+        assert report_view["shared_with_reviewer"]
+        referral = {"review": report["id"], "text": "You are cleared to continue."}
+        request(host, speech, second, referral, HTTPStatus.FORBIDDEN)
+        request(host, speech, organizer, referral)
+        private_transcript = f"/api/rooms/{private}/transcript" + query
+        request(host, private_transcript, organizer, status=HTTPStatus.FORBIDDEN)
+        (private_entry,) = request(host, private_transcript, second)["entries"]
+        assert private_entry["callsign"] == "Handler" and private_entry["body"] == referral["text"]
+
+        request(host, setup + "/enter-scene" + query, first, {"room": scene})
+        pilot = setup + query + "&scene=" + scene
+        keep = request(host, pilot, first)["active_scene"]["keep"]
+        request(
+            host,
+            setup + "/keep-start" + query,
+            first,
+            {
+                "room": scene,
+                "context": "Endure the relay alarms.",
+                "confirmed": True,
+                "character_revision": keep["character_revision"],
+            },
+        )
+        original = wait_for(
+            lambda: request(host, transcript, first)["receipts"],
+            lambda row: row["roll"] is not None,
+        )
+        assert all(choice["owner"] == "viewer" for choice in original["pending"])
+        result = request(host, worksheet + query, second)
+
+        switch = zero + "-handler-control" + query
+        picker = state["handler_controller"]
+        assert picker["current"] == CONFIG.client_id
+        assert {"id": CONFIG.invited_user_id, "label": "BOT ONE · Player"} in picker["options"]
+        assignment = {"revision": picker["revision"], "controller": CONFIG.invited_user_id}
+        request(host, switch, second, assignment, HTTPStatus.FORBIDDEN)
+        request(host, desk, second, status=HTTPStatus.CONFLICT)
+        key = str(uuid4())
+        handover = request(host, switch, organizer, assignment, key=key)
+        assert request(host, switch, organizer, assignment, key=key) == handover
+        request(
+            host,
+            switch,
+            organizer,
+            assignment | {"controller": CONFIG.client_id},
+            HTTPStatus.CONFLICT,
+        )
+        request(host, desk, first, status=HTTPStatus.CONFLICT)
+        assert request(host, desk, second)["stage"] == "handler"
+        assert request(host, setup + query, second)["callsign"] == "BOT ONE"
+        assert request(host, setup + query, first)["bot_enrollment"] is None
+        request(host, speech, second, message, HTTPStatus.CONFLICT)
+
+    with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as reopened:
+        first = login(reopened, "handler")
+        second = login(reopened, "invited")
+        assert request(reopened, desk, second)["can_operate_handler"]
+        saved_worksheet = request(reopened, worksheet + query, second)
+        assert saved_worksheet.pop("handler_controller")["current"] == CONFIG.invited_user_id
+        assert saved_worksheet == {
+            key: value for key, value in result.items() if key != "handler_controller"
+        }
+        pending = wait_for(
+            lambda: request(reopened, desk, second)["handler_choices"],
+            lambda row: row["room"] == scene and row["choice"]["kind"] == "tag_window",
+        )
+        choice = pending["choice"]
+        answer = {
+            "room": scene,
+            "id": choice["id"],
+            "revision": choice["revision"],
+            "role": choice["role"],
+            "answer": {"options": ["pass"]},
+        }
+        choice_path = setup + "/keep-choice" + query
+        request(reopened, choice_path, second, answer, HTTPStatus.CONFLICT)
+        request(reopened, choice_path + "&perspective=handler", second, answer)
+        pilot_choice = wait_for(
+            lambda: request(reopened, pilot, first)["active_scene"]["keep"]["choices"],
+            lambda item: item["kind"] == "tag_window",
+        )
+        request(
+            reopened,
+            choice_path + "&perspective=handler",
+            second,
+            answer
+            | {
+                "id": pilot_choice["id"],
+                "revision": pilot_choice["revision"],
+                "role": "pilot",
+            },
+            HTTPStatus.CONFLICT,
+        )
+        current = request(reopened, transcript, first)
+        assert current["receipts"][0]["roll"] == original["roll"]
+        assert current["entries"][0]["id"] == entry["entry"]
+        request(
+            reopened,
+            switch,
+            first,
+            {"revision": handover["revision"], "controller": CONFIG.client_id},
+        )
+        request(reopened, desk, second, status=HTTPStatus.CONFLICT)
+        restored_scene = request(reopened, transcript, first)
+        assert restored_scene["receipts"][0]["roll"] == original["roll"]
+        assert any(
+            item["id"] == pilot_choice["id"] for item in restored_scene["receipts"][0]["pending"]
+        )
+        for code, callsign in (("handler", "BOT ZERO"), ("invited", "BOT ONE")):
             token = login(reopened, code)
             record = request(reopened, "/api/player-setup" + query, token)
             assert record["stage"] == "active" and record["callsign"] == callsign
@@ -870,11 +1031,15 @@ def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_rest
             assert not record["bot_enrollment"]["can_request"]
             session_zero = request(reopened, zero + query, token)
             assert session_zero["input_status"] == filed
-            if code == "role-pilot":
+            assert (
+                session_zero["plan_proposal"] == vote["proposal"] and session_zero["plan_approved"]
+            )
+            assert session_zero["handler_controller"]["current"] == CONFIG.client_id
+            assert session_zero["revision"] == state["revision"]
+            if code == "handler":
                 assert session_zero["own_notes"] == notes
             else:
                 assert not any(session_zero["own_notes"].values())
-            assert request(reopened, worksheet + query, token) == result
 
 
 def test_worksheet_initial_handler_choice_follows_native_owner_after_restart(tmp_path):

@@ -454,6 +454,7 @@ class FacilitatorService:
             return dict(
                 request=payload,
                 can_rule=dm,
+                shared_with_reviewer=dm and value.shared and value.recipient == actual,
                 own=viewer.user_id == value.requester,
                 revision=value.revision,
                 game_revision=load_state(c, self.store.campaign_id).revision,
