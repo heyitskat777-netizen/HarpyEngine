@@ -1,5 +1,34 @@
 # M3 acceptance — scoped, implementation not yet certified
 
+## Shared Pilot and Handler folders — 2026-11-30
+
+The signed-in account's joined scene remains open during a role change. The
+Activity keeps Back navigation, transcript position, and separate unsent
+transmissions for the two roles while the Activity is open. Returning to a
+restricted folder restores the last authorized view for that role or opens Shift
+Handover. Battlefield keeps a map reference across roles and reloads the actions
+each role can use.
+
+The Activity derives the ruling shortcuts and pending counts from HarpyEngine's
+current choices. A shortcut opens the exact Handler-owned decision, and Return
+to Pilot takes the operator back to the original receipt. The existing campaign
+assignment service authorizes Handler commands. The signed-in participant's
+existing transcript audience controls which shared scenes can be opened.
+
+The focused Windows API suite passed seven tests. Run it with the isolated lab
+environment and the existing test SDK.
+
+```text
+python -B -m pytest -q --tb=short harpy-activity-lab/test_handler_pilot_view.py harpy-activity-lab/test_handler_scene_choices.py harpy-activity-lab/test_bot_enrollment.py::test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_restart
+```
+
+The synthetic fixture checks separate scene decisions, transcript audience,
+wrong-role and revoked-controller writes, and the 4 + 4 roll and ruling after
+restart. The local Discord iframe emulator passed at desktop size and 390 px,
+including Back, draft isolation, transcript scroll, a delayed write, returning
+to the exact receipt, and retaining a Battlefield cell reference. Ruff checks
+and JavaScript syntax checks passed. The live rollout is a separate task.
+
 ## Deep-Brain-Spikes private pagination — 2026-11-07 (America/Chicago)
 
 Reconciled the handoff's published `4096705` reference against current source

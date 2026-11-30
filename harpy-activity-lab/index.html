@@ -46,7 +46,7 @@
   </div>
   <div class="tools">
     <button id="campaign-safety" data-campaign-safety type="button" aria-label="Campaign safety" aria-haspopup="dialog" hidden>Safety</button>
-    <button id="handler-pilot-toggle" type="button" aria-pressed="false" hidden>Pilot mode</button>
+    <button id="handler-pilot-toggle" type="button" data-role-switch hidden>Switch to Handler</button>
     <button id="inbox-toggle" type="button" aria-label="Inbox" aria-expanded="false" aria-controls="inbox"><span class="mail-mark" aria-hidden="true"></span><span class="tool-label">Inbox</span><span id="inbox-count" aria-live="polite"></span></button>
     <button id="communications-toggle" type="button" aria-haspopup="dialog" aria-controls="communications-desk" hidden>Comms<span id="communications-unread" aria-hidden="true" hidden></span></button>
     <button id="theme-toggle" type="button" aria-label="Toggle light and dark mode"><span class="theme-mark" aria-hidden="true"></span><span id="theme-label">Dark mode</span></button>
@@ -112,6 +112,7 @@
         <button id="refresh" class="workbench-action" type="button" aria-label="Synchronize terminal" hidden><span aria-hidden="true">↻</span> <span class="tool-label">Synchronize terminal</span></button>
         <button id="enrollment-trigger" class="workbench-action" type="button" aria-haspopup="dialog" hidden>Create pilot</button>
         <button id="specialist-work" class="workbench-action" type="button" aria-haspopup="dialog" hidden>Specialist work</button>
+        <button id="open-handler-desk" class="workbench-action" type="button" hidden>Handler desk</button>
         <div class="campaign-menu">
           <div class="campaign-actions">
             <button type="button" data-leave-view hidden>End Activity view</button>
@@ -121,6 +122,7 @@
         </div>
       </div>
     </div>
+    <p id="workspace-decisions" class="eyebrow workspace-decisions" hidden></p>
     <p id="status" role="status">Mounting campaign file…</p>
     <button class="primary" id="retry-activity" type="button" hidden>Reload terminal</button>
     <button class="primary" id="open-auth" type="button" hidden>Open access terminal</button>
@@ -433,6 +435,7 @@
 <dialog id="tactical-action-dialog" class="activity-dialog terminal-dialog" aria-labelledby="tactical-action-title">
   <header class="record-heading"><h2 id="tactical-action-title">Battlefield Play</h2><form method="dialog"><button aria-label="Close Battlefield Play">×</button></form></header>
   <dl id="tactical-action-record" class="record-register dialog-register" aria-label="Play record" hidden></dl>
+  <p id="tactical-action-identity" class="terminal-panel eyebrow"></p>
   <div id="tactical-action-fields" class="terminal-panel"></div>
   <p id="tactical-action-status" role="status"></p>
 </dialog>
@@ -459,7 +462,7 @@
   <div class="terminal-panel" id="scene-action-fields"></div>
   <div class="terminal-panel" id="scene-beneath-work" hidden></div>
   <p id="scene-action-feedback" role="status" hidden></p>
-  <div class="actions terminal-actions"><button type="button" id="scene-action-refresh">Synchronize scene file</button></div>
+  <div class="actions terminal-actions"><button type="button" id="scene-action-refresh">Synchronize scene file</button><button type="button" id="scene-action-return" data-role-switch hidden>Return to Pilot</button></div>
 </dialog>
 <dialog id="handler-plays-dialog" class="activity-dialog terminal-dialog" aria-labelledby="handler-plays-title">
   <header class="record-heading"><h2 id="handler-plays-title">Handler Plays</h2><form method="dialog"><button aria-label="Close Handler Plays">×</button></form></header>
@@ -525,20 +528,84 @@ let rosterEnabled = false;
 let pilotPerspective = false;
 let operatorPerspective = false;
 let perspectiveOwner;
+let switchingRole = false;
+let workspaceWrites = 0;
+let returnReceipt;
 const perspectiveToggle = document.getElementById("handler-pilot-toggle");
+const returnToPilot = document.getElementById("scene-action-return");
+const workspaceDecisions = document.getElementById("workspace-decisions");
 function perspectiveKey() { return `foundation-perspective:${campaignId}:${discordUserId ?? "local"}`; }
 function savePerspective() {
   try { localStorage.setItem(perspectiveKey(), operatorPerspective ? "operator" : pilotPerspective ? "pilot" : "handler"); }
   catch {}
 }
-perspectiveToggle.addEventListener("click", async () => {
-  perspectiveToggle.disabled = true;
-  if (currentPlayer?.can_operate_handler) operatorPerspective = !operatorPerspective;
-  else pilotPerspective = !pilotPerspective;
-  savePerspective();
-  try { await refresh(); } catch (error) { status.textContent = error.message; }
-  finally { perspectiveToggle.disabled = false; }
-});
+
+function renderRoleControls() {
+  const handler = currentPlayer?.perspective === "handler";
+  const canSwitch = currentPlayer?.handler_account || currentPlayer?.can_operate_handler;
+  const returning = handler && returnReceipt?.workspace === currentPlayer.workspace;
+  perspectiveToggle.hidden = !canSwitch;
+  perspectiveToggle.textContent = returning ? "Return to Pilot" : handler ? "Switch to Pilot" : "Switch to Handler";
+  returnToPilot.hidden = !returning;
+  for (const button of document.querySelectorAll("button[data-role-switch]")) {
+    button.disabled = Boolean(switchingRole || workspaceBusy());
+  }
+  const counts = currentPlayer?.scene_decision_counts;
+  workspaceDecisions.hidden = !counts;
+  workspaceDecisions.textContent = counts ? `Scene decisions · Pilot ${counts.pilot} · Handler ${counts.handler}` : "";
+}
+
+function workspaceBusy() {
+  return workspaceWrites || savingSetup || savingMission || pendingMissionResponses.size || tactical.busy();
+}
+
+async function switchWorkspaceRole(review) {
+  if (switchingRole || workspaceBusy()) return;
+  const previous = currentPlayer;
+  if (!previous?.handler_account && !previous?.can_operate_handler) return;
+  const handler = previous.perspective !== "handler";
+  const receipt = handler ? review : returnReceipt?.workspace === previous.workspace ? returnReceipt : null;
+  const oldPilotMode = pilotPerspective;
+  const oldOperatorMode = operatorPerspective;
+  switchingRole = true;
+  if (previous.can_operate_handler) operatorPerspective = handler;
+  else pilotPerspective = !handler;
+  renderRoleControls();
+  try {
+    await refreshScene({roleChange:true, room:receipt?.room ?? ui.workspaceRoom()});
+    if (currentPlayer?.workspace !== previous.workspace) return;
+    if (currentPlayer.perspective !== (handler ? "handler" : "pilot")) {
+      throw new Error("The Handler assignment changed. Synchronize the terminal.");
+    }
+    savePerspective();
+    returnReceipt = handler && receipt ? {...receipt, workspace:previous.workspace} : undefined;
+    status.textContent = "";
+    if (receipt) {
+      const opened = ui.openSceneReceipt(receipt.room, receipt.receipt, handler ? receipt.choice : undefined);
+      if (!opened && handler) status.textContent = "That Handler decision is no longer assigned to you.";
+    }
+  } catch (error) {
+    if (currentPlayer === previous) {
+      pilotPerspective = oldPilotMode;
+      operatorPerspective = oldOperatorMode;
+    }
+    const dialog = document.getElementById("scene-action-dialog");
+    const feedback = dialog.open ? document.getElementById("scene-action-feedback") : status;
+    feedback.hidden = false;
+    feedback.textContent = error.message;
+  } finally {
+    switchingRole = false;
+    renderRoleControls();
+  }
+  if (currentPlayer?.workspace === previous.workspace && currentPlayer.perspective !== previous.perspective) {
+    await refreshWorkspaceMail().catch(error => { status.textContent = error.message; });
+    if (ui.playSelection().room && ui.playSelection().room !== currentPlayer.active_scene?.id) {
+      await refreshScene().catch(error => { status.textContent = error.message; });
+    }
+  }
+}
+perspectiveToggle.addEventListener("click", () => switchWorkspaceRole());
+returnToPilot.addEventListener("click", () => switchWorkspaceRole());
 window.addEventListener("campaign-setup-changed", () => refresh().catch(error => { status.textContent = error.message; }));
 let campaignSwitcher = false;
 let campaignId = new URL(location.href).searchParams.get("campaign") ?? "default";
@@ -731,6 +798,8 @@ const tactical = tacticalUI(
   roster => ui.updateTacticalRoster(roster),
   id => ui.openTacticalPilot(id),
   renderHandlerPunishments,
+  renderRoleControls,
+  () => ui.restoreViewport("battlefield"),
 );
 const artwork = artworkUI(sendRecord, async id => {
   const response = await activityFetch("/api/artwork/" + encodeURIComponent(id));
@@ -752,7 +821,10 @@ const ui = foundationUI(sendRecord, readTranscript, open => {
   openFrame: tactical.openFramePlay,
   enabled: () => battlefieldEnabled,
 }, renderRoomPlays, refreshScene, artwork, (target, player) => renderPilotBondSetup(target, player, saveSetup, refreshScene), enrollment.open, openSheetReset, requestPlayCancellation,
-  opener => intake.openCore(null, opener), openHandlerSpeech);
+  opener => intake.openCore(null, opener), openHandlerSpeech, {
+    review:switchWorkspaceRole,
+    transmitHandler:(room, text, key) => sendHandlerTransmission({room,text}, key, true),
+  });
 const inbox = document.getElementById("inbox");
 const activityHeader = inbox.closest(".activity-header");
 function sizeInbox() {
@@ -1057,6 +1129,14 @@ async function openHandlerRelationship(item, opener) {
   await load();
 }
 
+async function sendHandlerTransmission(payload, key, acting = false) {
+  const route = "/api/activity/handler-speech" + (acting ? "?perspective=handler" : "");
+  return responseData(await activityFetch(route, {
+    method:"POST", headers:{"Content-Type":"application/json", "Idempotency-Key":key},
+    body:JSON.stringify(payload),
+  }));
+}
+
 function openHandlerSpeech(room, opener, review) {
   const eligible = (currentPlayer?.handler_speech_rooms ?? []).filter(scene => !room || scene.id === room);
   if (!eligible.length && !review) return;
@@ -1090,13 +1170,12 @@ function openHandlerSpeech(room, opener, review) {
       feedback.textContent = "Reopen the transmission under your current assignment.";
       return;
     }
-    const body = JSON.stringify({...(review ? {review} : {room:scene.value}), text:message.value});
+    const payload = {...(review ? {review} : {room:scene.value}), text:message.value};
+    const body = JSON.stringify(payload);
     if (pending?.body !== body) pending = {body, key:crypto.randomUUID()};
     submit.disabled = true;
     try {
-      await responseData(await activityFetch("/api/activity/handler-speech", {
-        method:"POST", headers:{"Content-Type":"application/json", "Idempotency-Key":pending.key}, body,
-      }));
+      await sendHandlerTransmission(payload, pending.key);
       dialog.close();
       await refreshScene();
     } catch (error) {
@@ -1656,6 +1735,11 @@ async function activityFetch(path, options = {}) {
   if (viewEnded) throw new Error("This Activity view has ended.");
   const target = new URL(path, location.origin);
   const needsRelay = /^\/api\/(?:discord\/|activity\/(?:ai-|start-fresh)|campaign-opening\/(?:session-zero|facilitator-))/.test(target.pathname);
+  const writesWorkspace = options.method === "POST" && target.pathname !== "/api/activity/presence"
+    && !target.pathname.startsWith("/api/discord/");
+  if (writesWorkspace && switchingRole) {
+    throw new Error("Wait for the role change before filing new work.");
+  }
   if (options.method === "POST" && needsRelay && relayDelay()) {
     throw new Error(`The identity relay is rate-limiting this connection. Retry in ${Math.ceil(relayDelay() / 1000)} seconds.`);
   }
@@ -1674,21 +1758,32 @@ async function activityFetch(path, options = {}) {
     target.searchParams.set("campaign", campaignId);
   }
   const retries = !options.method || path === "/api/discord/challenge" ? 2 : 0;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      const response = await fetch(target, {...options, headers, cache:"no-store"});
-      if (response.status === 429) {
-        const delay = Number(response.headers.get("Retry-After"));
-        if (Number.isFinite(delay) && delay > 0) {
-          relayCooldownUntil = Math.max(relayCooldownUntil, Date.now() + delay * 1000);
+  if (writesWorkspace) {
+    workspaceWrites++;
+    renderRoleControls();
+  }
+  try {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = await fetch(target, {...options, headers, cache:"no-store"});
+        if (response.status === 429) {
+          const delay = Number(response.headers.get("Retry-After"));
+          if (Number.isFinite(delay) && delay > 0) {
+            relayCooldownUntil = Math.max(relayCooldownUntil, Date.now() + delay * 1000);
+          }
         }
+        if (attempt === retries || ![502, 503, 504].includes(response.status)) return response;
+        await response.body?.cancel();
+      } catch (error) {
+        if (attempt === retries || !(error instanceof TypeError)) throw error;
       }
-      if (attempt === retries || ![502, 503, 504].includes(response.status)) return response;
-      await response.body?.cancel();
-    } catch (error) {
-      if (attempt === retries || !(error instanceof TypeError)) throw error;
+      await new Promise(resolve => setTimeout(resolve, (attempt + 1) * 300));
     }
-    await new Promise(resolve => setTimeout(resolve, (attempt + 1) * 300));
+  } finally {
+    if (writesWorkspace) {
+      workspaceWrites--;
+      renderRoleControls();
+    }
   }
 }
 
@@ -1794,9 +1889,10 @@ async function refreshDmDelivery() {
 }
 
 async function saveSetup(step, payload) {
-  if (savingSetup) return;
+  if (savingSetup || switchingRole) return;
   clearTimeout(playPoll);
   savingSetup = true;
+  renderRoleControls();
   const playCommand = step.startsWith("keep-") || step.startsWith("scene-");
   const recoverable = ["keep-start","keep-choice","scene-start","scene-choice"].includes(step);
   const submittedRoom = recoverable ? payload.room ?? "relay" : undefined;
@@ -1962,6 +2058,7 @@ async function saveSetup(step, payload) {
   } finally {
     savingSetup = false;
     for (const button of buttons) button.disabled = false;
+    renderRoleControls();
   }
 }
 
@@ -1995,6 +2092,7 @@ async function readTranscript(room) {
 }
 
 async function refresh() {
+  if (switchingRole) return;
   refreshButton.hidden = false;
   safetyButton.hidden = false;
   try {
@@ -2004,6 +2102,10 @@ async function refresh() {
     message.textContent = "Scene and character setup unavailable. " + error.message;
     setup.replaceChildren(message);
   }
+  await refreshWorkspaceMail();
+}
+
+async function refreshWorkspaceMail() {
   await refreshOffers();
   await refreshCoreMail().catch(() => {});
   await refreshFacilitatorReviews().catch(() => {});
@@ -2017,7 +2119,8 @@ function playerSetupRequest(room) {
   return activityFetch("/api/player-setup" + (room ? "?scene=" + encodeURIComponent(room) : ""));
 }
 
-async function refreshScene() {
+async function refreshScene({roleChange = false, room} = {}) {
+  if (switchingRole && !roleChange) return null;
   clearTimeout(playPoll);
   if (perspectiveOwner !== perspectiveKey()) {
     perspectiveOwner = perspectiveKey();
@@ -2031,22 +2134,19 @@ async function refreshScene() {
   const pilotMode = pilotPerspective;
   const operatorMode = operatorPerspective;
   const request = ++sceneRefresh;
-  const stale = () => selection !== ui.playSelection() || perspective !== perspectiveKey()
+  const stale = () => (!roleChange && selection !== ui.playSelection()) || perspective !== perspectiveKey()
     || pilotMode !== pilotPerspective || operatorMode !== operatorPerspective || request < sceneRefreshApplied;
-  const response = await playerSetupRequest(selection.room);
+  const response = await playerSetupRequest(room ?? selection.room);
   if (stale()) return null;
   if (operatorMode && response.status === 409 && (await response.clone().json().catch(() => null))?.handler_control_changed) {
     if (stale()) return null;
     operatorPerspective = false;
     savePerspective();
-    return refreshScene();
+    return refreshScene({roleChange, room});
   }
   const player = await responseData(response);
   if (stale()) return null;
   sceneRefreshApplied = request;
-  perspectiveToggle.hidden = !player.handler_account && !player.can_operate_handler;
-  perspectiveToggle.setAttribute("aria-pressed", String(player.stage === "handler"));
-  perspectiveToggle.textContent = player.stage === "handler" ? "Pilot mode" : "Open Handler desk";
   const reviewContextChanged = currentPlayer?.mailbox !== player.mailbox
     || currentPlayer?.can_review_plan !== player.can_review_plan
     || currentPlayer?.can_review_dossiers !== player.can_review_dossiers;
@@ -2056,7 +2156,13 @@ async function refreshScene() {
     displayedDmDelivery = undefined;
   }
   spool.identify(player.mailbox, player.callsign || "Handler");
+  if (currentPlayer && (currentPlayer.workspace !== player.workspace || currentPlayer.perspective !== player.perspective)) {
+    if (currentPlayer.workspace !== player.workspace || !player.can_operate_handler) returnReceipt = undefined;
+    openInbox(false);
+    for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+  }
   currentPlayer = player;
+  renderRoleControls();
   facilitatorHandlerSetup.hidden = !player.can_file_handler_sheet;
   if (!player.can_file_handler_sheet || reviewContextChanged) {
     const sheetDialog = document.getElementById("facilitator-handler-sheet");
@@ -2097,9 +2203,7 @@ async function refreshScene() {
     notice.textContent = player.handler_pilot_notice;
     setup.prepend(notice);
   }
-  if (Array.isArray(player.handler_choices)) {
-    renderHandlerSceneChoices(document.getElementById("handler-choices"), player.handler_choices, saveSetup);
-  }
+  renderHandlerSceneChoices(document.getElementById("handler-choices"), player.handler_choices, saveSetup);
   ui.renderCancellations(document.getElementById("handler-cancellations"),player.scene_cancellations ?? []);
   const playbook = JSON.stringify(player.handler_playbook);
   if (playbook !== displayedHandlerPlaybook) {
@@ -2140,6 +2244,7 @@ async function refreshScene() {
   }
   const active = selection.room === player.active_scene?.id ? player.active_scene : null;
   ui.update(player);
+  tactical.setPerspective(player.workspace, player.perspective, player.callsign);
   if (rosterEnabled) refreshPresence();
   communications.update(player.communications,player.mailbox);
   pilot.dataset.ready = "";
@@ -2238,7 +2343,7 @@ async function refreshScene() {
   spool.replace("scene", [...sceneMail, ...(player.handler_choices ?? []).map(card => ({
     id:`choice:${card.choice.id}:${card.choice.revision}`, sender:"HarpyEngine", location:card.room_name,
     subject:`${playName(card.play)} · ${decisionName(card.choice.kind)}`, required:true, actionLabel:"Review ruling",
-    open() { openInbox(false); ui.openSceneReceipt(card.room, card.root, card.choice.id); },
+    open() { openInbox(false); ui.openSceneReceipt(card.room, card.receipt ?? card.root, card.choice.id); },
   }))]);
   const sceneWork = player.scene_beneath_work ?? [];
   const specialty = new Map(sceneWork.filter(card => card.specialty).map(card => [card.id,card]));
@@ -2631,7 +2736,9 @@ function openMissionAssignment(followup, mission) {
 }
 
 async function refreshOffers() {
+  const mailbox = currentPlayer?.mailbox;
   const data = await responseData(await activityFetch("/api/mission-offers"));
+  if (mailbox !== currentPlayer?.mailbox) return;
   renderOffers(data);
   renderMissions(document.getElementById("mission-desk"), data, {
     send: sendMission,
@@ -2657,8 +2764,9 @@ async function refreshOffers() {
 let savingMission = false;
 let pendingMission;
 async function sendMission(payload, control) {
-  if (savingMission) return;
+  if (savingMission || switchingRole) return;
   savingMission = true;
+  renderRoleControls();
   const result = control.closest("dialog")?.querySelector('[role="status"]') ?? document.getElementById("mission-result");
   control.disabled = true;
   result.textContent = "Filing mission record…";
@@ -2694,6 +2802,7 @@ async function sendMission(payload, control) {
     result.textContent = error.message;
   } finally {
     savingMission = false;
+    renderRoleControls();
     control.disabled = false;
   }
 }
@@ -2706,6 +2815,7 @@ function setMissionResponsePending(id, pending) {
   for (const control of document.querySelectorAll(`[data-mission-response="${CSS.escape(id)}"]`)) {
     control.disabled = pending;
   }
+  renderRoleControls();
 }
 
 async function saveMissionResponse(offer, choice, result = document.getElementById("mission-result")) {

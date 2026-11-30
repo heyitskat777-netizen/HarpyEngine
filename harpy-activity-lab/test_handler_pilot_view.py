@@ -5,6 +5,7 @@ import sqlite3
 from http import HTTPStatus
 
 from test_campaign_role_access import CONFIG, TESTER, request, role_activity
+from test_handler_scene_choices import wait_for
 
 
 def login(host, code):
@@ -60,6 +61,159 @@ def test_handler_own_draft_view_and_roster_callsign(tmp_path):
         )
         reopened = login(host, "handler")
         assert request(host, route + "&perspective=pilot", reopened)["callsign"] == "HANDLER PILOT"
+
+
+def shared_role_scene(host):
+    from test_facilitator_handler_sheet import prepare_handler_campaign
+
+    pilot, peer = login(host, "handler"), login(host, "invited")
+    campaign = request(host, "/api/campaigns", pilot)["campaigns"][0]["id"]
+    query = "?campaign=" + campaign
+    prepare_handler_campaign(host, pilot, peer, query)
+    zero = "/api/campaign-opening/session-zero"
+    picker = request(host, zero + query, pilot)["handler_controller"]
+    controller = request(
+        host,
+        zero + "-handler-control" + query,
+        pilot,
+        {"revision": picker["revision"], "controller": CONFIG.handler_user_id},
+    )
+    room, other = [
+        request(
+            host,
+            "/api/player-setup/room-create" + query,
+            token,
+            {"name": name, "location": "Synthetic relay"},
+        )["room"]
+        for token, name in ((pilot, "Shared relay watch"), (peer, "Restricted debrief"))
+    ]
+    return query, pilot, peer, room, other, controller["revision"]
+
+
+def start_role_scene_play(host, query, token, target):
+    request(host, "/api/player-setup/enter-scene" + query, token, {"room": target})
+    current = request(host, "/api/player-setup" + query + "&scene=" + target, token)[
+        "active_scene"
+    ]["keep"]
+    request(
+        host,
+        "/api/player-setup/keep-start" + query,
+        token,
+        {
+            "room": target,
+            "context": "Hold the line.",
+            "confirmed": True,
+            "character_revision": current["character_revision"],
+        },
+    )
+
+
+def test_role_workspace_links_exact_owned_decision_without_opening_other_transcripts(tmp_path):
+    options = {"bot_handler": True, "session_zero_setup": True, "rolls": [(4, 4)]}
+    with role_activity(tmp_path, **options) as host:
+        query, pilot, peer, room, other, revision = shared_role_scene(host)
+        start_role_scene_play(host, query, pilot, room)
+        start_role_scene_play(host, query, peer, other)
+        pilot_path = "/api/player-setup" + query + "&scene=" + room
+        handler_path = "/api/player-setup" + query + "&perspective=handler"
+        transcript = f"/api/rooms/{room}/transcript" + query
+        keep = "/api/player-setup/keep-choice" + query
+        speech = "/api/activity/handler-speech" + query + "&perspective=handler"
+
+        def answer(token, choice, value, *, handler=False, status=HTTPStatus.OK):
+            return request(
+                host,
+                keep + ("&perspective=handler" if handler else ""),
+                token,
+                {
+                    "room": room,
+                    "id": choice["id"],
+                    "revision": choice["revision"],
+                    "role": choice["role"],
+                    "answer": value,
+                },
+                status,
+            )
+
+        def handler_choice(kind):
+            return wait_for(
+                lambda: request(host, handler_path, pilot)["handler_choices"],
+                lambda card: card["room"] == room and card["choice"]["kind"] == kind,
+            )
+
+        hold = handler_choice("tag_window")
+        other_hold = wait_for(
+            lambda: request(host, handler_path, pilot)["handler_choices"],
+            lambda card: card["room"] == other and card["choice"]["kind"] == "tag_window",
+        )
+        original = wait_for(
+            lambda: request(host, transcript, pilot)["receipts"], lambda item: item["roll"]
+        )
+        data = request(host, pilot_path, pilot)
+        assert data["handler_review_links"] == [
+            {"room": room, "receipt": original["id"], "choice": hold["choice"]["id"]}
+        ]
+        assert original["roll"] == {"faces": [4, 4], "pre_total": 8}
+        assert hold["receipt"] == original["id"]
+        assert other_hold["receipt"] != original["id"]
+        desk = request(host, handler_path, pilot)
+        assert desk["workspace"] == data["workspace"] and desk["mailbox"] != data["mailbox"]
+        assert desk["perspective"] == "handler" and data["perspective"] == "pilot"
+        assert desk["scene_decision_counts"] == data["scene_decision_counts"]
+        assert desk["scene_decision_counts"] == {
+            "pilot": len(data["active_scene"]["keep"]["choices"]),
+            "handler": 2,
+        }
+        assert {item["id"] for item in desk["directory"]["rooms"]} == {room}
+        request(
+            host, "/api/rooms/" + other + "/transcript" + query, pilot, status=HTTPStatus.FORBIDDEN
+        )
+        request(host, transcript, peer, status=HTTPStatus.FORBIDDEN)
+        request(host, handler_path, peer, status=HTTPStatus.CONFLICT)
+        answer(pilot, hold["choice"], {"options": ["pass"]}, status=HTTPStatus.CONFLICT)
+        answer(pilot, hold["choice"], {"options": ["pass"]}, handler=True)
+        tag = wait_for(
+            lambda: request(host, pilot_path, pilot)["active_scene"]["keep"]["choices"],
+            lambda item: item["kind"] == "tag_window",
+        )
+        assert request(host, handler_path, pilot)["scene_decision_counts"]["pilot"] == 1
+        answer(pilot, tag, {"options": ["pass"]}, handler=True, status=HTTPStatus.CONFLICT)
+        answer(pilot, tag, {"options": ["pass"]})
+        traits = wait_for(
+            lambda: request(host, pilot_path, pilot)["active_scene"]["keep"]["choices"],
+            lambda item: item["kind"] == "actor_keep",
+        )
+        answer(pilot, traits, {"options": ["vicious", "tough"], "denied": ["desperate"]})
+        ruling = handler_choice("handler_keep")
+        assert request(host, pilot_path, pilot)["handler_review_links"] == [
+            {"room": room, "receipt": original["id"], "choice": ruling["choice"]["id"]}
+        ]
+        answer(pilot, ruling["choice"], {"flag": True, "text": "The line holds."}, handler=True)
+        request(host, speech, pilot, {"room": room, "text": "Maintain the watch."})
+        request(
+            host,
+            "/api/campaign-opening/session-zero-handler-control" + query,
+            pilot,
+            {"revision": revision, "controller": CONFIG.client_id},
+        )
+        request(
+            host,
+            speech,
+            pilot,
+            {"room": room, "text": "Stale Handler draft."},
+            HTTPStatus.FORBIDDEN,
+        )
+        request(host, handler_path, pilot, status=HTTPStatus.CONFLICT)
+        assert "handler_review_links" not in request(host, pilot_path, pilot)
+
+    with role_activity(tmp_path, **options) as host:
+        pilot = login(host, "handler")
+        restored = request(host, transcript, pilot)
+        assert restored["entries"][-1]["callsign"] == "Handler"
+        assert restored["entries"][-1]["body"] == "Maintain the watch."
+        (filed,) = restored["receipts"]
+        assert filed["id"] == original["id"] and filed["roll"] == original["roll"]
+        assert filed["result"]["ruling"] == "The line holds." and filed["pending"] == []
 
 
 def test_retired_frame_draft_normalizes_read_without_losing_notes(tmp_path):

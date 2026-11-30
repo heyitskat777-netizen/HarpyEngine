@@ -271,6 +271,8 @@ button.play-card:hover, button.play-card:focus-visible { background: var(--rail)
 .live-bonds form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .live-bonds select { inline-size: 100%; }
 #tactical-grid, #battlefield-map { outline: 1px solid var(--line); outline-offset: 2px; }
+.tactical-cell[data-map-reference]:not([aria-pressed="true"]) { box-shadow: inset 0 0 0 2px var(--accent); }
+.workspace-decisions { margin: 0 0 .75rem; color: var(--quiet-ink); }
 
 .inbox, .activity-dialog, #invite-dialog {
   border: 1px solid var(--line);

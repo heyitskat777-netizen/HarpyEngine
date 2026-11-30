@@ -226,7 +226,7 @@ const folderNotices = {
   frame:"Log equipment variances before handover.",
 };
 
-export function foundationUI(send, readTranscript, showBattlefield, battlefield, renderRoomPlays, refreshPlayer, artwork, renderPilotBonds, resumeEnrollment, openSheetReset, requestCancellation, openCore, openHandlerSpeech) {
+export function foundationUI(send, readTranscript, showBattlefield, battlefield, renderRoomPlays, refreshPlayer, artwork, renderPilotBonds, resumeEnrollment, openSheetReset, requestCancellation, openCore, openHandlerSpeech, roleActions) {
   let openCampaignSetup;
   let setDossierVisible;
   let dossierAccess;
@@ -333,26 +333,83 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
   let playSelection = {room:null};
   let playProjection;
   const sceneDrafts = new Map();
-  let draftIdentity;
+  const rolePositions = new Map();
+  let workspace;
+  let roleFallback = false;
+  let restoreScroll;
   const handover = createShiftHandover(document.querySelector('[data-pane="handover"]'), {
     openScene:openHandoverScene, artwork,
   });
 
   function sceneDraft(id) {
-    if (!sceneDrafts.has(id)) sceneDrafts.set(id,{text:"",intent:null,pending:false});
-    return sceneDrafts.get(id);
+    const key = player.perspective + ":" + id;
+    if (!sceneDrafts.has(key)) sceneDrafts.set(key,{text:"",intent:null,pending:false});
+    return sceneDrafts.get(key);
   }
 
   function navigate(change) {
+    roleFallback = false;
+    restoreScroll = undefined;
     trail.push(view);
     view = {...view, ...change};
     render();
   }
 
   back.addEventListener("click", () => {
+    roleFallback = false;
+    restoreScroll = undefined;
     if (trail.length) view = trail.pop();
     render();
   });
+  const deskButton = document.getElementById("open-handler-desk");
+  deskButton.addEventListener("click", () => navigate({folder:"scenes", mode:"handler-work", room:null}));
+
+  function clearedView(candidate, record) {
+    if (!candidate) return null;
+    const handler = record.stage === "handler";
+    if (handler && ["profile", "frame", "cadre"].includes(candidate.folder)) return null;
+    if (!handler && candidate.folder === "scenes" && candidate.mode === "handler-work") return null;
+    if (candidate.folder === "handover" && !handler && record.stage !== "active") return null;
+    if (candidate.folder === "dossiers" && !(record.can_review_dossiers || record.can_review_plan)) return null;
+    if (candidate.folder === "battlefield" && !battlefield.enabled()) return null;
+    if (candidate.folder === "scenes" && candidate.room) {
+      const room = record.directory?.rooms.find(item => item.id === candidate.room && item.joined);
+      if (!room) return null;
+      return {...candidate, location:room.location, mode:room.archived_at != null ? "archive" : candidate.mode};
+    }
+    return candidate;
+  }
+
+  function restorePosition(record) {
+    const left = {
+      view, trail:[...trail], lastRoom, y:window.scrollY,
+      transcriptTop:document.getElementById("dialogue-entries")?.scrollTop ?? 0,
+    };
+    const saved = rolePositions.get(record.perspective);
+    const samePlace = clearedView(view, record);
+    const savedView = clearedView(saved?.view, record);
+    const savedPlace = roleFallback || !samePlace ? savedView : null;
+    const position = savedPlace ? saved : left;
+    const next = savedPlace ?? samePlace;
+    const returned = next && savedView && Object.keys(initialView).every(key => next[key] === savedView[key]);
+    const history = returned ? saved : position;
+    rolePositions.set(player.perspective, left);
+    roleFallback = !next;
+    const admitted = record.stage === "active" || record.stage === "handler";
+    view = next ?? {...initialView, folder:admitted ? "handover" : "scenes"};
+    const previous = history.trail.map(item => clearedView(item, record)).filter(Boolean);
+    trail.splice(0, trail.length, ...previous);
+    lastRoom = record.directory?.rooms.find(room =>
+      room.id === history.lastRoom && room.joined && room.archived_at == null)?.id;
+    restoreScroll = {view, y:next ? position.y : 0, transcriptTop:next ? position.transcriptTop : 0};
+  }
+
+  function restoreViewport(folder) {
+    const position = restoreScroll;
+    if (!position || position.view !== view || view.folder !== folder) return;
+    window.scrollTo({top:position.y, behavior:"instant"});
+    restoreScroll = undefined;
+  }
 
   for (const folder of folders) folder.addEventListener("click", () => {
     const name = folder.dataset.folder;
@@ -580,19 +637,24 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
   }
 
   function openSceneReceipt(room, receipt, choice) {
-    if (player?.stage === "handler" && choice) {
-      if (view.folder !== "scenes") navigate({folder:"scenes", tacticalPilot:null});
-      focusDecision(document.getElementById("handler-choices"), choice);
-      return;
-    }
     const scene = player?.directory?.rooms.find(item => item.id === room && item.joined);
-    if (!scene) return;
+    const handler = player?.stage === "handler";
+    if (!scene) {
+      if (!handler || !choice) return false;
+      if (view.folder !== "scenes" || view.mode !== "handler-work") {
+        navigate({folder:"scenes", mode:"handler-work", room:null, tacticalPilot:null});
+      }
+      return focusDecision(document.getElementById("handler-choices"), choice);
+    }
     const archived = scene.archived_at != null;
-    const mode = archived ? "archive" : view.mode;
+    const mode = archived ? "archive" : viewingScene(room) ? view.mode : "locations";
     transcriptTarget = {room, receipt};
     if (view.folder !== "scenes" || view.room !== room || view.mode !== mode) navigate({folder:"scenes", mode, room});
     else render();
-    if (!archived && choice) reviewSceneChoice(room, choice);
+    if (archived || !choice) return true;
+    if (handler) return focusDecision(document.getElementById("handler-choices"), choice);
+    reviewSceneChoice(room, choice);
+    return true;
   }
 
   function playLocation(label, details, radio) {
@@ -750,12 +812,13 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     }
   }
 
-  function pilotRecordButton(pilot, compact) {
+  function pilotRecord(pilot, compact, readOnly) {
     const status = pilot.status || "Unassigned";
     const title = pilot.callsign + " | " + status;
-    const card = button(title, () => navigate({folder:"profile", pilot:pilot.id, tacticalPilot:null}), "presence-file");
+    const card = readOnly ? element("div", undefined, "presence-file")
+      : button(title, () => navigate({folder:"profile", pilot:pilot.id, tacticalPilot:null}), "presence-file");
     card.dataset.pilot = pilot.id;
-    card.setAttribute("aria-label", title);
+    if (!readOnly) card.setAttribute("aria-label", title);
     const initials = Array.from(pilot.callsign).slice(0, 2).join("");
     const portrait = element("span", initials, "dialogue-portrait presence-portrait");
     portrait.setAttribute("aria-hidden", "true");
@@ -785,18 +848,18 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     return card;
   }
 
-  function renderPilotList(list, pilots, compact = false) {
-    const current = new Map([...list.querySelectorAll("button[data-pilot]")].map(card => [card.dataset.pilot, card]));
+  function renderPilotList(list, pilots, compact = false, readOnly = false) {
+    const current = new Map([...list.querySelectorAll("[data-pilot]")].map(card => [card.dataset.pilot, card]));
     const focused = list.contains(document.activeElement) ? document.activeElement.dataset.pilot : null;
     list.replaceChildren(...pilots.map(pilot => {
       const signature = JSON.stringify([
         pilot.callsign, pilot.status, pilot.frame_name, pilot.frame, pilot.artwork,
-        compact ? null : pilot.relationships,
+        compact ? null : pilot.relationships, readOnly,
       ]);
       const previous = current.get(pilot.id);
       if (previous?.dataset.record === signature) return previous.parentElement;
       const row = element("li");
-      const card = pilotRecordButton(pilot, compact);
+      const card = pilotRecord(pilot, compact, readOnly);
       card.dataset.record = signature;
       row.append(card);
       return row;
@@ -811,13 +874,14 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
   function renderScenePersonnel(room) {
     const panel = document.getElementById("present-pilots");
     const castPanel = document.getElementById("scene-cast");
-    const current = (player.stage === "active" || room?.kind === "introduction") &&
+    const current = (["active", "handler"].includes(player.stage) || room?.kind === "introduction") &&
       view.folder === "scenes" && room?.joined && room.archived_at == null;
     const active = current && player.active_scene?.id === room.id ? player.active_scene : null;
-    const ids = current ? active?.pilot_ids ?? (room.id === "relay" ? player.scene?.pilot_ids : room.pilot_ids) ?? [] : [];
-    const pilots = (player.cadre ?? []).filter(pilot => ids.includes(pilot.id));
+    const relay = current && room.id === "relay" ? player.scene?.pilot_ids : undefined;
+    const ids = current ? active?.pilot_ids ?? relay ?? room.pilot_ids ?? [] : [];
+    const pilots = (player.scene_pilots ?? player.cadre ?? []).filter(pilot => ids.includes(pilot.id));
     panel.hidden = !pilots.length;
-    renderPilotList(document.getElementById("present-pilot-list"), pilots, true);
+    renderPilotList(document.getElementById("present-pilot-list"), pilots, true, player.stage === "handler");
     const cast = current && room.id === transcriptRoom ? sceneCast : [];
     castPanel.hidden = !cast.length;
     document.getElementById("scene-cast-list").replaceChildren(...cast.map(actor => {
@@ -1138,8 +1202,9 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const panel = document.getElementById("room-dialogue");
     const composer = document.getElementById("scene-composer-host");
     const introduction = room?.kind === "introduction";
+    const handler = player.stage === "handler";
     const visible = (room?.joined || room?.id === "relay") &&
-      (player.stage === "active" || introduction) && view.folder === "scenes";
+      (player.stage === "active" || introduction || handler && room?.joined) && view.folder === "scenes";
     panel.hidden = !visible;
     if (!visible || transcriptTarget?.room !== room?.id) transcriptTarget = undefined;
     if (!visible) {
@@ -1160,12 +1225,14 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       const history = element("ol", undefined, "records");
       history.id = "dialogue-entries";
       const form = element("form", undefined, "scene-composer");
+      const identity = handler ? (player.callsign === "Handler" ? "Handler" : player.callsign + " · Handler")
+        : player.callsign + " · Pilot";
       const label = element("label", "Dialogue or narration", "field");
       const input = element("textarea");
       input.maxLength = 1200;
       input.required = true;
       input.rows = 2;
-      input.placeholder = introduction ? "Record dialogue or narration…" : "Record the pilot’s words or actions…";
+      input.placeholder = "Record words or actions…";
       const draft = sceneDraft(roomId);
       input.value = draft.text;
       input.addEventListener("input",() => { draft.text = input.value; });
@@ -1179,7 +1246,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
         mode.append(option);
       }
       label.append(input);
-      const submit = element("button", room.joined ? "File transmission" : "Join and transmit", "primary");
+      const submit = element("button", handler ? "File as Handler" : room.joined ? "File transmission" : "Join and transmit", "primary");
       submit.type = "submit";
       const status = element("p", undefined, "scene-composer-status");
       status.setAttribute("role", "status");
@@ -1188,13 +1255,13 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       share.id = "compose-share-intel";
       share.hidden = true;
       actions.append(status, share, submit);
-      form.append(label, mode, actions);
+      form.append(element("p", "Acting as " + identity, "eyebrow"), label, mode, actions);
       submit.disabled = draft.pending;
       form.addEventListener("submit", async event => {
         event.preventDefault();
         if (draft.pending) return;
         const command = /^\/play(?:[ \t]+([^\r\n]+))?$/i.exec(input.value.trim());
-        if (command && !introduction) {
+        if (command && !introduction && !handler) {
           input.value = "";
           draft.text = "";
           status.textContent = "";
@@ -1213,12 +1280,13 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
         draft.pending = true;
         submit.disabled = true;
         try {
-          await send("room-post", payload, draft.intent.key);
+          if (handler) await roleActions.transmitHandler(roomId, text, draft.intent.key);
+          else await send("room-post", payload, draft.intent.key);
           if (draft.text === text) draft.text = "";
           if (input.value === text) input.value = "";
           draft.intent = null;
           status.textContent = "Transmission filed.";
-          submit.textContent = "File transmission";
+          submit.textContent = handler ? "File as Handler" : "File transmission";
           await refreshPlayer();
           if (transcriptRoom === roomId) await refreshTranscript(roomId, true);
         } catch (error) {
@@ -1230,7 +1298,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
           submit.disabled = false;
         }
       });
-      composer.replaceChildren(...(archived || introduction && !room.can_post ? [] : [form]));
+      composer.replaceChildren(...(archived || (handler || introduction) && !room.can_post ? [] : [form]));
       panel.replaceChildren(element("h3", "Scene transcript"), history);
     }
     refreshTranscript(roomId, isNew).catch(() => {
@@ -1271,7 +1339,10 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       composer.querySelector("textarea").maxLength = director ? 1000 : 1200;
       composer.hidden = director?.open === false;
     }
-    const snapshot = JSON.stringify([entries, receipts, cast, director]);
+    const handler = player.stage === "handler";
+    const handlerChoices = (player.handler_choices ?? []).filter(card => card.room === roomId);
+    const reviewLinks = (player.handler_review_links ?? []).filter(link => link.room === roomId);
+    const snapshot = JSON.stringify([entries, receipts, cast, director, handlerChoices, reviewLinks]);
     if (snapshot === transcriptSnapshot) {
       focusTranscriptReceipt(roomId, history);
       return;
@@ -1302,12 +1373,18 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     });
     for (const receipt of receipts) {
       const date = Date.parse(receipt.created);
-      rows.push({date:Number.isFinite(date) ? date : 0, id:0, row:receiptRow(receipt, date)});
+      const choices = handler
+        ? handlerChoices.filter(card => card.receipt === receipt.id).map(card => card.choice)
+        : receipt.pending;
+      const link = reviewLinks.find(link => link.receipt === receipt.id);
+      rows.push({date:Number.isFinite(date) ? date : 0, id:0, row:receiptRow(receipt, date, choices, link)});
     }
     rows.sort((first, second) => second.date - first.date || second.id - first.id);
     if (!rows.length) rows.push({row:element("li","Awaiting first transmission.")});
     history.replaceChildren(...rows.map(item => item.row));
-    history.scrollTop = followLatest ? 0 : scrollTop;
+    const position = restoreScroll?.view === view ? restoreScroll : undefined;
+    history.scrollTop = position?.transcriptTop ?? (followLatest ? 0 : scrollTop);
+    if (position) restoreViewport("scenes");
     focusTranscriptReceipt(roomId, history);
   }
 
@@ -1322,7 +1399,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     return header;
   }
 
-  function receiptRow(receipt, date) {
+  function receiptRow(receipt, date, choices, reviewLink) {
     const row = element("li", undefined, "scene-receipt");
     row.dataset.sceneReceipt = receipt.id;
     row.tabIndex = -1;
@@ -1331,7 +1408,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     mark.setAttribute("aria-hidden", "true");
     author.append(mark, transcriptHeading("HARPYENGINE · BOT", date));
     const header = element("header", undefined, "stamped-row");
-    const actionable = !transcriptArchived && receipt.pending.length > 0;
+    const actionable = !transcriptArchived && choices.length > 0;
     const waiting = !transcriptArchived && receipt.waiting_on?.length
       ? "Waiting on " + receipt.waiting_on.join(", ") : "";
     const filed = {complete:"Filed", aborted:"Voided", awaiting_choices:"Waiting",
@@ -1360,10 +1437,16 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     }
     if (actionable) {
       const decisions = element("div", undefined, "actions");
-      for (const choice of receipt.pending) decisions.append(button(decisionName(choice.kind), () => {
-        reviewSceneChoice(transcriptRoom, choice.id);
+      for (const choice of choices) decisions.append(button(decisionName(choice.kind), () => {
+        if (player.stage === "handler") openSceneReceipt(receipt.room, receipt.id, choice.id);
+        else reviewSceneChoice(receipt.room, choice.id);
       }, "link-button"));
       row.append(decisions);
+    }
+    if (reviewLink && !transcriptArchived) {
+      const review = button("Review as Handler", () => roleActions.review(reviewLink));
+      review.dataset.roleSwitch = "";
+      row.append(review);
     }
     return row;
   }
@@ -1447,7 +1530,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
 
   function renderRoom(room) {
     roomPane.hidden = !room;
-    setup.hidden = player?.stage === "active" && (room?.id !== "relay" || room.joined);
+    setup.hidden = player?.stage === "handler" || player?.stage === "active" && (room?.id !== "relay" || room.joined);
     const roomActions = document.getElementById("room-actions");
     roomActions.replaceChildren();
     if (intelStatus.dataset.room !== room?.id) {
@@ -1495,7 +1578,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       return;
     }
     if (room.kind === "introduction") roomActions.append(recordStatus("Roleplay only"));
-    else roomActions.append(dialogButton("Scene access", openSceneAccess));
+    else if (player.stage === "active") roomActions.append(dialogButton("Scene access", openSceneAccess));
     if (hasComposer && player.handler_speech_rooms?.some(scene => scene.id === room.id)) {
       const speak = dialogButton("Speak as Handler", () => openHandlerSpeech(room.id, speak));
       roomActions.append(speak);
@@ -2101,7 +2184,6 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       folder.hidden = name === "handover" ? !canHandover
         : name === "campaign-setup" ? !canCampaignSetup
         : name === "dossiers" ? !canFacilitate : handler && !handlerFolders.includes(name);
-      if (name === "scenes") folder.textContent = handler ? "Handler desk" : "Scenes";
       if (name === view.folder) folder.setAttribute("aria-current", "page");
       else folder.removeAttribute("aria-current");
     }
@@ -2111,9 +2193,12 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     locationsToggle.hidden = !player?.directory || view.folder === "scenes" && !handler;
     communicationsToggle.hidden = !player || (player.stage !== "active" && player.stage !== "handler");
     handover.setVisible(canHandover && view.folder === "handover");
+    const data = player?.directory ?? {locations:[], rooms:[]};
+    const handlerWork = handler && view.folder === "scenes"
+      && (view.mode === "handler-work" || !data.rooms.length);
     const handlerDesk = document.getElementById("handler-desk");
-    const handlerIntroduction = handler && view.folder === "scenes" && selectedRoom()?.kind === "introduction";
-    handlerDesk.hidden = !handler || view.folder !== "scenes" || handlerIntroduction;
+    handlerDesk.hidden = !handlerWork;
+    deskButton.hidden = !handler || handlerWork;
     if (noticeFolder !== view.folder) {
       noticeFolder = view.folder;
       showNotice(folderNotices[view.folder] ?? signs[0]);
@@ -2121,23 +2206,9 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     document.getElementById("open-off-duty").hidden = !player?.off_duty || view.folder !== "scenes";
     document.getElementById("open-punishment-work").hidden = !player?.handler_punishments?.length || view.folder !== "scenes";
     if (punishmentDialog.open && !player?.handler_punishments?.length) punishmentDialog.close();
-    if (handler && !handlerIntroduction) {
-      syncPlaySelection();
-      const onBattlefield = view.folder === "battlefield" && battlefield.enabled();
-      deskContext.textContent = onBattlefield ? "Handler · Battlefield" : "Handler desk";
-      deskContext.hidden = false;
-      const onMissions = view.folder === "missions";
-      if (onMissions) deskContext.textContent = "Handler · Dispatch desk";
-      if (view.folder === "campaign-setup") deskContext.textContent = "Handler · Campaign Setup";
-      if (showDossiers) deskContext.textContent = "Facilitator";
-      for (const item of panes) item.hidden = !(item.dataset.pane === view.folder && view.folder !== "scenes");
-      showBattlefield(onBattlefield);
-      return;
-    }
-    for (const item of panes) item.hidden = item.dataset.pane !== view.folder;
+    for (const item of panes) item.hidden = handlerWork || item.dataset.pane !== view.folder;
     showBattlefield(view.folder === "battlefield");
     if (!player) return;
-    const data = player.directory ?? {locations:[], rooms:[]};
     const pilots = player.cadre ?? [];
     const location = data.locations.find(item => item.id === view.location);
     renderLocationRail(data);
@@ -2146,14 +2217,18 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     if (view.folder === "scenes" && room?.joined && room.archived_at == null) lastRoom = room.id;
     const folderLabel = folders.find(folder => folder.dataset.folder === view.folder)?.textContent.trim();
     const sectionLabel = view.folder === "scenes" ? (room?.name ?? (view.mode === "archive" ? "Archive" : view.mode === "mine" ? "My scenes" : location?.name)) : null;
-    deskContext.textContent = [folderLabel, sectionLabel].filter(Boolean).join(" / ");
+    deskContext.textContent = handlerWork ? "Handler desk" : [folderLabel, sectionLabel].filter(Boolean).join(" / ");
     deskContext.hidden = false;
     directory.hidden = Boolean(room);
     if (!room) renderDirectory(data);
-    renderRoom(room);
+    renderRoom(handlerWork ? null : room);
     renderPeople(pilots);
     renderFrame(pilots);
     renderBattlefield();
+    if (restoreScroll && !transcriptRoom && view.folder !== "battlefield") {
+      const folder = view.folder;
+      requestAnimationFrame(() => restoreViewport(folder));
+    }
   }
 
   return {
@@ -2168,6 +2243,8 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       if (room) openDirectoryRoom(room);
     },
     setDossierReview(setVisible) { setDossierVisible = setVisible; if (player) render(); },
+    workspaceRoom() { return view.folder === "scenes" ? selectedRoom()?.id : null; },
+    restoreViewport,
     playSelection() { return playSelection; },
     renderCancellations(target,records) {
       target.replaceChildren(...records.filter(source => source.can_cancel).map(source =>
@@ -2176,18 +2253,27 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     },
     update(record) {
       const admitted = record.stage === "active" || record.stage === "handler";
-      const sameMode = player && (player.stage === "handler") === (record.stage === "handler");
-      if (!sameMode || draftIdentity !== record.mailbox || (admitted && player?.stage !== record.stage)) {
+      const sameWorkspace = workspace === record.workspace;
+      const roleChanged = sameWorkspace && player?.perspective !== record.perspective;
+      if (roleChanged) restorePosition(record);
+      else if (!sameWorkspace || player?.stage !== record.stage) {
         trail.length = 0;
         lastRoom = undefined;
-        transcriptTarget = undefined;
+        roleFallback = false;
+        restoreScroll = undefined;
         view = {...initialView, folder:admitted ? "handover" : "scenes"};
       }
-      if (draftIdentity !== record.mailbox) {
+      if (!sameWorkspace || roleChanged || player?.stage !== record.stage) {
+        transcriptTarget = undefined;
+        transcriptRoom = undefined;
+        transcriptFetch++;
+      }
+      if (!sameWorkspace) {
         sceneDrafts.clear();
+        rolePositions.clear();
         recordArtworks.clear();
         locationDecks.clear();
-        draftIdentity = record.mailbox;
+        workspace = record.workspace;
       }
       player = record;
       handover.update(record);

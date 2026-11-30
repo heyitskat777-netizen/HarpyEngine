@@ -1197,7 +1197,7 @@ class ScenePlays:
             roles["handler"] = self.handler
         return roles
 
-    def handler_choices(self, viewer):
+    def handler_choices(self, viewer, *, references_only=False):
         if self.handler_proxy or viewer != self.handler:
             return []
         cards = []
@@ -1229,16 +1229,38 @@ class ScenePlays:
                     step = "scene-choice"
                 else:
                     continue
-                cards.append(
-                    {
-                        "channel": int(action["channel_id"]),
-                        "play": play,
-                        "root": root["id"],
-                        "step": step,
-                        "choice": self.choice_card(viewer, "handler", choice),
-                    }
-                )
+                card = {
+                    "channel": int(action["channel_id"]),
+                    "play": play,
+                    "root": root["id"],
+                    "receipt": action["id"],
+                    "step": step,
+                }
+                if references_only:
+                    card["participants"] = action["data"].get("participants", ())
+                    card["choice"] = {"id": choice["id"]}
+                else:
+                    card["choice"] = self.choice_card(viewer, "handler", choice)
+                cards.append(card)
         return cards
+
+    def pilot_scene_decision_count(self, viewer, channels):
+        if not channels:
+            return 0
+        count = 0
+        with self.game.store.engine.connect() as connection:
+            self.game.authorize(connection, viewer, game=False)
+            for choice in self.game.pending_choices(connection, viewer):
+                if choice["kind"] not in SCENE_CHOICES:
+                    continue
+                action = self.game.action(connection, choice["action_id"])
+                if (
+                    str(action["channel_id"]) in channels
+                    and action["data"].get("play") in (PLAY, DISOBEY, *SCENE_PLAYS)
+                    and viewer.user_id in action["data"].get("participants", ())
+                ):
+                    count += 1
+        return count
 
     def choice_card(self, principal, role, choice):
         card = {key: choice[key] for key in ("id", "revision", "kind")} | {"role": role}
