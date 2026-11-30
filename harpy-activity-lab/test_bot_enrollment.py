@@ -915,6 +915,13 @@ def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_rest
         )
         report_view = request(host, requests + "/" + report["id"] + query, organizer)
         assert report_view["shared_with_reviewer"]
+        review_tasks = request(host, requests + query, organizer)["reviews"]
+        decision = next(item for item in review_tasks if item["id"] == report["id"])
+        assert decision["scene"] == "Private watch" and decision["source_kind"] == "scene"
+        assert "reason" not in decision and "channel" not in decision
+        assert report["id"] not in {
+            item["id"] for item in request(host, requests + query, outsider)["reviews"]
+        }
         referral = {"review": report["id"], "text": "You are cleared to continue."}
         request(host, speech, second, referral, HTTPStatus.FORBIDDEN)
         request(host, speech, organizer, referral)

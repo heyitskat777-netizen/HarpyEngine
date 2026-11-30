@@ -465,18 +465,23 @@ class FacilitatorService:
         with self.store.engine.connect() as c:
             self.game.authorize(c, viewer, game=False)
             actual = configured(self.game, c)
-            return [
-                dict(
+            reviewer = recipient_is(viewer, actual)
+            tasks = []
+            for x in pending(self.game, c, include_closed=include_closed):
+                own = x.requester == viewer.user_id
+                if not (own or reviewer):
+                    continue
+                task = dict(
                     id=x.id,
                     revision=x.revision,
                     label="Human ruling: " + x.status,
                     status=x.status,
-                    can_rule=recipient_is(viewer, actual),
-                    own=x.requester == viewer.user_id,
+                    can_rule=reviewer,
+                    own=own,
                     pending=(
-                        recipient_is(viewer, actual)
+                        reviewer
                         and x.status in ("awaiting_ruling", "adapter_blocked")
-                        or x.requester == viewer.user_id
+                        or own
                         and x.status not in ("resolved", "declined")
                         and (
                             not x.shared
@@ -484,9 +489,10 @@ class FacilitatorService:
                         )
                     ),
                 )
-                for x in pending(self.game, c, include_closed=include_closed)
-                if x.requester == viewer.user_id or recipient_is(viewer, actual)
-            ]
+                if own or (reviewer and x.shared and x.recipient == actual):
+                    task.update(channel=str(x.channel), source_kind=x.source_kind)
+                tasks.append(task)
+            return tasks
 
     def change(
         self,

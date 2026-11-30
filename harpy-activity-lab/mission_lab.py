@@ -1819,7 +1819,18 @@ def serve(
                         result = reviews.candidates(viewer, room_plays.channel)
                         result["unlisted_rule"] = UNLISTED_ACTION
                     else:
-                        result = {"reviews": reviews.tasks(viewer, include_closed=True)}
+                        tasks = reviews.tasks(viewer, include_closed=True)
+                        rooms = (
+                            setup.handler_rooms()
+                            if any("channel" in task for task in tasks)
+                            else {}
+                        )
+                        for task in tasks:
+                            if channel := task.pop("channel", None):
+                                room = rooms.get(int(channel))
+                                if room:
+                                    task["scene"] = room[1]
+                        result = {"reviews": tasks}
                     self.send_json(HTTPStatus.OK, result)
                 except (TypeError, ValueError):
                     self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid review or scene."})

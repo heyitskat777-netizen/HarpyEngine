@@ -238,6 +238,46 @@ dialog::backdrop { background: #0a0c0bd1; }
 }
 :is(button, summary, a[href], textarea, input, select):focus-visible { outline: 2px solid var(--key); outline-offset: 2px; }
 
+.facilitator-desk {
+  display: grid;
+  gap: 20px;
+  max-inline-size: 70rem;
+  min-inline-size: 0;
+}
+.facilitator-desk > section + section { padding-block-start: 15px; border-block-start: 1px solid var(--line); }
+.facilitator-desk h3 { margin-block: 0 9px; }
+.facilitator-desk .stamped-row h3 { margin-block: 0; }
+.facilitator-entry {
+  padding: 8px 9px;
+  margin-block-start: 6px;
+  border-inline-start: 2px solid var(--line);
+  background: var(--rail);
+}
+:is(#facilitator-plan-record, .facilitator-entry:has(> [data-actionable])) { border-inline-start-color: var(--key); }
+.facilitator-entry > button {
+  justify-self: start;
+  max-inline-size: 100%;
+  min-block-size: 44px;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.facilitator-entry > .record-indicators, .facilitator-entry > .file-stamp { align-self: center; }
+.facilitator-desk p:empty, .facilitator-desk .records:empty { display: none; }
+.facilitator-tools { display: flex; flex-wrap: wrap; gap: 6px; }
+.facilitator-tools button { min-block-size: 44px; max-inline-size: 100%; }
+.facilitator-desk .dossier-filters .field { display: grid; gap: 4px; min-inline-size: 0; }
+.facilitator-desk .dossier-filters :is(input, select) { inline-size: 100%; }
+#facilitator-dossiers-title { scroll-margin-block-start: 8rem; }
+.facilitator-review-panel :is(h3, p) { overflow-wrap: anywhere; }
+.facilitator-review-panel > form { display: grid; gap: 8px; }
+.facilitator-review-panel .field { display: grid; gap: 4px; }
+.facilitator-review-panel form > button { justify-self: start; min-block-size: 44px; }
+.facilitator-review-panel .terminal-actions > form { border: 0; padding: 0; }
+@media (max-width: 550px) {
+  .facilitator-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .facilitator-desk .dossier-filters > .field:first-child { flex: 1 1 100%; }
+}
+
 #campaign-setup-links { display: flex; flex-wrap: wrap; gap: 0 14px; }
 #campaign-setup-links a {
   display: none;

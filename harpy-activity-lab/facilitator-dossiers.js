@@ -1,3 +1,5 @@
+import {recordStatus} from "/popup-ui.js";
+
 function element(tag, text) {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -71,6 +73,7 @@ export function mountFacilitatorDossiers(read) {
     ].some(value => label(value)?.toLocaleLowerCase().includes(filter)));
     list.replaceChildren(...matches.map(record => {
       const item = element("li");
+      item.className = "facilitator-entry stamped-row";
       const button = element("button", record.name);
       button.type = "button";
       button.setAttribute("aria-haspopup", "dialog");
@@ -79,8 +82,7 @@ export function mountFacilitatorDossiers(read) {
         renderSheet(body, record);
         dialog.showModal();
       });
-      const register = element("span", [record.kind, record.status].join(" · "));
-      item.append(button, register);
+      item.append(button, recordStatus(record.status, {stamp:true, detail:record.kind}));
       return item;
     }));
     feedback.textContent = matches.length ? `${matches.length} ${matches.length === 1 ? "dossier" : "dossiers"}`

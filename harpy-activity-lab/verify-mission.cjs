@@ -2923,13 +2923,73 @@ async function mainTest() {
           handler_speech_rooms:[{id:"relay",name:"Relay operations"}],
         }});
       });
+      const reviewId = randomUUID();
+      const sceneTitle = "Relay equipment intake and pressure audit";
+      const reviewReason = "The previous shift left a private warning about the relay.";
+      await page.route(/\/api\/facilitator-reviews(?:\/[^?]+)?(?:\?.*)?$/, route => {
+        if (new URL(route.request().url()).pathname.endsWith(reviewId)) {
+          return route.fulfill({json:{
+            request:{status:"awaiting_ruling", reason:reviewReason, source_kind:"scene", mandatory:false},
+            shared_with_reviewer:true, can_rule:true, own:false, revision:1, game_revision:4,
+          }});
+        }
+        return route.fulfill({json:{reviews:state.plan_approved ? [
+          {id:reviewId, revision:1, scene:sceneTitle, source_kind:"scene", can_rule:true, pending:true, status:"awaiting_ruling"},
+        ] : []}});
+      });
+      await page.route(/\/api\/facilitator-dossiers(?:\?.*)?$/, route => route.fulfill({json:{dossiers:[
+        {name:"RELAY TWO", kind:"Pilot", status:"Active", girl:"MOCKINGBIRD", frame:"JANUS"},
+        {name:"Relay contact", kind:"NPC", status:"Active"},
+      ]}}));
       Object.assign(state, {facilitator:viewer, can_approve_plan:true});
       await view.locator("#refresh").click();
       await view.getByRole("button", {name:"Facilitator", exact:true}).click();
-      await view.getByRole("button", {name:"Review campaign plan", exact:true}).click();
-      await save("Approve the campaign plan", "/session-zero-plan-vote");
+      const facilitatorDesk = view.locator('[data-pane="dossiers"]');
+      await facilitatorDesk.getByText("Your sign-off", {exact:true}).waitFor();
+      await facilitatorDesk.getByText("1 to review", {exact:true}).waitFor();
+      assert.equal(await facilitatorDesk.locator("#facilitator-tools").isVisible(), false);
+      const signOff = facilitatorDesk.getByRole("button", {name:"Review campaign plan", exact:true});
+      await signOff.click();
+      const planRecord = view.getByRole("dialog", {name:"Campaign plan", exact:true});
+      await planRecord.getByText("Awaiting sign-off", {exact:true}).waitFor();
+      const confirmPlan = planRecord.getByRole("button", {name:"Approve the campaign plan", exact:true});
+      await Promise.all([
+        page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/session-zero-plan-vote") && response.ok()),
+        confirmPlan.click(),
+      ]);
       assert.deepEqual(posts.at(-1), {proposal:state.plan_proposal, approve:true});
-      await view.getByRole("button", {name:"Facilitator", exact:true}).click();
+      await planRecord.getByText("Approved", {exact:true}).waitFor();
+      await planRecord.getByRole("button", {name:"Close campaign plan", exact:true}).click();
+      await facilitatorDesk.locator("#facilitator-tools").waitFor();
+      const decision = facilitatorDesk.getByRole("button", {name:sceneTitle, exact:true});
+      await decision.waitFor();
+      assert.equal(await facilitatorDesk.getByText(reviewReason, {exact:true}).count(), 0);
+      await facilitatorDesk.getByText("Ruling due", {exact:true}).waitFor();
+      await facilitatorDesk.getByRole("button", {name:"Campaign dossiers", exact:true}).click();
+      const dossiers = facilitatorDesk.locator("#facilitator-dossiers");
+      await dossiers.getByRole("button", {name:"RELAY TWO", exact:true}).waitFor();
+      assert(await dossiers.getByRole("heading").evaluate(heading => document.activeElement === heading));
+      for (const width of [320,390,1440]) {
+        await page.setViewportSize({width,height:740});
+        await activity.waitForFunction(expected => innerWidth === expected, width);
+        const layout = await facilitatorDesk.evaluate(panel => {
+          const rows = [...panel.querySelectorAll(".facilitator-entry:not([hidden])")];
+          return {
+            noOverflow:document.documentElement.scrollWidth <= innerWidth,
+            aligned:rows.every(row => {
+              const [button, badge] = [...row.children].map(node => node.getBoundingClientRect());
+              return button.right < badge.left && button.bottom > badge.top && button.top < badge.bottom && button.height >= 44;
+            }),
+          };
+        });
+        assert(layout.noOverflow && layout.aligned, "Desk badges and buttons need to fit at " + width);
+      }
+      await decision.click();
+      const decisionRecord = view.getByRole("dialog", {name:"Facilitator review", exact:true});
+      await decisionRecord.getByText(reviewReason, {exact:true}).waitFor();
+      await decisionRecord.getByRole("button", {name:"File ruling", exact:true}).waitFor();
+      await decisionRecord.getByRole("button", {name:"Close facilitator review", exact:true}).click();
+      assert(await decision.evaluate(button => document.activeElement === button));
       await view.getByRole("button", {name:"Speak as Handler", exact:true}).click();
       const transmission = view.getByRole("dialog", {name:"Handler transmission", exact:true});
       assert.equal(await transmission.getByLabel("Scene", {exact:true}).inputValue(), "relay");
@@ -3010,6 +3070,7 @@ async function mainTest() {
         await plays.getByRole("button", {name:"Close Handler Plays", exact:true}).click();
       }
       console.log("Simulated Discord verified flat Campaign Setup, saved group, notes and plan payloads, and layout from 320 to 1440 px.");
+      console.log("Facilitator desk verified plan and ruling popups, private request text, dossier access, badges and minimum button sizes.");
       console.log("Handler Desk and its Play menu fit mobile and desktop.");
       return;
     }
