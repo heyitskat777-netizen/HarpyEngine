@@ -1,0 +1,170 @@
+name: Budget demotion full Foundation verification
+
+on:
+  push:
+    branches:
+      - codex/budget-demotion-full-verification
+
+permissions:
+  contents: read
+
+concurrency:
+  group: budget-demotion-full-verification
+  cancel-in-progress: true
+
+env:
+  VERIFY_SHA: eccca0ee2a0f98245ec967a961b9fef41b1d3997
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.VERIFY_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - name: Collect the exact Foundation suite
+        run: |
+          test "$(git rev-parse HEAD)" = "$VERIFY_SHA"
+          python -m pip install uv==0.12.23
+          uv sync --locked --all-groups
+          mkdir -p var/collection
+          uv run --no-sync pytest -q --collect-only tests > var/collection/collection.txt
+          python - <<'PY'
+          import collections
+          import json
+          import os
+          from pathlib import Path
+          root = Path("var/collection")
+          nodes = [x for x in (root / "collection.txt").read_text().splitlines()
+                   if x.startswith("tests/") and "::" in x]
+          assert nodes and len(nodes) == len(set(nodes))
+          paths = collections.Counter(x.split("::", 1)[0] for x in nodes)
+          assert paths["tests/rules/test_budget_demotion.py"] == 2
+          buckets = [[] for _ in range(16)]
+          sizes = [0] * len(buckets)
+          for path, count in sorted(paths.items(), key=lambda item: (-item[1], item[0])):
+              shard = min(range(len(buckets)), key=sizes.__getitem__)
+              buckets[shard].append(path)
+              sizes[shard] += count
+          assert sum(sizes) == len(nodes)
+          (root / "plan.json").write_text(json.dumps(dict(
+              sha=os.environ["VERIFY_SHA"], expected=paths, buckets=buckets, sizes=sizes
+          )))
+          print(f"Planned {len(nodes)} unique tests from {len(paths)} modules: {sizes}")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: foundation-collection
+          path: var/collection/
+          retention-days: 7
+          if-no-files-found: error
+
+  full:
+    needs: collect
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.VERIFY_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - uses: actions/download-artifact@v4
+        with:
+          name: foundation-collection
+          path: var/collection
+      - name: Run disjoint Foundation shard
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$VERIFY_SHA"
+          python -m pip install uv==0.12.23
+          uv sync --locked --all-groups
+          mkdir -p var/results
+          python - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+          plan = json.loads(Path("var/collection/plan.json").read_text())
+          assert plan["sha"] == os.environ["VERIFY_SHA"]
+          shard = int(os.environ["SHARD"])
+          names = sorted(plan["buckets"][shard])
+          assert names and all(Path(path).is_file() and path.startswith("tests/") for path in names)
+          print(f"SHA {plan['sha']}, shard {shard} with {plan['sizes'][shard]} tests.", flush=True)
+          result = subprocess.run([
+              "uv", "run", "--no-sync", "pytest", "-q", "--tb=short", "-o", "junit_family=xunit1",
+              f"--junitxml=var/results/shard-{shard}.xml", *names
+          ], check=False)
+          raise SystemExit(result.returncode)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: foundation-shard-${{ matrix.shard }}
+          path: var/results/*.xml
+          retention-days: 7
+          if-no-files-found: error
+
+  verify-coverage:
+    needs: [collect, full]
+    if: ${{ !cancelled() && needs.collect.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: evidence
+      - name: Check full collection, SHA and counts
+        run: |
+          python - <<'PY'
+          import collections
+          import json
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+          root = Path("evidence")
+          plan = json.loads((root / "foundation-collection/plan.json").read_text())
+          assert plan["sha"] == os.environ["VERIFY_SHA"]
+          counts = collections.Counter()
+          observed = collections.Counter()
+          files = sorted(root.glob("foundation-shard-*/*.xml"))
+          for path in files:
+              shard = int(path.stem.split("-")[-1])
+              suite = ElementTree.parse(path).getroot().find("testsuite")
+              totals = {k: int(suite.attrib[k]) for k in ("tests", "failures", "errors", "skipped")}
+              per_module = collections.Counter(
+                  node.attrib["file"] for node in suite.findall("testcase")
+              )
+              assert per_module == {module: plan["expected"][module]
+                                    for module in plan["buckets"][shard]}, path
+              counts.update(totals)
+              observed.update(per_module)
+          complete = len(files) == len(plan["buckets"]) and observed == plan["expected"]
+          result = {
+              "sha": plan["sha"], "complete": complete, "modules": len(observed),
+              "shards": len(files), "passed": counts["tests"] - sum(
+                  counts[key] for key in ("failures", "errors", "skipped")
+              ), **counts,
+          }
+          text = json.dumps(result, indent=2)
+          print(text)
+          Path("foundation-summary.json").write_text(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("## Exact candidate full Foundation\n\n```json\n" + text + "\n```\n")
+          assert complete and not counts["failures"] and not counts["errors"]
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: foundation-exact-candidate-summary
+          path: foundation-summary.json
+          retention-days: 7
