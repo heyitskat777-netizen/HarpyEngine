@@ -693,10 +693,99 @@ def test_frame_court_and_missing_owner_approval_are_not_fabricated(ledger):
         assert not load_state(c, ledger.campaign_id).sheets
 
 
+def enroll_two_discord_pilots(host, first, second, query):
+    from player_setup import OWNER_CREATION_FIELDS
+    from test_campaign_role_access import CONFIG, request
+
+    for token, callsign in ((first, "BOT ZERO"), (second, "BOT ONE")):
+        current = request(host, "/api/player-setup" + query, token)
+        request(
+            host,
+            "/api/player-setup/profile" + query,
+            token,
+            {"revision": current["revision"], "callsign": callsign},
+        )
+    for token in (first, second):
+        state = request(host, "/api/player-setup" + query, token)
+        assert len(state["bot_enrollment"]["status_order"]) == 2
+        assert state["bot_enrollment"]["status"] == "BOT HANDLER ON DUTY"
+        source = selected("MOCKINGBIRD", "JANUS").model_dump(mode="json")
+        request(
+            host,
+            "/api/player-setup/build" + query,
+            token,
+            {
+                "revision": state["revision"],
+                "character_revision": state["character_revision"],
+                "draft": {
+                    key: value for key, value in source.items() if key in OWNER_CREATION_FIELDS
+                },
+            },
+        )
+    a = request(host, "/api/player-setup" + query, first)
+    target = next(row for row in a["bond_setup"]["targets"] if row["id"] == CONFIG.invited_user_id)
+    bond = request(
+        host,
+        "/api/player-setup/bond" + query,
+        first,
+        {
+            "target": target["id"],
+            "source_revision": a["bond_setup"]["source_revision"],
+            "target_revision": target["revision"],
+            "prompt": 0,
+            "context": "A synthetic API agreement.",
+        },
+    )
+    peer = request(host, "/api/player-setup" + query, second)
+    incoming = next(row for row in peer["bonds"] if row["id"] == bond["id"])
+    assert incoming["state"] == "pending"
+    request(
+        host,
+        "/api/player-setup/bond-decision" + query,
+        second,
+        {
+            "id": incoming["id"],
+            "revision": incoming["revision"],
+            "decision": "accept",
+        },
+    )
+    peer = request(host, "/api/player-setup" + query, second)
+    request(
+        host,
+        "/api/player-setup/select-bond" + query,
+        second,
+        {
+            "id": bond["id"],
+            "revision": peer["revision"],
+            "character_revision": peer["character_revision"],
+        },
+    )
+    for token in (first, second):
+        state = request(host, "/api/player-setup" + query, token)
+        assert state["review"]["ready"] and not state["review"]["saved"]
+        request(
+            host,
+            "/api/player-setup/review" + query,
+            token,
+            {
+                "revision": state["review"]["revision"],
+                "fingerprint": state["review"]["fingerprint"],
+            },
+        )
+        state = request(host, "/api/player-setup" + query, token)
+        request(
+            host,
+            "/api/player-setup/activate" + query,
+            token,
+            {"fingerprint": state["review"]["fingerprint"]},
+        )
+    assert request(host, "/api/player-setup" + query, first)["callsign"] == "BOT ZERO"
+    assert request(host, "/api/player-setup" + query, second)["callsign"] == "BOT ONE"
+
+
 def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_restart(tmp_path):
     from http import HTTPStatus
 
-    from player_setup import OWNER_CREATION_FIELDS
     from test_campaign_role_access import CONFIG, request, role_activity
     from test_handler_pilot_view import login
     from test_handler_scene_choices import wait_for
@@ -717,92 +806,7 @@ def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_rest
         second = login(host, "invited")
         campaign = request(host, "/api/campaigns", first)["campaigns"][0]["id"]
         query = "?campaign=" + campaign
-        for token, callsign in ((first, "BOT ZERO"), (second, "BOT ONE")):
-            current = request(host, "/api/player-setup" + query, token)
-            request(
-                host,
-                "/api/player-setup/profile" + query,
-                token,
-                {"revision": current["revision"], "callsign": callsign},
-            )
-        for token in (first, second):
-            state = request(host, "/api/player-setup" + query, token)
-            assert len(state["bot_enrollment"]["status_order"]) == 2
-            assert state["bot_enrollment"]["status"] == "BOT HANDLER ON DUTY"
-            source = selected("MOCKINGBIRD", "JANUS").model_dump(mode="json")
-            request(
-                host,
-                "/api/player-setup/build" + query,
-                token,
-                {
-                    "revision": state["revision"],
-                    "character_revision": state["character_revision"],
-                    "draft": {
-                        key: value for key, value in source.items() if key in OWNER_CREATION_FIELDS
-                    },
-                },
-            )
-        a = request(host, "/api/player-setup" + query, first)
-        target = next(
-            row for row in a["bond_setup"]["targets"] if row["id"] == CONFIG.invited_user_id
-        )
-        bond = request(
-            host,
-            "/api/player-setup/bond" + query,
-            first,
-            {
-                "target": target["id"],
-                "source_revision": a["bond_setup"]["source_revision"],
-                "target_revision": target["revision"],
-                "prompt": 0,
-                "context": "A synthetic API agreement.",
-            },
-        )
-        peer = request(host, "/api/player-setup" + query, second)
-        incoming = next(row for row in peer["bonds"] if row["id"] == bond["id"])
-        assert incoming["state"] == "pending"
-        request(
-            host,
-            "/api/player-setup/bond-decision" + query,
-            second,
-            {
-                "id": incoming["id"],
-                "revision": incoming["revision"],
-                "decision": "accept",
-            },
-        )
-        peer = request(host, "/api/player-setup" + query, second)
-        request(
-            host,
-            "/api/player-setup/select-bond" + query,
-            second,
-            {
-                "id": bond["id"],
-                "revision": peer["revision"],
-                "character_revision": peer["character_revision"],
-            },
-        )
-        for token in (first, second):
-            state = request(host, "/api/player-setup" + query, token)
-            assert state["review"]["ready"] and not state["review"]["saved"]
-            request(
-                host,
-                "/api/player-setup/review" + query,
-                token,
-                {
-                    "revision": state["review"]["revision"],
-                    "fingerprint": state["review"]["fingerprint"],
-                },
-            )
-            state = request(host, "/api/player-setup" + query, token)
-            request(
-                host,
-                "/api/player-setup/activate" + query,
-                token,
-                {"fingerprint": state["review"]["fingerprint"]},
-            )
-        assert request(host, "/api/player-setup" + query, first)["callsign"] == "BOT ZERO"
-        assert request(host, "/api/player-setup" + query, second)["callsign"] == "BOT ONE"
+        enroll_two_discord_pilots(host, first, second, query)
         organizer = first
         state = request(host, zero + query, organizer)
         request(

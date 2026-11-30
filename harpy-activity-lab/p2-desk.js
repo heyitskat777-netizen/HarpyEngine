@@ -88,6 +88,7 @@ function textArea(panel, label, value, maxLength, required = true) {
 function choiceField(label, choices, value) {
   const row = element("label", label);
   const control = element("select");
+  control.setAttribute("aria-label", label);
   for (const [id, name] of [["", "Choose…"], ...choices]) {
     const option = element("option", name);
     option.value = id;
@@ -705,6 +706,380 @@ export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
   load().catch(fail);
 }
 
+function deskButton(status, label, operation, currentIntent = () => "") {
+  const node = element("button", label);
+  node.type = "button";
+  let key = crypto.randomUUID();
+  let intent;
+  node.addEventListener("click", async () => {
+    node.disabled = true;
+    status.textContent = "";
+    try {
+      const next = currentIntent();
+      if (intent !== next) key = crypto.randomUUID();
+      intent = next;
+      await operation(key);
+      key = crypto.randomUUID();
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      node.disabled = false;
+    }
+  });
+  return node;
+}
+
+function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile, button, write, refresh, facilitator = false}) {
+  function timeForm(parent, label) {
+    const panel = element(scene ? "details" : "section");
+    panel.append(element(scene ? "summary" : "h4", label));
+    parent.append(panel);
+    return panel;
+  }
+
+  const compactReference = scene || facilitator;
+
+  function renderHandlerProfile(parent, profile) {
+    parent.replaceChildren();
+    parent.hidden = !profile;
+    if (!profile) return;
+    const guidance = [["Routine voice", profile.voice], ["When to step in", profile.initiative],
+      ["When to hold back", profile.behavior.wait], ["Under pressure", profile.behavior.under_pressure],
+      ["After a mistake", profile.behavior.recovery], ["Strength", profile.behavior.strength],
+      ["Blind spot", profile.behavior.blind_spot]];
+    parent.append(element(compactReference ? "summary" : "h4", "Playbook guidance"));
+    for (const [label, detail] of guidance) parent.append(element("p", label + " · " + detail));
+  }
+
+  function renderHandlerRules(parent, rules) {
+    parent.append(element(compactReference ? "summary" : "h4", "Plays and advancement"), element("h5", "Shared Plays"));
+    for (const rule of rules.shared) parent.append(element("p", rule.title + " · " + rule.trigger));
+    const access = {draft: "On creation", owned: "Check the native trigger", gated: "Release or ownership required"};
+    for (const rule of rules.playbook) {
+      parent.append(element("h5", `${rule.title} · ${rule.book}`),
+        element("p", `${rule.kind} · ${access[rule.access]}`), element("p", rule.trigger));
+    }
+    for (const [label, triggers] of [["Shared advancement triggers", rules.shared_advancement_triggers],
+      ["Playbook advancement triggers", rules.advancement_triggers]]) {
+      if (!triggers.length) continue;
+      const list = element("ul");
+      for (const trigger of triggers) list.append(element("li", trigger));
+      parent.append(element("h5", label), list);
+    }
+  }
+
+  function renderHandlerNotes(parent, sheet) {
+    const notes = timeForm(parent, "Private roleplay notes");
+    if (scene) notes.open = sheet.editable;
+    const current = sheet.draft.notes ?? {};
+    const personalities = sheet.personalities ?? {};
+    if (!sheet.editable && !sheet.notes_editable) {
+      const personality = personalities[current.personality];
+      if (personality) notes.append(element("p", personality.label + " · " + personality.prompt));
+      for (const [key, label] of sheet.note_fields) {
+        if (current[key]) notes.append(element("p", label + " · " + current[key]));
+      }
+      return null;
+    }
+    const options = Object.entries(personalities);
+    const [personalityLabel, personality] = choiceField(
+      "Personality", options.map(([key, value]) => [key, value.label]), current.personality);
+    personality.options[0].textContent = "Use my roleplay notes";
+    const prompt = element("p");
+    function showPersonality() {
+      prompt.textContent = personalities[personality.value]?.prompt ?? "";
+      prompt.hidden = !personality.value;
+    }
+    personality.addEventListener("change", showPersonality);
+    showPersonality();
+    if (options.length) {
+      notes.append(personalityLabel, prompt, button("Roll personality", () => {
+        const eligible = options.filter(([key]) => key !== personality.value);
+        const draw = crypto.getRandomValues(new Uint32Array(1))[0];
+        personality.value = eligible[draw % eligible.length][0];
+        showPersonality();
+      }));
+    }
+    const fields = sheet.note_fields.map(([key, name]) => {
+      const label = element("label", name);
+      const input = element("textarea");
+      input.value = current[key] ?? "";
+      input.rows = 2;
+      input.maxLength = key === "off_duty_cue" ? 80 : 400;
+      label.append(input);
+      notes.append(label);
+      return [key, input];
+    });
+    function values() {
+      const saved = Object.fromEntries(fields.map(([key, input]) => [key, input.value.trim()]).filter(([, value]) => value));
+      if (personality.value) saved.personality = personality.value;
+      return Object.keys(saved).length ? saved : null;
+    }
+    function fill(value = {}) {
+      personality.value = value.personality ?? "";
+      showPersonality();
+      for (const [key, input] of fields) input.value = value[key] ?? "";
+    }
+    if (sheet.notes_editable) {
+      notes.append(button("Save roleplay notes", async key => {
+        await write("persona-notes", {revision: sheet.revision, persona_id: sheet.persona_id, notes: values()}, key);
+        await refresh();
+      }, () => JSON.stringify(values())));
+    }
+    return {values, fill};
+  }
+
+  const sheet = setup.sheet;
+  if (!sheet) return;
+  const row = element("section");
+  if (!facilitator) row.append(element(scene ? "h4" : "h3", "Handler character sheet"));
+  body.append(row);
+  const guidance = element(compactReference ? "details" : "section");
+  const rules = element(compactReference ? "details" : "section");
+  renderHandlerProfile(guidance, sheet.playbook_profile);
+  renderHandlerRules(rules, sheet.rules);
+  const decisions = setup.requests.filter(item => !item.stale && !item.incoming && item.kind !== "handler_creation");
+  if (sheet.activated || !sheet.editable) {
+    row.append(element(facilitator ? "h3" : "p", [sheet.draft.name, sheet.playbook].filter(Boolean).join(" · ")));
+    const notes = sheet.draft.notes ?? {};
+    if (!facilitator) {
+      for (const key of ["voice", "priority", "intervention", "repair", "concern", "promise"]) {
+        const field = sheet.note_fields.find(([name]) => name === key);
+        if (notes[key] && field) row.append(element("p", field[1] + " · " + notes[key]));
+      }
+      if (sheet.activated) row.append(button("Open Handler portrayal", () =>
+        openSheetPortrayal({activityFetch, scene, kind:"handler"})));
+    }
+    renderHandlerNotes(row, sheet);
+    row.append(guidance, rules);
+    for (const value of [sheet.draft.appearance, sheet.draft.outfit, sheet.draft.background]) {
+      if (value) row.append(element("p", value));
+    }
+    for (const gear of sheet.draft.gear) row.append(element("p", gear.description));
+    return;
+  }
+  const draft = sheet.draft;
+  const initialPlaybook = draft.playbook ?? approvedProfile?.archetype;
+  const [playbookLabel, playbook] = choiceField(
+    "Handler playbook", setup.playbooks.map(x => [x, x]), initialPlaybook);
+  const profiles = facilitator ? timeForm(row, "Profile presets") : null;
+  if (!draft.playbook && initialPlaybook) {
+    renderHandlerProfile(guidance, setup.profiles[initialPlaybook]);
+  }
+  row.append(playbookLabel, guidance, rules);
+  playbook.addEventListener("change", () => {
+    renderHandlerProfile(guidance, setup.profiles[playbook.value]);
+    rules.hidden = (playbook.value || null) !== sheet.playbook;
+  });
+  const details = Object.fromEntries([
+    ["name", "Handler name"], ["appearance", "Handler appearance"],
+    ["outfit", "Handler outfit"], ["background", "Handler background"],
+  ].map(([key, label]) => {
+    if (facilitator && key !== "name") {
+      return [key, textArea(row, label, draft[key], 1200, false)];
+    }
+    const [inputLabel, input] = field(label, draft[key] || approvedProfile?.[key]);
+    input.maxLength = key === "name" ? 120 : 1200;
+    row.append(inputLabel);
+    return [key, input];
+  }));
+  const gearInputs = [0, 1].map(i => {
+    const item = draft.gear[i];
+    const [pick, kind] = choiceField(`Gear ${i+1}`, setup.gear, item?.kind);
+    const [descriptionLabel, description] = field(`Gear ${i+1} description`, item?.description);
+    description.maxLength = 700;
+    row.append(pick, descriptionLabel);
+    return {kind, description};
+  });
+  const notes = renderHandlerNotes(row, sheet);
+  if (profiles) {
+    const [label, preset] = choiceField("Starting profile", [["custom", "Custom · Blank profile"]]);
+    for (const book of setup.playbooks) {
+      const group = element("optgroup");
+      group.label = book;
+      for (const profile of setup.presets.filter(item => item.playbook === book)) {
+        const option = element("option", profile.name + " · " + sheet.personalities[profile.notes.personality].label);
+        option.value = profile.name;
+        group.append(option);
+      }
+      preset.append(group);
+    }
+    const load = button("Load profile", () => {
+      const profile = setup.presets.find(item => item.name === preset.value) ?? {};
+      const bookChanged = playbook.value !== (profile.playbook ?? "");
+      playbook.value = profile.playbook ?? "";
+      if (bookChanged) playbook.dispatchEvent(new Event("change"));
+      for (const [key, input] of Object.entries(details)) input.value = profile[key] ?? "";
+      gearInputs.forEach(({kind, description}, i) => {
+        kind.value = profile.gear?.[i]?.kind ?? "";
+        description.value = profile.gear?.[i]?.description ?? "";
+      });
+      notes.fill(profile.notes);
+      row.dispatchEvent(new Event("input"));
+    });
+    load.disabled = true;
+    preset.addEventListener("change", () => { load.disabled = !preset.value; });
+    profiles.append(label, load, element("p", "Edit any loaded field before filing the draft. Loading a profile replaces the dossier, gear and portrayal fields."));
+  }
+  const relationships = timeForm(row, "Starting relationships");
+  if (!sheet.pilots.length) relationships.append(element("p", "Pilots can be selected after they activate their sheets."));
+  const [rankLabel, scientistRank] = choiceField("Scientist starting role", [["ace", "Ace"], ["dog", "Dog"]], draft.starting[0]?.rank ?? "ace");
+  if (facilitator) relationships.append(rankLabel);
+  const bondInputs = ["ace", "dog"].map(rank => {
+    const group = element("div");
+    const title = rank === "ace" ? "Ace" : "Dog";
+    const item = draft.starting.find(x => x.rank === rank);
+    const role = sheet.pilots.find(x => JSON.stringify(x.ref) === JSON.stringify(item?.pilot));
+    const [pilotLabel, pilot] = choiceField(`Starting ${title}`, sheet.pilots.map(x => [x.token, x.label]), role?.token);
+    const [depthLabel, depth] = choiceField(`Starting ${title} Bond`, [["1", "Personal"], ["2", "Intense"]], String(item?.depth ?? 1));
+    group.append(pilotLabel, depthLabel);
+    const history = textArea(group, `Starting ${title} history`, item?.history, 1200, false);
+    const promptRow = element("div");
+    let prompt;
+    function refreshPrompts(selected) {
+      const result = choiceField(`Starting ${rank} prompt`, (setup.histories[playbook.value] ?? []).map((x, j) => [String(j), x]), selected);
+      prompt = result[1];
+      promptRow.replaceChildren(result[0]);
+    }
+    refreshPrompts(item?.prompt == null ? "" : String(item.prompt));
+    playbook.addEventListener("change", () => refreshPrompts(""));
+    group.append(promptRow);
+    relationships.append(group);
+    const read = () => !group.hidden && pilot.value ? {
+      pilot: sheet.pilots.find(x => x.token === pilot.value).ref,
+      rank, depth: Number(depth.value || 1), history: history.value,
+      prompt: prompt.value === "" ? null : Number(prompt.value),
+    } : null;
+    return {rank, group, read};
+  });
+  if (facilitator) {
+    const showRanks = () => {
+      const scientist = playbook.value === "Scientist";
+      rankLabel.hidden = !scientist;
+      for (const {rank, group} of bondInputs) group.hidden = scientist && rank !== scientistRank.value;
+    };
+    showRanks();
+    playbook.addEventListener("change", showRanks);
+    scientistRank.addEventListener("change", showRanks);
+  }
+  const npcFields = element("section");
+  const npcChoices = sheet.npcs.map(x => [x.id, x.name]);
+  const npcInputs = ["Surveilled NPC 1", "Surveilled NPC 2", "Sympathizer"].map((label, i) => {
+    const id = i === 2 ? draft.sympathizer : draft.surveilled[i];
+    const saved = draft.npc_starting.find(x => x.npc.entity === id);
+    const [npcLabel, npc] = choiceField(label, npcChoices, id);
+    npcFields.append(npcLabel);
+    const history = textArea(npcFields, label + " history", saved?.history, 1200, false);
+    return {npc, history};
+  });
+  npcFields.hidden = playbook.value !== "Insurgent";
+  playbook.addEventListener("change", () => { npcFields.hidden = playbook.value !== "Insurgent"; });
+  relationships.append(npcFields);
+  function values() {
+    const selected = playbook.value === "Insurgent" ? npcInputs.map(x => x.npc.value) : [];
+    const npcStarting = new Map();
+    for (const {npc, history} of npcInputs) {
+      if (!selected.includes(npc.value) || !npc.value || !history.value.trim()) continue;
+      const actual = sheet.npcs.find(x => x.id === npc.value);
+      npcStarting.set(actual.id, {npc: {kind: "npc", entity: actual.id}, controller: actual.controller, history: history.value});
+    }
+    return {
+      playbook: playbook.value || null,
+      ...Object.fromEntries(Object.entries(details).map(([key, input]) => [key, input.value])),
+      gear: gearInputs.filter(x => x.kind.value).map(x => ({kind: x.kind.value, description: x.description.value})),
+      starting: bondInputs.map(input => input.read()).filter(Boolean),
+      surveilled: selected.slice(0, 2).filter(Boolean), sympathizer: selected[2] || null,
+      npc_starting: [...npcStarting.values()],
+      notes: notes.values(),
+    };
+  }
+  row.append(button("Save Handler draft", async key => {
+    const draft = values();
+    const incompleteBond = draft.starting.find(bond => !bond.history.trim());
+    if (incompleteBond) throw new Error("Enter a shared history for the selected " + (incompleteBond.rank === "ace" ? "Ace." : "Dog."));
+    await write("persona-save", {
+      revision: sheet.revision, generation: sheet.generation, appointment: sheet.appointment, draft,
+    }, key);
+    await refresh();
+  }, () => JSON.stringify(values())));
+  if (facilitator && decisions.length) {
+    const status = timeForm(row, "Starting relationship dispatches");
+    for (const request of decisions) {
+      const entry = element("div");
+      entry.className = "stamped-row";
+      entry.append(element("strong", request.assignee), recordStatus(
+        {accepted:"Countersigned", declined:"Declined", pending:"Awaiting reply"}[request.state], {stamp:true}));
+      status.append(entry);
+    }
+  }
+  if (sheet.missing.length) {
+    row.append(element("p", "Still needed · " + sheet.missing.join(", ")));
+  } else {
+    const reviewed = JSON.stringify(values());
+    const propose = button("Send starting relationship requests", async key => {
+      await write("persona-propose", {revision: sheet.revision, generation: sheet.generation}, key);
+      await refresh();
+    });
+    row.append(propose);
+    const confirmation = timeForm(row, "Review Handler activation");
+    confirmation.append(element("p", "Activation files the Handler and applies the countersigned starting Bonds and ranks."));
+    const activate = button("Activate approved Handler", async key => {
+      await write("persona-activate", {revision: sheet.revision, game_revision: sheet.game_revision, confirmed: true}, key);
+      await refresh();
+    });
+    confirmation.append(activate);
+    const waitingForOwners = facilitator && decisions.filter(item => item.state === "accepted").length
+      !== draft.starting.length + draft.npc_starting.length;
+    activate.disabled = waitingForOwners;
+    if (waitingForOwners) confirmation.prepend(element("p", decisions.some(item => item.state === "declined")
+      ? "A relationship was declined. Revise that proposal and dispatch it again."
+      : "Waiting for the selected relationship owners to countersign. Synchronize to check for replies."));
+    const update = () => {
+      propose.disabled = JSON.stringify(values()) !== reviewed;
+      activate.disabled = propose.disabled || waitingForOwners;
+    };
+    row.addEventListener("input", update);
+    row.addEventListener("change", update);
+  }
+}
+
+export async function mountFacilitatorHandlerSheet(contents, feedback, request, current, changed) {
+  const root = "/api/campaign-opening/facilitator-";
+  let receipt = "";
+  const labels = {
+    "persona-save": "Handler draft filed.",
+    "persona-propose": "Starting relationship requests dispatched.",
+    "persona-activate": "Handler sheet active.",
+    "persona-notes": "Roleplay notes filed.",
+  };
+  async function write(route, data, key) {
+    if (!current()) throw new Error("Reopen the current campaign's Handler sheet.");
+    await request(root + route, {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "Idempotency-Key": key},
+      body: JSON.stringify(data),
+    });
+    receipt = labels[route];
+    changed();
+  }
+  const button = (label, action, intent) => deskButton(feedback, label, action, intent);
+  async function refresh() {
+    const setup = await request(root + "handler-sheet");
+    if (!current()) return;
+    const line = element("div");
+    line.className = "terminal-line";
+    const state = element("span", setup.sheet.activated ? "Active" : setup.sheet.id ? "Draft filed" : "Unfiled");
+    state.className = "terminal-state";
+    line.append(element("span", "Foundation / Handler registry"), state);
+    contents.replaceChildren(line);
+    renderHandlerSheet(contents, setup, {facilitator:true, button, write, refresh});
+    contents.append(button("Synchronize Handler sheet", refresh));
+    feedback.textContent = receipt;
+    receipt = "";
+  }
+  await refresh();
+}
+
 export function mountDirectorDesk(parent, scene, activityFetch, activityShadow = false, liveTrial = false, reviewOnly = false, openNativePlay, picture) {
   const desk = element(scene ? "details" : "div");
   if (scene) desk.append(element("summary", "Director work"));
@@ -926,27 +1301,8 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     return result;
   }
 
-  function button(label, operation, currentIntent = () => "") {
-    const node = element("button", label);
-    node.type = "button";
-    let key = crypto.randomUUID();
-    let intent;
-    node.addEventListener("click", async () => {
-      const next = currentIntent();
-      if (intent !== next) key = crypto.randomUUID();
-      intent = next;
-      node.disabled = true;
-      status.textContent = "";
-      try {
-        await operation(key);
-        key = crypto.randomUUID();
-      } catch (error) {
-        status.textContent = error.message;
-      } finally {
-        node.disabled = false;
-      }
-    });
-    return node;
+  function button(label, operation, currentIntent) {
+    return deskButton(status, label, operation, currentIntent);
   }
 
   function card(container, title) {
@@ -1952,91 +2308,6 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     timeSave(row, "Close mission clock", "time-close", revision);
   }
 
-  function renderHandlerProfile(parent, profile) {
-    parent.replaceChildren();
-    parent.hidden = !profile;
-    if (!profile) return;
-    const guidance = [["Routine voice", profile.voice], ["When to step in", profile.initiative],
-      ["When to hold back", profile.behavior.wait], ["Under pressure", profile.behavior.under_pressure],
-      ["After a mistake", profile.behavior.recovery], ["Strength", profile.behavior.strength],
-      ["Blind spot", profile.behavior.blind_spot]];
-    parent.append(element(scene ? "summary" : "h4", "Playbook guidance"));
-    for (const [label, detail] of guidance) parent.append(element("p", label + " · " + detail));
-  }
-
-  function renderHandlerRules(parent, rules) {
-    parent.append(element(scene ? "summary" : "h4", "Plays and advancement"), element("h5", "Shared Plays"));
-    for (const rule of rules.shared) parent.append(element("p", rule.title + " · " + rule.trigger));
-    const access = {draft: "On creation", owned: "Check the native trigger", gated: "Release or ownership required"};
-    for (const rule of rules.playbook) {
-      parent.append(element("h5", `${rule.title} · ${rule.book}`),
-        element("p", `${rule.kind} · ${access[rule.access]}`), element("p", rule.trigger));
-    }
-    for (const [label, triggers] of [["Shared advancement triggers", rules.shared_advancement_triggers],
-      ["Playbook advancement triggers", rules.advancement_triggers]]) {
-      if (!triggers.length) continue;
-      const list = element("ul");
-      for (const trigger of triggers) list.append(element("li", trigger));
-      parent.append(element("h5", label), list);
-    }
-  }
-
-  function renderHandlerNotes(parent, sheet) {
-    const notes = timeForm(parent, "Private roleplay notes");
-    if (scene) notes.open = sheet.editable;
-    const current = sheet.draft.notes ?? {};
-    const personalities = sheet.personalities ?? {};
-    if (!sheet.editable && !sheet.notes_editable) {
-      const personality = personalities[current.personality];
-      if (personality) notes.append(element("p", personality.label + " · " + personality.prompt));
-      for (const [key, label] of sheet.note_fields) {
-        if (current[key]) notes.append(element("p", label + " · " + current[key]));
-      }
-      return () => null;
-    }
-    const options = Object.entries(personalities);
-    const [personalityLabel, personality] = choiceField(
-      "Personality", options.map(([key, value]) => [key, value.label]), current.personality);
-    personality.options[0].textContent = "Use my roleplay notes";
-    const prompt = element("p");
-    function showPersonality() {
-      prompt.textContent = personalities[personality.value]?.prompt ?? "";
-      prompt.hidden = !personality.value;
-    }
-    personality.addEventListener("change", showPersonality);
-    showPersonality();
-    if (options.length) {
-      notes.append(personalityLabel, prompt, button("Roll personality", () => {
-        const eligible = options.filter(([key]) => key !== personality.value);
-        const draw = crypto.getRandomValues(new Uint32Array(1))[0];
-        personality.value = eligible[draw % eligible.length][0];
-        showPersonality();
-      }));
-    }
-    const fields = sheet.note_fields.map(([key, name]) => {
-      const label = element("label", name);
-      const input = element("textarea");
-      input.value = current[key] ?? "";
-      input.rows = 2;
-      input.maxLength = key === "off_duty_cue" ? 80 : 400;
-      label.append(input);
-      notes.append(label);
-      return [key, input];
-    });
-    function values() {
-      const saved = Object.fromEntries(fields.map(([key, input]) => [key, input.value.trim()]).filter(([, value]) => value));
-      if (personality.value) saved.personality = personality.value;
-      return Object.keys(saved).length ? saved : null;
-    }
-    if (sheet.notes_editable) {
-      notes.append(button("Save roleplay notes", async key => {
-        await write("persona-notes", {revision: sheet.revision, persona_id: sheet.persona_id, notes: values()}, key);
-        await refresh();
-      }, () => JSON.stringify(values())));
-    }
-    return values;
-  }
-
   function renderPersona(setup, approvedProfile) {
     for (const request of setup.requests.filter(x => x.kind !== "handler_creation" && !x.stale)) {
       const row = card(body, request.label);
@@ -2062,138 +2333,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         row.replaceChildren(response);
       }));
     }
-    const sheet = setup.sheet;
-    if (!sheet) return;
-    const row = card(body, "Handler character sheet");
-    const guidance = element(scene ? "details" : "section");
-    const rules = element(scene ? "details" : "section");
-    renderHandlerProfile(guidance, sheet.playbook_profile);
-    renderHandlerRules(rules, sheet.rules);
-    if (sheet.activated || !sheet.editable) {
-      row.append(element("p", [sheet.draft.name, sheet.playbook].filter(Boolean).join(" · ")));
-      const notes = sheet.draft.notes ?? {};
-      for (const key of ["voice", "priority", "intervention", "repair", "concern", "promise"]) {
-        const field = sheet.note_fields.find(([name]) => name === key);
-        if (notes[key] && field) row.append(element("p", field[1] + " · " + notes[key]));
-      }
-      renderHandlerNotes(row, sheet);
-      if (sheet.activated) row.append(button("Open Handler portrayal", () =>
-        openSheetPortrayal({activityFetch, scene, kind:"handler"})));
-      row.append(guidance, rules);
-      for (const value of [sheet.draft.appearance, sheet.draft.outfit, sheet.draft.background]) {
-        if (value) row.append(element("p", value));
-      }
-      for (const gear of sheet.draft.gear) row.append(element("p", gear.description));
-      return;
-    }
-    const draft = sheet.draft;
-    const initialPlaybook = draft.playbook ?? approvedProfile?.archetype;
-    const [playbookLabel, playbook] = choiceField(
-      "Handler playbook", setup.playbooks.map(x => [x, x]), initialPlaybook);
-    if (!draft.playbook && initialPlaybook) {
-      renderHandlerProfile(guidance, setup.profiles[initialPlaybook]);
-    }
-    row.append(playbookLabel, guidance, rules);
-    playbook.addEventListener("change", () => {
-      renderHandlerProfile(guidance, setup.profiles[playbook.value]);
-      rules.hidden = (playbook.value || null) !== sheet.playbook;
-    });
-    const details = Object.fromEntries([
-      ["name", "Handler name"], ["appearance", "Handler appearance"],
-      ["outfit", "Handler outfit"], ["background", "Handler background"],
-    ].map(([key, label]) => {
-      const [inputLabel, input] = field(label, draft[key] || approvedProfile?.[key]);
-      row.append(inputLabel);
-      return [key, input];
-    }));
-    const gearInputs = [0, 1].map(i => {
-      const item = draft.gear[i];
-      const [pick, kind] = choiceField(`Gear ${i+1}`, setup.gear, item?.kind);
-      const [descriptionLabel, description] = field(`Gear ${i+1} description`, item?.description);
-      row.append(pick, descriptionLabel);
-      return {kind, description};
-    });
-    const readNotes = renderHandlerNotes(row, sheet);
-    const relationships = timeForm(row, "Starting relationships");
-    if (!sheet.pilots.length) relationships.append(element("p", "Pilots can be selected after they activate their sheets."));
-    const bondInputs = [0, 1].map(i => {
-      const rank = i === 0 ? "ace" : "dog";
-      const item = draft.starting.find(x => x.rank === rank);
-      const role = sheet.pilots.find(x => JSON.stringify(x.ref) === JSON.stringify(item?.pilot));
-      const [pilotLabel, pilot] = choiceField(`Starting ${rank}`, sheet.pilots.map(x => [x.token, x.label]), role?.token);
-      const [depthLabel, depth] = choiceField(`Starting ${rank} Bond`, [["1", "Personal"], ["2", "Intense"]], String(item?.depth ?? 1));
-      const [historyLabel, history] = field(`Starting ${rank} history`, item?.history);
-      const promptRow = element("div");
-      let prompt;
-      function refreshPrompts(selected) {
-        const result = choiceField(`Starting ${rank} prompt`, (setup.histories[playbook.value] ?? []).map((x, j) => [String(j), x]), selected);
-        prompt = result[1];
-        promptRow.replaceChildren(result[0]);
-      }
-      refreshPrompts(item?.prompt == null ? "" : String(item.prompt));
-      playbook.addEventListener("change", () => refreshPrompts(""));
-      relationships.append(pilotLabel, depthLabel, historyLabel, promptRow);
-      return () => pilot.value ? {
-        pilot: sheet.pilots.find(x => x.token === pilot.value).ref,
-        rank, depth: Number(depth.value || 1), history: history.value,
-        prompt: prompt.value === "" ? null : Number(prompt.value),
-      } : null;
-    });
-    const npcFields = element("section");
-    const npcChoices = sheet.npcs.map(x => [x.id, x.name]);
-    const npcInputs = ["Surveilled NPC 1", "Surveilled NPC 2", "Sympathizer"].map((label, i) => {
-      const id = i === 2 ? draft.sympathizer : draft.surveilled[i];
-      const saved = draft.npc_starting.find(x => x.npc.entity === id);
-      const [npcLabel, npc] = choiceField(label, npcChoices, id);
-      const [historyLabel, history] = field(label + " history", saved?.history);
-      npcFields.append(npcLabel, historyLabel);
-      return {npc, history};
-    });
-    npcFields.hidden = playbook.value !== "Insurgent";
-    playbook.addEventListener("change", () => { npcFields.hidden = playbook.value !== "Insurgent"; });
-    relationships.append(npcFields);
-    function values() {
-      const selected = playbook.value === "Insurgent" ? npcInputs.map(x => x.npc.value) : [];
-      const npcStarting = new Map();
-      for (const {npc, history} of npcInputs) {
-        if (!selected.includes(npc.value) || !npc.value || !history.value.trim()) continue;
-        const actual = sheet.npcs.find(x => x.id === npc.value);
-        npcStarting.set(actual.id, {npc: {kind: "npc", entity: actual.id}, controller: actual.controller, history: history.value});
-      }
-      return {
-        playbook: playbook.value || null,
-        ...Object.fromEntries(Object.entries(details).map(([key, input]) => [key, input.value])),
-        gear: gearInputs.filter(x => x.kind.value).map(x => ({kind: x.kind.value, description: x.description.value})),
-        starting: bondInputs.map(readBond => readBond()).filter(Boolean),
-        surveilled: selected.slice(0, 2).filter(Boolean), sympathizer: selected[2] || null,
-        npc_starting: [...npcStarting.values()],
-        notes: readNotes(),
-      };
-    }
-    row.append(button("Save Handler draft", async key => {
-      await write("persona-save", {
-        revision: sheet.revision, generation: sheet.generation, appointment: sheet.appointment, draft: values(),
-      }, key);
-      await refresh();
-    }, () => JSON.stringify(values())));
-    if (sheet.missing.length) {
-      row.append(element("p", "Still needed · " + sheet.missing.join(", ")));
-    } else {
-      const reviewed = JSON.stringify(values());
-      const propose = button("Send starting relationship requests", async key => {
-        await write("persona-propose", {revision: sheet.revision, generation: sheet.generation}, key);
-        await refresh();
-      });
-      row.append(propose);
-      const confirmation = timeForm(row, "Review Handler activation");
-      confirmation.append(element("p", "Activation applies the approved starting choices to the campaign."));
-      const activate = button("Activate approved Handler", async key => {
-        await write("persona-activate", {revision: sheet.revision, game_revision: sheet.game_revision, confirmed: true}, key);
-        await refresh();
-      });
-      confirmation.append(activate);
-      row.addEventListener("input", () => { propose.disabled = activate.disabled = JSON.stringify(values()) !== reviewed; });
-    }
+    renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile, button, write, refresh});
   }
 
   function renderPilotDossiers(options, work) {

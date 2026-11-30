@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import asdict, replace
+from pathlib import Path
 from typing import Any, cast
 
 import sqlalchemy as sa
@@ -80,6 +81,13 @@ from girlframe.services.onboarding import WorkflowError
 from girlframe.services.read_only_bot import GuildViewer
 from girlframe.services.session_zero import SessionZeroService
 from girlframe.services.sheet_portrayal import SheetPortrayalService
+
+FACILITATOR_HANDLER_READ = "facilitator-handler-sheet"
+HANDLER_SHEET_CLEARANCE = "Handler filing requires an approved facilitator and HarpyEngine on duty."
+FACILITATOR_HANDLER_WRITES = {
+    "facilitator-" + route: route
+    for route in ("persona-save", "persona-notes", "persona-propose", "persona-activate")
+}
 
 REVIEW_READS = frozenset(
     {
@@ -262,6 +270,17 @@ def activity_facilitator(connection, store, fallback=None):
     ):
         return plan.facilitator
     return fallback if plan.plan_proposal is None else None
+
+
+def may_file_handler_sheet(connection, store, viewer):
+    control = HandlerControl(store)
+    return (
+        activity_facilitator(connection, store) == viewer.user_id
+        and viewer.user_id != control.bot
+        and control.supported(connection)
+        and control.current(connection)[1] == control.bot
+        and control.handler._member(connection, control.bot)
+    )
 
 
 class ReviewedActivityObservation(DirectorObservationService):
@@ -798,19 +817,26 @@ class P2Scene:
             return self.opening.view(viewer, scene)
         if route == "opening-brief":
             return self.opening.brief(viewer, scene)
-        if route == "persona-setup":
+        if route in ("persona-setup", FACILITATOR_HANDLER_READ) and identity is None:
+            facilitator_sheet = route == FACILITATOR_HANDLER_READ
+            store = self.session.store
             with self.session.store.engine.connect() as c:
                 self.session.game.authorize(c, viewer, game=False)
-                appointed = (
-                    HandlerService(self.session.store).current(c)[1].handler_id == viewer.user_id
-                )
-            sheet = self.handler_setup.view(viewer) if appointed else None
+                if facilitator_sheet:
+                    if scene or not may_file_handler_sheet(c, store, viewer):
+                        raise WorkflowError(HANDLER_SHEET_CLEARANCE)
+                    viewer = GuildViewer(
+                        store.policy.application_id, store.policy.guild_id, True, False
+                    )
+                appointed = HandlerService(store).current(c)[1].handler_id == viewer.user_id
+                sheet = self.handler_setup._view(c, viewer) if appointed else None
+                requests = self.handler_setup._tasks(c, viewer, history=facilitator_sheet)
             if sheet is not None:
                 for npc in sheet["npcs"]:
                     npc["controller"] = str(npc["controller"])
-            return {
+            result = {
                 "sheet": sheet,
-                "requests": self.handler_setup.tasks(viewer),
+                "requests": requests,
                 "playbooks": PLAYBOOKS if appointed else (),
                 "profiles": {
                     name: profile.model_dump(mode="json") for name, profile in PROFILES.items()
@@ -820,8 +846,18 @@ class P2Scene:
                 "gear": GEAR if appointed else (),
                 "histories": HISTORY_LABELS if appointed else {},
             }
+            if facilitator_sheet:
+                result["presets"] = json.loads(
+                    Path(__file__).with_name("handler-profiles.json").read_bytes()
+                )
+            return result
         if route == "persona-agreement" and identity is not None:
-            return self.handler_setup.get_agreement(viewer, identity)
+            record = self.handler_setup.get_agreement(viewer, identity)
+            proposal = record["proposal"]
+            proposal["handler"] = str(proposal["handler"])
+            if "relationship" in proposal:
+                proposal["relationship"]["controller"] = str(proposal["relationship"]["controller"])
+            return record
         if route == "status":
             return self.session.observer.status(viewer, scene).model_dump(mode="json")
         if route == "timeline":
@@ -892,6 +928,25 @@ class P2Scene:
         route: str,
         data: dict[str, Any],
     ) -> dict[str, Any]:
+        if not scene and route in FACILITATOR_HANDLER_WRITES:
+            store = self.session.store
+
+            def require_facilitator(c: Connection) -> None:
+                self.session.game.authorize(c, viewer, game=False)
+                if not may_file_handler_sheet(c, store, viewer):
+                    raise WorkflowError(HANDLER_SHEET_CLEARANCE)
+
+            # Only these native sheet commands run as the bot. The caller and their
+            # clearance stay bound to the transaction, including receipt replays.
+            bot = GuildViewer(store.policy.application_id, store.policy.guild_id, True, False)
+            with store.source_guard(require_facilitator):
+                return self.write(
+                    bot,
+                    f"activity-facilitator:{viewer.user_id}:{key}",
+                    scene,
+                    FACILITATOR_HANDLER_WRITES[route],
+                    data,
+                )
         if self.session.observer.reviewed_activity_trial and route in REVIEW_WRITES:
             with self.session.store.engine.connect() as c:
                 viewer = self._review_viewer(c, viewer)

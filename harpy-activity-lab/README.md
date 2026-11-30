@@ -130,6 +130,8 @@ Before starting turns, the Handler can use **Enemy deployment** to introduce an 
 
 The approved facilitator can open **Campaign Dossiers** for the selected campaign. Search by name, Girl, Frame, or job, or filter by record type. Pilot records respect their sheet's sharing settings. The campaign cast includes NPCs, Harpies, Gorgons, and the current Handler when they have a canonical record. Dossiers are read-only.
 
+When HarpyEngine is on duty, open **Facilitator → Handler character sheet** to load an editable profile or start with **Custom**. File the draft with its starting relationships and send them to the assigned owners. Each owner answers from **Inbox → Assigned to you**. Synchronize the Handler sheet to see the replies and activate it once HarpyEngine clears the starting requirements. The facilitator can update the active Handler's private roleplay notes from the same sheet.
+
 Run `node harpy-activity-lab/verify-mission.cjs --private-battlefield-check --tactical-tier=mid` for the isolated two-pilot and Handler check, including restart recovery.
 
 Run `node harpy-activity-lab/verify-mission.cjs --bound-roster-check` from `app` for the isolated browser and engine scenario. Real Discord testers still need application test access and active membership in the configured test server.

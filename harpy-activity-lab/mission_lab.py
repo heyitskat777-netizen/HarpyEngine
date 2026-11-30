@@ -63,12 +63,15 @@ from handler_playbook import HANDLER_PLAY_STEPS
 from intake_work import IntakeWork
 from mission_desk import MissionDesk
 from p2_scene import (
+    FACILITATOR_HANDLER_READ,
+    FACILITATOR_HANDLER_WRITES,
     SESSION_ZERO_READS,
     SESSION_ZERO_WRITES,
     P2Scene,
     activity_facilitator,
     local_fixture_director,
     manual_campaign_setup,
+    may_file_handler_sheet,
 )
 from player_setup import SCENE, EnrollmentInputError, PlayerSetup, seed_players, seed_roster
 from private_battlefield import PRIVATE_BATTLEFIELD_CHANNEL, PrivateBattlefield
@@ -85,6 +88,7 @@ from girlframe.services.handler_setup import HandlerService
 from girlframe.services.ledger import CampaignLedger
 from girlframe.services.m2_state import load_state
 from girlframe.services.m3_access import digest, load_registry
+from girlframe.services.m3_handler_creation import HandlerCreationService
 from girlframe.services.m3_missions import MissionService
 from girlframe.services.onboarding import OnboardingStore, WorkflowError
 from girlframe.services.p1_facilitator import UNLISTED_ACTION, FacilitatorService
@@ -109,22 +113,29 @@ SETUP_READ = {
     "opening-brief",
     "persona-setup",
     "persona-agreement",
+    FACILITATOR_HANDLER_READ,
     "fictional-time",
     "portrayal-sheets",
 } | SESSION_ZERO_READS
-SETUP_WRITE = {
-    "opening-save",
-    "opening-launch",
-    "persona-save",
-    "persona-notes",
-    "persona-activate",
-    "persona-propose",
-    "persona-answer",
-    "portrayal-draft",
-    "portrayal-confirm",
-} | SESSION_ZERO_WRITES.keys()
+SETUP_WRITE = (
+    {
+        "opening-save",
+        "opening-launch",
+        "persona-save",
+        "persona-notes",
+        "persona-activate",
+        "persona-propose",
+        "persona-answer",
+        "portrayal-draft",
+        "portrayal-confirm",
+    }
+    | SESSION_ZERO_WRITES.keys()
+    | FACILITATOR_HANDLER_WRITES.keys()
+)
 SETUP_WRITE_LIMITS = {
     "opening-save": 96_000,
+    "facilitator-persona-save": 192_000,
+    "facilitator-persona-notes": 48_000,
     # A supplementary character can use twelve bytes when escaped in JSON.
     "session-zero-notes": len(CharacterNotes.model_fields) * CHARACTER_NOTES_LIMIT * 12 + 1024,
 }
@@ -1158,6 +1169,7 @@ def serve(
                 )
                 or session_zero
                 or path == INITIAL_HANDLER_PATH
+                or path.startswith("/api/campaign-opening/facilitator-")
                 or path in (HANDLER_CONTROL_PATH, HANDLER_SPEECH_PATH)
                 or parse_qs(query).get("perspective") == ["handler"]
                 or FACILITATOR_ROUTE.fullmatch(path)
@@ -2105,6 +2117,17 @@ def serve(
                             control = HandlerControl(setup.store)
                             can_operate = control.allows(connection, account)
                             can_review = may_review(connection, setup.game, account)
+                            can_file = can_review and may_file_handler_sheet(
+                                connection, setup.store, account
+                            )
+                            relationships = [
+                                item
+                                for item in HandlerCreationService(setup.store)._tasks(
+                                    connection, account, history=True
+                                )
+                                if item.get("incoming")
+                                and (not item["stale"] or item["state"] != "pending")
+                            ]
                             zero = SessionZeroService(setup.store)
                             plan = zero._latest(connection)
                             can_review_plan = (
@@ -2119,6 +2142,8 @@ def serve(
                             can_review_dossiers=can_review,
                             can_review_plan=can_review_plan,
                             can_operate_handler=can_operate,
+                            can_file_handler_sheet=can_file,
+                            handler_relationships=relationships,
                         )
                         if can_review or can_operate or account == handler:
                             rooms = (record.get("directory") or {}).get("rooms")

@@ -1095,6 +1095,8 @@ class HandlerCreationService:
                     actionable=current
                     and request["state"] == "pending"
                     and _recipient(offer) == viewer.user_id,
+                    incoming=_recipient(offer) == viewer.user_id,
+                    handler_name=offer.name,
                     stale=not current,
                     assignee=assigned,
                     label="NPC starting relationship"

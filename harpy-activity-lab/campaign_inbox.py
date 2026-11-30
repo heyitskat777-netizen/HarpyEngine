@@ -13,6 +13,7 @@ from uuid import UUID
 import discord
 from sqlalchemy.exc import SQLAlchemyError
 
+from girlframe.services.m3_handler_creation import HandlerCreationService
 from girlframe.services.onboarding import WorkflowError
 
 logger = logging.getLogger("harpy_activity.discord")
@@ -28,6 +29,7 @@ NOTICES = {
     "play": "HarpyEngine assigned you a Play choice.",
     "play_work": "HarpyEngine assigned you a Play follow-up.",
     "enrollment": "An enrollment choice needs your response.",
+    "handler_relationship": "The Handler filed a starting relationship for your response.",
     "off_duty": "An Off-Duty assignment needs your response.",
     "battlefield": "Battlefield is waiting on your turn or review.",
 }
@@ -315,6 +317,12 @@ def pending_interactions(setup, missions, battlefield, viewer, *, lookup=None):
         for record in requests or ():
             if record["incoming"] and record["status"] == "pending":
                 add("live_bond", record["id"])
+
+    if wants("handler_relationship") and getattr(setup, "bound_roster", False):
+        creation = HandlerCreationService(setup.store)
+        for record in read(lambda: creation.tasks(viewer)) or ():
+            if record.get("incoming") and record["actionable"]:
+                add("handler_relationship", record["id"])
 
     if wants("mission"):
         for row in read(lambda: missions.list(viewer)) or ():

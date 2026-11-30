@@ -329,6 +329,20 @@ dialog::backdrop { background: #0a0c0bd1; }
 .facilitator-review-panel .field { display: grid; gap: 4px; }
 .facilitator-review-panel form > button { justify-self: start; min-block-size: 44px; }
 .facilitator-review-panel .terminal-actions > form { border: 0; padding: 0; }
+.handler-sheet-form :is(section, details) { margin-block-start: 16px; }
+.handler-sheet-form label {
+  display: grid;
+  gap: 4px;
+  margin-block: 10px;
+  min-inline-size: 0;
+}
+.handler-sheet-form :is(input, select, textarea) {
+  width: 100%;
+  min-inline-size: 0;
+}
+.handler-sheet-form textarea { min-block-size: 4rem; resize: vertical; }
+.handler-sheet-form label[hidden] { display: none; }
+.handler-sheet-form .stamped-row { border-bottom: 1px solid var(--line); padding-block: 8px; }
 @media (max-width: 550px) {
   .facilitator-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .facilitator-desk .dossier-filters > .field:first-child { flex: 1 1 100%; }
