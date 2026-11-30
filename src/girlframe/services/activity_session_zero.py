@@ -60,7 +60,7 @@ class SessionZeroDesk:
     def read(self, viewer: GuildViewer, route: str) -> dict[str, Any]:
         state = self.service.view(viewer)
         if route == "session-zero-worksheet":
-            return {"worksheet": self.service.generate(viewer, state["revision"])}
+            return self.service.activity_worksheet(viewer, state["revision"])
         if (
             state.get("bot_managed")
             and state.get("opening")

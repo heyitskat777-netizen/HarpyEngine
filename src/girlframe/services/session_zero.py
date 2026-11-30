@@ -866,19 +866,45 @@ class SessionZeroService:
                 )
             return result
 
-    def generate(self, viewer: GuildViewer, expected: int) -> str:
+    def _worksheet_snapshot(
+        self, viewer: GuildViewer, expected: int
+    ) -> tuple[SessionZero, Opening | None]:
         with self.store.engine.connect() as c:
             c.exec_driver_sql("BEGIN")
             current = self._latest(c)
             self._group_member(c, viewer, current)
             self._expect(current, expected)
-            profile = current.handler
             if self._ready_handler(c, current) is None:
                 raise WorkflowError("Approve and appoint the group's Handler before generating.")
             statuses = self._submissions(c, current)
             if not statuses or any(x != "attached" for x in statuses.values()):
                 raise WorkflowError("Every listed Pilot must attach their current character sheet.")
-            return _worksheet(current, profile, opening(c, self.store.campaign_id))
+            return current, opening(c, self.store.campaign_id)
+
+    def generate(self, viewer: GuildViewer, expected: int) -> str:
+        current, record = self._worksheet_snapshot(viewer, expected)
+        return _worksheet(current, current.handler, record)
+
+    def activity_worksheet(self, viewer: GuildViewer, expected: int) -> dict[str, Any]:
+        current, record = self._worksheet_snapshot(viewer, expected)
+        pilots = []
+        for uid in current.pilots:
+            submission = current.submissions[str(uid)]
+            sheet, notes = submission.sheet, submission.notes
+            pilots.append(
+                {
+                    "id": str(uid),
+                    "callsign": sheet.callsign,
+                    "girl": sheet.girl,
+                    "frame": sheet.frame,
+                    "kind": sheet.kind,
+                    "answers": notes.model_dump(mode="json") if notes.filed else None,
+                }
+            )
+        return {
+            "worksheet": _worksheet(current, current.handler, record, include_pilots=False),
+            "pilots": pilots,
+        }
 
 
 def _text(value: str) -> str:
@@ -888,7 +914,11 @@ def _text(value: str) -> str:
 
 
 def _worksheet(
-    current: SessionZero, profile: HandlerProfile | None, record: Opening | None = None
+    current: SessionZero,
+    profile: HandlerProfile | None,
+    record: Opening | None = None,
+    *,
+    include_pilots: bool = True,
 ) -> str:
     lines = ["# Session Zero", "## Handler"]
     if profile is None:
@@ -911,7 +941,7 @@ def _worksheet(
             "**Agreed short-term goals**" if current.plan_approved else "**Short-term goal draft**",
             _text(current.goals)
             if current.goals
-            else "Use the character goals and hooks below to agree on shared goals.",
+            else "Use the character goals and hooks to agree on shared goals.",
         ]
     )
     if current.seats and current.seats.ai_pilots:
@@ -930,23 +960,26 @@ def _worksheet(
                 f"The first mission can start on Day {record.first_mission_day}.",
             )
         )
-    lines.append("## Characters and campaign input")
-    for uid in current.pilots:
-        item = current.submissions[str(uid)]
-        sheet = item.sheet
-        lines.extend(
-            (
-                "### " + _text(sheet.callsign),
-                f"{_text(sheet.girl)} / {_text(sheet.frame)}",
-                "Active character sheet" if sheet.kind == "active" else "Saved character review",
+    if include_pilots:
+        lines.append("## Characters and campaign input")
+        for uid in current.pilots:
+            item = current.submissions[str(uid)]
+            sheet = item.sheet
+            lines.extend(
+                (
+                    "### " + _text(sheet.callsign),
+                    f"{_text(sheet.girl)} / {_text(sheet.frame)}",
+                    "Active character sheet"
+                    if sheet.kind == "active"
+                    else "Saved character review",
+                )
             )
-        )
-        for label, value in (
-            ("Character goal", item.notes.goal),
-            ("Story hook", item.notes.hook),
-            ("Desired spotlight", item.notes.spotlight),
-            ("Relationships with other characters", item.notes.relationships),
-        ):
-            if value.strip():
-                lines.append(f"**{label}**\n\n{_text(value)}")
+            for label, value in (
+                ("Character goal", item.notes.goal),
+                ("Story hook", item.notes.hook),
+                ("Desired spotlight", item.notes.spotlight),
+                ("Relationships with other characters", item.notes.relationships),
+            ):
+                if value.strip():
+                    lines.append(f"**{label}**\n\n{_text(value)}")
     return "\n\n".join(lines) + "\n"

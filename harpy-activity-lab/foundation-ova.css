@@ -328,6 +328,13 @@ dialog::backdrop { background: #0a0c0bd1; }
 #campaign-setup-panels .campaign-setup-fact dt { overflow-wrap: anywhere; min-inline-size: 0; }
 #campaign-setup-panels .campaign-setup-input-status { color: var(--quiet-ink); font: 500 12px/1.4 var(--mono); }
 #campaign-setup-panels .campaign-setup-input-status[data-status="filed"] { color: var(--key); }
+.worksheet-answers {
+  display: grid;
+  gap: 6px;
+}
+.worksheet-answers dt { color: var(--quiet-ink); font: 500 12px/1.4 var(--mono); }
+.worksheet-answers dd { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.worksheet-overview { white-space: pre-wrap; overflow-wrap: anywhere; }
 #campaign-setup-panels .campaign-setup-count { color: var(--key); font: 500 12px/1.4 var(--mono); }
 #campaign-setup-panels #campaign-setup-session-zero:has(> .campaign-setup-count) { grid-template-columns: minmax(0, 1fr) auto; }
 #campaign-setup-session-zero > .campaign-setup-count { align-self: center; }

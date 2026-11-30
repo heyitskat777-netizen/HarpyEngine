@@ -695,6 +695,7 @@ def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_rest
     from test_handler_pilot_view import login
 
     zero = "/api/campaign-opening/session-zero"
+    worksheet = zero + "-worksheet"
     unfiled = {TESTER: "pending", CONFIG.invited_user_id: "pending"}
     filed = unfiled | {TESTER: "filed"}
     # Four full fields of supplementary characters exercise the escaped JSON byte limit.
@@ -835,6 +836,17 @@ def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_rest
         assert request(host, zero + query, first)["own_notes"] == notes
         peer = request(host, zero + query, second)
         assert peer["input_status"] == filed and peer["own_notes"] == {}
+        request(host, worksheet + query, second, status=HTTPStatus.FORBIDDEN)
+        request(host, zero + "-attach" + query, second, {"revision": peer["revision"]})
+        result = request(host, worksheet + query, second)
+        records = {row["callsign"]: row for row in result["pilots"]}
+        assert set(records) == {"BOT ZERO", "BOT ONE"}
+        assert records["BOT ZERO"]["answers"] == notes
+        assert records["BOT ONE"]["answers"] is None
+        assert notes["relationships"] not in result["worksheet"]
+        outsider = login(host, "other")
+        request(host, "/api/player-setup" + query, outsider)
+        request(host, worksheet + query, outsider, status=HTTPStatus.FORBIDDEN)
     with role_activity(tmp_path, bot_handler=True) as reopened:
         for code, callsign in (("role-pilot", "BOT ZERO"), ("invited", "BOT ONE")):
             token = login(reopened, code)
@@ -845,7 +857,11 @@ def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_rest
             assert not record["bot_enrollment"]["can_request"]
             session_zero = request(reopened, zero + query, token)
             assert session_zero["input_status"] == filed
-            assert session_zero["own_notes"] == (notes if code == "role-pilot" else {})
+            if code == "role-pilot":
+                assert session_zero["own_notes"] == notes
+            else:
+                assert not any(session_zero["own_notes"].values())
+            assert request(reopened, worksheet + query, token) == result
 
 
 def test_native_princess_priority_and_conflict_are_preserved(ledger):

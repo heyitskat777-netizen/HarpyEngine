@@ -2807,12 +2807,35 @@ async function mainTest() {
       await pane.getByRole("radio", {name:"Hard", exact:true}).check();
       await pane.getByText("Brief one extra obstacle.").waitFor();
       await pane.getByLabel("Shared short-term goals").fill("Map the relay perimeter.");
+      const literalHook = "<b>A message from the lookout</b>\nFind out who sent it.";
+      state.can_generate = true;
+      state.sheets[discordUsers.other] = "attached";
+      await page.route(/\/api\/campaign-opening\/session-zero-worksheet(?:\?.*)?$/, route => (
+        route.fulfill({json:{
+          worksheet:"Session Zero · Map the relay perimeter.",
+          pilots:[
+            {id:viewer, callsign:"RELAY ONE", girl:"NEWGIRL", frame:"JANUS", kind:"active",
+              answers:{goal:longGoal, hook:literalHook, relationships:sharedHistory}},
+            {id:discordUsers.other, callsign:"RELAY TWO", girl:"BONDED", frame:"JANUS", kind:"saved_review",
+              answers:{goal:"Recover the survey logs."}},
+            {id:discordUsers.handler, callsign:"RELAY THREE", girl:"AM", frame:"JANUS", kind:"active",
+              answers:null},
+          ],
+        }})
+      ));
       await save("Save campaign plan for approval", "/session-zero-plan");
       assert.deepEqual(posts[0].members, [viewer, discordUsers.other]);
       assert.equal(posts[1].notes.goal, longGoal);
       assert.equal(posts[1].notes.relationships, sharedHistory);
       assert.equal(posts[2].facilitator, discordUsers.other);
       assert.equal(posts[2].difficulty, "hard");
+      await pane.getByRole("button", {name:"View group worksheet", exact:true}).click();
+      const worksheet = pane.getByRole("heading", {name:"Group worksheet", exact:true}).locator("..");
+      await worksheet.waitFor();
+      const openPilotAnswers = name => worksheet.getByRole("button", {name, exact:true});
+      assert.equal(await worksheet.getByText("RELAY THREE", {exact:true}).count(), 1);
+      assert.equal(await openPilotAnswers("RELAY THREE").count(), 0);
+      assert.equal(await worksheet.getByText("Find out who sent it.").count(), 0);
       const activity = await (await page.locator("iframe").elementHandle()).contentFrame();
       for (const width of [320,390,550,1024,1440]) {
         await page.setViewportSize({width,height:740});
@@ -2841,6 +2864,22 @@ async function mainTest() {
         });
         assert(layout.documentWidth <= layout.width && !layout.overflowing.length && layout.header === (width <= 550 ? "relative" : "sticky"),
           "Unexpected Campaign Setup layout at " + width + " " + JSON.stringify(layout));
+        if (width === 320 || width === 1440) {
+          const callsign = width === 320 ? "RELAY ONE" : "RELAY TWO";
+          const trigger = openPilotAnswers(callsign);
+          await trigger.click();
+          const dialog = view.getByRole("dialog", {name:callsign + " · Session Zero", exact:true});
+          await dialog.waitFor();
+          const fields = dialog.locator(".worksheet-answers");
+          assert.deepEqual(await fields.locator("dd").allTextContents(), width === 320
+            ? [longGoal, literalHook, "No answer filed", sharedHistory]
+            : ["Recover the survey logs.", "No answer filed", "No answer filed", "No answer filed"]);
+          assert.equal(await fields.locator("b").count(), 0);
+          assert(await dialog.evaluate(popup => popup.scrollWidth <= popup.clientWidth + 1));
+          await dialog.getByRole("button", {name:"Close action", exact:true}).click();
+          await dialog.waitFor({state:"hidden"});
+          assert(await trigger.evaluate(node => document.activeElement === node));
+        }
       }
       const dossier = {id:"dossier-proposal:fixture", generated_pilot:true, status:"awaiting_controller_confirmation"};
       const pilot = {kind:"pilot", entity:"offline-actor"};

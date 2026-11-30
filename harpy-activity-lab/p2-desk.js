@@ -1,4 +1,11 @@
 /** Private work for the current authenticated Activity scene. */
+import {popupAction} from "./popup-ui.js";
+
+const characterInput = [
+  ["goal", "Character goal"], ["hook", "Story hook"], ["spotlight", "Desired spotlight"],
+  ["relationships", "Relationships with other characters"],
+];
+
 function element(tag, text) {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -15,6 +22,36 @@ function campaignFacts(rows) {
     list.append(row);
   }
   return list;
+}
+
+function worksheetPilot(pilot) {
+  const row = element("div");
+  row.className = "campaign-setup-fact stamped-row";
+  const name = element("dt");
+  if (pilot.answers) {
+    const record = element("article");
+    const answers = element("dl");
+    answers.className = "worksheet-answers";
+    for (const [key, label] of characterInput) {
+      const value = pilot.answers[key];
+      answers.append(element("dt", label), element("dd", value?.trim() ? value : "No answer filed"));
+    }
+    record.append(
+      element("p", pilot.girl + " / " + pilot.frame),
+      element("p", pilot.kind === "active" ? "Active character sheet" : "Saved character review"),
+      answers,
+    );
+    const open = popupAction(pilot.callsign + " · Session Zero", record, "worksheet-pilot:" + pilot.id);
+    open.textContent = pilot.callsign;
+    name.append(open);
+  } else {
+    name.textContent = pilot.callsign;
+  }
+  const filing = element("dd", pilot.answers ? "✓ Filed" : "Pending");
+  filing.className = "campaign-setup-input-status";
+  filing.dataset.status = pilot.answers ? "filed" : "pending";
+  row.append(name, filing);
+  return row;
 }
 
 function field(label, value) {
@@ -1079,10 +1116,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
           const limit = state.character_notes_limit ?? 400;
           notes.append(element("p", "Up to " + limit.toLocaleString() + " characters per field. "
             + "These notes appear in your group’s Session Zero worksheet."));
-          const inputs = [
-            ["goal", "Character goal"], ["hook", "Story hook"], ["spotlight", "Desired spotlight"],
-            ["relationships", "Relationships with other characters"],
-          ].map(([key, label]) => {
+          const inputs = characterInput.map(([key, label]) => {
             // HTML counts UTF-16 units. Validate Unicode characters against the engine's limit.
             const input = textArea(notes, label, state.own_notes?.[key], limit * 2, false);
             input.rows = 4;
@@ -1397,15 +1431,25 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       }
       if (state.first_briefing?.ready) renderFirstMissionBriefing(intro, state);
     }
-    if (state.can_generate) row.append(button("View group worksheet", async () => {
-      const result = await read("session-zero-worksheet");
-      let worksheet = row.querySelector("pre");
-      if (!worksheet) {
-        worksheet = element("pre");
+    if (state.can_generate) {
+      const worksheet = element("section");
+      const view = button("View group worksheet", async () => {
+        worksheet.remove();
+        const result = await read("session-zero-worksheet");
+        if (!row.isConnected) return;
+        const roster = element("dl");
+        roster.className = "campaign-setup-facts";
+        roster.append(...result.pilots.map(worksheetPilot));
+        const summary = element("pre", result.worksheet);
+        summary.className = "worksheet-overview";
+        const heading = element("h4", "Group worksheet");
+        heading.tabIndex = -1;
+        worksheet.replaceChildren(heading, roster, summary);
         row.append(worksheet);
-      }
-      worksheet.textContent = result.worksheet;
-    }));
+        heading.focus();
+      });
+      row.append(view);
+    }
   }
 
   function renderOpening(opening) {
