@@ -458,9 +458,6 @@ async def send_notice(bot, registry, item, pending):
         guild = bot.get_guild(guild_id)
         if guild is None:
             guild = await bot.fetch_guild(guild_id)
-        member = await guild.fetch_member(int(recipient))
-        if member.bot or member.pending or member.get_role(int(binding.role_id)) is None:
-            return "unavailable"
         still_pending = await asyncio.to_thread(pending, binding, item)
         if still_pending is None:
             return None
@@ -472,6 +469,11 @@ async def send_notice(bot, registry, item, pending):
         if kind == "communication" and isinstance(still_pending, NoticeReady):
             if sender := notice_label(still_pending.sender or ""):
                 reason = f"{sender} sent you a communication."
+        # Reading the native assignment can take time. Recheck Discord after that
+        # read, before exposing the campaign and sender in a private reminder.
+        member = await guild.fetch_member(int(recipient))
+        if member.bot or member.pending or member.get_role(int(binding.role_id)) is None:
+            return "unavailable"
         message = await member.send(
             f"**{notice_label(binding.name)}** — {reason} {destination}",
             allowed_mentions=discord.AllowedMentions.none(),

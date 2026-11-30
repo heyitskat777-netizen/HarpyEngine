@@ -202,6 +202,18 @@ session and guild. DM reminders verify the recipient's role at send time. They
 include the campaign name and a request type. A Comms reminder may also use the
 saved sender label, but does not include the private communication or its subject.
 
+For a first rollout, inventory the app's guild and global command registrations,
+keep the current runtime and home guild ID, and verify the exact release with
+two disposable guilds. For rollback, stop the multi-server listener and return
+to the verified home-guild launcher without changing the runtime directory.
+If DM launch was enabled before, the single-server listener restores its
+DM-only global `/activity-campaign` group. Using the same verified bot
+credential, remove only the new **global** `/discord-setup` registration by
+command ID. If no global `/activity-campaign` existed before the rollout,
+remove that new global registration as well. Leave guild registrations,
+campaign databases, and Inbox history in place. Campaigns in other guilds stay
+saved and are unavailable until shared hosting resumes.
+
 #### Retire the old Discord command menu
 
 Updating the code does not remove commands already registered with Discord. On the host, use the same checked-out Python environment and supply the existing setup bot credential through the host's usual secret loader. Inspect the installed command names without registering or deleting anything.

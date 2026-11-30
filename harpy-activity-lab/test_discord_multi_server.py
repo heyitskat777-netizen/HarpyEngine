@@ -7,8 +7,10 @@ from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
 from campaign_bot import SetupBot
 from campaign_registry import CampaignRegistry
+from discord_session import DiscordConfig
 from discord_test_host import CONFIG
 from test_artwork_activity import offline_activity, request
 from test_discord_setup import APP, GUILD, OWNER, PILOT, Guild
@@ -20,11 +22,12 @@ CHANNEL_A = "888888888888888891"
 CHANNEL_B = "888888888888888892"
 
 
+@pytest.mark.parametrize("home", (GUILD, None), ids=("existing-home", "new-host"))
 def test_one_bot_publishes_global_setup_then_binds_independently_in_two_guilds(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, home
 ):
     catalog = CampaignRegistry(tmp_path / "registry.sqlite3")
-    bot = SetupBot(APP, GUILD, catalog, allow_dm=True, multi_server=True, retire_legacy=True)
+    bot = SetupBot(APP, home, catalog, allow_dm=True, multi_server=True, retire_legacy=True)
     global_commands = AsyncMock()
     local_commands = AsyncMock()
     fetch_commands = AsyncMock()
@@ -77,6 +80,18 @@ def test_one_bot_publishes_global_setup_then_binds_independently_in_two_guilds(
         dm.response.launch_activity.assert_awaited_once()
 
     asyncio.run(run())
+
+
+def test_multi_server_configuration_does_not_require_one_fixed_guild():
+    config = DiscordConfig.load(
+        {
+            "GIRLFRAME_ACTIVITY_DISCORD_CLIENT_ID": str(APP),
+            "GIRLFRAME_ACTIVITY_DISCORD_CLIENT_SECRET": "synthetic-only",
+        },
+        campaign_roles_only=True,
+        multi_server=True,
+    )
+    assert config.multi_server and not config.guild_id
 
 
 def test_two_guild_activity_isolation_and_owned_dm_metadata(tmp_path, monkeypatch):
@@ -135,6 +150,7 @@ def test_two_guild_activity_isolation_and_owned_dm_metadata(tmp_path, monkeypatc
     save_roles()
     with offline_activity(tmp_path, *options) as host:
         assert request(host, "/api/activity/config")["multi_server"]
+        assert (tmp_path / f"activity-inbox-notices-{APP}-{GUILD}.sqlite3").is_file()
         north = bind("North", GUILD, ROLE_A, CHANNEL_A, 700000000000000001)
         south = bind("TLW", GUILD_B, ROLE_B, CHANNEL_B, 700000000000000002)
         sign_in(host, "invited", south.guild_id, status=HTTPStatus.FORBIDDEN)

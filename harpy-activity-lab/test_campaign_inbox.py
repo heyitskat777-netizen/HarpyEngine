@@ -135,8 +135,12 @@ def test_delivery_rechecks_role_and_reuses_discord_nonce(kind, content):
     assert calls[0][1]["allowed_mentions"].to_dict() == {"parse": []}
     assert calls[0][1]["nonce"] == calls[1][1]["nonce"]
     asyncio.run(send_notice(bot, registry, item, lambda *_: False))
-    member.get_role = lambda _: None
-    asyncio.run(send_notice(bot, registry, item, pending))
+
+    def role_removed_during_read(*_):
+        member.get_role = lambda _: None
+        return True
+
+    assert asyncio.run(send_notice(bot, registry, item, role_removed_during_read)) == "unavailable"
     assert len(calls) == 2
 
 
