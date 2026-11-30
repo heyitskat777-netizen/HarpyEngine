@@ -138,7 +138,29 @@ Run `node harpy-activity-lab/verify-mission.cjs --bound-roster-check` from `app`
 
 For the existing private HarpyEngine application on Windows, run `./start-campaign-setup.ps1` once from the same Windows profile as the Activity task. Enter the bot token in the masked prompt. The launcher verifies the application, encrypts the token with Windows user protection, and restarts the existing private Activity task. On subsequent starts the task runs the command listener inside the Activity web process. Discord sign-in uses the separately stored OAuth client secret.
 
-The setup bot registers `/activity-campaign create`, `/activity-campaign help`, and `/activity-campaign launch` for the configured guild. Keep the setup bot running to receive these commands. With `create`, the server owner chooses a name, a text or voice channel, an existing Discord role, and optionally a Handler. The Handler defaults to the owner. Assign the bound role to everyone who should open that campaign, including its Handler. A Discord administrator who does not own the server cannot provision a campaign.
+The setup bot registers `/discord-setup` and `/activity-campaign create`, `help`, and
+`launch` for the configured guild. Invite HarpyEngine as a server-installed bot
+with application commands, **Manage Channels**, **Manage Roles**, **View Channels**,
+**Send Messages**, and **Read Message History**. Administrator is not needed. The
+Activity host must already be configured for that Discord server. Inviting the bot
+to an additional guild does not make this host a multi-guild relay. A configured
+host with a setup-bot token can start before the first binding. It does not seed a
+default campaign and can open the first real binding without restarting.
+
+1. The server owner runs `/discord-setup name:<campaign name>`. It makes a welcome
+   room with instructions in its topic, a private campaign text channel, and an
+   access-only Discord role. Server administrators retain Discord's usual access.
+   To reuse a role, choose it in the optional `role` field. It must be unprivileged
+   and below the bot's highest role. Do not choose a role that grants unrelated access.
+2. Use the private member picker to assign the role to everyone who should enter,
+   including the owner and the Handler. Selecting an already-enrolled member does
+   not grant it again. Run the same setup name to resume after a timeout or to
+   add more members. A second campaign gets its own role and channel, and shares
+   the welcome room. Setup does not take over rooms or roles by name.
+3. Run `/activity-campaign create` with that name, role and campaign channel.
+   Optionally choose a Handler. The Handler defaults to the owner. An administrator
+   who does not own the server cannot run setup or bind a campaign. Existing servers
+   with the right channels and roles can still use `create` directly.
 
 The bot initializes a separate HarpyEngine store and saves the channel and role binding in `.sites-runtime/harpyengine-mission-lab/activity-campaigns.sqlite3` by default. From the bound channel, a member with that role can type `/activity-campaign launch` to open HarpyEngine. The Activity uses the roles verified at sign-in to preselect the channel's campaign. Users with access to multiple campaigns can use **Switch campaign** in the header. The existing private test campaign remains available under its existing tester settings.
 
@@ -160,9 +182,9 @@ Updating the code does not remove commands already registered with Discord. On t
 python harpy-activity-lab/campaign_bot.py --application-id APP_ID --guild-id GUILD_ID --list-commands
 ```
 
-1. Start the updated Activity listener normally and verify the three guild commands. Confirm Help, launch from the bound channel, and any DM or global launch path the group uses. Check that each of two members can pause and clear their own pause from the Activity header, even without a scene.
+1. Start the updated Activity listener normally and verify `/discord-setup` and the `/activity-campaign` group. Confirm Help, launch from the bound channel, and any DM or global launch path the group uses. Check that each of two members can pause and clear their own pause from the Activity header, even without a scene.
 2. Verify existing campaign access, pending choices and receipts using the same store. Binding a brand-new campaign is not a migration. Preserve required workflows that are not exposed by the Activity, such as authoritative character file exchange, shelving intake, legacy ledger lookup, and any enabled specialist work. Resolve those paths before removing shortcuts the players still need. Stop any old listener that still syncs the legacy gameplay menu.
-3. Set `GIRLFRAME_ACTIVITY_RETIRE_LEGACY_COMMANDS=1` in the managed Activity process for a controlled restart. This is read by the same process that uses `GIRLFRAME_ACTIVITY_SETUP_BOT_TOKEN`. For a standalone command listener, `--retire-legacy-commands` opts into the same behavior. The listener installs the Activity group first, then deletes only the named legacy **guild slash** entries for this application and guild. It does not run a bulk sync, remove global launch, delete context-menu commands, change the campaign database, or turn off gameplay and Inbox workers.
+3. Set `GIRLFRAME_ACTIVITY_RETIRE_LEGACY_COMMANDS=1` in the managed Activity process for a controlled restart. This is read by the same process that uses `GIRLFRAME_ACTIVITY_SETUP_BOT_TOKEN`. For a standalone command listener, `--retire-legacy-commands` opts into the same behavior. The listener installs the Activity entry points first, then deletes only the named legacy **guild slash** entries for this application and guild. If `/discord-setup` cannot register, cleanup is skipped without stopping the existing launch and Inbox workers. Cleanup does not run a bulk sync, remove global launch, delete context-menu commands, change the campaign database, or turn off gameplay and Inbox workers.
 4. Re-run `--list-commands` to check removal and try Help and launch again. Remove the opt-in flag to avoid repeating cleanup on later starts. The flag does not restore removed registrations. If rollback is necessary, the prior host runtime can re-register the previous menu using its original configuration. Keep and reuse the original campaign store.
 
 ### Foundation interface

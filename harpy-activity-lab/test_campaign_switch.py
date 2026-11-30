@@ -88,13 +88,21 @@ def test_activity_help_is_private_and_points_to_campaign_safety(tmp_path):
     text = response.send_message.call_args.args[0]
     assert all(
         item in text
-        for item in ("/activity-campaign create", "/activity-campaign launch", "**Safety**")
+        for item in (
+            "/discord-setup",
+            "/activity-campaign create",
+            "/activity-campaign launch",
+            "**Safety**",
+        )
     )
     assert response.send_message.call_args.kwargs["ephemeral"] is True
     assert response.send_message.call_args.kwargs["allowed_mentions"].everyone is False
 
 
-@pytest.mark.parametrize("mode", ["default", "retire", "list", "failed_publish", "wrong_app"])
+@pytest.mark.parametrize(
+    "mode",
+    ["default", "retire", "list", "failed_publish", "failed_setup", "failed_retire", "wrong_app"],
+)
 def test_activity_registration_only_retires_known_guild_commands_after_publish(
     mode, tmp_path, monkeypatch, capsys
 ):
@@ -103,15 +111,21 @@ def test_activity_registration_only_retires_known_guild_commands_after_publish(
         int(CONFIG.guild_id),
         CampaignRegistry(tmp_path / "db"),
         allow_dm=True,
-        retire_legacy=mode in {"retire", "failed_publish", "wrong_app"},
+        retire_legacy=mode
+        in {"retire", "failed_publish", "failed_setup", "failed_retire", "wrong_app"},
         list_commands=mode == "list",
     )
     activity = SimpleNamespace(
         name="activity-campaign", type=discord.AppCommandType.chat_input, delete=AsyncMock()
     )
+    setup = SimpleNamespace(
+        name="discord-setup", type=discord.AppCommandType.chat_input, delete=AsyncMock()
+    )
     legacy = SimpleNamespace(
         name="play", type=discord.AppCommandType.chat_input, delete=AsyncMock()
     )
+    if mode == "failed_retire":
+        legacy.delete.side_effect = OSError("Can't delete this entry right now.")
     old_help = SimpleNamespace(
         name="help", type=discord.AppCommandType.chat_input, delete=AsyncMock()
     )
@@ -129,12 +143,18 @@ def test_activity_registration_only_retires_known_guild_commands_after_publish(
         if guild is None:
             return [global_launch]
         assert guild.id == int(CONFIG.guild_id)
-        return [activity, legacy, old_help, context, other]
+        return [activity, setup, legacy, old_help, context, other]
 
     async def publish_guild(application, guild, payload):
         assert application == int(CONFIG.client_id) and guild == int(CONFIG.guild_id)
-        calls.append("guild upsert")
-        assert {item["name"] for item in payload["options"]} == {"create", "help", "launch"}
+        name = payload["name"]
+        calls.append(name)
+        assert {item["name"] for item in payload["options"]} == {
+            "activity-campaign": {"create", "help", "launch"},
+            "discord-setup": {"name", "role"},
+        }[name]
+        if mode == "failed_setup" and name == "discord-setup":
+            raise OSError("Can't register setup right now.")
         if mode == "failed_publish":
             raise RuntimeError("Can't publish.")
 
@@ -161,20 +181,24 @@ def test_activity_registration_only_retires_known_guild_commands_after_publish(
     assert (
         calls
         == {
-            "default": ["guild upsert", "global upsert"],
-            "retire": ["guild upsert", "global upsert", "guild read"],
+            "default": ["activity-campaign", "discord-setup", "global upsert"],
+            "retire": ["activity-campaign", "discord-setup", "global upsert", "guild read"],
             "list": ["guild read", "global read"],
-            "failed_publish": ["guild upsert"],
+            "failed_publish": ["activity-campaign"],
+            "failed_setup": ["activity-campaign", "discord-setup", "global upsert"],
+            "failed_retire": ["activity-campaign", "discord-setup", "global upsert", "guild read"],
             "wrong_app": [],
         }[mode]
     )
-    if mode == "retire":
+    if mode in {"retire", "failed_retire"}:
         legacy.delete.assert_awaited_once()
-        old_help.delete.assert_awaited_once()
     else:
         legacy.delete.assert_not_awaited()
+    if mode == "retire":
+        old_help.delete.assert_awaited_once()
+    else:
         old_help.delete.assert_not_awaited()
-    for command in (activity, context, other, global_launch):
+    for command in (activity, setup, context, other, global_launch):
         command.delete.assert_not_awaited()
     bot.tree.sync.assert_not_awaited()
     if mode == "list":
@@ -254,9 +278,14 @@ def test_dm_launch_registration_and_callback(tmp_path, user_install, contexts, i
 
 
 def test_integrated_command_listener_lifetime(tmp_path, monkeypatch):
+    import campaign_inbox
+
     started = Event()
     closed = Event()
+    notice_started = Event()
+    scan_started = Event()
     registry = CampaignRegistry(tmp_path / "campaigns.sqlite3")
+    notices = object()
 
     class OfflineGateway:
         def __init__(self, app, guild, catalog, *, allow_dm, provision, retire_legacy):
@@ -276,9 +305,25 @@ def test_integrated_command_listener_lifetime(tmp_path, monkeypatch):
             started.set()
             await asyncio.Future()
 
+    async def deliver(bot, catalog, queue, _pending):
+        assert isinstance(bot, OfflineGateway) and catalog is registry and queue is notices
+        notice_started.set()
+        await asyncio.Future()
+
+    async def scan(bot, _scan):
+        assert isinstance(bot, OfflineGateway)
+        scan_started.set()
+        await asyncio.Future()
+
     monkeypatch.setattr(campaign_bot, "SetupBot", OfflineGateway)
-    with serve_commands(CONFIG, registry, "synthetic-token", None, retire_legacy=True):
+    monkeypatch.setattr(campaign_inbox, "deliver_notices", deliver)
+    monkeypatch.setattr(campaign_inbox, "scan_notices", scan)
+    with serve_commands(
+        CONFIG, registry, "synthetic-token", None, retire_legacy=True, inbox_notices=notices
+    ):
         assert started.wait(2)
+        assert notice_started.wait(2)
+        assert scan_started.wait(2)
         assert not closed.is_set()
     assert closed.is_set()
 

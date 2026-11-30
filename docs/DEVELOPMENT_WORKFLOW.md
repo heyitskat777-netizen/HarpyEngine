@@ -113,6 +113,12 @@ do not qualify as ordinary documentation. Runtime-registry, original planning
 and publishable/manifest checks remain. Branch concurrency cancels superseded
 push/PR runs for the same source branch; it does not reuse a completed result.
 
+PRs touching the integrated Activity or its engine, rule, test, or build inputs
+also get **Activity pull request checks**. This calls the same standalone and
+integration Activity suites used in release CI, without scheduling a second
+engine job. Review that Activity run separately from the focused engine result.
+If the path match cannot establish coverage, run the Activity suites explicitly.
+
 For the final M3 candidate, run the workflow manually with `full_suite=true`
 against the exact candidate, or run the full local commands if dispatch is not
 available on that branch. Dispatch availability depends on the workflow existing

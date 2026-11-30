@@ -15,6 +15,10 @@ on:
         description: Run the full engine and Activity regression
         type: boolean
         default: false
+      activity_only:
+        description: Run the integrated Activity suites for a pull request
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,6 +30,7 @@ concurrency:
 
 jobs:
   offline-foundation:
+    if: ${{ !inputs.activity_only }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -143,7 +148,7 @@ jobs:
             var/pytest.xml
 
   offline-activity:
-    if: inputs.full_suite
+    if: inputs.full_suite || inputs.activity_only
     runs-on: ubuntu-latest
     env:
       HARPY_ACTIVITY_ENGINE_ROOT: ${{ github.workspace }}
