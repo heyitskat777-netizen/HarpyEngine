@@ -2673,7 +2673,8 @@ function campaignUrl(id) {
 }
 
 function campaignOption(item) {
-  const label = item.id === "default" ? item.name + " (test roster)" : item.name;
+  const label = item.id === "default" ? item.name + " (test roster)"
+    : item.server ? item.name + " · " + item.server : item.name;
   return new Option(label, item.id);
 }
 
@@ -2752,7 +2753,7 @@ async function restoreCampaignSwitch() {
   return true;
 }
 
-async function connectDiscord(clientId, allowDm) {
+async function connectDiscord(clientId, allowDm, multiServer) {
   if (window.top === window.self) {
     status.textContent = "Open this terminal from your assigned duty station.";
     return;
@@ -2777,7 +2778,7 @@ async function connectDiscord(clientId, allowDm) {
       authStatus.textContent = "Awaiting identity countersignature…";
       const {code} = await sdk.commands.authorize({
         client_id: clientId, response_type:"code", state:challenge.nonce, prompt:"none",
-        scope:["identify","guilds.members.read"],
+        scope:["identify","guilds.members.read",...(multiServer && guildId === null ? ["guilds"] : [])],
       });
       step = "Credential exchange";
       const authorized = await responseData(await activityFetch("/api/discord/session", {
@@ -2901,7 +2902,7 @@ async function start() {
     }
   }
   if (config.client_id) {
-    if (!(await restoreCampaignSwitch())) await connectDiscord(config.client_id, config.allow_dm);
+    if (!(await restoreCampaignSwitch())) await connectDiscord(config.client_id, config.allow_dm, config.multi_server);
   } else await refresh();
 }
 start().then(() => {

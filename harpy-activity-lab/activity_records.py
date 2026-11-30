@@ -554,16 +554,18 @@ class ActivityRecords:
         return {"entries": [dict(row) for row in reversed(rows)]}
 
     def private_message_for(self, entry, recipients, *, since):
+        return self.private_notice_sender(entry, recipients, since=since) is not None
+
+    def private_notice_sender(self, entry, recipients, *, since):
+        """Read the saved sender label only for the recipient, never the message body."""
         placeholders = ",".join("?" for _ in recipients)
         with closing(sqlite3.connect(self.path)) as db:
-            return (
-                db.execute(
-                    f"""SELECT 1 FROM private_messages
+            row = db.execute(
+                f"""SELECT callsign FROM private_messages
                     WHERE id = ? AND recipient IN ({placeholders}) AND created >= ?""",
-                    (entry, *recipients, since),
-                ).fetchone()
-                is not None
-            )
+                (entry, *recipients, since),
+            ).fetchone()
+        return row[0] if row else None
 
     def send_private(self, key, sender, contact, text):
         if not isinstance(text, str) or not 1 <= len(text.strip()) <= 1200:

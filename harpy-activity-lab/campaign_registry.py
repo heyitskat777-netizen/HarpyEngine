@@ -55,7 +55,8 @@ class CampaignRegistry:
             ).fetchone()
         return int(row[0]) if row else None
 
-    def bindings(self, application_id, guild_id):
+    def bindings(self, application_id, guild_id=None):
+        """List active bindings for this application, optionally within one guild."""
         if not self.path.is_file():
             return []
         # Open read-only. Activity sessions never create or edit role bindings.
@@ -67,10 +68,11 @@ class CampaignRegistry:
             columns = {row[1] for row in db.execute("PRAGMA table_info(bindings)")}
             channel = "channel_id" if "channel_id" in columns else "NULL"
             active = " AND replaced_by IS NULL" if "replaced_by" in columns else ""
+            guild = " AND guild_id=?" if guild_id is not None else ""
             rows = db.execute(
                 f"SELECT {COLUMNS}, {channel} FROM bindings "
-                f"WHERE application_id=? AND guild_id=?{active} ORDER BY name_key",
-                (application_id, guild_id),
+                f"WHERE application_id=?{guild}{active} ORDER BY name_key, guild_id",
+                (application_id, guild_id) if guild else (application_id,),
             ).fetchall()
         return [CampaignBinding(*row) for row in rows]
 

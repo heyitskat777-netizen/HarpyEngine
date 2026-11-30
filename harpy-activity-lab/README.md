@@ -142,8 +142,8 @@ The setup bot registers `/discord-setup` and `/activity-campaign create`, `help`
 `launch` for the configured guild. Invite HarpyEngine as a server-installed bot
 with application commands, **Manage Channels**, **Manage Roles**, **View Channels**,
 **Send Messages**, and **Read Message History**. Administrator is not needed. The
-Activity host must already be configured for that Discord server. Inviting the bot
-to an additional guild does not make this host a multi-guild relay. A configured
+In single-server mode, the Activity host must already be configured for that
+Discord server. For shared hosting, use the multi-server mode below. A configured
 host with a setup-bot token can start before the first binding. It does not seed a
 default campaign and can open the first real binding without restarting.
 
@@ -173,6 +173,34 @@ The bot records the Discord message reference for each new reminder. It clears t
 
 Run `node harpy-activity-lab/verify-mission.cjs --campaign-switch-check` to switch between two active sheets in separate role-bound campaigns.
 Run `node harpy-activity-lab/verify-mission.cjs --campaign-dm-check` to check both DM selection paths with synthetic accounts.
+
+#### One Activity for several Discord servers
+
+Use the same Discord application, bot token, OAuth client secret, and Activity URL
+mapping for every server. Once the host is running with
+`mission_lab.py --discord --bound-roster --multi-server --allow-dm`, invite that
+application's bot to each server with Guild Install and the setup permissions
+above. The owner in each server can run the same `/discord-setup` and
+`/activity-campaign create` commands. Registering the global entry points may
+take time to propagate in Discord. Inviting alone does not create campaigns.
+
+Use the **same runtime directory and configured home guild ID** when upgrading an
+existing installation. Keeping the home ID retains the existing Inbox outbox and
+its saved delivery references. New servers don't need launcher changes, and a new
+multi-server installation without a home guild can leave the ID unset. Existing
+campaign bindings, separate campaign databases and campaign UUIDs are unchanged.
+Without `--multi-server`, command registration and sign-in remain single-server.
+Multi-server registration does not bulk sync or retire guild commands.
+
+A launch from a guild only lists campaigns in that guild. A private launch
+requests the additional Discord `guilds` scope so the Activity can find the
+caller's servers, intersect them with its own bindings, and verify the caller's
+roles separately in each. Eligibility isn't taken from the launch URL or a role
+in another server. The private campaign picker shows server labels alongside
+campaign names. Multi-server role checks are cached for up to 20 seconds per
+session and guild. DM reminders verify the recipient's role at send time. They
+include the campaign name and a request type. A Comms reminder may also use the
+saved sender label, but does not include the private communication or its subject.
 
 #### Retire the old Discord command menu
 

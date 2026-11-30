@@ -15,6 +15,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 SCOPES = frozenset({"identify", "guilds.members.read"})
+GUILDS_PATH = "/users/@me/guilds?limit=200"
 MEMBERSHIP_CACHE_SECONDS = 20
 logger = logging.getLogger("harpy_activity.discord")
 _provider_cooldowns = {}
@@ -31,13 +32,23 @@ class DiscordConfig:
     allow_dm: bool = False
     handler_user_id: str | None = None
     tester_role_ids: frozenset[str] = frozenset()
+    multi_server: bool = False
 
     @property
     def origin(self) -> str:
         return f"https://{self.client_id}.discordsays.com"
 
     @classmethod
-    def load(cls, environ, *, allow_dm: bool = False, campaign_roles_only: bool = False):
+    def load(
+        cls,
+        environ,
+        *,
+        allow_dm: bool = False,
+        campaign_roles_only: bool = False,
+        multi_server: bool = False,
+    ):
+        if multi_server and not campaign_roles_only:
+            raise ValueError("Multi-server access requires managed campaign roles.")
         names = {
             "client_id": "CLIENT_ID",
             "client_secret": "CLIENT_SECRET",
@@ -62,6 +73,7 @@ class DiscordConfig:
                 "other_user_id",
                 "handler_user_id",
                 *(("invited_user_id",) if campaign_roles_only else ()),
+                *(("guild_id",) if multi_server else ()),
             )
         ]
         if missing:
@@ -87,7 +99,7 @@ class DiscordConfig:
             for role in roles
         ):
             raise ValueError("Use individual Girl or Frame role IDs from the private test server.")
-        return cls(**values, allow_dm=allow_dm, tester_role_ids=roles)
+        return cls(**values, allow_dm=allow_dm, tester_role_ids=roles, multi_server=multi_server)
 
 
 class SignInError(Exception):
@@ -136,7 +148,7 @@ def discord_request(path, *, token=None, form=None):
         try:
             with urlopen(request, timeout=8 if form is not None else 3) as response:
                 value = json.load(response)
-                if not isinstance(value, dict):
+                if not isinstance(value, list if path == GUILDS_PATH else dict):
                     raise TypeError("Unexpected Discord API response.")
                 return value
         except HTTPError as error:
@@ -199,6 +211,11 @@ class VerifiedSession:
     membership_lock: Lock = field(default_factory=Lock, repr=False, compare=False)
     display_name: str | None = field(default=None, compare=False)
     account_name: str | None = field(default=None, compare=False)
+    eligible_guilds: frozenset[str] = frozenset()
+    guild_labels: dict[str, str | None] = field(default_factory=dict, repr=False, compare=False)
+    guild_memberships: dict[str, tuple[frozenset[str], str | None, float]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
 
 def _display_name(*candidates):
@@ -223,10 +240,11 @@ class DiscordSessions:
         self.sessions: dict[str, VerifiedSession] = {}
         self.lock = Lock()
         self.managed_roles = lambda: frozenset()
+        self.managed_bindings = lambda: ()
         self.campaign_roles_only = False
 
     def can_use_default(self, session):
-        if self.campaign_roles_only:
+        if self.campaign_roles_only or self.config.multi_server:
             return False
         return session.role != "role_tester" or bool(self.config.tester_role_ids & session.role_ids)
 
@@ -250,8 +268,15 @@ class DiscordSessions:
             expiry = self.challenges.pop(nonce, 0)
         if expiry <= monotonic():
             raise SignInError(HTTPStatus.BAD_REQUEST, "Start a fresh Discord sign-in.")
-        if guild_id != self.config.guild_id and not (guild_id is None and self.config.allow_dm):
-            raise SignInError(HTTPStatus.FORBIDDEN, "Launch from the configured campaign server.")
+        multi = self.config.multi_server
+        bindings = tuple(self.managed_bindings()) if multi else ()
+        bound_guilds = frozenset(binding.guild_id for binding in bindings)
+        if guild_id is None:
+            permitted = self.config.allow_dm
+        else:
+            permitted = guild_id in bound_guilds if multi else guild_id == self.config.guild_id
+        if not permitted:
+            raise SignInError(HTTPStatus.FORBIDDEN, "Launch from a bound campaign server.")
         tokens = self.request(
             "/oauth2/token",
             form={
@@ -270,7 +295,9 @@ class DiscordSessions:
             or type(seconds) is not int
             or seconds <= 0
             or not isinstance(scopes, str)
-            or not SCOPES.issubset(scopes.split())
+            or not (SCOPES | ({"guilds"} if multi and guild_id is None else set())).issubset(
+                scopes.split()
+            )
         ):
             raise SignInError(
                 HTTPStatus.FORBIDDEN,
@@ -293,7 +320,23 @@ class DiscordSessions:
                 HTTPStatus.FORBIDDEN,
                 "This Discord account is outside the private test roster.",
             )
-        roles, nickname = self._discord_membership(discord_id, access)
+        eligible_guilds = frozenset()
+        guild_labels = {}
+        if multi:
+            if guild_id is not None:
+                eligible_guilds = frozenset({guild_id})
+            else:
+                guild_labels = {
+                    item["id"]: _display_name(item.get("name"))
+                    for item in self.request(GUILDS_PATH, token=access)
+                    if isinstance(item, dict)
+                    and isinstance(item.get("id"), str)
+                    and item["id"] in bound_guilds
+                }
+                eligible_guilds = frozenset(guild_labels)
+        roles, nickname = (
+            (frozenset(), None) if multi else self._discord_membership(discord_id, access)
+        )
         account_name = _display_name(user.get("global_name"), user.get("username"))
         session = VerifiedSession(
             "campaign_member" if self.campaign_roles_only else role or "role_tester",
@@ -304,10 +347,15 @@ class DiscordSessions:
             monotonic(),
             display_name=nickname or account_name,
             account_name=account_name,
+            eligible_guilds=eligible_guilds,
+            guild_labels=guild_labels,
         )
-        if not self.can_use_default(session) and not self.managed_roles().intersection(
-            session.role_ids
-        ):
+        admitted = (
+            bool(self.campaigns(session, bindings))
+            if multi
+            else self.can_use_default(session) or bool(self.managed_roles() & session.role_ids)
+        )
+        if not admitted:
             raise SignInError(
                 HTTPStatus.FORBIDDEN,
                 "The Discord role assigned to a campaign is required."
@@ -334,10 +382,10 @@ class DiscordSessions:
         }
 
     def _discord_membership(
-        self, discord_id: str, access: str
+        self, discord_id: str, access: str, guild_id: str | None = None
     ) -> tuple[frozenset[str], str | None]:
         member = self.request(
-            f"/users/@me/guilds/{self.config.guild_id}/member",
+            f"/users/@me/guilds/{guild_id or self.config.guild_id}/member",
             token=access,
         )
         user = member.get("user")
@@ -356,6 +404,48 @@ class DiscordSessions:
         )
         return verified, _display_name(member.get("nick"))
 
+    def guild_session(self, session, guild_id, *, force=False):
+        """Project roles in exactly one verified guild. Never union them for authorization."""
+        if not self.config.multi_server:
+            return session
+        if guild_id not in session.eligible_guilds:
+            raise SignInError(HTTPStatus.FORBIDDEN, "This launch does not grant server access.")
+        with session.membership_lock:
+            now = monotonic()
+            if not session.oauth_token or session.expires <= now:
+                raise SignInError(HTTPStatus.UNAUTHORIZED, "Sign in to the Activity.")
+            saved = session.guild_memberships.get(guild_id)
+            if force or saved is None or now - saved[2] >= MEMBERSHIP_CACHE_SECONDS:
+                try:
+                    roles, nickname = self._discord_membership(
+                        session.discord_id, session.oauth_token, guild_id
+                    )
+                except SignInError as error:
+                    if error.status != HTTPStatus.FORBIDDEN:
+                        raise
+                    roles, nickname = frozenset(), None
+                saved = session.guild_memberships[guild_id] = (roles, nickname, monotonic())
+            if session.expires <= monotonic():
+                raise SignInError(HTTPStatus.UNAUTHORIZED, "Sign in to the Activity.")
+            return replace(
+                session, role_ids=saved[0], display_name=saved[1] or session.account_name
+            )
+
+    def campaigns(self, session, bindings):
+        if not self.config.multi_server:
+            return [binding for binding in bindings if binding.role_id in session.role_ids]
+        guilds = {}
+        permitted = []
+        for binding in bindings:
+            guild_id = binding.guild_id
+            if guild_id not in session.eligible_guilds:
+                continue
+            if guild_id not in guilds:
+                guilds[guild_id] = self.guild_session(session, guild_id)
+            if binding.role_id in guilds[guild_id].role_ids:
+                permitted.append(binding)
+        return permitted
+
     def resolve(
         self, authorization: str, *, fresh: bool = False, force: bool = False
     ) -> VerifiedSession:
@@ -364,7 +454,7 @@ class DiscordSessions:
             session = self.sessions.get(handle) if scheme == "Bearer" else None
         if session is None or session.expires <= monotonic():
             raise SignInError(HTTPStatus.UNAUTHORIZED, "Sign in to the Activity.")
-        if fresh or force:
+        if (fresh or force) and not self.config.multi_server:
             with session.membership_lock:
                 with self.lock:
                     session = self.sessions.get(handle)

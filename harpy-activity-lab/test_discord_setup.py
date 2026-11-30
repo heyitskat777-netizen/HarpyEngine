@@ -53,17 +53,18 @@ class Member:
 
 
 class Guild:
-    def __init__(self):
-        self.id = GUILD
+    def __init__(self, guild_id=GUILD):
+        self.id = guild_id
+        self.offset = (guild_id - GUILD) * 100
         self.owner_id = OWNER
-        self.default_role = Role(GUILD, "@everyone", self, discord.Permissions.none(), position=0)
+        self.default_role = Role(self.id, "@everyone", self, discord.Permissions.none(), position=0)
         self.bot = Member(APP, bot=True)
         self.bot.guild_permissions = discord.Permissions(manage_roles=True, manage_channels=True)
         self.bot.top_role = Role(APP, "bot", self, discord.Permissions.none(), position=10)
         self.members = {uid: Member(uid) for uid in (*PARTICIPANTS, REVIEWER, UNASSIGNED)} | {
             APP: self.bot
         }
-        self.roles = {GUILD: self.default_role, APP: self.bot.top_role}
+        self.roles = {self.id: self.default_role, APP: self.bot.top_role}
         self.channels = {}
         self.writes = []
         self.lose_role_reply = False
@@ -84,7 +85,7 @@ class Guild:
         return self.channels[channel_id]
 
     async def create_role(self, *, name, permissions, **_kwargs):
-        role_id = 500000000000000000 + len(self.roles)
+        role_id = 500000000000000000 + self.offset + len(self.roles)
         role = Role(role_id, name, self, permissions)
         self.roles[role_id] = role
         self.writes.append("role")
@@ -93,7 +94,7 @@ class Guild:
         return role
 
     async def create_text_channel(self, name, *, topic, overwrites, **_kwargs):
-        channel_id = 600000000000000000 + len(self.channels)
+        channel_id = 600000000000000000 + self.offset + len(self.channels)
         channel = Mock(spec=discord.TextChannel)
         channel.id, channel.name, channel.guild = channel_id, name, self
         channel.topic = topic
@@ -105,7 +106,7 @@ class Guild:
         self.writes.append(name)
         return channel
 
-    def interaction(self, user_id=OWNER, guild_id=GUILD):
+    def interaction(self, user_id=OWNER, guild_id=None):
         client = SimpleNamespace(
             user=self.bot,
             fetch_guild=AsyncMock(return_value=self),
@@ -114,10 +115,10 @@ class Guild:
         return SimpleNamespace(
             client=client,
             application_id=APP,
-            guild_id=guild_id,
+            guild_id=self.id if guild_id is None else guild_id,
             user=self.members[user_id],
             guild=self,
-            id=888888888888888888,
+            id=888888888888888888 + self.offset,
             response=SimpleNamespace(
                 defer=AsyncMock(), send_message=AsyncMock(), launch_activity=AsyncMock()
             ),

@@ -72,10 +72,20 @@ def create_from_interaction(
     )
 
 
-def setup_command(registry, provision):
+def setup_command(registry, provision, *, global_launch=None):
+    contexts = {}
+    if global_launch is not None:
+        allow_dm, user_installs = global_launch
+        contexts = {
+            "allowed_contexts": app_commands.AppCommandContext(
+                guild=True, dm_channel=allow_dm, private_channel=user_installs
+            ),
+            "allowed_installs": app_commands.AppInstallationType(guild=True, user=user_installs),
+        }
     group = app_commands.Group(
         name="activity-campaign",
         description="Set up or launch a private HarpyEngine Activity campaign",
+        **contexts,
     )
     add_help(group)
 
@@ -156,6 +166,10 @@ def setup_command(registry, provision):
     @group.command(name="launch", description="Open the campaign bound to this channel")
     async def launch(interaction: discord.Interaction):
         member = interaction.user
+        if interaction.guild_id is None and global_launch is not None and global_launch[0]:
+            # Private launch has no guild; OAuth verifies each campaign before displaying it.
+            await interaction.response.launch_activity()
+            return
         if interaction.guild_id is None or not isinstance(member, discord.Member):
             await interaction.response.send_message(
                 "Run this command in the campaign's Discord server.", ephemeral=True
@@ -227,18 +241,25 @@ class SetupBot(discord.Client):
         provision=None,
         retire_legacy=False,
         list_commands=False,
+        multi_server=False,
     ):
         super().__init__(intents=discord.Intents(guilds=True), application_id=application_id)
         self.activity_id = application_id
-        self.target = discord.Object(id=guild_id)
+        self.target = discord.Object(id=guild_id) if guild_id is not None else None
+        self.registry = registry
+        self.provision = provision
+        self.multi_server = multi_server
         self.allow_dm = allow_dm
         self.retire_legacy = retire_legacy
         self.list_commands = list_commands
         self.tree = app_commands.CommandTree(self)
         self.command = setup_command(registry, provision)
-        self.discord_setup = discord_setup_command(registry, self.activity_id, self.target.id)
-        self.tree.add_command(self.command, guild=self.target)
-        self.tree.add_command(self.discord_setup, guild=self.target)
+        self.discord_setup = discord_setup_command(
+            registry, self.activity_id, None if multi_server else guild_id
+        )
+        if not multi_server:
+            self.tree.add_command(self.command, guild=self.target)
+        self.tree.add_command(self.discord_setup, guild=None if multi_server else self.target)
 
     async def setup_hook(self):
         info = await self.application_info()
@@ -255,6 +276,24 @@ class SetupBot(discord.Client):
                         else ""
                     )
                     print(f"{scope} {entry.type.name} {entry.name}{label}", flush=True)
+            return
+        if self.multi_server:
+            # One app-wide install. Existing guild registrations continue to resolve via
+            # CommandTree's global fallback without deleting any guild's commands.
+            user_installs = self.allow_dm and info.user_integration_config is not None
+            self.command = setup_command(
+                self.registry, self.provision, global_launch=(self.allow_dm, user_installs)
+            )
+            self.tree.add_command(self.command)
+            await self.http.upsert_global_command(self.activity_id, self.command.to_dict(self.tree))
+            try:
+                await self.http.upsert_global_command(
+                    self.activity_id, self.discord_setup.to_dict(self.tree)
+                )
+            except (discord.HTTPException, ClientError, OSError, TimeoutError) as error:
+                logger.warning(
+                    "Global Discord setup could not register (%s).", type(error).__name__
+                )
             return
         # Upsert only HarpyEngine's Activity entry points, never bulk-sync the guild.
         await self.http.upsert_guild_command(
@@ -315,11 +354,12 @@ def serve_commands(
             try:
                 async with SetupBot(
                     int(config.client_id),
-                    int(config.guild_id),
+                    int(config.guild_id) if config.guild_id else None,
                     registry,
                     allow_dm=config.allow_dm,
                     provision=provision,
                     retire_legacy=retire_legacy,
+                    **({"multi_server": True} if config.multi_server else {}),
                 ) as bot:
                     gateway = asyncio.create_task(bot.start(token))
                     workers = []
