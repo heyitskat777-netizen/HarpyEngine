@@ -6224,3 +6224,33 @@ The bot restarted gracefully after a fresh0600backup, preserving policy/schema
 Bond acceptance, review or activation was automatically chosen. Scope unchanged;
 no AI, Ancillary, environment publication, private-engine write or main merge.
 See reports/P1_LIVE_SETUP_FIX.md for precise scope and limits.
+
+## Budget Strain demotion activation repair
+
+Rule `strain.budget.endgame.2` (rulebook PDF p.152 / printed p.150). On
+`4406c30d21b0c6070c6dc108871d5af302fab445` the release run `46369369204`
+failed the demotion test. The local reproduction was **1 failed** because the
+creation review discarded a valid filed order for the original Girl as though
+she were an ordinary late recruit.
+
+Review and activation now share a read-only check for the original living
+Handler archive, sourced departure, current profile revisions and exact filed
+order. The review binds the approved seat to the canonical demotion and accepted
+succession. Only activation commits the insertion, preserving the other Pilots'
+relative ranks. Appointment and the successor's separately owned sheet and
+starting relationship still use their existing workflows.
+
+The locked pytest node passed locally for both starting Status sources
+(**2 passed in 34.07s**). The synthetic workflow covers missing and stale Status,
+an unrelated Pilot, mismatched archive provenance, conflicting and newly filed
+orders, consent and appointment ownership, duplicate activation, and reopened
+completion. Both initial insertion and the separately consented Scientist Ace
+choice are verified.
+
+A follow-up probe on the first repair showed that the original starting roster
+from Session Zero could block a later Wing even after valid demotion. Activation
+now counts the committed demotion seat without rewriting the historical
+Session Zero order. The Session Zero variant verifies otherwise-ordinary late
+enrollment after succession. The demotion test file is now in focused CI.
+These receipts are not full regression, independent rules sign-off, live Discord
+testing, or release packaging.

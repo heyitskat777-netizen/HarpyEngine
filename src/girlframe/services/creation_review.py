@@ -152,14 +152,34 @@ class CreationReviewService:
         canonical = load_state(connection, self.store.campaign_id)
         career = binding(canonical, owner)
         from girlframe.services.handler_setup import assigned_late_wing, princess_needs_ace
+        from girlframe.services.m3_budget_demotion import girl_slot
         from girlframe.services.session_zero import SessionZeroService
 
+        status_error = None
+        try:
+            demotion_slot = girl_slot(canonical, owner, setup, roster)
+        except WorkflowError as error:
+            demotion_slot = None
+            status_error = str(error)
         planned_order = (
             SessionZeroService(self.store).enrollment_order(connection, roster)
             if not canonical.order and not canonical.career_archives
             else None
         )
-        if active_handler and planned_order is not None:
+        if status_error:
+            # The original Girl cannot use ordinary enrollment to bypass the demotion's
+            # missing or stale source and Status evidence.
+            rank_ids = []
+        elif demotion_slot is not None:
+            demotion, order = demotion_slot
+            rank_ids = list(order)
+            status_dependencies = (
+                f"budget_demotion:{demotion.id}:{demotion.source}:{demotion.appointment}",
+                f"budget_demotion_proof:{demotion.handler.token}:{demotion.demoted}:"
+                f"{demotion.successor}:{demotion.accepted}",
+                "canonical_status_order:" + ",".join(map(str, rank_ids)),
+            )
+        elif active_handler and planned_order is not None:
             rank_ids = list(planned_order)
             status_dependencies = ("session_zero_status:" + ",".join(map(str, rank_ids)),)
         elif career and career.previous_archive and str(owner) not in canonical.sheets:
@@ -198,7 +218,8 @@ class CreationReviewService:
             issues.append(
                 ReviewIssue(
                     code="status",
-                    message=(
+                    message=status_error
+                    or (
                         "Approve the current Session Zero Status plan and file the pilot profiles."
                         if planned_order is not None
                         else "Handler must confirm a current complete Status order."

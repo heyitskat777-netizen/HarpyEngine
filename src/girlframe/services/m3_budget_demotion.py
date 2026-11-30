@@ -1,6 +1,7 @@
 """Endgame succession binds separately owned Girl and Handler creation."""
 
 import json
+from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
 
@@ -65,31 +66,63 @@ def due(
     return value
 
 
-def girl_slot(state: GameState, owner: int, setup: HandlerSetup) -> rules.Demotion | None:
-    value = next(
-        (
-            x
-            for x in rules.demotions(state)
-            if x.handler.entity == str(owner) and x.demoted and not x.girl
-        ),
-        None,
+def girl_slot(
+    state: GameState, owner: int, setup: HandlerSetup, roster: Mapping[int, Mapping[str, Any]]
+) -> tuple[rules.Demotion, tuple[int, ...]] | None:
+    """Prove the original Girl's filed seat without changing the canonical order."""
+    pending = tuple(
+        x
+        for x in rules.demotions(state)
+        if x.handler.entity == str(owner) and x.demoted and not x.girl
     )
-    if value is None:
+    if not pending:
         return None
-    order = tuple(x.user_id for x in setup.status_order)
+    if len(pending) != 1:
+        raise WorkflowError("Recover the one original pending Handler demotion.")
+    (value,) = pending
+    departures = {
+        x.id
+        for x in state.handler_departures
+        if x.actor == value.handler
+        and x.source_work == value.id
+        and x.source_event == value.demoted
+        and x.reason == "demoted"
+        and x.appointment == value.appointment
+    }
     if (
-        owner not in order
-        or owner in state.order
+        not value.accepted
+        or value.declined
+        or value.successor == owner
+        or value.new_appointment
+        or state.handler != owner
+        or setup.handler_id != owner
+        or str(owner) in state.sheets
         or active_handler(state) is not None
-        or tuple(x for x in order if x != owner) != state.order
         or not any(
-            x.actor == value.handler and x.source_event == value.demoted and x.ending == "demoted"
+            x.actor == value.handler
+            and x.source_event == value.demoted
+            and x.appointment == value.appointment
+            and x.ending == "demoted"
+            and x.alive
+            and x.consequence in departures
             for x in state.handler_archives
         )
     ):
-        raise WorkflowError("Review the original Girl's actual Status among the current Cadre")
-    state.order = order
-    return value
+        raise WorkflowError("Recover the original living Handler's archived demotion.")
+    order = tuple(x.user_id for x in setup.status_order)
+    if (
+        len(order) < 2
+        or set(order) != set(roster)
+        or owner not in order
+        or owner in state.order
+        or any(roster[x.user_id]["revision"] != x.character_revision for x in setup.status_order)
+        or tuple(x for x in order if x != owner) != state.order
+    ):
+        raise WorkflowError(
+            "File a current complete Status order for the original Girl "
+            "without reordering the Cadre."
+        )
+    return value, order
 
 
 def visible(
