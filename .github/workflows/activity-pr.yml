@@ -1,0 +1,27 @@
+name: Activity pull request checks
+
+on:
+  pull_request:
+    paths:
+      - 'harpy-activity-lab/**'
+      - 'integrations/activity/**'
+      - 'src/girlframe/**'
+      - 'migrations/**'
+      - 'rules/**'
+      - 'tests/**'
+      - 'tools/**'
+      - 'alembic.ini'
+      - 'pyproject.toml'
+      - '.python-version'
+      - 'uv.lock'
+      - '.github/workflows/activity-pr.yml'
+      - '.github/workflows/ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verify-activity:
+    uses: ./.github/workflows/ci.yml
+    with:
+      activity_only: true
