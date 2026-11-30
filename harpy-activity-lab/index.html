@@ -836,6 +836,49 @@ function mountMentorBonds(parent) {
     return form;
   }
 
+  function callsignEditor(row) {
+    const form = reviewElement("form");
+    form.className = "mentor-assignment";
+    const field = reviewElement("label", "Callsign for " + row.newgirl.callsign);
+    const input = reviewElement("input");
+    input.required = true;
+    input.maxLength = 32;
+    input.value = row.activation_callsign;
+    field.append(input);
+    const submit = reviewElement("button", "File callsign");
+    submit.type = "submit";
+    submit.className = "primary";
+    const feedback = reviewElement("p");
+    feedback.setAttribute("role", "status");
+    feedback.hidden = true;
+    form.append(field, submit, feedback);
+    const sync = () => { submit.disabled = input.disabled || !input.value.trim() || input.value.trim() === row.activation_callsign; };
+    input.addEventListener("input", sync);
+    sync();
+    const perspective = perspectiveKey();
+    let previous, key;
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (submit.disabled || perspective !== perspectiveKey()) return;
+      const callsign = input.value.trim();
+      if (previous !== callsign) { previous = callsign; key = crypto.randomUUID(); }
+      input.disabled = true;
+      sync();
+      feedback.hidden = false;
+      feedback.textContent = "Filing callsign…";
+      try {
+        await sendRecord("creation-choice", {operation:"mentor-callsign", ...row.callsign_edit, callsign}, key, false);
+        await refresh();
+      } catch (error) {
+        feedback.textContent = error.message;
+      } finally {
+        input.disabled = false;
+        sync();
+      }
+    });
+    return form;
+  }
+
   function openRecord(row, botRequest, opener) {
     const {dialog, contents, feedback} = reviewDialog("Mentor Bond", opener);
     feedback.textContent = "";
@@ -918,6 +961,9 @@ function mountMentorBonds(parent) {
         const detail = reviewElement("div");
         detail.append(reviewElement("strong", row.newgirl.callsign),
           reviewElement("p", row.mentor ? "Mentor · " + row.mentor.callsign : "Mentor assignment pending"));
+        if (row.activation_callsign && row.activation_callsign !== row.newgirl.callsign && !row.callsign_edit) {
+          detail.append(reviewElement("p", "Callsign for activation · " + row.activation_callsign));
+        }
         const status = {
           unassigned:"Awaiting Handler", unfiled:"Awaiting " + row.newgirl.callsign,
           pending:"Awaiting " + row.waiting_on, accepted:"Countersigned",
@@ -940,6 +986,7 @@ function mountMentorBonds(parent) {
           entry.append(button);
         }
         if (row.assignment) entry.append(assignmentEditor(row));
+        if (row.callsign_edit) entry.append(callsignEditor(row));
         return entry;
       }));
     } catch (error) {

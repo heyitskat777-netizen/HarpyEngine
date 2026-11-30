@@ -11,8 +11,11 @@ from girlframe.database import tables as t
 from girlframe.engine.shared_setup import AcceptedSetup, CallsignChoice, CourtChoice, Kind
 from girlframe.services.bonds import BondService, Decision
 from girlframe.services.handler_setup import HandlerService
+from girlframe.services.m2_state import load_state
 from girlframe.services.onboarding import OnboardingStore, WorkflowError
 from girlframe.services.read_only_bot import GuildViewer
+
+MENTOR_CALLSIGN_FILED = "character.mentor_callsign_filed"
 
 
 class SharedSetupService:
@@ -47,7 +50,7 @@ class SharedSetupService:
             relationship = self.mentor_bond(connection, target, source)
             if relationship is None:
                 raise WorkflowError(
-                    "Only the current mutually accepted Mentor chooses this Newgirl callsign."
+                    "Only the assigned Mentor with a countersigned Bond can file the callsign."
                 )
             bond, assignment_id = relationship
             token = f"{bond['id']}:{bond['revision']}:{assignment_id}"
@@ -152,6 +155,84 @@ class SharedSetupService:
                 )
         return tuple(sorted(choices, key=lambda x: x.token))
 
+    def prepare_mentor_callsign(
+        self, connection: Connection, mentor: int, newgirl: int
+    ) -> tuple[dict[str, Any], str | None]:
+        context = self._context(connection, mentor, newgirl, "callsign")
+        row = next(
+            (
+                row
+                for row in self._latest(connection, newgirl)
+                if row["kind"] == "callsign"
+                and row["source_id"] == str(mentor)
+                and row["target_id"] == str(newgirl)
+                and row["state"] in ("accepted", "pending")
+                and all(row[field] == value for field, value in context.items())
+            ),
+            None,
+        )
+        prior = {"id": row["id"], "revision": row["revision"]} if row else None
+        name = (
+            json.loads(row["choice_json"])["callsign"]
+            if row and row["state"] == "accepted"
+            else None
+        )
+        return context | {"prior": prior}, name
+
+    def file_mentor_callsign(
+        self,
+        viewer: GuildViewer,
+        key: str,
+        newgirl: int,
+        prepared: dict[str, Any],
+        choice: CallsignChoice,
+    ) -> dict[str, Any]:
+        from girlframe.services.player_reset import awaiting_replacement
+
+        def authorize(connection: Connection) -> None:
+            self.bonds._authorize(connection, viewer)
+            self._context(connection, viewer.user_id, newgirl, "callsign")
+
+        def operation(connection: Connection) -> dict[str, Any]:
+            state = load_state(connection, self.store.campaign_id)
+            if str(newgirl) in state.sheets or awaiting_replacement(state, newgirl):
+                raise WorkflowError("Choose a Newgirl still in enrollment.")
+            current, _ = self.prepare_mentor_callsign(connection, viewer.user_id, newgirl)
+            if current != prepared:
+                raise WorkflowError("STALE_SETUP: reopen Campaign Setup for the current callsign.")
+            prior = current.pop("prior")
+            result = {
+                "id": prior["id"] if prior else str(uuid4()),
+                "revision": prior["revision"] + 1 if prior else 1,
+                "state": "accepted",
+            }
+            event = self.store._audit(
+                connection, viewer.user_id, key, MENTOR_CALLSIGN_FILED, result
+            )
+            connection.execute(
+                t.shared_setup_revisions.insert().values(
+                    campaign_id=self.store.campaign_id,
+                    **result,
+                    source_id=str(viewer.user_id),
+                    target_id=str(newgirl),
+                    kind="callsign",
+                    **current,
+                    choice_json=choice.model_dump_json(),
+                    event_id=event,
+                )
+            )
+            return result
+
+        return self.store._write(
+            viewer,
+            key,
+            MENTOR_CALLSIGN_FILED,
+            {"target": newgirl, "prepared": prepared, "choice": choice.model_dump(mode="json")},
+            operation,
+            auto_audit=False,
+            authorize=authorize,
+        )
+
     def received_court(self, connection: Connection, owner: int) -> tuple[AcceptedSetup, ...]:
         return tuple(
             sorted(
@@ -198,6 +279,11 @@ class SharedSetupService:
                 raise WorkflowError(
                     "STALE_PROFILE: reopen this choice; profiles or authority changed."
                 )
+            if (
+                kind == "callsign"
+                and str(target) in load_state(connection, self.store.campaign_id).sheets
+            ):
+                raise WorkflowError("This Newgirl has already activated.")
             for row in self._latest(connection, viewer.user_id):
                 same = (
                     row["source_id"] == str(viewer.user_id)
@@ -246,10 +332,19 @@ class SharedSetupService:
         )
 
     def decide(
-        self, viewer: GuildViewer, key: str, identity: str, revision: int, decision: Decision
+        self,
+        viewer: GuildViewer,
+        key: str,
+        identity: str,
+        revision: int,
+        decision: Decision,
+        *,
+        allow_legacy_callsign: bool = True,
     ) -> dict[str, Any]:
         def authorize(connection: Connection) -> None:
             row = self._party(connection, viewer, identity)
+            if row["kind"] == "callsign" and not allow_legacy_callsign:
+                raise WorkflowError("The assigned Mentor files the callsign in Campaign Setup.")
             if decision == "accept" and (
                 row["state"] not in ("pending", "accepted") or self._stale(connection, row)
             ):
@@ -259,6 +354,16 @@ class SharedSetupService:
             row = self._party(connection, viewer, identity)
             if row["revision"] != revision:
                 raise WorkflowError("STALE_REVISION: reopen /character requests.")
+            if row["kind"] == "callsign":
+                if row["target_id"] in load_state(connection, self.store.campaign_id).sheets:
+                    raise WorkflowError("This Newgirl has already activated.")
+                if (
+                    connection.scalar(
+                        sa.select(t.events.c.kind).where(t.events.c.id == row["event_id"])
+                    )
+                    == MENTOR_CALLSIGN_FILED
+                ):
+                    raise WorkflowError("The assigned Mentor files the callsign in Campaign Setup.")
             recipient = row["target_id"] == str(viewer.user_id)
             if decision == "accept" and recipient and row["state"] == "pending":
                 if self._stale(connection, row):
@@ -307,7 +412,6 @@ class SharedSetupService:
             ):
                 return {"higher": state["handler_id"] == viewer.user_id, "basis": "Handler"}
             from girlframe.engine.m2 import higher
-            from girlframe.services.m2_state import load_state
 
             canonical = load_state(connection, self.store.campaign_id)
             if str(viewer.user_id) in canonical.sheets and str(target) in canonical.sheets:

@@ -2396,7 +2396,7 @@ export function renderPilotBondSetup(target, state, send, synchronize) {
 }
 
 const setupLabels = {
-  court:"Red Queen Court assignment", callsign:"Mentor callsign",
+  court:"Red Queen Court assignment",
   princess_peer:"Princess standard · bonded pilot", princess_handler:"Princess standard · Handler",
   vatgrown_handler:"Vatgrown investor desires · Handler",
 };
@@ -2427,15 +2427,12 @@ export function renderEnrollmentChoices(target, work, send) {
     panel.append(element("h3", setupLabels[proposal.kind] + " · " + proposal.callsign));
     const editor = form(panel, "File your choice", values => {
       const choice = proposal.kind === "court" ? {role:values.get("role")}
-        : proposal.kind === "callsign" ? {callsign:values.get("callsign")}
         : proposal.kind === "vatgrown_handler" ? {slots:values.getAll("desires").map(Number)}
         : {slot:Number(values.get("standard")), custom:values.get("custom") ?? ""};
       submit({operation:"propose",kind:proposal.kind,target:proposal.target,context:proposal.context,choice});
     });
     if (proposal.kind === "court") {
       offDutySelect(editor,"role","Choose an external Court role",work.roles.map(role => [role,role]),{required:true});
-    } else if (proposal.kind === "callsign") {
-      input(editor,"callsign","Mentor-assigned callsign","",32);
     } else if (proposal.kind === "vatgrown_handler") {
       offDutySelect(editor,"desires","Choose one or two investor desires",work.desires.map((name,i) => [i,name]),{required:true,multiple:true});
     } else {

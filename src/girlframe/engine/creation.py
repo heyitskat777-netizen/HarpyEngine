@@ -179,8 +179,4 @@ class CreationDraft(BaseModel):
             x.startswith("court:") for x in self.shared_tokens
         ):
             missing.append("accepted external Court assignment")
-        if self.girl_playbook == "NEWGIRL" and not any(
-            x.startswith("callsign:") for x in self.shared_tokens
-        ):
-            missing.append("accepted Mentor callsign")
         return missing

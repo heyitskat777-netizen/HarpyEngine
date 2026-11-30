@@ -130,6 +130,13 @@ class EnrollmentChoices:
                             if str(viewer.user_id) == current["target_id"]
                             else ["withdraw"]
                         )
+                    elif current["state"] == "accepted":
+                        context, name = self.shared.prepare_mentor_callsign(
+                            connection, mentor_id, owner
+                        )
+                        row["activation_callsign"] = name or pilot["callsign"]
+                        if owns_decision:
+                            row["callsign_edit"] = {"target": str(owner), "context": context}
             rows.append(row)
         return {"records": rows}
 
@@ -195,17 +202,22 @@ class EnrollmentChoices:
             current = roster.get(str(viewer.user_id))
             handler_revision, appointment = self.handler.current(c)
             is_handler = appointment.handler_id == viewer.user_id
-            shared = self.shared.list(viewer)
+            court = [
+                row
+                for row in self.shared.list(viewer)
+                if row["kind"] == "court"
+                and row["state"] in ("accepted", "pending")
+                and not row["stale"]
+            ]
             coordinated = [
                 row | {"stale": self.coordination._stale(c, row)}
                 for row in self.coordination._latest(c, viewer.user_id)
             ]
             choices = self.coordination.tasks(c, viewer)
         work = []
-        for row in shared:
-            owner = row["source_id"] if row["kind"] == "court" else row["target_id"]
-            if owner not in active and not row["stale"] and row["state"] in ("accepted", "pending"):
-                work.append(self.request(row, "shared", row["kind"], "target_id", viewer))
+        for row in court:
+            if row["source_id"] not in active:
+                work.append(self.request(row, "shared", "court", "target_id", viewer))
         for row in coordinated:
             if (
                 row["owner_id"] not in active
@@ -214,44 +226,24 @@ class EnrollmentChoices:
             ):
                 work.append(self.request(row, "coordination", row["role"], "owner_id", viewer))
 
-        current_requests = [
-            item
-            for item in shared
-            if item["state"] in ("accepted", "pending") and not item["stale"]
-        ]
-        has_court = any(
-            item["kind"] == "court" and item["source_id"] == str(viewer.user_id)
-            for item in current_requests
-        )
-        mentor_names = {
-            item["target_id"] for item in current_requests if item["kind"] == "callsign"
-        }
         proposals = []
-        for target, row in roster.items():
-            if target == str(viewer.user_id):
-                continue
-            possible = []
-            if (
-                current
-                and current["frame_playbook"] == "THE RED QUEEN"
-                and str(viewer.user_id) not in active
-                and not has_court
-            ):
-                possible.append("court")
-            if (
-                row["girl_playbook"] == "NEWGIRL"
-                and target not in active
-                and target not in mentor_names
-            ):
-                possible.append("callsign")
-            for kind in possible:
+        author = str(viewer.user_id)
+        if (
+            current
+            and current["frame_playbook"] == "THE RED QUEEN"
+            and author not in active
+            and not any(row["source_id"] == author for row in court)
+        ):
+            for target, row in roster.items():
+                if target == author:
+                    continue
                 try:
-                    context = self.shared.prepare(viewer, int(target), kind)
+                    context = self.shared.prepare(viewer, int(target), "court")
                 except WorkflowError:
                     continue
                 proposals.append(
                     {
-                        "kind": kind,
+                        "kind": "court",
                         "target": target,
                         "callsign": row["callsign"],
                         "context": context,
@@ -327,8 +319,21 @@ class EnrollmentChoices:
     def perform(self, viewer, key, data):
         op = data.get("operation")
         if op == "decide":
-            service = {"shared": self.shared, "coordination": self.coordination}[data["family"]]
-            return service.decide(viewer, key, data["id"], data["revision"], data["decision"])
+            args = (viewer, key, data["id"], data["revision"], data["decision"])
+            if data["family"] == "shared":
+                return self.shared.decide(*args, allow_legacy_callsign=False)
+            if data["family"] == "coordination":
+                return self.coordination.decide(*args)
+        if op == "mentor-callsign":
+            if data.keys() != {"operation", "target", "context", "callsign"}:
+                raise ValueError("Use the current callsign record from Campaign Setup.")
+            return self.shared.file_mentor_callsign(
+                viewer,
+                key,
+                _snowflake(data["target"]),
+                data["context"],
+                CallsignChoice(callsign=data["callsign"]),
+            )
         if op == "mentor":
             return self.handler.mentor(
                 viewer,
@@ -349,15 +354,14 @@ class EnrollmentChoices:
         if op == "propose":
             kind, target = data["kind"], int(data["target"])
             choice = json.dumps(data["choice"])
-            if kind in ("court", "callsign"):
-                model = CourtChoice if kind == "court" else CallsignChoice
+            if kind == "court":
                 return self.shared.propose(
                     viewer,
                     key,
                     target,
                     kind,
                     data["context"],
-                    model.model_validate_json(choice),
+                    CourtChoice.model_validate_json(choice),
                 )
             if kind in ("princess_peer", "princess_handler", "vatgrown_handler"):
                 model = DesireChoice if kind == "vatgrown_handler" else StandardChoice

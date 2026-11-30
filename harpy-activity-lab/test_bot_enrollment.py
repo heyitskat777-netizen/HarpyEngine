@@ -307,9 +307,11 @@ def test_newgirl_mentor_is_bot_owned_callsign_remains_player_owned(ledger):
     assert count(ledger, tables.creation_drafts) == 0
 
 
-def test_mentor_desk_uses_incoming_approved_bond_after_reopening(tmp_path):
+@pytest.mark.parametrize("replace_callsign", [False, True])
+def test_mentor_desk_uses_incoming_approved_bond_after_reopening(tmp_path, replace_callsign):
     from http import HTTPStatus
 
+    from player_setup import OWNER_CREATION_FIELDS
     from test_campaign_role_access import request, role_activity
     from test_handler_pilot_view import login
 
@@ -321,6 +323,7 @@ def test_mentor_desk_uses_incoming_approved_bond_after_reopening(tmp_path):
         mentor = login(host, "invited")
         observer = login(host, "handler")
         query = "?campaign=" + request(host, "/api/campaigns", learner)["campaigns"][0]["id"]
+        choices_path = setup + "/creation-choice" + query
         for token, callsign, girl in ((learner, "LEARNER", "NEWGIRL"), (mentor, "MENTOR", "AM")):
             profile = request(host, setup + query, token)
             request(
@@ -357,6 +360,8 @@ def test_mentor_desk_uses_incoming_approved_bond_after_reopening(tmp_path):
         (pending,) = request(host, desk + query, learner)["records"]
         assert pending["state"] == "pending" and pending["waiting_on"] == "LEARNER"
         assert pending["decisions"] == ["accept", "decline"] and "offer" not in pending
+        (mentor_pending,) = request(host, desk + query, mentor)["records"]
+        assert "callsign_edit" not in mentor_pending
         (owner_view,) = request(host, desk + query, observer)["records"]
         assert owner_view["state"] == "pending"
         assert not {"prompt", "context", "decisions", "record"} & owner_view.keys()
@@ -367,17 +372,115 @@ def test_mentor_desk_uses_incoming_approved_bond_after_reopening(tmp_path):
         assert len(enrollment["bonds"]) == 1
         assert enrollment["bonds"][0]["primary_eligible"]
         assert all("countersigned Bond" not in issue for issue in enrollment["review"]["issues"])
-        mentor_choices = request(host, setup + query, mentor)["creation_choices"]["proposals"]
-        assert any(
-            choice["kind"] == "callsign" and choice["target"] == entry["newgirl"]["id"]
-            for choice in mentor_choices
+        draft = {
+            key: value
+            for key, value in selected("NEWGIRL", "JANUS").model_dump(mode="json").items()
+            if key in OWNER_CREATION_FIELDS
+        }
+        draft["prior_missions"] = [
+            {"user_id": item["id"], "character_revision": item["revision"], "missions": 0}
+            for item in enrollment["enrollment"]["cadre"]
+        ]
+        draft["cadre_discussed"] = True
+        request(
+            host,
+            setup + "/build" + query,
+            learner,
+            {
+                "revision": enrollment["revision"],
+                "character_revision": enrollment["character_revision"],
+                "draft": draft,
+            },
         )
+        review = request(host, setup + query, learner)["review"]
+        assert review["ready"], review["issues"]
+        request(
+            host,
+            setup + "/review" + query,
+            learner,
+            {"revision": review["revision"], "fingerprint": review["fingerprint"]},
+        )
+        (mentor_row,) = request(host, desk + query, mentor)["records"]
+        assert mentor_row["activation_callsign"] == "LEARNER"
+        assert mentor_row["callsign_edit"]["target"] == entry["newgirl"]["id"]
+        (learner_row,) = request(host, desk + query, learner)["records"]
+        assert "callsign_edit" not in learner_row
+        payload = {
+            "operation": "mentor-callsign",
+            **mentor_row["callsign_edit"],
+            "callsign": "ISSUED",
+        }
+        request(host, choices_path, learner, payload, HTTPStatus.CONFLICT)
+        request(host, choices_path, observer, payload, HTTPStatus.CONFLICT)
+        if replace_callsign:
+            key = str(uuid4())
+            filed = request(host, choices_path, mentor, payload, key=key)
+            assert request(host, choices_path, mentor, payload, key=key) == filed
+            assert filed["state"] == "accepted"
+            (mentor_row,) = request(host, desk + query, mentor)["records"]
+            assert mentor_row["activation_callsign"] == "ISSUED"
+            request(host, choices_path, mentor, payload, HTTPStatus.CONFLICT)
+            payload |= mentor_row["callsign_edit"] | {"callsign": "FINAL"}
+            updated = request(host, choices_path, mentor, payload)
+            assert updated == filed | {"revision": filed["revision"] + 1}
+            request(
+                host,
+                choices_path,
+                learner,
+                {
+                    "operation": "decide",
+                    "family": "shared",
+                    "id": updated["id"],
+                    "revision": updated["revision"],
+                    "decision": "withdraw",
+                },
+                HTTPStatus.CONFLICT,
+            )
+            (observed,) = request(host, desk + query, observer)["records"]
+            assert "activation_callsign" not in observed and "callsign_edit" not in observed
+            request(
+                host,
+                setup + "/activate" + query,
+                learner,
+                {"fingerprint": review["fingerprint"]},
+                HTTPStatus.CONFLICT,
+            )
     with role_activity(tmp_path, bot_handler=True) as host:
         learner = login(host, "role-pilot")
+        mentor = login(host, "invited")
         (accepted,) = request(host, desk + query, learner)["records"]
         assert accepted["state"] == "accepted" and accepted["depth"] == "Personal"
         assert accepted["record"] == {"id": receipt["id"], "revision": receipt["revision"] + 1}
         assert accepted["context"] == private_context
+        callsign = "FINAL" if replace_callsign else "LEARNER"
+        assert accepted["activation_callsign"] == callsign
+        enrollment = request(host, setup + query, learner)
+        assert not any(
+            row["kind"] == "callsign" for row in enrollment["creation_choices"]["requests"]
+        )
+        review = enrollment["review"]
+        assert review["ready"] and review["saved"] == (not replace_callsign)
+        if replace_callsign:
+            request(
+                host,
+                setup + "/review" + query,
+                learner,
+                {"revision": review["revision"], "fingerprint": review["fingerprint"]},
+            )
+        (editable,) = request(host, desk + query, mentor)["records"]
+        request(host, setup + "/activate" + query, learner, {"fingerprint": review["fingerprint"]})
+        assert not request(host, desk + query, mentor)["records"]
+        request(
+            host,
+            choices_path,
+            mentor,
+            {"operation": "mentor-callsign", **editable["callsign_edit"], "callsign": "TOO LATE"},
+            HTTPStatus.CONFLICT,
+        )
+    with role_activity(tmp_path, bot_handler=True) as reopened:
+        learner = login(reopened, "role-pilot")
+        active = request(reopened, setup + query, learner)
+        assert active["stage"] == "active" and active["callsign"] == callsign
 
 
 def test_cadre_uses_current_bond_depth_and_mentor_roles(ledger):

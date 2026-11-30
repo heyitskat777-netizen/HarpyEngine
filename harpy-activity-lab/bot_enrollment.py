@@ -268,7 +268,7 @@ class BotEnrollment:
                         actions.append("WING PLACEMENT FILED")
                     except WorkflowError as error:
                         blocked.append(str(error))
-            # Handler nominates; the Mentor still chooses the callsign and the Newgirl answers.
+            # Handler nominates; any callsign replacement belongs to the assigned Mentor.
             _, setup, roster, state = self.snapshot()
             for uid, row in sorted(roster.items()):
                 if (
@@ -311,7 +311,7 @@ class BotEnrollment:
                         mentor,
                     )
                     actions.append(
-                        "Mentor assigned; its callsign choice remains with the Mentor and Newgirl."
+                        "Mentor assigned. The Mentor can file a callsign in Campaign Setup."
                     )
                 except WorkflowError as error:
                     blocked.append(str(error))
