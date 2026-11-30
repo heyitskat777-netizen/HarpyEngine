@@ -461,6 +461,7 @@ class ActivityShadowReview:
             persona=request.persona,
             playbook_profile=request.playbook_profile,
             character_notes=request.character_notes,
+            pilot_update=request.pilot_update,
             character_setup=request.persona.profile.character_setup if request.persona else None,
             references=request.context.references,
             private_memories=request.closed_scene_reports,

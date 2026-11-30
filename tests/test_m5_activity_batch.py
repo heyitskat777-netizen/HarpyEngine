@@ -23,7 +23,9 @@ from girlframe.engine.m2 import PlayInput
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.engine.m3_world_state import Faction
 from girlframe.engine.pilot_portrayal import PILOT_PORTRAYALS
+from girlframe.engine.session_zero import CharacterNotes
 from girlframe.services.campaign_difficulty import EVENT, opening
+from girlframe.services.character_direction import CharacterDirectionService, DirectionEdit
 from girlframe.services.director_time import scene_time
 from girlframe.services.onboarding import WorkflowError
 
@@ -140,11 +142,44 @@ def relay(ledger, request):
     trial = RelayRehearsal(ledger, "Advocate" if variant in {"unframed", "reviewed"} else variant)
     trial.calls = []
     trial.output = WAIT
-    zero, approved = trial.setup(facilitator=ADMIN if variant == "reviewed" else None)
+    zero, approved = trial.setup(facilitator=ADMIN.user_id if variant == "reviewed" else None)
     trial.dispatch(zero, approved)
     if variant != "unframed":
         publish_opening(trial.app, trial.scene, FACILITATOR)
     return trial
+
+
+def test_handler_review_uses_only_the_addressed_pilots_latest_shared_update(relay):
+    direction = CharacterDirectionService(relay.store)
+
+    def file(viewer, key, note, sharing):
+        with relay.store.engine.connect() as c:
+            current = direction.owner_view(c, viewer, state(relay.game))
+        assert current is not None
+        direction.save(
+            viewer,
+            key,
+            DirectionEdit(
+                character=current["character"],
+                revision=current["revision"],
+                notes=CharacterNotes(goal="Worksheet only"),
+                draft_update=note,
+                sharing=sharing,
+            ),
+        )
+
+    file(PLAYER, "older-update", "Old update", "share")
+    file(PLAYER, "latest-update", "An offer to regroup would help.", "share")
+    file(PLAYER, "draft-update", "Unshared draft", "keep")
+    file(OTHER, "other-update", "Other pilot's update", "share")
+    relay.line("current-request", PLAYER, "Handler, what should I do with the battery?")
+    relay.run_batch()
+    packet = relay.calls[-1]
+    assert packet["pilot_update"]["text"] == "An offer to regroup would help."
+    assert all(
+        note not in str(packet)
+        for note in ("Old update", "Unshared draft", "Other pilot's update", "Worksheet only")
+    )
 
 
 @pytest.mark.parametrize("relay", ["unframed"], indirect=True)

@@ -44,11 +44,17 @@ class CharacterNotes(Model):
     hook: CharacterNote = ""
     spotlight: CharacterNote = ""
     relationships: CharacterNote = Field(default="", exclude_if=lambda value: not value)
+    portrayal: CharacterNote = Field(default="", exclude_if=lambda value: not value)
 
     @property
     def filed(self) -> bool:
-        values = (self.goal, self.hook, self.spotlight, self.relationships)
+        values = (self.goal, self.hook, self.spotlight, self.relationships, self.portrayal)
         return any(value.strip() for value in values)
+
+
+class HandlerUpdate(Model):
+    text: CharacterNote
+    filed_at: str
 
 
 class SheetReference(Model):

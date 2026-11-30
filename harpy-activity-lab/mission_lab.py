@@ -80,6 +80,7 @@ from girlframe.database.connection import create_database_engine
 from girlframe.discord_adapter.config import BotPolicy
 from girlframe.engine.rules_registry import Registry
 from girlframe.engine.session_zero import CHARACTER_NOTES_LIMIT, CharacterNotes
+from girlframe.services.character_direction import DIRECTION_EDIT_LIMIT
 from girlframe.services.handler_setup import HandlerService
 from girlframe.services.ledger import CampaignLedger
 from girlframe.services.m2_state import load_state
@@ -2819,7 +2820,9 @@ def serve(
                     key = self.desk_command_key(key)
                     step = path.rsplit("/", 1)[1]
                     data = self.read_object(
-                        32768
+                        DIRECTION_EDIT_LIMIT
+                        if step == "character-direction"
+                        else 32768
                         if step
                         in (
                             "build",

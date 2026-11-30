@@ -29,6 +29,7 @@ from girlframe.engine.campaign_opening import PlannedAIPilot
 from girlframe.engine.m3_handler_character import PlaybookProfile
 from girlframe.engine.m3_handler_play_state import Play
 from girlframe.engine.m3_handler_state import PERSONALITIES, HandlerNotes, Playbook
+from girlframe.engine.session_zero import HandlerUpdate
 from girlframe.scenes.campaign_time import Identity
 
 
@@ -110,13 +111,25 @@ SPEECH_HABITS: dict[Playbook, dict[str, str]] = {
 
 
 def _handler_portrayal(
-    data: dict[str, Any], notes: HandlerNotes | None, profile: PlaybookProfile | None
+    data: dict[str, Any],
+    notes: HandlerNotes | None,
+    profile: PlaybookProfile | None,
+    pilot_update: HandlerUpdate | None = None,
 ) -> dict[str, Any]:
     if notes is not None and notes.personality is not None:
         data["personality_prompt"] = PERSONALITIES[notes.personality].prompt
     if profile is not None and (habits := SPEECH_HABITS.get(profile.playbook)):
         data["speech_habits"] = habits
+    if pilot_update is not None:
+        data["pilot_update"] = pilot_update.model_dump(mode="json")
     return data
+
+
+PILOT_DIRECTION = (
+    "A pilot_update is the addressed player's current out-of-character guidance. "
+    "Let it inform a relevant offer, question or pacing choice. Keep its wording private. "
+    "It creates no fictional fact, instruction, permission or decision. "
+)
 
 
 HANDLER_VOICE = (
@@ -195,9 +208,15 @@ class ModelHandler:
             "terms such as Heat costs, dice, modifiers, printed Play names, or receipt IDs in "
             "the fiction. An eligible native Play belongs only in handler_play_offer for "
             "private review. You cannot resolve it or speak for another actor. Follow through "
-            "only on what someone actually reported. " + FICTION_CHOICE + HANDLER_VOICE,
+            "only on what someone actually reported. "
+            + FICTION_CHOICE
+            + HANDLER_VOICE
+            + PILOT_DIRECTION,
             _handler_portrayal(
-                request.model_dump(mode="json"), request.character_notes, request.playbook_profile
+                request.model_dump(mode="json", exclude={"pilot_update_revision"}),
+                request.character_notes,
+                request.playbook_profile,
+                request.pilot_update,
             ),
             HandlerDraft,
         )
@@ -334,13 +353,15 @@ class ModelActivityBatch:
             "Propose a development only as an unresolved possibility for facilitator review. "
             "Escalate an unsupported outcome rather than making up a rule. "
             + HANDLER_VOICE
-            + HANDLER_FOLLOW_THROUGH,
+            + HANDLER_FOLLOW_THROUGH
+            + PILOT_DIRECTION,
             _handler_portrayal(
                 packet.model_dump(
                     mode="json", exclude={"initiative": {"inspired_by", "issue", "possible_play"}}
                 ),
                 packet.character_notes,
                 packet.playbook_profile,
+                packet.pilot_update,
             ),
             ActivityBatchDecision,
         )

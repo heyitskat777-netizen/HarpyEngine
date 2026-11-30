@@ -16,6 +16,7 @@ from girlframe.ai.worldbuilding import DevelopmentAction
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.engine.m3_handler_character import Cue, PlaybookProfile
 from girlframe.engine.m3_handler_state import HandlerNotes
+from girlframe.engine.session_zero import HandlerUpdate
 from girlframe.scenes.opening import SceneOpening
 
 
@@ -128,6 +129,7 @@ class ActivityBatchPacket(Contract):
     persona: HandlerPersona | None
     playbook_profile: PlaybookProfile | None
     character_notes: HandlerNotes | None
+    pilot_update: HandlerUpdate | None = Field(default=None, exclude=True)
     character_setup: CharacterSetup | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

@@ -34,6 +34,7 @@ from girlframe.engine.session_zero import (
 from girlframe.services import campaign_time_history as calendar
 from girlframe.services import session_zero_opening as introduction
 from girlframe.services.campaign_difficulty import historical_mission, opening
+from girlframe.services.character_direction import CharacterDirectionService
 from girlframe.services.creation_review import CreationReviewService
 from girlframe.services.handler_setup import HandlerService, princess_needs_ace
 from girlframe.services.m2_game import GameService
@@ -56,6 +57,7 @@ class SessionZeroService:
         self.store = store
         self.handler = HandlerService(store)
         self.reviews = CreationReviewService(store)
+        self.direction = CharacterDirectionService(store)
         self.group_owner = group_owner
         self.setup_organizer = setup_organizer
 
@@ -317,7 +319,7 @@ class SessionZeroService:
             or current != SessionZero(revision=current.revision, members=current.members)
         ):
             return None
-        members: dict[str, bool] = {
+        members = {
             user_id: active
             for user_id, active in c.execute(
                 sa.select(t.members.c.user_id, t.members.c.active).where(
@@ -471,6 +473,10 @@ class SessionZeroService:
             sheet = self._sheet(c, load_state(c, self.store.campaign_id), viewer.user_id)
             if submission is None or submission.sheet != sheet:
                 raise WorkflowError("Attach your current character sheet before adding input.")
+            if sheet.kind == "active" and self.direction.stored(
+                c, str(viewer.user_id), sheet.character
+            ):
+                raise WorkflowError("Edit the current Character Direction from Pilot Profile.")
             submission.notes = (
                 notes
                 if includes_relationships
@@ -813,10 +819,16 @@ class SessionZeroService:
         for uid in current.pilots:
             owner = str(uid)
             statuses[owner] = "pending"
+            active = game.sheets.get(owner)
+            if active and active.character_id:
+                direction = self.direction.stored(c, owner, active.character_id)
+                if direction is not None:
+                    if direction.notes.filed:
+                        statuses[owner] = "filed"
+                    continue
             submission = current.submissions.get(owner)
             if submission is None or not submission.notes.filed:
                 continue
-            active = game.sheets.get(owner)
             character = (
                 active.character_id or active.source_fingerprint
                 if active is not None
@@ -889,13 +901,24 @@ class SessionZeroService:
                 own = current.submissions.get(str(viewer.user_id))
                 anchor = calendar.anchor(c, self.store.campaign_id) if record else None
                 campaign = load_state(c, self.store.campaign_id)
+                active = campaign.sheets.get(str(viewer.user_id))
+                direction = (
+                    self.direction.stored(c, str(viewer.user_id), active.character_id)
+                    if active and active.character_id
+                    else None
+                )
                 ranked = self._status_recommendation(c, current.members)
                 status_profiles = {item["owner"]: item["callsign"] for item in ranked}
                 result.update(
                     profile=proposal.model_dump() if proposal else None,
                     sheets=submissions,
                     input_status=self._input_status(c, current, campaign),
-                    own_notes=own.notes.model_dump() if own else {},
+                    own_notes=direction.notes.model_dump()
+                    if direction
+                    else own.notes.model_dump()
+                    if own
+                    else {},
+                    direction_on_profile=active is not None,
                     goals=current.goals,
                     difficulty=current.difficulty,
                     difficulty_options=DIFFICULTY_DESCRIPTIONS,
@@ -961,6 +984,11 @@ class SessionZeroService:
             statuses = self._submissions(c, current)
             if not statuses or any(x != "attached" for x in statuses.values()):
                 raise WorkflowError("Every listed Pilot must attach their current character sheet.")
+            for owner, submission in current.submissions.items():
+                if submission.sheet.kind == "active":
+                    direction = self.direction.stored(c, owner, submission.sheet.character)
+                    if direction is not None:
+                        submission.notes = direction.notes
             return current, opening(c, self.store.campaign_id)
 
     def generate(self, viewer: GuildViewer, expected: int) -> str:
@@ -988,19 +1016,33 @@ class SessionZeroService:
                     if statuses.get(uid) == "attached" or filed.get(owner) == "filed"
                     else None
                 )
-                sheet = submission.sheet if submission else state.sheets.get(owner)
+                active = state.sheets.get(owner)
+                direction = (
+                    self.direction.stored(c, owner, active.character_id)
+                    if active and active.character_id
+                    else None
+                )
+                sheet = submission.sheet if submission and not direction else active
                 callsign = sheet.callsign if sheet else roster.get(uid, {}).get("callsign")
                 pilot = {
                     "id": owner,
                     "callsign": callsign if callsign and callsign.casefold() != "recruit" else None,
                     "answers": None,
                 }
-                if submission and submission.notes.filed:
+                notes = direction.notes if direction else submission.notes if submission else None
+                if direction and active and notes and notes.filed:
+                    pilot.update(
+                        girl=active.girl,
+                        frame=active.frame,
+                        kind="active",
+                        answers=notes.model_dump(mode="json"),
+                    )
+                elif submission and notes and notes.filed:
                     pilot.update(
                         girl=submission.sheet.girl,
                         frame=submission.sheet.frame,
                         kind=submission.sheet.kind,
-                        answers=submission.notes.model_dump(mode="json"),
+                        answers=notes.model_dump(mode="json"),
                     )
                 pilots.append(pilot)
             appointed = self.handler.current(c)[1].handler_id
@@ -1108,6 +1150,7 @@ def _worksheet(
             ("Story hook", item.notes.hook),
             ("Desired spotlight", item.notes.spotlight),
             ("Relationships with other characters", item.notes.relationships),
+            ("Portrayal notes", item.notes.portrayal),
         ):
             if value.strip():
                 lines.append(f"**{label}**\n\n{_text(value)}")

@@ -41,7 +41,6 @@ from girlframe.services.director_session import DirectorSessionService
 from girlframe.services.m3_handler_plays import HandlerPlayService
 from girlframe.services.m3_missions import MissionService
 from girlframe.services.m3_punishments import PunishmentService
-from girlframe.services.read_only_bot import GuildViewer
 from girlframe.services.session_zero import SessionZeroService
 
 PILOTS = {"Lark": PLAYER, "Kite": OTHER}
@@ -259,7 +258,7 @@ class Rehearsal:
             self.game.join_scene(actor, f"join:{label}:{actor.user_id}", self.scene_channel)
         configure(self.app, scene)
 
-    def setup(self, *, facilitator: GuildViewer | None = None):
+    def setup(self, *, facilitator=None):
         zero = SessionZeroService(self.store)
         zero.set_group(ADMIN, "start-group", 0, (1, 2, 3))
         zero.propose(
@@ -277,13 +276,9 @@ class Rehearsal:
             zero.view(ADMIN)["revision"],
             self.brief.goals,
             "narrative",
-            facilitator=facilitator.user_id if facilitator is not None else None,
+            facilitator=facilitator,
         )
-        if facilitator is None:
-            agree(zero)
-        else:
-            plan = zero.view(facilitator)["plan_proposal"]
-            zero.decide_plan(facilitator, f"plan-{facilitator.user_id}", plan, approve=True)
+        agree(zero)
         complete(zero)
         opening = zero.view(ADMIN)["opening"]
         self.scene = opening["scene"]

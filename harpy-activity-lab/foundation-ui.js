@@ -104,6 +104,7 @@ function readFile(panel, rows) {
     list.append(element("dt", label), detail);
   }
   panel.append(list);
+  return list;
 }
 
 const playSymbols = {
@@ -1595,6 +1596,128 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     return list;
   }
 
+  function renderCharacterDirection(direction) {
+    const section = element("section", undefined, "profile-direction");
+    section.append(element("h3", "Character Direction"));
+    const summary = readFile(section, [
+      ["Current goal", direction.notes.goal.trim() || "No entry"],
+      ["Relationships", direction.notes.relationships?.trim() || "No entry"],
+    ]);
+    summary.classList.add("profile-direction-summary");
+    const hasDraft = direction.draft_update.trim() && direction.draft_update !== direction.shared_update?.text;
+    const update = element("div", undefined, "stamped-row profile-direction-update");
+    update.append(element("span", "Handler update"), recordStatus(
+      direction.shared_update ? hasDraft ? "Shared note + private draft" : "Shared with Handler"
+        : hasDraft ? "Private draft" : "No entry", {stamp:true},
+    ));
+    section.append(update);
+
+    const actions = element("div", undefined, "profile-actions");
+    const key = "character-direction:" + direction.character;
+    const editor = element("form", undefined, "profile-direction-editor");
+    const revision = element("input");
+    revision.type = "hidden";
+    revision.name = "revision";
+    revision.value = direction.revision;
+    editor.append(revision, element("p", "Your Session Zero group can read filed direction in its worksheet."));
+    const entries = element("div", undefined, "profile-direction-fields");
+    function directionField(parent, name, label, value) {
+      const field = element("label", label, "field");
+      const input = element("textarea");
+      input.name = name;
+      input.value = value ?? "";
+      input.rows = name === "draft_update" ? 4 : 3;
+      input.maxLength = direction.limit * 2;
+      function validate() {
+        input.setCustomValidity([...input.value].length > direction.limit
+          ? "Use " + direction.limit.toLocaleString() + " characters or fewer." : "");
+      }
+      input.addEventListener("input", validate);
+      input.addEventListener("change", validate);
+      field.append(input);
+      parent.append(field);
+      return input;
+    }
+    const fields = [
+      ["goal", "Character goal"], ["hook", "Story hook"],
+      ["relationships", "Relationships"], ["spotlight", "Desired spotlight"],
+      ["portrayal", "Portrayal notes"],
+    ].map(([name, label]) => [name, directionField(entries, name, label, direction.notes[name])]);
+    editor.append(entries);
+    const sharing = element("section", undefined, "profile-direction-sharing");
+    sharing.append(element("h3", "Handler update"));
+    const note = directionField(sharing, "draft_update", "What changed and why?", direction.draft_update);
+    const consent = element("label", undefined, "profile-direction-consent");
+    const share = element("input");
+    share.type = "checkbox";
+    share.name = "share";
+    share.checked = Boolean(direction.shared_update?.text === direction.draft_update);
+    consent.append(share, document.createTextNode(" Include this note in the Handler brief"));
+    sharing.append(consent, element("p", "Drafts stay on your sheet. The latest shared note stays in the brief until you replace or clear it."));
+    editor.append(sharing);
+    const sync = () => {
+      share.disabled = !note.value.trim();
+      if (share.disabled) share.checked = false;
+    };
+    note.addEventListener("input", () => {
+      share.checked = false;
+      sync();
+    });
+    note.addEventListener("change", sync);
+    sync();
+    const save = element("button", "Save direction", "primary");
+    save.type = "submit";
+    editor.append(save);
+    editor.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (save.disabled) return;
+      save.disabled = true;
+      try {
+        await send("character-direction", {
+          character:direction.character, revision:revision.value,
+          notes:Object.fromEntries(fields.map(([name, input]) => [name, input.value])),
+          draft_update:note.value, sharing:share.checked ? "share" : "keep",
+        });
+        closePopup(key);
+      } catch (error) {
+        save.disabled = false;
+        if (editor.isConnected) document.getElementById("utility-feedback").textContent = error.message;
+      }
+    });
+    const edit = popupAction("Character Direction", editor, key);
+    edit.textContent = "Edit direction";
+    edit.classList.add("primary");
+    actions.append(edit);
+
+    const brief = element("div", undefined, "profile-handler-brief");
+    if (direction.shared_update) {
+      const date = element("time", "Filed " + new Date(direction.shared_update.filed_at).toLocaleDateString());
+      date.dateTime = direction.shared_update.filed_at;
+      brief.append(date, element("p", direction.shared_update.text, "profile-handler-note"));
+      const clear = button("Clear shared update", async () => {
+        if (clear.disabled) return;
+        clear.disabled = true;
+        try {
+          await send("character-direction", {
+            character:direction.character, revision:direction.revision,
+            notes:direction.notes, draft_update:direction.draft_update, sharing:"clear",
+          });
+        } catch (error) {
+          clear.disabled = false;
+          if (brief.isConnected) document.getElementById("utility-feedback").textContent = error.message;
+        }
+      });
+      brief.append(clear);
+    } else {
+      brief.append(element("p", "No update shared with the Handler."));
+    }
+    const preview = popupAction("Handler brief", brief, key + ":brief", {compact:true});
+    preview.textContent = "Preview Handler brief";
+    actions.append(preview);
+    section.append(actions);
+    return section;
+  }
+
   function renderPeople(pilots) {
     const {pilot:selected, profile, tactical} = pilotFile(pilots);
     const file = document.getElementById("profile-data");
@@ -1617,7 +1740,10 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       } else {
         readFile(file, records);
       }
-      if (profile) renderAssetRecords(file, "Girl", profile.girl_assets ?? [], selected.own && !tactical);
+      const direction = view.folder === "profile" && selected.own && !tactical
+        ? profile?.character_direction : null;
+      const assets = direction ? element("section", undefined, "profile-girl-assets") : file;
+      if (profile) renderAssetRecords(assets, "Girl", profile.girl_assets ?? [], selected.own && !tactical);
       if (selected.own && !tactical) {
         const actions = element("div", undefined, "profile-actions");
         actions.setAttribute("role", "group");
@@ -1628,7 +1754,12 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
           restart.setAttribute("aria-haspopup","dialog");
           actions.append(restart);
         }
-        if (actions.childElementCount) file.append(actions);
+        if (actions.childElementCount) assets.append(actions);
+      }
+      if (direction) {
+        const details = element("div", undefined, "profile-detail-grid");
+        details.append(assets, renderCharacterDirection(direction));
+        file.append(details);
       }
       const specialistPlays = selected.plays?.filter(play => play.group === "girl" || play.group === "frame") ?? [];
       if (specialistPlays.length) {

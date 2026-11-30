@@ -41,8 +41,9 @@ function worksheetPilot(pilot, ai = false) {
     const record = element("article");
     const answers = element("dl");
     answers.className = "worksheet-answers";
-    for (const [key, label] of characterInput) {
+    for (const [key, label] of [...characterInput, ["portrayal", "Portrayal notes"]]) {
       const value = pilot.answers[key];
+      if (key === "portrayal" && !value?.trim()) continue;
       answers.append(element("dt", label), element("dd", value?.trim() ? value : "No answer filed"));
     }
     record.append(
@@ -1203,13 +1204,14 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     const sheets = Object.entries(state.sheets);
     const filings = Object.entries(state.input_status ?? {});
     if (filings.length) {
-      const checklist = card(row, "Character input status");
+      const checklist = card(row, "Character Direction");
+      checklist.append(element("p", "Pilots can file direction from their profile before or after the introduction."));
       const list = element("dl");
       list.className = "campaign-setup-facts";
       for (const [id, filing] of filings) {
         const entry = element("div");
         entry.className = "campaign-setup-fact stamped-row";
-        const stamp = element("dd", filing === "filed" ? "✓ Filed" : "Pending");
+        const stamp = element("dd", filing === "filed" ? "✓ Filed" : "No entry");
         stamp.className = "campaign-setup-input-status";
         stamp.dataset.status = filing;
         entry.append(element("dt", state.status_names?.[id] ?? member(id)), stamp);
@@ -1226,7 +1228,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       }
       if (canAttach) {
         sessionZeroSave(panel, "Attach my current sheet", "session-zero-attach", () => ({revision}));
-        if (state.sheets[state.viewer] === "attached") {
+        if (state.sheets[state.viewer] === "attached" && !state.direction_on_profile) {
           const notes = setupSection(body, "My character input", "campaign-setup-input");
           const limit = state.character_notes_limit ?? 400;
           notes.append(element("p", "Up to " + limit.toLocaleString() + " characters per field. "
