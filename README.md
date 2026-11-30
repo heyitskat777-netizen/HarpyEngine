@@ -359,8 +359,9 @@ validates policy/sandbox only, not schema, credentials or live guild access.
 
 Engine startup checks the authenticated application and guild and runs background
 services without changing Discord command registrations. The Activity listener
-owns `/activity-campaign create` (role and channel binding), `/activity-campaign help`,
-and `/activity-campaign launch`. The [Activity command cutover guide](harpy-activity-lab/README.md#retire-the-old-discord-command-menu)
+owns `/discord-setup` (channels, role and member assignment), `/activity-campaign create`
+(binding), `/activity-campaign help`, and `/activity-campaign launch`.
+The [Activity command cutover guide](harpy-activity-lab/README.md#retire-the-old-discord-command-menu)
 explains how to inventory and remove old guild slash commands without affecting
 global launch or unrelated commands. Gateway resume does not repeat startup or
 duplicate workers. SDK DEBUG logging must stay disabled because it can
@@ -406,8 +407,10 @@ check installation and guild ID. Errors omit raw provider bodies and private pat
 
 ## Activity commands and legacy player flow
 
-Use `/activity-campaign create` to create a campaign and bind its launch channel,
-then `/activity-campaign launch` in that channel. Gameplay, sheets, inbox and
+The Discord server owner can run `/discord-setup` to create the welcome channel,
+private campaign channel and access role, and assign that role to members. Use
+`/activity-campaign create` to bind the setup, then `/activity-campaign launch` in
+that channel. Gameplay, sheets, Inbox and
 safety controls are in the Activity. The slash commands listed below document the
 legacy offline adapter and its native workflows.
 

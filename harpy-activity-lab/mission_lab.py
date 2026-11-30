@@ -521,7 +521,7 @@ def audit(service: MissionService) -> dict:
 
 
 def serve(
-    service: MissionService,
+    service: MissionService | None,
     port: int,
     stop_on_input_close: bool,
     discord: DiscordSessions | None = None,
@@ -540,6 +540,10 @@ def serve(
     p2_fixture=False,
     p2_shadow_readiness=False,
 ) -> None:
+    if service is None and not (
+        discord and bound_roster and campaign_roles_only and campaign_bot_token
+    ):
+        raise ValueError("An unbound Activity requires the managed Discord setup bot.")
     if director is not None:
         from director_trial import discord_trial_binding
 
@@ -577,12 +581,14 @@ def serve(
     if discord and discord.config.tester_role_ids and not bound_roster:
         raise ValueError("Girl and Frame roles require the private roster campaign.")
     if campaign_roles_only:
-        with service.store.engine.connect() as connection:
-            appointed = HandlerService(service.store).current(connection)[1].handler_id
-        if appointed is None:
-            raise ValueError("The campaign requires its appointed Handler.")
-        actual_handler = GuildViewer(int(appointed), service.store.policy.guild_id, True, False)
-        viewers = dict.fromkeys(("invited", "other", "handler"), actual_handler)
+        viewers = {}
+        if service is not None:
+            with service.store.engine.connect() as connection:
+                appointed = HandlerService(service.store).current(connection)[1].handler_id
+            if appointed is None:
+                raise ValueError("The campaign requires its appointed Handler.")
+            actual_handler = GuildViewer(int(appointed), service.store.policy.guild_id, True, False)
+            viewers = dict.fromkeys(("invited", "other", "handler"), actual_handler)
     else:
         viewers = (
             director.viewers
@@ -597,8 +603,7 @@ def serve(
                 }
             )
         )
-    first, second, handler = (viewers[role] for role in ("invited", "other", "handler"))
-    if bound_roster:
+    if bound_roster and service is not None:
         enable_private_subsystems(service)
     elif director and (approval := service.store.policy.m3_approval):
         service.store.policy = service.store.policy.model_copy(
@@ -608,24 +613,27 @@ def serve(
                 )
             }
         )
-    setup = PlayerSetup(service.store, handler, first, second, bound_roster=bound_roster)
-    setup.enable_activity_records()
     battlefield = None
+    setup = None
     discord_log = logging.getLogger("harpy_activity.discord")
     diagnostics = None
-    if discord:
+    if discord and service is not None:
         diagnostics = logging.FileHandler(
             service.store.policy.sandbox / "activity-gateway.log", encoding="utf-8"
         )
         diagnostics.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
         discord_log.addHandler(diagnostics)
-    setup.enable_scene_plays(
-        scene_dice,
-        extra_channels=(PRIVATE_BATTLEFIELD_CHANNEL,) if bound_roster or director else (),
-    )
-    if director:
-        setup.scene_plays.handler_proxy = False
-    if bound_roster or director:
+    if service is not None:
+        first, second, handler = (viewers[role] for role in ("invited", "other", "handler"))
+        setup = PlayerSetup(service.store, handler, first, second, bound_roster=bound_roster)
+        setup.enable_activity_records()
+        setup.enable_scene_plays(
+            scene_dice,
+            extra_channels=(PRIVATE_BATTLEFIELD_CHANNEL,) if bound_roster or director else (),
+        )
+        if director:
+            setup.scene_plays.handler_proxy = False
+    if setup is not None and (bound_roster or director):
         battlefield = PrivateBattlefield(
             service, setup, dice=tactical_dice or scene_dice, facilities=director is not None
         )
@@ -719,16 +727,17 @@ def serve(
     participants = {
         secrets.token_urlsafe(32): (label, viewers[role])
         for role, label in (("invited", "Invited pilot"), ("other", "Other pilot"))
+        if role in viewers
     }
     if director:
         participants[secrets.token_urlsafe(32)] = ("GM and Handler", handler)
     sessions: dict[str, tuple[str, GuildViewer]] = {}
     sdk = (RUNTIME / "discord-sdk" / "embedded-app.js").read_bytes() if discord else None
     asset_version, assets = activity_assets(sdk)
-    default = ActivityCampaign(service, setup, battlefield)
-    if bound_roster:
+    default = ActivityCampaign(service, setup, battlefield) if setup is not None else None
+    if bound_roster and setup is not None:
         setup.bot_enrollment.reconcile()
-    if campaign_roles_only:
+    if campaign_roles_only and default is not None:
         from director_trial import campaign_training
 
         default.training = campaign_training(service, handler)
@@ -755,7 +764,7 @@ def serve(
             )
     runtime_lock = Lock()
     runtimes = {}
-    if campaign_roles_only and catalog:
+    if campaign_roles_only and catalog and default is not None:
         for binding in catalog.bindings(discord.config.client_id, discord.config.guild_id):
             if str(UUID(binding.id)) == str(service.store.campaign_id):
                 default.managed = True
@@ -1655,7 +1664,10 @@ def serve(
                 self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
                 return
             protected = (
-                campaign.managed and path.startswith("/api/") and path != "/api/activity/config"
+                campaign is not None
+                and campaign.managed
+                and path.startswith("/api/")
+                and path != "/api/activity/config"
             )
             with campaign.work_lock if protected else nullcontext():
                 if protected and campaign.retired:
@@ -1665,7 +1677,8 @@ def serve(
                     )
                     return
                 try:
-                    self.activate_handler_desk(request, campaign)
+                    if campaign is not None:
+                        self.activate_handler_desk(request, campaign)
                 except WorkflowError as error:
                     self.send_json(
                         HTTPStatus.CONFLICT, {"error": str(error), "handler_control_changed": True}
@@ -1676,11 +1689,11 @@ def serve(
         def get_activity(self, request, campaign):
             path = request.path
             service, setup, battlefield = (
-                campaign.service,
-                campaign.setup,
-                campaign.battlefield,
+                (campaign.service, campaign.setup, campaign.battlefield)
+                if campaign is not None
+                else (None, None, None)
             )
-            handler = setup.handler
+            handler = setup.handler if setup is not None else None
             if not discord and path.startswith("/launch/"):
                 identity = participants.get(path.removeprefix("/launch/"))
                 if identity:
@@ -1705,7 +1718,7 @@ def serve(
                     {
                         "client_id": discord.config.client_id if discord else None,
                         "allow_dm": discord.config.allow_dm if discord else False,
-                        "battlefield": battlefield is not None,
+                        "battlefield": bound_roster or battlefield is not None,
                         "bound_roster": bound_roster,
                         "director_scene": director_scene,
                         "activity_shadow": p2_shadow_readiness,
@@ -2968,8 +2981,8 @@ def serve(
                 server.shutdown()
 
             Thread(target=stop_after_eof, daemon=True).start()
-        if setup.scene_plays:
-            default.worker = setup.scene_plays.start_worker(
+        if default is not None and default.setup.scene_plays:
+            default.worker = default.setup.scene_plays.start_worker(
                 work_lock=default.work_lock if default.managed else None
             )
             workers.append(default.worker)
@@ -3077,18 +3090,20 @@ if __name__ == "__main__":
                 parser.error(str(error))
     campaign_registry = None
     registered = []
+    bot_token = (
+        os.environ.pop("GIRLFRAME_ACTIVITY_SETUP_BOT_TOKEN", None) if args.bound_roster else None
+    )
     if args.bound_roster:
         campaign_registry = CampaignRegistry(RUNTIME / "activity-campaigns.sqlite3")
         registered = campaign_registry.bindings(discord.config.client_id, discord.config.guild_id)
-        if not registered:
-            parser.error(
-                "Use the bot's /activity-campaign create command "
-                "to bind this campaign to a Discord role."
-            )
+        if not registered and not bot_token:
+            parser.error("Configure the setup bot before binding this server's first campaign.")
     service = (
         open_managed_campaign(registered[0], initialize=False)
         if registered
-        else open_campaign(campaign, roster=discord.config if args.bound_roster else None)
+        else None
+        if args.bound_roster
+        else open_campaign(campaign)
     )
     if args.audit:
         print(json.dumps(audit(service)))
@@ -3104,9 +3119,7 @@ if __name__ == "__main__":
             inbox_dms=args.inbox_dms,
             p2_fixture=args.p2_fixture,
             p2_shadow_readiness=args.p2_shadow_readiness,
-            campaign_bot_token=os.environ.pop("GIRLFRAME_ACTIVITY_SETUP_BOT_TOKEN", None)
-            if args.bound_roster
-            else None,
+            campaign_bot_token=bot_token,
             retire_legacy_commands=os.environ.get("GIRLFRAME_ACTIVITY_RETIRE_LEGACY_COMMANDS")
             == "1",
         )

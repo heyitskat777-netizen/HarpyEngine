@@ -281,6 +281,7 @@ if __name__ == "__main__":
     parser.add_argument("--bound-roster", action="store_true")
     parser.add_argument("--tester-roles", action="store_true")
     parser.add_argument("--managed-campaigns", action="store_true")
+    parser.add_argument("--empty-managed", action="store_true")
     parser.add_argument("--ai-provider-stub", action="store_true")
     parser.add_argument("--tactical-tier", choices=TACTICAL_DICE)
     parser.add_argument("--scene-tier", choices=TACTICAL_DICE)
@@ -296,6 +297,8 @@ if __name__ == "__main__":
         parser.error("--tester-roles requires --bound-roster.")
     if args.managed_campaigns and not args.bound_roster:
         parser.error("--managed-campaigns requires --bound-roster.")
+    if args.empty_managed and not args.managed_campaigns:
+        parser.error("--empty-managed requires --managed-campaigns.")
     if args.ai_provider_stub:
         if not args.managed_campaigns:
             parser.error("--ai-provider-stub requires --managed-campaigns.")
@@ -326,6 +329,27 @@ if __name__ == "__main__":
             DiscordSessions(config, offline_discord_request),
             scene_dice=FixedTacticalDice(TACTICAL_DICE["mid"]),
             director=director,
+        )
+        raise SystemExit
+    if args.empty_managed:
+        from contextlib import nullcontext
+
+        import campaign_bot
+
+        # Secure boot mode without a gateway, campaign seed or network callback.
+        def offline_commands(*_args, **_kwargs):
+            return nullcontext()
+
+        campaign_bot.serve_commands = offline_commands
+        serve(
+            None,
+            0,
+            True,
+            DiscordSessions(CONFIG, managed_discord_request),
+            bound_roster=True,
+            campaign_roles_only=True,
+            campaign_registry=CampaignRegistry(mission_lab.RUNTIME / "activity-campaigns.sqlite3"),
+            campaign_bot_token="synthetic-setup-token",
         )
         raise SystemExit
     missions = open_campaign(args.campaign, roster=CONFIG if args.bound_roster else None)
