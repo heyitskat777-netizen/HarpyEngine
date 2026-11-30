@@ -391,15 +391,16 @@ def serve_commands(
                     if inbox_notices is not None:
                         from campaign_inbox import deliver_notices, scan_notices
 
+                        guard = {"activity_work": activity_work} if activity_work else {}
                         workers.append(
                             asyncio.create_task(
                                 deliver_notices(
-                                    bot, registry, inbox_notices, notice_pending, activity_work
+                                    bot, registry, inbox_notices, notice_pending, **guard
                                 )
                             )
                         )
                         workers.append(
-                            asyncio.create_task(scan_notices(bot, scan_interactions, activity_work))
+                            asyncio.create_task(scan_notices(bot, scan_interactions, **guard))
                         )
                     try:
                         done, _ = await asyncio.wait(

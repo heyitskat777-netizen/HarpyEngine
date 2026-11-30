@@ -750,7 +750,7 @@ def test_two_views_unknown_legacy_and_racing_writes_at_actual_entry_point(instal
     assert host.apply(NEXT, quiet_seconds=1) == "already-running"
 
 
-@pytest.mark.parametrize("reason", ("stale", "disabled", "adapter-refused"))
+@pytest.mark.parametrize("reason", ("stale", "disabled", "adapter-refused", "late-discord"))
 def test_pre_stop_deferral_keeps_the_running_activity_available(install, monkeypatch, reason):
     host, meta, _ = install
     before = host.gate.status()
@@ -764,7 +764,18 @@ def test_pre_stop_deferral_keeps_the_running_activity_available(install, monkeyp
             (host.control / "enable-auto-apply").unlink(missing_ok=True)
         return check(key, sha=sha, epoch=epoch)
 
-    if reason == "adapter-refused":
+    if reason == "late-discord":
+        document = str(uuid4())
+        host.gate.enter(document, "synthetic-owner", instance="late-discord-fixture")
+        host.gate.observe_discord(before["epoch"], "late-discord-fixture", False)
+        host.gate.refresh_view(document, "synthetic-owner", depart=True)
+
+        def refused(_pid):
+            host.gate.observe_discord(before["epoch"], "late-discord-fixture", True)
+            raise updater.StopNotAttempted("The synthetic bridge did not stop the service.")
+
+        monkeypatch.setattr(host, "stop", refused)
+    elif reason == "adapter-refused":
         host.config["stop"] = [
             sys.executable,
             "-B",
@@ -776,9 +787,11 @@ def test_pre_stop_deferral_keeps_the_running_activity_available(install, monkeyp
         monkeypatch.setattr(host.gate, "recheck", expire)
     with pytest.raises(
         MaintenanceError,
-        match={"adapter-refused": "refused the update", "stale": "runtime-unknown"}.get(
-            reason, reason
-        ),
+        match={
+            "adapter-refused": "refused the update",
+            "stale": "runtime-unknown",
+            "late-discord": "activity-occupied",
+        }.get(reason, reason),
     ):
         allowed(host, NEXT)
     after = host.gate.status()

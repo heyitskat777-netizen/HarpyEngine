@@ -602,7 +602,11 @@ class Host:
             try:
                 if not alive(previous_pid):
                     raise MaintenanceError("The original Activity is no longer running.")
-                self.gate.recheck(key, sha=current, epoch=previous_epoch)
+                # The bridge proved no stop was attempted. Changed presence
+                # must defer this ticket, not strand an untouched reservation.
+                waiting = self.gate.waiting_reason(
+                    self.gate.status() | {"reservation": None}, quiet_seconds
+                )
                 self.gate.defer_before_stop(claim)
             except Exception:
                 with suppress(OSError):
@@ -612,6 +616,8 @@ class Host:
                 ) from None
             with suppress(OSError):
                 write_json(record / "status.json", status | {"phase": "deferred"})
+            if waiting:
+                raise WaitingForActivity(waiting) from None
             raise
         except Exception:
             with suppress(OSError):
