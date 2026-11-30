@@ -1,18 +1,24 @@
 name: Verified Activity release
 
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: harpy-activity-package-${{ github.ref }}
-  cancel-in-progress: true
+  group: harpy-activity-package-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
+  release-target:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require main release target
+        run: test "$GITHUB_REF" = refs/heads/main
+
   verification:
+    needs: release-target
     uses: ./.github/workflows/ci.yml
     with:
       full_suite: true

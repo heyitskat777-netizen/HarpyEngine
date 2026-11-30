@@ -35,10 +35,10 @@ BASE, NEXT = "1" * 40, "2" * 40
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def evidence():
+def evidence(event="push"):
     run = {
         "path": WORKFLOW,
-        "event": "push",
+        "event": event,
         "head_branch": "main",
         "head_sha": NEXT,
         "head_repository": {"full_name": "owner/repo"},
@@ -55,9 +55,45 @@ def evidence():
             "conclusion": "success",
             "steps": [{"name": step, "conclusion": "success"} for step in steps],
         }
-        for name, steps in updater.REQUIRED.items()
+        for name, steps in (
+            updater.SHARDED_REQUIRED if event == "workflow_dispatch" else updater.REQUIRED
+        ).items()
     ]
     return run, jobs
+
+
+def test_intentional_main_release_requires_every_exact_shard_and_aggregate():
+    run, jobs = evidence("workflow_dispatch")
+    verified_run(run, jobs, repository="owner/repo", sha=NEXT)
+
+    for missing in (
+        "verification / Full Foundation shard (7)",
+        "verification / offline-foundation",
+        "release-target",
+    ):
+        with pytest.raises(MaintenanceError, match="Missing verified job"):
+            verified_run(
+                run,
+                [job for job in jobs if job["name"] != missing],
+                repository="owner/repo",
+                sha=NEXT,
+            )
+
+    shard = next(job for job in jobs if job["name"].endswith("shard (0)"))
+    shard["steps"][0]["conclusion"] = "skipped"
+    with pytest.raises(MaintenanceError, match="Missing full verification steps"):
+        verified_run(run, jobs, repository="owner/repo", sha=NEXT)
+
+
+def test_intentional_release_rejects_non_main_and_legacy_evidence():
+    run, jobs = evidence("workflow_dispatch")
+    run["head_branch"] = "feature"
+    with pytest.raises(MaintenanceError, match="successful full release run"):
+        verified_run(run, jobs, repository="owner/repo", sha=NEXT)
+    run["head_branch"] = "main"
+    _, legacy_jobs = evidence()
+    with pytest.raises(MaintenanceError):
+        verified_run(run, legacy_jobs, repository="owner/repo", sha=NEXT)
 
 
 @pytest.mark.parametrize(

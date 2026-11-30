@@ -99,3 +99,20 @@ The hosted Windows rehearsal uses disposable Task Scheduler, DPAPI fixture
 settings, two synthetic stores, and offline substitutes for Discord and GitHub
 verification responses. It does not test the installed private launcher on the
 user's desktop or the behavior of a real Discord client.
+## Intentional releases
+
+Ordinary pushes and pull requests retain change-based verification. For a
+deployable build, open **Actions → Verified Activity release → Run workflow**
+and select `main`. Record the run URL and its exact SHA; the workflow rejects
+other branches and packages the commit captured at dispatch, not a later tip.
+The full Foundation inventory runs on eight runners, with each test file kept
+intact. Packaging requires all eight shards and the coverage check, Foundation
+static and contract checks, and both Activity suites. To retry a release, rerun
+**all jobs** so its package and shard reports are bound to the same attempt.
+
+Stage-only still follows current `main`. An eligible exact release is required;
+the host does not reuse an older release if main has moved. Install the updated
+trusted staging verifier separately before relying on dispatch-based releases
+on a host still pinned to the old verifier. The updated verifier also accepts
+complete historical push-based release evidence. No host migration or restart
+is implied by dispatching or merging the workflow change.

@@ -39,6 +39,19 @@ REQUIRED = {
     },
     "package": {"Build SHA-bound Activity and engine"},
 }
+FOUNDATION_GATE = "Verify complete exact-commit Foundation shards"
+SHARDED_REQUIRED = {
+    **REQUIRED,
+    "release-target": {"Require main release target"},
+    "verification / offline-foundation": (
+        REQUIRED["verification / offline-foundation"] - {"Full regression — final candidate"}
+    )
+    | {FOUNDATION_GATE},
+    **{
+        f"verification / Full Foundation shard ({shard})": {"Run exact-commit Foundation shard"}
+        for shard in range(8)
+    },
+}
 DATABASE_SUFFIXES = {".db", ".sqlite", ".sqlite3"}
 SIDECARS = ("-journal", "-wal", "-shm")
 BACKUP_FORMAT = "harpyengine-activity-update-backup-v1"
@@ -79,10 +92,11 @@ def queue_lock(path):
 
 
 def verified_run(run, jobs, *, repository: str, sha: str) -> None:
+    event = run.get("event")
     if (
         not SHA.fullmatch(sha)
         or run.get("path") != WORKFLOW
-        or run.get("event") != "push"
+        or event not in {"push", "workflow_dispatch"}
         or run.get("head_branch") != "main"
         or run.get("head_sha") != sha
         or (run.get("head_repository") or {}).get("full_name") != repository
@@ -90,7 +104,8 @@ def verified_run(run, jobs, *, repository: str, sha: str) -> None:
         or run.get("conclusion") != "success"
     ):
         raise MaintenanceError("There is no successful full release run for this main SHA.")
-    for name, steps in REQUIRED.items():
+    required = SHARDED_REQUIRED if event == "workflow_dispatch" else REQUIRED
+    for name, steps in required.items():
         matches = [job for job in jobs if job.get("name") == name]
         if not (
             len(matches) == 1
@@ -119,10 +134,7 @@ def release_evidence(repository: str, *, api=gh) -> tuple[str, dict, dict]:
     if not SHA.fullmatch(sha):
         raise ValueError("GitHub returned an invalid main SHA.")
     runs = json.loads(
-        api(
-            prefix + "/actions/workflows/activity-release.yml/runs"
-            f"?branch=main&event=push&head_sha={sha}"
-        )
+        api(prefix + f"/actions/workflows/activity-release.yml/runs?branch=main&head_sha={sha}")
     )["workflow_runs"]
     if not runs:
         raise EvidencePending(sha)
