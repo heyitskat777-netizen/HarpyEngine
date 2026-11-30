@@ -114,6 +114,7 @@
         <button id="specialist-work" class="workbench-action" type="button" aria-haspopup="dialog" hidden>Specialist work</button>
         <div class="campaign-menu">
           <div class="campaign-actions">
+            <button type="button" data-leave-view hidden>End Activity view</button>
             <select id="campaign-switch" aria-label="Switch campaign" hidden></select>
             <button id="open-creation-choices" type="button" aria-haspopup="dialog" hidden>Enrollment assignments</button>
           </div>
@@ -405,7 +406,8 @@
     <div class="terminal-line"><span>Foundation / Access control</span><span id="auth-state" class="terminal-state" aria-live="polite">STANDBY</span></div>
     <dl class="terminal-record"><dt>Channel</dt><dd>Personnel network</dd><dt>Clearance</dt><dd>Assigned duty group</dd></dl>
     <p id="auth-status" class="terminal-feedback" role="status">Awaiting personnel credentials.</p>
-    <div class="actions terminal-actions"><button class="primary" id="sign-in" type="button" autofocus>Present credentials</button></div>
+    <div class="actions terminal-actions"><button class="primary" id="sign-in" type="button" autofocus>Present credentials</button>
+      <button type="button" data-leave-view hidden>End Activity view</button></div>
   </div>
 </dialog>
 <dialog id="dm-campaign-dialog" class="activity-dialog terminal-dialog" aria-labelledby="dm-campaign-title">
@@ -414,7 +416,9 @@
     <div class="terminal-line"><span>Foundation / Campaign access</span><span class="terminal-state">AUTHORIZED</span></div>
     <label for="dm-campaign-select">Campaign</label>
     <select id="dm-campaign-select" required autofocus></select>
-    <div class="actions terminal-actions"><button class="primary" value="open">Open campaign file</button></div>
+    <div class="actions terminal-actions"><button class="primary" value="open">Open campaign file</button>
+      <button type="button" data-leave-view hidden>End Activity view</button></div>
+    <p data-leave-feedback role="status"></p>
   </form>
 </dialog>
 <dialog id="tactical-play-dialog" class="activity-dialog terminal-dialog" aria-labelledby="tactical-play-title">
@@ -594,6 +598,66 @@ safetyChange.addEventListener("click", () => runSafetyAction(async () => {
   if (battlefieldEnabled) tactical.reload();
 }));
 const switchKey = "harpy-activity-campaign-switch";
+let viewId = crypto.randomUUID(), platformInstance, presenceSession;
+let trackInstance = false, heartbeatPending = false, departurePending = false, viewEnded = false;
+let transferredView;
+try {
+  const saved = sessionStorage.getItem(switchKey);
+  sessionStorage.removeItem(switchKey);
+  const transfer = JSON.parse(saved);
+  if (transfer?.next === campaignId && transfer.expires > Date.now()) {
+    transferredView = transfer;
+    if (/^[a-f0-9-]{36}$/.test(transfer.view ?? "")) viewId = transfer.view;
+    platformInstance = transfer.instance;
+  }
+} catch { /* A failed transfer cannot clear the old view. */ }
+
+function presenceRequest(action) {
+  return activityFetch("/api/activity/presence", {
+    method:"POST", headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({action}),
+  });
+}
+
+function refreshInstance() {
+  if (!trackInstance || !presenceSession || viewEnded || departurePending || heartbeatPending) return;
+  heartbeatPending = true;
+  return presenceRequest("heartbeat").catch(() => {
+    // Visibility, timeout, and reconnect are not departures.
+  }).finally(() => { heartbeatPending = false; });
+}
+
+function trackAuthenticatedView(handle) {
+  presenceSession = handle;
+  if (!trackInstance) return;
+  document.querySelectorAll("[data-leave-view]").forEach(button => { button.hidden = false; });
+  refreshInstance();
+}
+
+document.querySelectorAll("[data-leave-view]").forEach(button => {
+  button.addEventListener("click", async () => {
+    if (!presenceSession || departurePending || viewEnded) return;
+    departurePending = true;
+    try {
+      const response = await presenceRequest("leave");
+      if (!response.ok || (await response.json()).active !== false) throw new Error();
+      viewEnded = true;
+      const notice = document.createElement("p");
+      notice.textContent = "HarpyEngine confirmed this view ended. Close the Discord Activity.";
+      document.body.replaceChildren(notice);
+    } catch {
+      const message = "HarpyEngine could not confirm departure. This view still counts.";
+      status.textContent = message;
+      authStatus.textContent = message;
+      document.querySelector("[data-leave-feedback]").textContent = message;
+    } finally {
+      departurePending = false;
+    }
+  });
+});
+setInterval(refreshInstance, 8000);
+window.addEventListener("online", refreshInstance);
+document.addEventListener("visibilitychange", refreshInstance);
 let displayedScenePlays;
 let displayedOffDuty;
 let displayedShowDogMail;
@@ -1582,13 +1646,19 @@ let relayCooldownUntil = 0;
 const relayDelay = () => Math.max(0, relayCooldownUntil - Date.now());
 
 async function activityFetch(path, options = {}) {
+  if (viewEnded) throw new Error("This Activity view has ended.");
   const target = new URL(path, location.origin);
   const needsRelay = /^\/api\/(?:discord\/|activity\/(?:ai-|start-fresh)|campaign-opening\/(?:session-zero|facilitator-))/.test(target.pathname);
   if (options.method === "POST" && needsRelay && relayDelay()) {
     throw new Error(`The identity relay is rate-limiting this connection. Retry in ${Math.ceil(relayDelay() / 1000)} seconds.`);
   }
   const headers = new Headers(options.headers);
-  if (session) headers.set("Authorization", `Bearer ${session}`);
+  const handle = target.pathname === "/api/activity/presence" ? presenceSession : session;
+  if (handle) headers.set("Authorization", `Bearer ${handle}`);
+  headers.set("X-Harpy-Activity-Instance", viewId);
+  if (/^[A-Za-z0-9_-]{1,128}$/.test(platformInstance ?? "")) {
+    headers.set("X-Harpy-Discord-Instance", platformInstance);
+  }
   if (pilotPerspective && /^\/api\/player-setup(?:\/|\?|$)/.test(path)) target.searchParams.set("perspective","pilot");
   if (operatorPerspective && /^\/api\/(?:player-setup|battlefield|mission-offers|mission-desk|specialist-work|campaign-opening\/intake-rulings)(?:\/|$)/.test(target.pathname)) {
     target.searchParams.set("perspective", "handler");
@@ -2789,7 +2859,9 @@ function switchCampaign(next) {
   if (next === campaignId) return;
   // Transfer only the short-lived Activity handle. The new document consumes it once.
   try {
-    sessionStorage.setItem(switchKey, JSON.stringify({session, discordUserId, next, expires:Date.now() + 30000}));
+    sessionStorage.setItem(switchKey, JSON.stringify({
+      session, discordUserId, next, expires:Date.now() + 30000, view:viewId, instance:platformInstance,
+    }));
   } catch {}
   location.replace(campaignUrl(next));
 }
@@ -2800,15 +2872,12 @@ document.getElementById("campaign-switch").addEventListener("change", event => {
 
 async function restoreCampaignSwitch() {
   if (!campaignSwitcher) return false;
-  let transfer;
-  try {
-    const saved = sessionStorage.getItem(switchKey);
-    sessionStorage.removeItem(switchKey);
-    transfer = JSON.parse(saved);
-  } catch { return false; }
-  if (!transfer || transfer.next !== campaignId || transfer.expires <= Date.now()) return false;
+  const transfer = transferredView;
+  transferredView = undefined;
+  if (!transfer || transfer.expires <= Date.now()) return false;
   session = transfer.session;
   discordUserId = transfer.discordUserId;
+  trackAuthenticatedView(session);
   try {
     await selectAvailableCampaign(discordUserId);
   } catch {
@@ -2838,6 +2907,7 @@ async function connectDiscord(clientId, allowDm, multiServer) {
     let step = "Network handshake";
     try {
       await sdk.ready();
+      platformInstance = sdk.instanceId;
       const guildId = sdk.guildId ?? null;
       if (guildId === null && !allowDm) throw new Error("Open this terminal from your assigned duty station.");
       step = "Credential challenge";
@@ -2861,6 +2931,7 @@ async function connectDiscord(clientId, allowDm, multiServer) {
         throw new Error("Credential principal changed. Reopen the terminal.");
       }
       session = authorized.session;
+      trackAuthenticatedView(session);
       discordUserId = authorized.discord_user_id;
       try {
         step = "Campaign selection";
@@ -2895,6 +2966,7 @@ async function connectDiscord(clientId, allowDm, multiServer) {
 
 async function start() {
   const config = await responseData(await activityFetch("/api/activity/config"));
+  trackInstance = config.instance_presence === true;
   if (config.director_trial) {
     const { mountDirectorTrial } = await import("/director-trial.js");
     if (!config.bound_roster) document.getElementById("campaign-name").textContent = "Foundation training";

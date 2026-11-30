@@ -290,7 +290,7 @@ class TestSceneGateway:
         raise WorkflowError("Only the configured test participants may take part.")
 
 
-def start_game_worker(game, gateway, *, work_lock=None):
+def start_game_worker(game, gateway, *, work_lock=None, activity_work=None):
     worker = GameWorker(game)
     source_pauses = SourcePauseWorker(game)
     stopped = Event()
@@ -298,11 +298,13 @@ def start_game_worker(game, gateway, *, work_lock=None):
     async def run():
         while not stopped.is_set():
             try:
-                with work_lock if work_lock is not None else nullcontext():
-                    if stopped.is_set():
-                        return
-                    await worker.tick(gateway)
-                    await source_pauses.tick(gateway)
+                with activity_work() if activity_work else nullcontext(True) as allowed:
+                    if allowed:
+                        with work_lock if work_lock is not None else nullcontext():
+                            if stopped.is_set():
+                                return
+                            await worker.tick(gateway)
+                            await source_pauses.tick(gateway)
             except Exception:
                 logger.exception("Local Activity scene worker failed")
             await asyncio.sleep(0.35)
@@ -368,8 +370,10 @@ class ScenePlays:
             self.has_channel is not None and self.has_channel(channel)
         )
 
-    def start_worker(self, *, work_lock=None):
-        return start_game_worker(self.game, self.gateway, work_lock=work_lock)
+    def start_worker(self, *, work_lock=None, activity_work=None):
+        return start_game_worker(
+            self.game, self.gateway, work_lock=work_lock, activity_work=activity_work
+        )
 
     def safety_status(self, viewer):
         return self.ledger.safety_status(viewer)

@@ -12,8 +12,9 @@ import secrets
 import sqlite3
 import subprocess
 import sys
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from dataclasses import dataclass, field
+from functools import partial
 from hashlib import sha256
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
@@ -47,8 +48,17 @@ if Path(girlframe.__file__).resolve().parent != ENGINE / "src" / "girlframe":
 import sqlalchemy as sa
 from activity_ai_trial import ActivityAITrial
 from activity_artwork import ARTWORK, CATALOG, artwork_bytes
+from activity_maintenance import (
+    DISCORD_HEADER,
+    HEADER,
+    CampaignStorage,
+    Gate,
+    MaintenanceError,
+)
+from activity_participants import discord_occupied
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from battlefield import Battlefield, BattlefieldChanged, seed_battlefield
 from campaign_registry import (
     DEFAULT_CAMPAIGN,
@@ -335,6 +345,78 @@ def restore_windows_fixture_approval(policy, registry, registry_bytes):
     )
 
 
+def verify_activity_schemas(databases):
+    expected = set(ScriptDirectory.from_config(Config(str(ENGINE / "alembic.ini"))).get_heads())
+    for database in databases:
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
+            revisions = {
+                row[0] for row in connection.execute("SELECT version_num FROM alembic_version")
+            }
+            if revisions != expected or connection.execute("PRAGMA quick_check").fetchall() != [
+                ("ok",)
+            ]:
+                raise MaintenanceError(
+                    "The installed Activity campaign schema or integrity is wrong."
+                )
+
+
+def verify_restored_runtime(source: Path) -> None:
+    from activity_campaign_archive import REGISTRY, _bindings
+
+    if (
+        not source.is_absolute()
+        or RUNTIME.is_relative_to(source)
+        or source.is_relative_to(RUNTIME)
+        or RUNTIME.is_relative_to(ENGINE)
+    ):
+        raise MaintenanceError("Backup verification requires a separate local restore.")
+    registry = RUNTIME / REGISTRY
+    rows = _bindings(registry) if registry.exists() else []
+    bindings = {f"activity-{UUID(row['id']).hex}": row for row in rows}
+    campaigns = {
+        folder.name: folder
+        for folder in (RUNTIME / "playtest-campaigns").iterdir()
+        if folder.is_dir() and any(folder.iterdir())
+    }
+    if not campaigns or len(bindings) != len(rows) or not bindings.keys() <= campaigns.keys():
+        raise MaintenanceError("The restored registry refers to an unaccounted campaign store.")
+    databases = []
+    for name, sandbox in campaigns.items():
+        database = sandbox / "missions.sqlite3"
+        policy = BotPolicy.model_validate_json((sandbox / "synthetic-policy.json").read_bytes())
+        if not database.is_file() or policy.sandbox != source / sandbox.relative_to(RUNTIME):
+            raise MaintenanceError("The restored campaign policy does not match its store.")
+        binding = bindings.get(name)
+        if (re.fullmatch(r"activity-[a-f0-9]{32}", name) and binding is None) or (
+            binding is not None
+            and (
+                UUID(binding["id"]) != policy.campaign_id
+                or binding["guild_id"] != str(policy.guild_id)
+                or binding["application_id"] != str(policy.application_id)
+            )
+        ):
+            raise MaintenanceError("The restored campaign policy does not match its registry.")
+
+        engine = sa.create_engine(
+            "sqlite://",
+            creator=partial(sqlite3.connect, database.as_uri() + "?mode=ro&immutable=1", uri=True),
+        )
+        try:
+            # Exercise the currently installed engine's table and identity checks
+            # with a read-only database. The original policy file remains unchanged.
+            OnboardingStore(engine, policy.model_copy(update={"sandbox": sandbox}))
+            with engine.connect() as connection:
+                saved = connection.execute(
+                    sa.select(tables.campaigns.c.id, tables.campaigns.c.guild_id)
+                ).all()
+                if saved != [(str(policy.campaign_id), str(policy.guild_id))]:
+                    raise MaintenanceError("The restored engine campaign identity does not match.")
+        finally:
+            engine.dispose()
+        databases.append(database)
+    verify_activity_schemas(databases)
+
+
 def open_managed_campaign(binding: CampaignBinding, *, initialize=True) -> MissionService:
     sandbox = (RUNTIME / "playtest-campaigns" / ("activity-" + UUID(binding.id).hex)).resolve()
     if initialize:
@@ -551,7 +633,12 @@ def serve(
     campaign_roles_only=False,
     p2_fixture=False,
     p2_shadow_readiness=False,
+    maintenance: Gate | None = None,
+    participant_lookup=None,
 ) -> None:
+    def guarded_work():
+        return maintenance.work(defer=True) if maintenance else nullcontext(True)
+
     if service is None and not (
         discord and bound_roster and campaign_roles_only and campaign_bot_token
     ):
@@ -746,7 +833,13 @@ def serve(
     if director:
         participants[secrets.token_urlsafe(32)] = ("GM and Handler", handler)
     sessions: dict[str, tuple[str, GuildViewer]] = {}
-    sdk = (RUNTIME / "discord-sdk" / "embedded-app.js").read_bytes() if discord else None
+    sdk = (
+        (
+            HERE / "release-sdk.js" if maintenance else RUNTIME / "discord-sdk" / "embedded-app.js"
+        ).read_bytes()
+        if discord
+        else None
+    )
     asset_version, assets = activity_assets(sdk)
     default = ActivityCampaign(service, setup, battlefield) if setup is not None else None
     if bound_roster and setup is not None:
@@ -959,7 +1052,9 @@ def serve(
                     runtime.reviewed_director = ai_trial.adapter(
                         players.game, opening_channel=SCENE, setup=players, battlefield=arena
                     )
-                runtime.worker = players.scene_plays.start_worker(work_lock=runtime.work_lock)
+                runtime.worker = players.scene_plays.start_worker(
+                    work_lock=runtime.work_lock, activity_work=guarded_work
+                )
                 workers.append(runtime.worker)
                 runtimes[binding.id] = runtime
                 return runtime
@@ -1073,6 +1168,49 @@ def serve(
                         for recipient, outcome in rows
                     ]
                 }
+
+        def presence_principal(self):
+            if discord:
+                identity = discord.resolve(self.headers.get("Authorization", ""))
+                # Deployment-wide, not scoped to the selected guild/campaign.
+                return sha256(
+                    f"{discord.config.client_id}:{identity.discord_id}".encode()
+                ).hexdigest()
+            return str(self.session()[1].user_id)
+
+        def track_view(self, *, provisional=False):
+            if maintenance is None:
+                return
+            try:
+                principal = self.presence_principal()
+            except SignInError:
+                if not provisional:
+                    return  # The existing route owns its authentication errors.
+                principal = None
+            maintenance.enter(
+                self.headers.get(HEADER), principal, instance=self.headers.get(DISCORD_HEADER)
+            )
+
+        def presence_action(self):
+            try:
+                action = self.read_object(64, {"action"})["action"]
+                if action not in ("heartbeat", "leave"):
+                    raise ValueError
+            except ValueError:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid presence action."})
+                return
+            try:
+                principal = self.presence_principal()
+            except SignInError as error:
+                self.send_access_error(error)
+                return
+            assert maintenance is not None
+            document = self.headers.get(HEADER)
+            if action == "heartbeat":
+                maintenance.enter(document, principal, instance=self.headers.get(DISCORD_HEADER))
+            else:
+                maintenance.refresh_view(document, principal, depart=True)
+            self.send_json(HTTPStatus.OK, {"active": action == "heartbeat"})
 
         def session(self):
             if getattr(self, "selected_session", None):
@@ -1452,7 +1590,9 @@ def serve(
                 reset_jobs[job_id] = job
             campaign.resetting = True
 
-            def run():
+            work_key = maintenance.begin_work() if maintenance else None
+
+            def reset_campaign():
                 with campaign.work_lock:
                     try:
                         next_id = replace_campaign(
@@ -1475,9 +1615,18 @@ def serve(
                     with reset_jobs_lock:
                         job.update(outcome)
 
+            def run():
+                try:
+                    reset_campaign()
+                finally:
+                    if maintenance and work_key:
+                        maintenance.finish_work(work_key)
+
             try:
                 Thread(target=run, daemon=True).start()
             except RuntimeError:
+                if maintenance and work_key:
+                    maintenance.finish_work(work_key)
                 campaign.resetting = False
                 with reset_jobs_lock:
                     del reset_jobs[job_id]
@@ -1658,7 +1807,17 @@ def serve(
                     )
                 ):
                     raise ValueError
-                self.send_json(HTTPStatus.OK, discord.exchange(**request))
+                result = discord.exchange(**request)
+                if maintenance:
+                    principal = sha256(
+                        f"{discord.config.client_id}:{result['discord_user_id']}".encode()
+                    ).hexdigest()
+                    maintenance.enter(
+                        self.headers.get(HEADER),
+                        principal,
+                        instance=self.headers.get(DISCORD_HEADER),
+                    )
+                self.send_json(HTTPStatus.OK, result)
             except ValueError:
                 self.send_json(
                     HTTPStatus.BAD_REQUEST,
@@ -1686,7 +1845,22 @@ def serve(
                     Retry_After=str(error.retry_after),
                 )
 
+        def maintenance_request(self, handler):
+            try:
+                with maintenance.work() if maintenance else nullcontext():
+                    handler()
+            except (MaintenanceError, sqlite3.Error):
+                if not maintenance:
+                    raise
+                self.send_json(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    {"error": "The Activity is unavailable for maintenance. Reopen later."},
+                )
+
         def do_GET(self):
+            self.maintenance_request(self.get_request)
+
+        def get_request(self):
             self.selected_session = None
             self.handler_operator = None
             if not discord and self.headers.get("Host") != self.server.origin_host:
@@ -1694,6 +1868,8 @@ def serve(
                 return
             request = urlsplit(self.path)
             path = request.path
+            if path.startswith("/api/"):
+                self.track_view(provisional=path == "/api/activity/config")
             campaign = default
             try:
                 if match := FRESH_JOB_ROUTE.fullmatch(path):
@@ -1780,6 +1956,7 @@ def serve(
                         ),
                         "campaign_role_gate": bool(discord and discord.campaign_roles_only),
                         "multi_server": bool(discord and discord.config.multi_server),
+                        "instance_presence": maintenance is not None,
                     },
                 )
             elif path.removeprefix("/") in assets and path != "/index.html":
@@ -2327,6 +2504,9 @@ def serve(
                 self.send_json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
 
         def do_POST(self):
+            self.maintenance_request(self.post_request)
+
+        def post_request(self):
             self.selected_session = None
             self.handler_operator = None
             expected_origin = discord.config.origin if discord else self.server.origin
@@ -2344,9 +2524,14 @@ def serve(
                 return
             request_path = urlsplit(self.path)
             path = request_path.path
+            if path == "/api/activity/presence" and maintenance:
+                self.presence_action()
+                return
             if path in ("/api/discord/challenge", "/api/discord/session"):
+                self.track_view(provisional=True)
                 self.sign_in(path)
                 return
+            self.track_view()
             try:
                 campaign = self.campaign_context(request_path.query)
                 self.session()
@@ -3024,6 +3209,37 @@ def serve(
     with ActivityHTTPServer(("127.0.0.1", port), Handler) as server:
         server.origin_host = f"127.0.0.1:{server.server_port}"
         server.origin = f"http://{server.origin_host}"
+        epoch = None
+        presence_stop = None
+        if maintenance:
+            epoch = maintenance.start(
+                os.environ["HARPY_ACTIVITY_BUILD_SHA"],
+                os.getpid(),
+                os.environ.get("HARPY_ACTIVITY_RESERVATION"),
+                storage=CampaignStorage(
+                    RUNTIME,
+                    service.store.policy.sandbox / "missions.sqlite3" if service else None,
+                    catalog.path if catalog else None,
+                ),
+            )
+            # Health is updated by the HTTP serving loop. A stopped or wedged loop
+            # cannot sustain readiness. Discord network IO is separate.
+            last_heartbeat = 0.0
+
+            def service_actions():
+                nonlocal last_heartbeat
+                if monotonic() - last_heartbeat >= 2:
+                    maintenance.heartbeat(epoch)
+                    last_heartbeat = monotonic()
+
+            server.service_actions = service_actions
+            probe = participant_lookup
+            if probe is None and discord and campaign_bot_token:
+                probe = partial(discord_occupied, discord.config.client_id, campaign_bot_token)
+            if probe is not None:
+                from activity_participants import start_observer
+
+                presence_stop = start_observer(maintenance, epoch, probe)
         lab_metadata = {"director_scene": director_scene} if fixture_director else {}
         print(
             json.dumps(
@@ -3050,11 +3266,11 @@ def serve(
             Thread(target=stop_after_eof, daemon=True).start()
         if default is not None and default.setup.scene_plays:
             default.worker = default.setup.scene_plays.start_worker(
-                work_lock=default.work_lock if default.managed else None
+                work_lock=default.work_lock if default.managed else None, activity_work=guarded_work
             )
             workers.append(default.worker)
         if battlefield and not isinstance(battlefield, PrivateBattlefield):
-            workers.append(battlefield.start_worker())
+            workers.append(battlefield.start_worker(activity_work=guarded_work))
         commands = nullcontext()
         if campaign_bot_token:
             from campaign_bot import serve_commands
@@ -3068,11 +3284,16 @@ def serve(
                 inbox_notices=inbox_notices,
                 notice_pending=notice_pending,
                 scan_interactions=scan_interactions,
+                **({"activity_work": guarded_work} if maintenance else {}),
             )
         try:
             with commands:
                 server.serve_forever()
         finally:
+            if presence_stop:
+                presence_stop.set()
+            if maintenance and epoch:
+                maintenance.stop(epoch)
             with runtime_lock:
                 shutting_down = True
             for stopped, _ in workers:
@@ -3100,7 +3321,32 @@ if __name__ == "__main__":
     parser.add_argument("--stop-on-input-close", action="store_true")
     parser.add_argument("--p2-fixture", action="store_true")
     parser.add_argument("--p2-shadow-readiness", action="store_true")
+    parser.add_argument("--verify-restored-runtime", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.verify_restored_runtime is not None:
+        from activity_release import verify_install
+
+        sha = os.environ.get("HARPY_ACTIVITY_BUILD_SHA", "")
+        try:
+            verify_install(HERE.parent, sha)
+            if ENGINE != HERE.parent:
+                raise MaintenanceError("The restore verifier must use the installed engine.")
+            verify_restored_runtime(args.verify_restored_runtime)
+        except Exception:
+            parser.error("The installed release could not open the restored campaign stores.")
+        print(json.dumps({"verified_build": sha}))
+        raise SystemExit
+
+    gate_path = os.environ.get("HARPY_ACTIVITY_GATE")
+    maintenance = Gate(Path(gate_path)) if gate_path else None
+    if maintenance:
+        from activity_release import verify_install
+
+        if args.p2_trial or args.audit or args.p2_fixture or args.p2_shadow_readiness:
+            parser.error("The installed gate requires the ordinary Activity entry point.")
+        verify_install(HERE.parent, os.environ["HARPY_ACTIVITY_BUILD_SHA"])
+        if ENGINE != HERE.parent or RUNTIME.is_relative_to(HERE.parent):
+            parser.error("The verified release must serve its own engine with separate state.")
     if args.fork_discord_rehearsal and (args.p2_trial != "rehearsal" or not args.discord):
         parser.error("--fork-discord-rehearsal requires --p2-trial rehearsal and --discord.")
     if args.rehearsal_origin is not None and (args.p2_trial is None or not args.discord):
@@ -3187,6 +3433,21 @@ if __name__ == "__main__":
         if args.bound_roster
         else open_campaign(campaign)
     )
+    if maintenance:
+        guarded_bindings = (
+            campaign_registry.bindings(
+                discord.config.client_id, None if args.multi_server else discord.config.guild_id
+            )
+            if campaign_registry
+            else ()
+        )
+        databases = {
+            RUNTIME / "playtest-campaigns" / ("activity-" + UUID(item.id).hex) / "missions.sqlite3"
+            for item in guarded_bindings
+        }
+        if service:
+            databases.add(service.store.policy.sandbox / "missions.sqlite3")
+        verify_activity_schemas(databases)
     if args.audit:
         print(json.dumps(audit(service)))
     else:
@@ -3202,6 +3463,7 @@ if __name__ == "__main__":
             p2_fixture=args.p2_fixture,
             p2_shadow_readiness=args.p2_shadow_readiness,
             campaign_bot_token=bot_token,
+            maintenance=maintenance,
             retire_legacy_commands=os.environ.get("GIRLFRAME_ACTIVITY_RETIRE_LEGACY_COMMANDS")
             == "1",
         )

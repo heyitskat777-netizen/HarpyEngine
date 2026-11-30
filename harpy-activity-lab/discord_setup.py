@@ -3,7 +3,7 @@
 import asyncio
 import re
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from uuid import uuid4
 from weakref import WeakValueDictionary
@@ -39,10 +39,11 @@ class Setup:
 
 
 class ServerSetup:
-    def __init__(self, registry, application_id, guild_id):
+    def __init__(self, registry, application_id, guild_id, *, activity_work=None):
         self.registry = registry
         self.application_id = application_id
         self.guild_id = guild_id
+        self.activity_work = activity_work
         self.lock = asyncio.Lock()
 
     def reserve(self, kind, key):
@@ -150,6 +151,13 @@ class ServerSetup:
         return channel
 
     async def provision(self, interaction, name, existing_role_id):
+        guard = self.activity_work
+        with guard() if guard else nullcontext(True) as allowed:
+            if not allowed:
+                raise CampaignBindingError("HarpyEngine is in maintenance. Try again later.")
+            return await self._provision(interaction, name, existing_role_id)
+
+    async def _provision(self, interaction, name, existing_role_id):
         name = name.strip()
         if not 1 <= len(name) <= 80 or not name.isprintable():
             raise CampaignBindingError("Enter a campaign name of 1–80 characters on one line.")
@@ -238,6 +246,13 @@ class ServerSetup:
             raise CampaignBindingError("That role already grants access to another campaign.")
 
     async def grant(self, interaction, setup, member_ids):
+        guard = self.activity_work
+        with guard() if guard else nullcontext(True) as allowed:
+            if not allowed:
+                raise CampaignBindingError("HarpyEngine is in maintenance. Try again later.")
+            return await self._grant(interaction, setup, member_ids)
+
+    async def _grant(self, interaction, setup, member_ids):
         async with self.lock:
             guild, bot = await self.owner(interaction)
             role = next((row for row in await guild.fetch_roles() if row.id == setup.role), None)
@@ -306,8 +321,12 @@ async def private_reply(interaction, text, **kwargs):
     )
 
 
-def discord_setup_command(registry, application_id, guild_id):
-    fixed_service = ServerSetup(registry, application_id, guild_id) if guild_id else None
+def discord_setup_command(registry, application_id, guild_id, *, activity_work=None):
+    fixed_service = (
+        ServerSetup(registry, application_id, guild_id, activity_work=activity_work)
+        if guild_id
+        else None
+    )
     services = WeakValueDictionary()
 
     @app_commands.command(
@@ -330,7 +349,7 @@ def discord_setup_command(registry, application_id, guild_id):
                 raise CampaignBindingError("Run this command in a Discord server with HarpyEngine.")
             service = fixed_service or services.get(server)
             if service is None:
-                service = ServerSetup(registry, application_id, server)
+                service = ServerSetup(registry, application_id, server, activity_work=activity_work)
                 services[server] = service
             setup = await service.provision(interaction, name, role.id if role else None)
         except CampaignBindingError as error:

@@ -7,7 +7,7 @@ import os
 import sqlite3
 import subprocess
 from concurrent.futures import Future
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from threading import Thread
 
@@ -72,7 +72,17 @@ def create_from_interaction(
     )
 
 
-def setup_command(registry, provision, *, global_launch=None):
+async def launch_activity(interaction, activity_work):
+    with activity_work() if activity_work else nullcontext(True) as allowed:
+        if allowed:
+            await interaction.response.launch_activity()
+        else:
+            await interaction.response.send_message(
+                "HarpyEngine is in maintenance. Reopen after it restarts.", ephemeral=True
+            )
+
+
+def setup_command(registry, provision, *, global_launch=None, activity_work=None):
     contexts = {}
     if global_launch is not None:
         allow_dm, user_installs = global_launch
@@ -122,17 +132,20 @@ def setup_command(registry, provision, *, global_launch=None):
                 or current_channel.guild.id != guild.id
             ):
                 raise CampaignBindingError("Choose a text or voice channel in this Discord server.")
-            saved = await asyncio.to_thread(
-                create_from_interaction,
-                registry,
-                interaction,
-                name,
-                current_role,
-                handler,
-                guild=guild,
-                channel=current_channel,
-                provision=provision,
-            )
+            with activity_work() if activity_work else nullcontext(True) as allowed:
+                if not allowed:
+                    raise CampaignBindingError("HarpyEngine is in maintenance. Try again later.")
+                saved = await asyncio.to_thread(
+                    create_from_interaction,
+                    registry,
+                    interaction,
+                    name,
+                    current_role,
+                    handler,
+                    guild=guild,
+                    channel=current_channel,
+                    provision=provision,
+                )
         except CampaignBindingError as error:
             await interaction.followup.send(str(error), ephemeral=True)
             return
@@ -168,7 +181,7 @@ def setup_command(registry, provision, *, global_launch=None):
         member = interaction.user
         if interaction.guild_id is None and global_launch is not None and global_launch[0]:
             # Private launch has no guild; OAuth verifies each campaign before displaying it.
-            await interaction.response.launch_activity()
+            await launch_activity(interaction, activity_work)
             return
         if interaction.guild_id is None or not isinstance(member, discord.Member):
             await interaction.response.send_message(
@@ -206,12 +219,12 @@ def setup_command(registry, provision, *, global_launch=None):
                 ephemeral=True,
             )
             return
-        await interaction.response.launch_activity()
+        await launch_activity(interaction, activity_work)
 
     return group
 
 
-def dm_command(include_user_installs):
+def dm_command(include_user_installs, *, activity_work=None):
     group = app_commands.Group(
         name="activity-campaign",
         description="Open a private HarpyEngine Activity campaign or get help",
@@ -225,7 +238,7 @@ def dm_command(include_user_installs):
     @group.command(name="launch", description="Open your HarpyEngine campaign")
     async def launch(interaction: discord.Interaction):
         # A DM carries no server roles. Activity sign-in checks the private server.
-        await interaction.response.launch_activity()
+        await launch_activity(interaction, activity_work)
 
     return group
 
@@ -242,20 +255,25 @@ class SetupBot(discord.Client):
         retire_legacy=False,
         list_commands=False,
         multi_server=False,
+        activity_work=None,
     ):
         super().__init__(intents=discord.Intents(guilds=True), application_id=application_id)
         self.activity_id = application_id
         self.target = discord.Object(id=guild_id) if guild_id is not None else None
         self.registry = registry
         self.provision = provision
+        self.activity_work = activity_work
         self.multi_server = multi_server
         self.allow_dm = allow_dm
         self.retire_legacy = retire_legacy
         self.list_commands = list_commands
         self.tree = app_commands.CommandTree(self)
-        self.command = setup_command(registry, provision)
+        self.command = setup_command(registry, provision, activity_work=activity_work)
         self.discord_setup = discord_setup_command(
-            registry, self.activity_id, None if multi_server else guild_id
+            registry,
+            self.activity_id,
+            None if multi_server else guild_id,
+            activity_work=activity_work,
         )
         if not multi_server:
             self.tree.add_command(self.command, guild=self.target)
@@ -282,7 +300,10 @@ class SetupBot(discord.Client):
             # CommandTree's global fallback without deleting any guild's commands.
             user_installs = self.allow_dm and info.user_integration_config is not None
             self.command = setup_command(
-                self.registry, self.provision, global_launch=(self.allow_dm, user_installs)
+                self.registry,
+                self.provision,
+                global_launch=(self.allow_dm, user_installs),
+                activity_work=self.activity_work,
             )
             self.tree.add_command(self.command)
             await self.http.upsert_global_command(self.activity_id, self.command.to_dict(self.tree))
@@ -310,7 +331,9 @@ class SetupBot(discord.Client):
                 "Discord server setup command could not register (%s).", type(error).__name__
             )
         if self.allow_dm:
-            command = dm_command(info.user_integration_config is not None)
+            command = dm_command(
+                info.user_integration_config is not None, activity_work=self.activity_work
+            )
             self.tree.add_command(command, override=True)
             await self.http.upsert_global_command(self.activity_id, command.to_dict(self.tree))
         if self.retire_legacy and setup_ready:
@@ -345,6 +368,7 @@ def serve_commands(
     inbox_notices=None,
     notice_pending=None,
     scan_interactions=None,
+    activity_work=None,
 ):
     stopping = Future()
 
@@ -359,6 +383,7 @@ def serve_commands(
                     allow_dm=config.allow_dm,
                     provision=provision,
                     retire_legacy=retire_legacy,
+                    **({"activity_work": activity_work} if activity_work else {}),
                     **({"multi_server": True} if config.multi_server else {}),
                 ) as bot:
                     gateway = asyncio.create_task(bot.start(token))
@@ -368,10 +393,14 @@ def serve_commands(
 
                         workers.append(
                             asyncio.create_task(
-                                deliver_notices(bot, registry, inbox_notices, notice_pending)
+                                deliver_notices(
+                                    bot, registry, inbox_notices, notice_pending, activity_work
+                                )
                             )
                         )
-                        workers.append(asyncio.create_task(scan_notices(bot, scan_interactions)))
+                        workers.append(
+                            asyncio.create_task(scan_notices(bot, scan_interactions, activity_work))
+                        )
                     try:
                         done, _ = await asyncio.wait(
                             (stopped, gateway), return_when=asyncio.FIRST_COMPLETED
