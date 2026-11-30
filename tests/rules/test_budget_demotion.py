@@ -27,7 +27,7 @@ from girlframe.services.creation import CreationService
 from girlframe.services.creation_review import CreationReviewService
 from girlframe.services.handler_setup import HandlerService
 from girlframe.services.inbox import InboxService
-from girlframe.services.m3_budget_demotion import DemotionService
+from girlframe.services.m3_budget_demotion import DemotionService, girl_slot
 from girlframe.services.m3_handler_creation import HandlerCreationService
 from girlframe.services.m3_off_duty_cycle import CycleService
 from girlframe.services.m3_strain_effects import EffectService
@@ -132,6 +132,9 @@ def test_budget_demotion_activates_original_girl_and_distinct_owned_successor(le
         service.get(OTHER, work)
     with pytest.raises(WorkflowError, match="original invited successor"):
         service.respond(ADMIN, "accept-for-successor", work, state(game).revision, "accept")
+    with pytest.raises(WorkflowError, match="original Girl's activation"):
+        service.respond(ADMIN, "appoint-without-consent", work, state(game).revision, "appoint")
+    assert demotions(state(game))[0].new_appointment is None
     revision = state(game).revision
     with pytest.raises(WorkflowError, match="STALE_STATE"):
         service.respond(successor, "stale-succession", work, revision - 1, "accept")
@@ -155,12 +158,27 @@ def test_budget_demotion_activates_original_girl_and_distinct_owned_successor(le
     with pytest.raises(WorkflowError, match="original Girl's activation"):
         service.respond(ADMIN, "premature-install", work, state(game).revision, "appoint")
 
-    ledger.save_draft(
-        ADMIN,
-        "prepare-demoted-girl",
-        0,
-        DraftInput(callsign="ORIGINAL", girl_playbook="MOCKINGBIRD", frame_playbook="JANUS"),
-    )
+    profile = DraftInput(callsign="ORIGINAL", girl_playbook="MOCKINGBIRD", frame_playbook="JANUS")
+    ledger.save_draft(ADMIN, "prepare-demoted-girl", 0, profile)
+    setup = HandlerService(ledger)
+    review = CreationReviewService(ledger)
+    canonical_order = state(game).order
+    dog_order = (*canonical_order, ADMIN.user_id)
+
+    def file_order(key, ids):
+        roster = setup.roster(ADMIN)
+        order = tuple(
+            PilotRef(user_id=uid, character_revision=roster["pilots"][uid]["revision"])
+            for uid in ids
+        )
+        setup.rank(ADMIN, key, roster["revision"], order)
+
+    assert review.get(ADMIN).sheet.status is None
+    file_order("status-before-profile-update", dog_order)
+    assert review.get(ADMIN).sheet.status == "Dog"
+    ledger.save_draft(ADMIN, "demoted-girl-profile-update", 1, profile)
+    assert review.get(ADMIN).sheet.status is None
+
     creation = CreationService(ledger)
     choices = creation.get(ADMIN)
     creation.save(
@@ -174,30 +192,60 @@ def test_budget_demotion_activates_original_girl_and_distinct_owned_successor(le
     proposal = bond.propose(
         ADMIN,
         "original-girl-bond",
-        1,
+        choices.character_revision,
         2,
         BondProposal(
             target_id=2, prompt=0, context="We met while the original Handler was still in office."
         ),
     )
     bond.decide(PLAYER, "girl-bond-accepted", proposal["id"], 1, "accept")
-    setup = HandlerService(ledger)
-    roster = setup.roster(ADMIN)
-    order = tuple(
-        PilotRef(user_id=uid, character_revision=roster["pilots"][uid]["revision"])
-        for uid in (*state(game).order, 1)
-    )
-    setup.rank(ADMIN, "actual-demoted-girl-status", roster["revision"], order)
-    review = CreationReviewService(ledger)
+    file_order("actual-demoted-girl-status", dog_order)
     sheet = review.get(ADMIN)
     assert sheet.sheet.ready_for_rules_review, sheet.sheet.issues
     review.save(ADMIN, "original-girl-review", sheet.saved_revision, sheet.fingerprint)
-    game.activate(ADMIN, "own-girl-activation", review.get(ADMIN).fingerprint)
-    assert state(game).sheets["1"].callsign == "ORIGINAL"
+    before_activation = state(game)
+    assert before_activation.order == canonical_order and "1" not in before_activation.sheets
+    assert demotions(before_activation)[0].girl is None
+    assert review.get(ADMIN).saved_current
+
+    with ledger.engine.connect() as c:
+        handler_setup, roster = setup.current(c)[1], setup._roster(c)
+    assert girl_slot(before_activation, OTHER.user_id, handler_setup, roster) is None
+    with pytest.raises(WorkflowError, match="STALE_OR_INCOMPLETE"):
+        game.activate(OTHER, "unrelated-pilot-cannot-borrow-review", sheet.fingerprint)
+    stale_source = before_activation.model_copy(
+        update={"handler_archives": [archive.model_copy(update={"source_event": "wrong-source"})]}
+    )
+    with pytest.raises(WorkflowError, match="living Handler's archived demotion"):
+        girl_slot(stale_source, ADMIN.user_id, handler_setup, roster)
+
+    file_order("conflicting-demotion-status", (*reversed(canonical_order), ADMIN.user_id))
+    assert review.get(ADMIN).sheet.status is None
+    with pytest.raises(WorkflowError, match="STALE_OR_INCOMPLETE"):
+        game.activate(ADMIN, "conflicting-order-cannot-activate", sheet.fingerprint)
+    assert state(game) == before_activation
+
+    final_order = (*canonical_order[:-1], ADMIN.user_id, canonical_order[-1])
+    file_order("changed-valid-demotion-status", final_order)
+    changed = review.get(ADMIN)
+    assert changed.sheet.ready_for_rules_review and changed.sheet.status == "Wings"
+    assert not changed.saved_current and changed.fingerprint != sheet.fingerprint
+    with pytest.raises(WorkflowError, match="STALE_OR_INCOMPLETE"):
+        game.activate(ADMIN, "new-order-requires-review", changed.fingerprint)
+    review.save(ADMIN, "original-girl-review-current", changed.saved_revision, changed.fingerprint)
+    assert state(game) == before_activation
+    game.activate(ADMIN, "own-girl-activation", changed.fingerprint)
+    after_activation = state(game)
+    assert after_activation.order == final_order
+    assert after_activation.sheets["1"].callsign == "ORIGINAL"
+    with pytest.raises(WorkflowError, match="STALE_OR_INCOMPLETE|Already activated"):
+        game.activate(ADMIN, "cannot-activate-a-second-time", changed.fingerprint)
+    assert state(game) == after_activation
     with ledger.engine.connect() as c:
         assert strain._row(c, work)["state"] == "pending"
     asyncio.run(native(ADMIN, 42540, choice=("appoint",)))
     assert state(game).handler == 4 and active_handler(state(game)) is None
+    assert state(game).order == final_order
     assert state(game).sheets["1"].character_id == demotions(state(game))[0].girl.incarnation
     creation = HandlerCreationService(ledger)
     preview = creation.view(successor)
@@ -242,4 +290,15 @@ def test_budget_demotion_activates_original_girl_and_distinct_owned_successor(le
     canon = state(game)
     assert active_handler(canon) == demotions(canon)[0].replacement
     assert active_handler(canon).entity == "4" and canon.handler_archives[-1] == archive
+    ledger.engine.dispose()
+    reopened = state(game)
+    assert reopened == canon
+    # The new Scientist's independently accepted starting Ace uses its normal rules.
+    assert reopened.order == (
+        PLAYER.user_id,
+        *(uid for uid in final_order if uid != PLAYER.user_id),
+    )
+    assert reopened.sheets["1"].character_id == demotions(reopened)[0].girl.incarnation
+    assert active_handler(reopened).entity == "4"
+    assert service.get(successor, work)["phase"] == "complete"
     assert strain.periods.begin(successor, "authorized-next-off-duty")["phase"] == "preparing"

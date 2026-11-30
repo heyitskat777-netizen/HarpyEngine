@@ -718,8 +718,12 @@ class GameService:
             late_wing = assigned_late_wing(state, setup, viewer.user_id, roster.get(viewer.user_id))
             from girlframe.services.m3_budget_demotion import girl_slot
 
-            demotion = girl_slot(state, viewer.user_id, setup)
-            if not state.order and not state.career_archives:
+            demotion_slot = girl_slot(state, viewer.user_id, setup, roster)
+            if demotion_slot is not None:
+                # This source authorizes inserting only the original demoted Girl. The
+                # shared check proves the existing Cadre keeps its relative order.
+                _, state.order = demotion_slot
+            elif not state.order and not state.career_archives:
                 from girlframe.services.session_zero import SessionZeroService
 
                 planned_order = SessionZeroService(self.store).enrollment_order(c, roster)
@@ -883,9 +887,10 @@ class GameService:
                 if position is None or not 0 <= position <= len(state.order):
                     raise WorkflowError("Recover the replacement's actual assigned Cadre Status.")
                 state.order = (*state.order[:position], viewer.user_id, *state.order[position:])
-            if demotion is not None:
+            if demotion_slot is not None:
                 from girlframe.engine.m3_budget_demotion import save as save_demotion
 
+                demotion, _ = demotion_slot
                 save_demotion(
                     state,
                     demotion.model_copy(

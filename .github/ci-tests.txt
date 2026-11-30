@@ -85,3 +85,6 @@ tests/test_m5_activity_batch.py::test_reviewed_activity_trial_has_fresh_opt_in_a
 # Actor decision evidence, grounding and staged fallout through restart.
 tests/test_director_decision_evidence.py
 tests/test_m5_activity_batch.py::test_handler_action_use_rechecks_attestation_through_review_and_reopen
+
+# Budget Endgame 2: reviewed Girl activation, owned succession, and saved recovery.
+tests/rules/test_budget_demotion.py
