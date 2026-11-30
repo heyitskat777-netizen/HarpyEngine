@@ -743,10 +743,17 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
     parent.replaceChildren();
     parent.hidden = !profile;
     if (!profile) return;
-    const guidance = [["Routine voice", profile.voice], ["When to step in", profile.initiative],
-      ["When to hold back", profile.behavior.wait], ["Under pressure", profile.behavior.under_pressure],
-      ["After a mistake", profile.behavior.recovery], ["Strength", profile.behavior.strength],
-      ["Blind spot", profile.behavior.blind_spot]];
+    const guidance = [];
+    if (profile.stakes) {
+      guidance.push(["Foundation assignment", profile.stakes.assignment],
+        ["What they want", profile.stakes.self_interest], ["Director leverage", profile.stakes.director_leverage]);
+    }
+    guidance.push(["Routine voice", profile.voice], ["When to step in", profile.initiative]);
+    if (profile.behavior) {
+      guidance.push(["When to hold back", profile.behavior.wait], ["Under pressure", profile.behavior.under_pressure],
+        ["After a mistake", profile.behavior.recovery], ["Strength", profile.behavior.strength],
+        ["Blind spot", profile.behavior.blind_spot]);
+    }
     parent.append(element(compactReference ? "summary" : "h4", "Playbook guidance"));
     for (const [label, detail] of guidance) parent.append(element("p", label + " · " + detail));
   }

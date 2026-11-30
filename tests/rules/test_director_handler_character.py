@@ -147,6 +147,9 @@ def test_all_printed_types_shape_the_saved_sheet_prompt_and_intervention(ledger,
     preview = creation.view(ADMIN)
     assert preview["draft"]["playbook"] == preview["playbook_profile"]["playbook"] == playbook
     assert all(preview["playbook_profile"]["behavior"].values())
+    stakes = preview["playbook_profile"]["stakes"]
+    assert set(stakes) == {"assignment", "self_interest", "director_leverage"}
+    assert all(stakes.values())
     assert len(preview["rules"]["shared"]) == 7
     assert len(preview["rules"]["advancement_triggers"]) == 4
     assert any(x["kind"] == "Signature Play" for x in preview["rules"]["playbook"])

@@ -18,7 +18,7 @@ SETUP = "/api/player-setup"
 ZERO = ROOT + "session-zero"
 
 
-def test_handler_profiles_preserve_the_harness_portrayals():
+def test_handler_profiles_keep_the_catalog_and_give_each_preset_distinct_stakes():
     folder = Path(__file__).parent
     catalog = json.loads((folder / "handler-profiles.json").read_bytes())
     tested = json.loads(
@@ -26,13 +26,15 @@ def test_handler_profiles_preserve_the_harness_portrayals():
     )
     assert Counter(row["playbook"] for row in catalog) == dict.fromkeys(PLAYBOOKS, 3)
     assert len({row["name"] for row in catalog}) == len(catalog)
+    priorities = set()
     for row in catalog:
         sheet = Draft.model_validate_json(json.dumps(row))
         assert sheet.notes and sheet.notes.personality
         assert not sheet.starting and not sheet.npc_starting
         assert sheet.notes.voice and sheet.notes.priority and sheet.notes.intervention
-        if precedent := tested[sheet.playbook].get(sheet.name):
-            assert sheet.notes.model_dump(exclude={"personality"}) == precedent["notes"]
+        assert sheet.notes.concern and sheet.notes.repair
+        priorities.add(sheet.notes.priority)
+    assert len(priorities) == len(catalog)
     assert {(book, name) for book, entries in tested.items() for name in entries} <= {
         (row["playbook"], row["name"]) for row in catalog
     }

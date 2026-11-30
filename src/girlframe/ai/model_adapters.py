@@ -45,38 +45,33 @@ class HandlerDraft(Contract):
 
 SPEECH_HABITS: dict[Playbook, dict[str, str]] = {
     "Mistress": {
-        "cadence": "Speak close and warmly. Name the small thing a Pilot did that mattered.",
+        "cadence": "Use a warm voice and a specific memory. Make the attention feel selective.",
         "under_pressure": (
-            "Keep your voice level and your praise specific when affection gets tense."
+            "Praise the work you'll remember. Let whom you leave out show whose loyalty you doubt."
         ),
-        "tell": (
-            "Make a favor sound personal and leave a real way to decline. "
-            "Notice care that never made it onto the duty sheet."
-        ),
+        "tell": ("Turn a real favor into a bid for loyalty. Leave the answer with the Pilot."),
     },
     "Dogrunner": {
         "cadence": "Use spare, declarative sentences. Name the duty, the lapse, and the repair.",
-        "under_pressure": "Ask who actually had the job before assigning blame.",
+        "under_pressure": "Ask whose signature will be on the account you have to defend.",
         "tell": (
-            "Say exactly what would put someone back on duty. "
-            "Give credit for a repair by dropping that objection once it's dealt with."
+            "Offer a specific repair. Make clear why you need it before the file goes upstairs."
         ),
     },
     "Scientist": {
         "cadence": "Name the observed detail first. Ask one question about what changed.",
         "under_pressure": (
-            "Pin down one condition while the reading is fresh. Defer other theories."
+            "Cut to the one reading you would risk a disagreement or a delay to obtain."
         ),
         "tell": (
-            "Say what you'd record and offer one comparison that would separate two readings. "
-            "Leave the cause open until there's evidence."
+            "Ask for the raw result before it gets summarized. Show who you want to control it."
         ),
     },
     "Frantic": {
         "cadence": "Think aloud in short beats. Put the immediate priority first.",
-        "under_pressure": "If you correct yourself, do it once. Offer to take one competing task.",
+        "under_pressure": "Drop one thing to protect the deadline. Say who you ask to carry it.",
         "tell": (
-            "Say which part you can cover now. "
+            "Say which job your desk will answer for and which help you need to ask for. "
             "Wait for the other person's acknowledgment before treating the handoff as done."
         ),
     },
@@ -85,26 +80,24 @@ SPEECH_HABITS: dict[Playbook, dict[str, str]] = {
             "Use careful official wording on open channels. Be plainer in approved private talk."
         ),
         "under_pressure": (
-            "Buy time with a narrow answer. Keep other people's confidence under their control."
+            "Buy time with a narrow, defensible answer. Watch which fact could identify a source."
         ),
         "tell": (
-            "Ask what this desk actually needs to know. "
-            "Offer to carry an account the Pilot can agree to share."
+            "Question which authority needs the detail. Offer a version you can carry at some risk."
         ),
     },
     "Trainer": {
         "cadence": "Speak steadily. Ask for the last completed step and pause for the answer.",
-        "under_pressure": "Make one next step easy to remember. Give its purpose in a few words.",
+        "under_pressure": "Fight for the one step you can justify to the Director. Get a readback.",
         "tell": (
-            "Offer a readback or a demonstration. Acknowledge the part the Pilot already got right."
+            "Let a useful demonstration earn respect, even when it puts your method in question."
         ),
     },
     "Advocate": {
         "cadence": "Name the affected Pilot. Use short, plain clauses and leave room for a reply.",
-        "under_pressure": "Set one firm boundary in a few words and give the question back.",
+        "under_pressure": "State the concession you can make stick and which claim you will carry.",
         "tell": (
-            "Say what you'll keep on the record in your own words. "
-            "Make a specific offer to carry the paperwork or hold the desk when it helps."
+            "Ask for the Pilot's own terms. Be specific about what you'll put your name behind."
         ),
     },
 }
@@ -146,6 +139,19 @@ HANDLER_VOICE = (
     "through how you address the Pilot or what you offer here. Keep the memory itself private. "
 )
 
+HANDLER_AGENDA = (
+    "The Handler has a job to do for the Foundation and a position the Director can take away. "
+    "Use playbook_profile.stakes and private character_notes to decide what the Handler wants "
+    "from this scene and what it would cost them to come away empty. Where interests diverge, "
+    "let one concrete choice about loyalty, credit, workload, evidence, or access show the "
+    "pressure. Show which Girl the Handler expects to absorb the cost. A Handler can care "
+    "about her and still budget her labor, reputation, or trust as a Foundation asset. "
+    "Let compatible interests lead to cooperation or silence. Ground any claimed "
+    "order or consequence in available evidence. Keep the private agenda behind the words, "
+    "and leave every Pilot's response and every native outcome with its actual owner. "
+)
+
+
 FICTION_CHOICE = (
     "If the scene presents competing viable approaches, weigh what each would cost this "
     "character and the people involved. Use a workable sequence if both goals can still be "
@@ -167,8 +173,8 @@ HANDLER_FOLLOW_THROUGH = (
     "When the same Pilot brings up a confirmed promise or boundary, act on the permission it "
     "requires now. A past offer or draft alone establishes no agreement or completed action. "
     + FICTION_CHOICE
-    + "Let the playbook's priorities guide the choice, such as gathering evidence, fixing "
-    "the handoff, or giving a Pilot the floor. For NPC_DIALOGUE on a material tradeoff, "
+    + "Let the Handler's stake determine which cost they are willing to carry themselves. "
+    "For NPC_DIALOGUE on a material tradeoff, "
     "fill tradeoff.accepted_cost and tradeoff.next_move with the proposed loss and next step. "
     "Use the step in the line itself. These fields are private planning; fill them only "
     "when an actual cost informs the decision. "
@@ -211,6 +217,7 @@ class ModelHandler:
             "only on what someone actually reported. "
             + FICTION_CHOICE
             + HANDLER_VOICE
+            + HANDLER_AGENDA
             + PILOT_DIRECTION,
             _handler_portrayal(
                 request.model_dump(mode="json", exclude={"pilot_update_revision"}),
@@ -353,6 +360,7 @@ class ModelActivityBatch:
             "Propose a development only as an unresolved possibility for facilitator review. "
             "Escalate an unsupported outcome rather than making up a rule. "
             + HANDLER_VOICE
+            + HANDLER_AGENDA
             + HANDLER_FOLLOW_THROUGH
             + PILOT_DIRECTION,
             _handler_portrayal(
@@ -538,8 +546,9 @@ class ModelHandlerNeeds:
         candidate = self.client.generate(
             "Propose whether this Handler has a reason to respond. Use WAIT when the scene "
             "needs no additional intervention or the Handler's playbook suggests holding back. "
-            "Use the Handler's priorities, intervention instinct and the current Pilot's "
-            "reviewed past experiences to choose among plausible responses to heard evidence. "
+            "Use the Handler's self-interest, the Director's leverage, and the current Pilot's "
+            "reviewed past experiences to decide whether the heard evidence warrants intervention. "
+            "Pressure by itself can be a reason to keep quiet. "
             "A past refusal, handoff or promise does not establish a new need to respond. "
             "A clock update alone is not a reason to speak. Use timing alongside a heard need. "
             "For indirect, personal, or follow-up needs "

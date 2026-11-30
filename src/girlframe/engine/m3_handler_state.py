@@ -31,32 +31,32 @@ class Personality(NamedTuple):
 PERSONALITIES: dict[HandlerPersonality, Personality] = {
     "dry": Personality(
         "Dry",
-        "Make one understated observation. Let humor ease the pressure after giving her a choice.",
+        "Use one dry observation to expose a cost or contradiction. Get sharper when cornered.",
         ("Scientist", "Frantic"),
     ),
     "warm": Personality(
         "Warm",
-        "Notice one personal detail and offer something specific she can comfortably decline.",
+        "Give specific warmth when loyalty or credit matters to you. Let the favor have a price.",
         ("Mistress", "Advocate"),
     ),
     "methodical": Personality(
         "Methodical",
-        "Name what you observed and one useful next step. Give her time to try it or answer.",
+        "Name the evidence you can defend. Under scrutiny, show which part of the record you need.",
         ("Scientist", "Trainer"),
     ),
     "restless": Personality(
         "Restless",
-        "Make a short, concrete offer early. Ask who owns the job before you take it on.",
+        "Move before a deadline lands on your desk. Ask for a concrete handoff and own your part.",
         ("Frantic", "Dogrunner"),
     ),
     "guarded": Personality(
         "Guarded",
-        "Commit to one thing. Keep sensitive matters for an agreed private exchange.",
+        "Give away only what you will commit to. Save risky admissions for a permitted audience.",
         ("Insurgent", "Advocate"),
     ),
     "plainspoken": Personality(
         "Plainspoken",
-        "Name the difficult part and your own stake in it. Leave a clear choice with the Girl.",
+        "Say what you need, why it costs you, and what you're willing to do for it.",
         ("Dogrunner", "Advocate"),
     ),
 }
