@@ -816,7 +816,13 @@ def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_rest
                 "goals": "Make contact with the relay.",
                 "facilitator": CONFIG.handler_user_id,
                 "facilitator_only": True,
-                "seats": {"player_count": 2},
+                "seats": {
+                    "player_count": 2,
+                    "ai_pilots": [
+                        {"callsign": "KESTREL"},
+                        {"callsign": "LARK"},
+                    ],
+                },
             },
         )
         state = request(host, zero + query, first)
@@ -836,14 +842,21 @@ def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_rest
         assert request(host, zero + query, first)["own_notes"] == notes
         peer = request(host, zero + query, second)
         assert peer["input_status"] == filed and peer["own_notes"] == {}
-        request(host, worksheet + query, second, status=HTTPStatus.FORBIDDEN)
+        partial = request(host, worksheet + query, second)
+        assert partial["human_players"] == 2
+        assert [item["callsign"] for item in partial["ai_pilots"]] == ["KESTREL", "LARK"]
+        assert {item["callsign"]: item["answers"] for item in partial["pilots"]} == {
+            "BOT ZERO": notes,
+            "BOT ONE": None,
+        }
         request(host, zero + "-attach" + query, second, {"revision": peer["revision"]})
         result = request(host, worksheet + query, second)
         records = {row["callsign"]: row for row in result["pilots"]}
         assert set(records) == {"BOT ZERO", "BOT ONE"}
         assert records["BOT ZERO"]["answers"] == notes
         assert records["BOT ONE"]["answers"] is None
-        assert notes["relationships"] not in result["worksheet"]
+        assert result["goals"] == "Make contact with the relay."
+        assert result["handler"]["name"] == "HarpyEngine"
         outsider = login(host, "other")
         request(host, "/api/player-setup" + query, outsider)
         request(host, worksheet + query, outsider, status=HTTPStatus.FORBIDDEN)
@@ -862,6 +875,94 @@ def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_rest
             else:
                 assert not any(session_zero["own_notes"].values())
             assert request(reopened, worksheet + query, token) == result
+
+
+def test_worksheet_initial_handler_choice_follows_native_owner_after_restart(tmp_path):
+    from http import HTTPStatus
+
+    from test_campaign_role_access import CONFIG, TESTER, request, role_activity
+    from test_handler_pilot_view import login
+
+    zero = "/api/campaign-opening/session-zero"
+    setup = "/api/player-setup"
+    with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as host:
+        owner = login(host, "handler")
+        player = login(host, "invited")
+        recruit = login(host, "role-pilot")
+        query = "?campaign=" + request(host, "/api/campaigns", owner)["campaigns"][0]["id"]
+        request(host, setup + query, player)
+        request(host, setup + query, recruit)
+        state = request(host, zero + query, owner)
+        picker = state["handler_picker"]
+        assert picker["current"] == CONFIG.client_id
+        assert {"id": CONFIG.invited_user_id, "label": "Synthetic invited · Player"} in picker[
+            "options"
+        ]
+        edit = zero + "-handler-select" + query
+        payload = {"revision": picker["revision"], "handler": CONFIG.invited_user_id}
+        request(host, edit, player, payload, HTTPStatus.FORBIDDEN)
+        request(host, edit, owner, payload | {"handler": "999999999999999999"}, HTTPStatus.CONFLICT)
+        key = str(uuid4())
+        receipt = request(host, edit, owner, payload, key=key)
+        assert request(host, edit, owner, payload, key=key) == receipt
+        assert request(host, setup + query, player)["stage"] == "handler"
+        assert (
+            request(host, zero + query, owner)["handler_picker"]["current"]
+            == CONFIG.invited_user_id
+        )
+
+    with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as reopened:
+        owner = login(reopened, "handler")
+        player = login(reopened, "invited")
+        assert request(reopened, setup + query, player)["stage"] == "handler"
+        picker = request(reopened, zero + query, owner)["handler_picker"]
+        assert picker["current"] == CONFIG.invited_user_id
+        request(
+            reopened, edit, owner, {"revision": picker["revision"], "handler": CONFIG.client_id}
+        )
+        assert request(reopened, setup + query, player)["stage"] != "handler"
+        state = request(reopened, zero + query, owner)
+        assert state["handler_picker"]["current"] == CONFIG.client_id
+        request(
+            reopened,
+            zero + "-group" + query,
+            owner,
+            {
+                "revision": state["revision"],
+                "members": [CONFIG.handler_user_id, CONFIG.invited_user_id, TESTER],
+            },
+        )
+        worksheet = request(reopened, zero + "-worksheet" + query, owner)
+        assert worksheet["handler"]["name"] == "HarpyEngine"
+        assert worksheet["human_players"] == 3
+        pending = next(item for item in worksheet["pilots"] if item["id"] == TESTER)
+        assert pending["callsign"] is None and pending["answers"] is None
+        assert pending["discord_name"] == "Mira Worksheet"  # This pilot has not signed in again.
+        state = request(reopened, zero + query, owner)
+        request(
+            reopened,
+            zero + "-plan" + query,
+            owner,
+            {
+                "revision": state["revision"],
+                "difficulty": "normal",
+                "goals": "Check the relay.",
+                "facilitator": CONFIG.handler_user_id,
+                "facilitator_only": True,
+                "seats": {"player_count": 2},
+            },
+        )
+        assert "handler_picker" not in request(reopened, zero + "-worksheet" + query, owner)
+        request(
+            reopened,
+            edit,
+            owner,
+            {
+                "revision": state["setup_revision"],
+                "handler": CONFIG.invited_user_id,
+            },
+            HTTPStatus.CONFLICT,
+        )
 
 
 def test_native_princess_priority_and_conflict_are_preserved(ledger):

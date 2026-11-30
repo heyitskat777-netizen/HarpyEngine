@@ -203,33 +203,32 @@ class OnboardingStore:
 
     def join(self, viewer: GuildViewer, key: str) -> dict[str, Any]:
         def operation(connection: Connection) -> dict[str, Any]:
-            if not connection.execute(
-                sa.select(t.principals).where(t.principals.c.user_id == str(viewer.user_id))
-            ).first():
-                connection.execute(
-                    t.principals.insert().values(
-                        user_id=str(viewer.user_id),
-                        id=str(uuid4()),
-                        created_utc=datetime.now(UTC).isoformat(),
-                    )
-                )
-            found = connection.execute(
-                sa.select(t.members).where(
-                    t.members.c.campaign_id == self.campaign_id,
-                    t.members.c.user_id == str(viewer.user_id),
-                )
-            ).first()
-            if not found:
-                connection.execute(
-                    t.members.insert().values(
-                        campaign_id=self.campaign_id, user_id=str(viewer.user_id), role="player"
-                    )
-                )
-            elif not found.active:
-                raise WorkflowError("Campaign membership is inactive. Contact the administrator.")
+            self._join_member(connection, viewer.user_id)
             return {"joined": True}
 
         return self._write(viewer, key, "campaign.joined", {}, operation)
+
+    def _join_member(self, connection: Connection, owner: int) -> None:
+        user = str(owner)
+        if not connection.execute(
+            sa.select(t.principals).where(t.principals.c.user_id == user)
+        ).first():
+            connection.execute(
+                t.principals.insert().values(
+                    user_id=user, id=str(uuid4()), created_utc=datetime.now(UTC).isoformat()
+                )
+            )
+        found = connection.execute(
+            sa.select(t.members.c.active).where(
+                t.members.c.campaign_id == self.campaign_id, t.members.c.user_id == user
+            )
+        ).first()
+        if found is None:
+            connection.execute(
+                t.members.insert().values(campaign_id=self.campaign_id, user_id=user, role="player")
+            )
+        elif not found.active:
+            raise WorkflowError("Campaign membership is inactive. Contact the administrator.")
 
     def _membership(self, connection: Connection, viewer: GuildViewer) -> None:
         self._binding_matches(connection)

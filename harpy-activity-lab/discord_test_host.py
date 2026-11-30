@@ -193,10 +193,11 @@ def offline_discord_request(path, *, token=None, form=None):
             return {"user": {"id": CONFIG.invited_user_id}, "pending": True}
     if token in IDENTITIES:
         if path == "/users/@me":
-            return {"id": IDENTITIES[token]}
+            return {"id": IDENTITIES[token], "global_name": f"Synthetic {token}"}
         if path == f"/users/@me/guilds/{CONFIG.guild_id}/member":
             return {
                 "user": {"id": IDENTITIES[token]},
+                "nick": "Mira Worksheet" if token == "role-pilot" else None,
                 "pending": False,
                 "roles": [TESTER_ROLE] if token == "role-pilot" else [],
             }

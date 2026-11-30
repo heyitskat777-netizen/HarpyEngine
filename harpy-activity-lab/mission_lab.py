@@ -79,6 +79,7 @@ from girlframe.database.connection import create_database_engine
 from girlframe.discord_adapter.config import BotPolicy
 from girlframe.engine.rules_registry import Registry
 from girlframe.engine.session_zero import CHARACTER_NOTES_LIMIT, CharacterNotes
+from girlframe.services.handler_setup import HandlerService
 from girlframe.services.ledger import CampaignLedger
 from girlframe.services.m3_access import digest, load_registry
 from girlframe.services.m3_missions import MissionService
@@ -130,6 +131,8 @@ BATTLEFIELD_ROUTE = re.compile(
 )
 KEY = re.compile(r"[A-Za-z0-9._-]{8,100}")
 SESSION_ZERO_PATH = "/api/campaign-opening/session-zero"
+INITIAL_HANDLER_PATH = SESSION_ZERO_PATH + "-handler-select"
+INITIAL_HANDLER_KEY = "activity-initial-handler:"
 INTAKE_RULINGS_PATH = "/api/campaign-opening/intake-rulings"
 CORE_SETUP_PATH = "/api/campaign-opening/core-setup"
 CORE_REPLY_PATH = "/api/battlefield/core-reply"
@@ -423,11 +426,12 @@ class ActivityCampaign:
     enrollment_lock: Lock = field(default_factory=Lock)
     presence_lock: Lock = field(default_factory=Lock)
     presence: dict[str, float] = field(default_factory=dict)
+    discord_names: dict[str, str] = field(default_factory=dict)
     reviewed_director: P2Scene | None = None
     managed: bool = False
     work_lock: RLock = field(default_factory=RLock)
     worker: tuple | None = None
-    retired: bool = False
+    retired: str | None = None
     resetting: bool = False
 
 
@@ -556,8 +560,6 @@ def serve(
     if discord and discord.config.tester_role_ids and not bound_roster:
         raise ValueError("Girl and Frame roles require the private roster campaign.")
     if campaign_roles_only:
-        from girlframe.services.handler_setup import HandlerService
-
         with service.store.engine.connect() as connection:
             appointed = HandlerService(service.store).current(connection)[1].handler_id
         if appointed is None:
@@ -669,11 +671,16 @@ def serve(
 
     def campaign_opening(campaign, route):
         setup = campaign.setup
+        organizer = bot_setup_organizer(campaign)
+        if organizer is None and setup.handler.user_id == setup.store.policy.application_id:
+            with setup.store.engine.connect() as c:
+                if activity_handler_appointment(c, setup.store):
+                    organizer = campaign_owner(campaign)
         opening = manual_campaign_setup(
             setup.game,
             setup.handler.user_id,
             opening_channel=SCENE,
-            setup_organizer=bot_setup_organizer(campaign),
+            setup_organizer=organizer,
         )
         if not route.startswith("opening"):
             return opening, ""
@@ -753,6 +760,39 @@ def serve(
             catalog.bindings(discord.config.client_id, discord.config.guild_id) if catalog else []
         )
 
+    def campaign_owner(campaign):
+        if not campaign.managed:
+            return None
+        store = campaign.service.store
+        return catalog.owner(
+            UUID(store.campaign_id).hex,
+            str(store.policy.application_id),
+            str(store.policy.guild_id),
+        )
+
+    def activity_handler_appointment(c, store):
+        key = c.scalar(
+            sa.select(tables.events.c.command_key)
+            .where(
+                tables.events.c.campaign_id == store.campaign_id,
+                tables.events.c.kind == "campaign.handler_appointed",
+            )
+            .order_by(tables.events.c.seq.desc())
+            .limit(1)
+        )
+        return bool(key and key.startswith(INITIAL_HANDLER_KEY))
+
+    def native_handler(service, binding):
+        with service.store.engine.connect() as c:
+            member = HandlerService(service.store).current(c)[1].handler_id
+            if member != int(binding.handler_id) and not activity_handler_appointment(
+                c, service.store
+            ):
+                raise WorkflowError("The campaign Handler change needs a reviewed appointment.")
+            if member is None:
+                raise WorkflowError("This campaign needs a native Handler appointment.")
+        return GuildViewer(member, service.store.policy.guild_id, True, False)
+
     def bot_setup_organizer(campaign):
         if not campaign.managed or owner_setup_grant is None:
             return None
@@ -816,7 +856,7 @@ def serve(
                 players, arena = active.setup, active.battlefield
             else:
                 enable_private_subsystems(source)
-                handler = GuildViewer(int(binding.handler_id), int(binding.guild_id), True, False)
+                handler = native_handler(source, binding)
                 players = PlayerSetup(source.store, handler, handler, handler, bound_roster=True)
                 players.enable_activity_records()
                 players.enable_scene_plays(extra_channels=(PRIVATE_BATTLEFIELD_CHANNEL,))
@@ -850,7 +890,7 @@ def serve(
             try:
                 managed = open_managed_campaign(binding, initialize=False)
                 enable_private_subsystems(managed)
-                gm = GuildViewer(int(binding.handler_id), int(binding.guild_id), True, False)
+                gm = native_handler(managed, binding)
                 # In role-bound mode admission is dynamic. Only the configured Handler is pre-bound.
                 players = PlayerSetup(managed.store, gm, gm, gm, bound_roster=True)
                 players.enable_activity_records()
@@ -904,7 +944,7 @@ def serve(
             checkpoint=checkpoint,
             provision=provision_managed_campaign,
         )
-        campaign.retired = True
+        campaign.retired = "This campaign was archived. Reopen the Activity."
         if campaign.worker:
             campaign.worker[0].set()
         return replacement.id
@@ -1090,6 +1130,7 @@ def serve(
                     SPECIALIST_WORK_PATH,
                 )
                 or session_zero
+                or path == INITIAL_HANDLER_PATH
                 or FACILITATOR_ROUTE.fullmatch(path)
             ):
                 identity = discord.resolve(self.headers.get("Authorization", ""), fresh=True)
@@ -1110,12 +1151,19 @@ def serve(
                 raise SignInError(HTTPStatus.CONFLICT, "This campaign is being archived.")
             with runtime.work_lock:
                 if runtime.retired:
-                    raise SignInError(
-                        HTTPStatus.GONE, "This campaign was archived. Reopen the Activity."
-                    )
+                    raise SignInError(HTTPStatus.GONE, runtime.retired)
                 if runtime.resetting:
                     raise SignInError(HTTPStatus.CONFLICT, "This campaign is being archived.")
                 self.admit(runtime, viewer)
+                if (
+                    runtime.setup.records
+                    and identity.display_name
+                    and runtime.discord_names.get(identity.discord_id) != identity.display_name
+                ):
+                    runtime.setup.records.remember_discord_name(
+                        identity.discord_id, identity.display_name
+                    )
+                    runtime.discord_names[identity.discord_id] = identity.display_name
             self.selected_session = (
                 "Handler" if viewer == runtime.setup.handler else "Pilot",
                 viewer,
@@ -1124,6 +1172,66 @@ def serve(
 
         def may_preview_setup(self, campaign, viewer):
             return bot_setup_organizer(campaign) == viewer.user_id
+
+        def initial_handler_picker(self, campaign, viewer, zero, names):
+            owner = campaign_owner(campaign)
+            if owner is None:
+                return None
+            picker = zero.initial_handler_choices(viewer, owner)
+            if picker is None:
+                return None
+            app = str(campaign.setup.store.policy.application_id)
+            people = {
+                person["id"]: person["name"] for person in campaign.setup.campaign_members(viewer)
+            }
+            options = []
+            for user in picker["options"]:
+                if user == app:
+                    label = "HarpyEngine · Bot"
+                else:
+                    name = names.get(user) or people.get(user)
+                    if not name and user != picker["current"]:
+                        continue
+                    label = (name or "Current Handler") + " · Player"
+                options.append({"id": user, "label": label})
+            return picker | {"options": options} if len(options) > 1 else None
+
+        def file_initial_handler(self, campaign, viewer):
+            owner = campaign_owner(campaign)
+            if owner != viewer.user_id:
+                raise SignInError(
+                    HTTPStatus.FORBIDDEN, "Only the campaign owner can set its initial Handler."
+                )
+            data = self.read_object(1024, {"revision", "handler"})
+            key = self.headers.get("Idempotency-Key", "")
+            if (
+                not KEY.fullmatch(key)
+                or type(data["revision"]) is not int
+                or data["revision"] < 0
+                or not isinstance(data["handler"], str)
+                or not SNOWFLAKE.fullmatch(data["handler"])
+            ):
+                raise ValueError
+            adapter, _ = campaign_opening(campaign, "session-zero")
+            store = campaign.setup.store
+            outcome = adapter.session_zero.service.select_initial_handler(
+                viewer,
+                INITIAL_HANDLER_KEY + key,
+                data["revision"],
+                int(data["handler"]),
+                owner=owner,
+            )
+            with store.engine.connect() as c:
+                appointed = HandlerService(store).current(c)[1].handler_id
+            if appointed != campaign.setup.handler.user_id:
+                identity = UUID(store.campaign_id).hex
+                with runtime_lock:
+                    campaign.retired = "The Handler assignment changed. Refresh Campaign Setup."
+                    if campaign.worker:
+                        campaign.worker[0].set()
+                    if runtimes.get(identity) is campaign:
+                        del runtimes[identity]
+            return outcome
 
         def may_manage_enrollment(self, campaign, connection, viewer):
             return self.may_preview_setup(campaign, viewer) or (
@@ -1417,7 +1525,7 @@ def serve(
                 if protected and campaign.retired:
                     self.send_json(
                         HTTPStatus.GONE,
-                        {"error": "This campaign was archived. Reopen the Activity."},
+                        {"error": campaign.retired},
                     )
                     return
                 self.get_activity(request, campaign)
@@ -1618,14 +1726,27 @@ def serve(
                 try:
                     _, viewer = self.session()
                     adapter, scene = campaign_opening(campaign, match[1])
+                    is_zero = match[1] in ("session-zero", "session-zero-worksheet")
+                    names = setup.records.discord_names() if is_zero and setup.records else {}
+                    picker = (
+                        self.initial_handler_picker(
+                            campaign, viewer, adapter.session_zero.service, names
+                        )
+                        if is_zero
+                        else None
+                    )
                     try:
                         record = adapter.read(viewer, scene, match[1], match[2])
                     except WorkflowError:
-                        if path != SESSION_ZERO_PATH or not self.may_preview_setup(
-                            campaign, viewer
+                        if path != SESSION_ZERO_PATH or not (
+                            picker or self.may_preview_setup(campaign, viewer)
                         ):
                             raise
                         record = self.session_zero_preview(campaign, viewer, adapter)
+                    if picker:
+                        record["handler_picker"] = picker
+                    if is_zero:
+                        record["campaign_id"] = setup.store.campaign_id
                     if match[1] == "session-zero" and record.get("bot_managed"):
                         visible = set(record["members"]) | set(record.get("group_options", ()))
                         people = [
@@ -1647,6 +1768,12 @@ def serve(
                                 campaign.reviewed_director
                                 and campaign.reviewed_director.ai_enabled()
                             )
+                    if match[1] == "session-zero-worksheet":
+                        for person in record["pilots"]:
+                            if not person["callsign"]:
+                                person["discord_name"] = names.get(person["id"])
+                        if record["handler"] and not record["handler"]["name"]:
+                            record["handler"]["name"] = names.get(record["handler"]["id"])
                     self.send_json(HTTPStatus.OK, record)
                 except SignInError as error:
                     self.send_json(error.status, {"error": str(error)})
@@ -1968,7 +2095,7 @@ def serve(
                 if campaign.retired:
                     self.send_json(
                         HTTPStatus.GONE,
-                        {"error": "This campaign was archived. Reopen the Activity."},
+                        {"error": campaign.retired},
                     )
                     return
                 self.post_activity(request_path, campaign, session)
@@ -1981,6 +2108,18 @@ def serve(
                 campaign.battlefield,
             )
             handler = setup.handler
+            if path == INITIAL_HANDLER_PATH and campaign.managed:
+                try:
+                    self.send_json(HTTPStatus.OK, self.file_initial_handler(campaign, session[1]))
+                except SignInError as error:
+                    self.send_access_error(error)
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
+                except (TypeError, ValueError, UnicodeError):
+                    self.send_json(
+                        HTTPStatus.BAD_REQUEST, {"error": "Use the current Handler picker."}
+                    )
+                return
             if path == CORE_REPLY_PATH:
                 from girlframe.ai.model_transport import ModelUnavailable
 

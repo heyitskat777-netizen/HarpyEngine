@@ -2712,8 +2712,9 @@ async function mainTest() {
       if (await closeInbox.isVisible()) await closeInbox.click();
       const viewer = discordUsers.invited;
       const members = [viewer, discordUsers.other, discordUsers.handler];
+      const worksheetCampaign = randomUUID();
       const state = {
-        revision:3, viewer, members, group_options:members, required_group_member:viewer,
+        revision:3, campaign_id:worksheetCampaign, viewer, members, group_options:members, required_group_member:viewer,
         member_names:{[viewer]:"RELAY ONE", [discordUsers.other]:"RELAY TWO", [discordUsers.handler]:"RELAY THREE"},
         bot_managed:true, in_group:true, can_set_group:true, can_edit_plan:true,
         facilitator:viewer, facilitator_only:false, is_pilot:true, player_count:3,
@@ -2722,7 +2723,7 @@ async function mainTest() {
         status_locked:true, difficulty:"normal", difficulty_options:{normal:"Use campaign rules.", hard:"Brief one extra obstacle."},
       };
       const posts = [];
-      await page.route(/\/api\/campaign-opening\/session-zero(?:-group|-notes|-plan)?(?:\?.*)?$/, route => {
+      await page.route(/\/api\/campaign-opening\/session-zero(?:-group|-notes|-plan|-handler-select)?(?:\?.*)?$/, route => {
         if (route.request().method() === "POST") {
           posts.push(route.request().postDataJSON());
           if (route.request().url().includes("session-zero-group")) state.members = posts.at(-1).members;
@@ -2808,18 +2809,26 @@ async function mainTest() {
       await pane.getByText("Brief one extra obstacle.").waitFor();
       await pane.getByLabel("Shared short-term goals").fill("Map the relay perimeter.");
       const literalHook = "<b>A message from the lookout</b>\nFind out who sent it.";
-      state.can_generate = true;
       state.sheets[discordUsers.other] = "attached";
+      const bot = "222222222222222222";
+      const picker = {revision:4, current:bot, options:[
+        {id:bot, label:"HarpyEngine · Bot"},
+        {id:discordUsers.other, label:"Rowan Cole · Player"},
+      ]};
       await page.route(/\/api\/campaign-opening\/session-zero-worksheet(?:\?.*)?$/, route => (
         route.fulfill({json:{
-          worksheet:"Session Zero · Map the relay perimeter.",
+          campaign_id:worksheetCampaign,
+          handler:{id:bot, name:"HarpyEngine", kind:"bot"},
+          handler_picker:picker,
+          difficulty:"Normal",
+          human_players:2,
+          ai_pilots:[{callsign:"KESTREL"}, {callsign:"LARK"}],
+          goals:"Map the relay perimeter.",
+          plan_approved:false,
           pilots:[
-            {id:viewer, callsign:"RELAY ONE", girl:"NEWGIRL", frame:"JANUS", kind:"active",
+            {id:viewer, callsign:"HOLLOW", girl:"NEWGIRL", frame:"JANUS", kind:"active",
               answers:{goal:longGoal, hook:literalHook, relationships:sharedHistory}},
-            {id:discordUsers.other, callsign:"RELAY TWO", girl:"BONDED", frame:"JANUS", kind:"saved_review",
-              answers:{goal:"Recover the survey logs."}},
-            {id:discordUsers.handler, callsign:"RELAY THREE", girl:"AM", frame:"JANUS", kind:"active",
-              answers:null},
+            {id:discordUsers.other, callsign:null, discord_name:"Mira Lang", answers:null},
           ],
         }})
       ));
@@ -2832,9 +2841,15 @@ async function mainTest() {
       await pane.getByRole("button", {name:"View group worksheet", exact:true}).click();
       const worksheet = pane.getByRole("heading", {name:"Group worksheet", exact:true}).locator("..");
       await worksheet.waitFor();
-      const openPilotAnswers = name => worksheet.getByRole("button", {name, exact:true});
-      assert.equal(await worksheet.getByText("RELAY THREE", {exact:true}).count(), 1);
-      assert.equal(await openPilotAnswers("RELAY THREE").count(), 0);
+      const openPilotAnswers = worksheet.getByRole("button", {name:"View HOLLOW’s filed answers", exact:true});
+      const handlerPicker = worksheet.getByRole("combobox", {name:"Handler", exact:true});
+      assert.equal(await handlerPicker.inputValue(), bot);
+      assert.equal(await worksheet.getByText("Discord name", {exact:true}).count(), 1);
+      assert.equal(await worksheet.getByText("AI pilot", {exact:true}).count(), 2);
+      assert.deepEqual(await worksheet.locator(".campaign-setup-facts div").evaluateAll(rows =>
+        rows.slice(-2).map(row => [row.children[0].textContent, row.children[1].textContent])),
+        [["Human players","2"], ["AI players","2"]]);
+      assert.equal(await worksheet.locator("pre").count(), 0);
       assert.equal(await worksheet.getByText("Find out who sent it.").count(), 0);
       const activity = await (await page.locator("iframe").elementHandle()).contentFrame();
       for (const width of [320,390,550,1024,1440]) {
@@ -2865,22 +2880,26 @@ async function mainTest() {
         assert(layout.documentWidth <= layout.width && !layout.overflowing.length && layout.header === (width <= 550 ? "relative" : "sticky"),
           "Unexpected Campaign Setup layout at " + width + " " + JSON.stringify(layout));
         if (width === 320 || width === 1440) {
-          const callsign = width === 320 ? "RELAY ONE" : "RELAY TWO";
-          const trigger = openPilotAnswers(callsign);
-          await trigger.click();
-          const dialog = view.getByRole("dialog", {name:callsign + " · Session Zero", exact:true});
+          await openPilotAnswers.click();
+          const dialog = view.getByRole("dialog", {name:"HOLLOW · Session Zero", exact:true});
           await dialog.waitFor();
           const fields = dialog.locator(".worksheet-answers");
-          assert.deepEqual(await fields.locator("dd").allTextContents(), width === 320
-            ? [longGoal, literalHook, "No answer filed", sharedHistory]
-            : ["Recover the survey logs.", "No answer filed", "No answer filed", "No answer filed"]);
+          assert.deepEqual(await fields.locator("dd").allTextContents(),
+            [longGoal, literalHook, "No answer filed", sharedHistory]);
           assert.equal(await fields.locator("b").count(), 0);
           assert(await dialog.evaluate(popup => popup.scrollWidth <= popup.clientWidth + 1));
           await dialog.getByRole("button", {name:"Close action", exact:true}).click();
           await dialog.waitFor({state:"hidden"});
-          assert(await trigger.evaluate(node => document.activeElement === node));
+          assert(await openPilotAnswers.evaluate(node => document.activeElement === node));
         }
       }
+      await handlerPicker.selectOption(discordUsers.other);
+      await Promise.all([
+        page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/session-zero-handler-select") && response.ok()),
+        worksheet.getByRole("button", {name:"Set Handler", exact:true}).click(),
+      ]);
+      assert.deepEqual(posts.at(-1), {revision:picker.revision, handler:discordUsers.other});
+      await pane.getByText("Handler filed. Reopen the Activity to load its desk.", {exact:true}).waitFor();
       const dossier = {id:"dossier-proposal:fixture", generated_pilot:true, status:"awaiting_controller_confirmation"};
       const pilot = {kind:"pilot", entity:"offline-actor"};
       const dossierPosts = [];

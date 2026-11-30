@@ -773,6 +773,26 @@ class ActivityRecords:
                 )
             }
 
+    def remember_discord_name(self, user, name):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS discord_names "
+                "(user_id TEXT PRIMARY KEY, name TEXT NOT NULL)"
+            )
+            db.execute(
+                "INSERT INTO discord_names VALUES (?,?) ON CONFLICT(user_id) DO UPDATE SET "
+                "name=excluded.name WHERE name<>excluded.name",
+                (user, name),
+            )
+
+    def discord_names(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            if not db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='discord_names'"
+            ).fetchone():
+                return {}
+            return dict(db.execute("SELECT user_id,name FROM discord_names"))
+
     def artwork(self):
         with closing(sqlite3.connect(self.path)) as db:
             return {

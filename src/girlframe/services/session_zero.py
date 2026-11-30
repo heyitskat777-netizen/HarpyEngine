@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable
+from dataclasses import replace
 from html import escape
 from typing import Any
 from uuid import uuid4
@@ -18,6 +19,7 @@ from girlframe.engine.campaign_opening import (
     Difficulty,
     Opening,
 )
+from girlframe.engine.handler_setup import HandlerSetup
 from girlframe.engine.identity import Snowflake
 from girlframe.engine.m2 import GameState
 from girlframe.engine.session_zero import (
@@ -298,6 +300,77 @@ class SessionZeroService:
                 raise WorkflowError("Resolve the existing canonical Handler through setup first.")
 
         return self.handler.appoint(viewer, key, setup_revision, nominee, apply_check=check)
+
+    def _initial_handler_choices(self, c: Connection, owner: int) -> dict[str, Any] | None:
+        current = self._latest(c)
+        revision, setup = self.handler.current(c)
+        game = load_state(c, self.store.campaign_id)
+        if (
+            opening(c, self.store.campaign_id) is not None
+            or historical_mission(c, self.store.campaign_id)
+            or game.handler is not None
+            or game.sheets
+            or game.order
+            or game.career_archives
+            or game.handler_persona
+            or setup != HandlerSetup(handler_id=setup.handler_id)
+            or current != SessionZero(revision=current.revision, members=current.members)
+        ):
+            return None
+        members = dict(
+            c.execute(
+                sa.select(t.members.c.user_id, t.members.c.active).where(
+                    t.members.c.campaign_id == self.store.campaign_id
+                )
+            ).all()
+        )
+        bot = str(self.store.policy.application_id)
+        options = (
+            [bot]
+            if members.get(bot) is not False and (not current.members or owner in current.members)
+            else []
+        )
+        options.extend(
+            user
+            for user, active in members.items()
+            if (active and user != bot and (not current.members or int(user) in current.members))
+        )
+        return {
+            "revision": revision,
+            "current": str(setup.handler_id) if setup.handler_id else None,
+            "options": options,
+        }
+
+    def initial_handler_choices(self, viewer: GuildViewer, owner: int) -> dict[str, Any] | None:
+        if viewer.user_id != owner:
+            return None
+        self.store.guild_member(viewer)
+        with self.store.engine.connect() as c:
+            c.exec_driver_sql("BEGIN")
+            self.store._membership(c, viewer)
+            return self._initial_handler_choices(c, owner)
+
+    def select_initial_handler(
+        self, viewer: GuildViewer, key: str, expected: int, member: int, *, owner: int
+    ) -> dict[str, Any]:
+        if viewer.user_id != owner:
+            raise WorkflowError("Only the campaign owner can set its initial Handler.")
+
+        def check(c: Connection) -> None:
+            self.store._membership(c, viewer)
+            choices = self._initial_handler_choices(c, owner)
+            if choices is None:
+                raise WorkflowError(
+                    "Handler changes require review once campaign setup or play is underway."
+                )
+            if str(member) not in choices["options"]:
+                raise WorkflowError("Choose an eligible member of this campaign or HarpyEngine.")
+            if member == self.store.policy.application_id:
+                self.store._join_member(c, member)
+
+        return self.handler.appoint(
+            replace(viewer, is_administrator=True), key, expected, member, apply_check=check
+        )
 
     def _ready_handler(self, c: Connection, current: SessionZero) -> int | None:
         if self._bot_setup(c):
@@ -886,25 +959,76 @@ class SessionZeroService:
         return _worksheet(current, current.handler, record)
 
     def activity_worksheet(self, viewer: GuildViewer, expected: int) -> dict[str, Any]:
-        current, record = self._worksheet_snapshot(viewer, expected)
-        pilots = []
-        for uid in current.pilots:
-            submission = current.submissions[str(uid)]
-            sheet, notes = submission.sheet, submission.notes
-            pilots.append(
-                {
-                    "id": str(uid),
-                    "callsign": sheet.callsign,
-                    "girl": sheet.girl,
-                    "frame": sheet.frame,
-                    "kind": sheet.kind,
-                    "answers": notes.model_dump(mode="json") if notes.filed else None,
+        with self.store.engine.connect() as c:
+            c.exec_driver_sql("BEGIN")
+            current = self._latest(c)
+            self._group_member(c, viewer, current)
+            self._expect(current, expected)
+            state = load_state(c, self.store.campaign_id)
+            roster = self.handler._roster(c)
+            statuses = self._submissions(c, current) if self._ready_handler(c, current) else {}
+            pilots = []
+            for uid in current.pilots:
+                owner = str(uid)
+                if not self.handler._member(c, uid):
+                    continue
+                submission = (
+                    current.submissions.get(owner) if statuses.get(uid) == "attached" else None
+                )
+                sheet = submission.sheet if submission else state.sheets.get(owner)
+                callsign = sheet.callsign if sheet else roster.get(uid, {}).get("callsign")
+                pilot = {
+                    "id": owner,
+                    "callsign": callsign if callsign and callsign.casefold() != "recruit" else None,
+                    "answers": None,
                 }
+                if submission and submission.notes.filed:
+                    pilot.update(
+                        girl=submission.sheet.girl,
+                        frame=submission.sheet.frame,
+                        kind=submission.sheet.kind,
+                        answers=submission.notes.model_dump(mode="json"),
+                    )
+                pilots.append(pilot)
+            appointed = self.handler.current(c)[1].handler_id
+            profile = (
+                current.handler if current.handler and current.handler.member == appointed else None
             )
-        return {
-            "worksheet": _worksheet(current, current.handler, record, include_pilots=False),
-            "pilots": pilots,
-        }
+            record = opening(c, self.store.campaign_id)
+            is_bot = appointed == self.store.policy.application_id
+            return {
+                "handler": {
+                    "id": str(appointed),
+                    "name": "HarpyEngine" if is_bot else profile.name if profile else None,
+                    "kind": "bot" if is_bot else "player",
+                    "profile": (
+                        {
+                            "playbook": profile.archetype,
+                            "appearance": profile.appearance,
+                            "personality": profile.personality,
+                        }
+                        if profile
+                        else None
+                    ),
+                }
+                if appointed
+                else None,
+                "difficulty": current.difficulty.title(),
+                "human_players": current.human_players,
+                "ai_pilots": [
+                    {"callsign": pilot.callsign, "concept": pilot.concept}
+                    for pilot in (current.seats.ai_pilots if current.seats else ())
+                ],
+                "goals": current.goals,
+                "plan_approved": current.plan_approved,
+                "introduction": {
+                    "text": record.introduction,
+                    "first_mission_day": record.first_mission_day,
+                }
+                if record
+                else None,
+                "pilots": pilots,
+            }
 
 
 def _text(value: str) -> str:
@@ -914,11 +1038,7 @@ def _text(value: str) -> str:
 
 
 def _worksheet(
-    current: SessionZero,
-    profile: HandlerProfile | None,
-    record: Opening | None = None,
-    *,
-    include_pilots: bool = True,
+    current: SessionZero, profile: HandlerProfile | None, record: Opening | None = None
 ) -> str:
     lines = ["# Session Zero", "## Handler"]
     if profile is None:
@@ -960,26 +1080,23 @@ def _worksheet(
                 f"The first mission can start on Day {record.first_mission_day}.",
             )
         )
-    if include_pilots:
-        lines.append("## Characters and campaign input")
-        for uid in current.pilots:
-            item = current.submissions[str(uid)]
-            sheet = item.sheet
-            lines.extend(
-                (
-                    "### " + _text(sheet.callsign),
-                    f"{_text(sheet.girl)} / {_text(sheet.frame)}",
-                    "Active character sheet"
-                    if sheet.kind == "active"
-                    else "Saved character review",
-                )
+    lines.append("## Characters and campaign input")
+    for uid in current.pilots:
+        item = current.submissions[str(uid)]
+        sheet = item.sheet
+        lines.extend(
+            (
+                "### " + _text(sheet.callsign),
+                f"{_text(sheet.girl)} / {_text(sheet.frame)}",
+                "Active character sheet" if sheet.kind == "active" else "Saved character review",
             )
-            for label, value in (
-                ("Character goal", item.notes.goal),
-                ("Story hook", item.notes.hook),
-                ("Desired spotlight", item.notes.spotlight),
-                ("Relationships with other characters", item.notes.relationships),
-            ):
-                if value.strip():
-                    lines.append(f"**{label}**\n\n{_text(value)}")
+        )
+        for label, value in (
+            ("Character goal", item.notes.goal),
+            ("Story hook", item.notes.hook),
+            ("Desired spotlight", item.notes.spotlight),
+            ("Relationships with other characters", item.notes.relationships),
+        ):
+            if value.strip():
+                lines.append(f"**{label}**\n\n{_text(value)}")
     return "\n\n".join(lines) + "\n"

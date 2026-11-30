@@ -197,6 +197,17 @@ class VerifiedSession:
     oauth_token: str | None = field(default=None, repr=False, compare=False)
     membership_checked_at: float = field(default=float("-inf"), compare=False)
     membership_lock: Lock = field(default_factory=Lock, repr=False, compare=False)
+    display_name: str | None = field(default=None, compare=False)
+    account_name: str | None = field(default=None, compare=False)
+
+
+def _display_name(*candidates):
+    for candidate in candidates:
+        if isinstance(candidate, str):
+            label = " ".join(candidate.split())
+            if 1 <= len(label) <= 80 and label.isprintable():
+                return label
+    return None
 
 
 class DiscordSessions:
@@ -282,7 +293,8 @@ class DiscordSessions:
                 HTTPStatus.FORBIDDEN,
                 "This Discord account is outside the private test roster.",
             )
-        roles = self._discord_roles(discord_id, access)
+        roles, nickname = self._discord_membership(discord_id, access)
+        account_name = _display_name(user.get("global_name"), user.get("username"))
         session = VerifiedSession(
             "campaign_member" if self.campaign_roles_only else role or "role_tester",
             discord_id,
@@ -290,6 +302,8 @@ class DiscordSessions:
             roles,
             access,
             monotonic(),
+            display_name=nickname or account_name,
+            account_name=account_name,
         )
         if not self.can_use_default(session) and not self.managed_roles().intersection(
             session.role_ids
@@ -319,7 +333,9 @@ class DiscordSessions:
             "discord_user_id": discord_id,
         }
 
-    def _discord_roles(self, discord_id: str, access: str) -> frozenset[str]:
+    def _discord_membership(
+        self, discord_id: str, access: str
+    ) -> tuple[frozenset[str], str | None]:
         member = self.request(
             f"/users/@me/guilds/{self.config.guild_id}/member",
             token=access,
@@ -333,11 +349,12 @@ class DiscordSessions:
                 "Active membership in the campaign server is required.",
             )
         roles = member.get("roles")
-        return (
+        verified = (
             frozenset(roles)
             if isinstance(roles, list) and all(isinstance(role, str) for role in roles)
             else frozenset()
         )
+        return verified, _display_name(member.get("nick"))
 
     def resolve(
         self, authorization: str, *, fresh: bool = False, force: bool = False
@@ -361,7 +378,9 @@ class DiscordSessions:
                         HTTPStatus.UNAUTHORIZED, "Sign in to refresh campaign clearance."
                     )
                 try:
-                    roles = self._discord_roles(session.discord_id, session.oauth_token)
+                    roles, nickname = self._discord_membership(
+                        session.discord_id, session.oauth_token
+                    )
                 except SignInError as error:
                     if error.status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
                         with self.lock:
@@ -371,6 +390,11 @@ class DiscordSessions:
                 with self.lock:
                     if handle not in self.sessions or session.expires <= now:
                         raise SignInError(HTTPStatus.UNAUTHORIZED, "Sign in to the Activity.")
-                    session = replace(session, role_ids=roles, membership_checked_at=now)
+                    session = replace(
+                        session,
+                        role_ids=roles,
+                        membership_checked_at=now,
+                        display_name=nickname or session.account_name,
+                    )
                     self.sessions[handle] = session
         return session

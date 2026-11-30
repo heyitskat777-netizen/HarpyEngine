@@ -1,5 +1,5 @@
 /** Private work for the current authenticated Activity scene. */
-import {popupAction} from "./popup-ui.js";
+import {popupAction, recordStatus} from "./popup-ui.js";
 
 const characterInput = [
   ["goal", "Character goal"], ["hook", "Story hook"], ["spotlight", "Desired spotlight"],
@@ -24,10 +24,19 @@ function campaignFacts(rows) {
   return list;
 }
 
-function worksheetPilot(pilot) {
-  const row = element("div");
-  row.className = "campaign-setup-fact stamped-row";
-  const name = element("dt");
+function worksheetPilot(pilot, ai = false) {
+  const row = element("li");
+  const callsign = pilot.callsign || pilot.discord_name || "Unregistered pilot";
+  const label = element("span", callsign);
+  if (!pilot.callsign && pilot.discord_name) {
+    const source = element("small", "Discord name");
+    source.className = "worksheet-identity";
+    label.append(source);
+  } else if (ai && pilot.concept) {
+    label.append(element("small", pilot.concept));
+  }
+  const filing = recordStatus(ai ? "AI pilot" : pilot.answers ? "Filed" : "Pending", {stamp:true});
+  let entry;
   if (pilot.answers) {
     const record = element("article");
     const answers = element("dl");
@@ -41,16 +50,17 @@ function worksheetPilot(pilot) {
       element("p", pilot.kind === "active" ? "Active character sheet" : "Saved character review"),
       answers,
     );
-    const open = popupAction(pilot.callsign + " · Session Zero", record, "worksheet-pilot:" + pilot.id);
-    open.textContent = pilot.callsign;
-    name.append(open);
+    entry = popupAction(callsign + " · Session Zero", record, "worksheet-pilot:" + pilot.id);
+    entry.setAttribute("aria-label", "View " + callsign + "’s filed answers");
+    const arrow = element("span", "›");
+    arrow.setAttribute("aria-hidden", "true");
+    entry.replaceChildren(label, filing, arrow);
   } else {
-    name.textContent = pilot.callsign;
+    entry = element("div");
+    entry.append(label, filing);
   }
-  const filing = element("dd", pilot.answers ? "✓ Filed" : "Pending");
-  filing.className = "campaign-setup-input-status";
-  filing.dataset.status = pilot.answers ? "filed" : "pending";
-  row.append(name, filing);
+  entry.className = "worksheet-pilot";
+  row.append(entry);
   return row;
 }
 
@@ -709,6 +719,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
   const root = scene ? "/api/director/" + encodeURIComponent(scene) + "/" : "/api/campaign-opening/";
   const routeId = id => encodeURIComponent(id).replaceAll("%3A", ":");
   let briefingExpanded = false;
+  let openWorksheetFor;
 
   async function read(route, optional = false) {
     const response = await activityFetch(root + route);
@@ -955,6 +966,98 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     panel.append(action);
   }
 
+  function handlerPicker(picker) {
+    const form = element("div");
+    form.className = "worksheet-handler-picker";
+    const [label, select] = choiceField(
+      "Handler",
+      picker.options.map(option => [option.id, option.label]),
+      picker.current,
+    );
+    const submit = button("Set Handler", async key => {
+      if (!select.value || select.value === picker.current) return;
+      await write("session-zero-handler-select", {revision:picker.revision, handler:select.value}, key);
+      await refresh();
+      status.textContent = "Handler filed. Reopen the Activity to load its desk.";
+    }, () => select.value);
+    const sync = () => { submit.disabled = !select.value || select.value === picker.current; };
+    select.addEventListener("change", sync);
+    sync();
+    form.append(label, submit);
+    return form;
+  }
+
+  function worksheetView(result) {
+    const record = element("section");
+    record.className = "worksheet-record";
+    const heading = element("h4", "Group worksheet");
+    heading.tabIndex = -1;
+    const columns = element("div");
+    columns.className = "worksheet-grid";
+    const details = element("section");
+    const pilots = element("section");
+    const info = result.handler;
+    details.append(element("h5", "Campaign details"));
+    if (result.handler_picker) details.append(handlerPicker(result.handler_picker));
+    details.append(campaignFacts([
+      ...(result.handler_picker ? [] : [["Handler",
+        info ? (info.name || "Player Handler") + (info.kind === "bot" ? " · Bot" : "") : "Unassigned"]]),
+      ["Difficulty", result.difficulty],
+      ["Human players", result.human_players],
+      ["AI players", result.ai_pilots.length],
+    ]));
+    const goals = element("div");
+    goals.className = "worksheet-line";
+    goals.append(element("h5", "Short-term goals"),
+      recordStatus(result.goals ? (result.plan_approved ? "Approved" : "Draft") : "Not filed",
+        {stamp:true}));
+    details.append(goals, element("p", result.goals ||
+      "Use the pilots’ goals and hooks to agree on a shared objective."));
+    if (info?.profile) {
+      details.append(element("h5", "Handler profile"),
+        element("p", info.profile.playbook),
+        element("p", info.profile.appearance),
+        element("p", info.profile.personality));
+    }
+    const pilotHeading = element("div");
+    pilotHeading.className = "worksheet-line";
+    const count = element("span", result.pilots.filter(pilot => pilot.answers).length +
+      " of " + result.pilots.length + " human inputs filed");
+    count.className = "campaign-setup-count";
+    pilotHeading.append(element("h5", "Pilots"), count);
+    const roster = element("ul");
+    roster.className = "worksheet-roster";
+    roster.append(...result.pilots.map(pilot => worksheetPilot(pilot)),
+      ...result.ai_pilots.map(pilot => worksheetPilot(pilot, true)));
+    pilots.append(pilotHeading, roster);
+    columns.append(details, pilots);
+    record.append(heading, columns);
+    if (result.introduction) {
+      record.append(element("h5", "Cadre introduction"), element("p", result.introduction.text),
+        element("p", "First mission opens on Day " + result.introduction.first_mission_day + "."));
+    }
+    return record;
+  }
+
+  function mountWorksheet(row, state) {
+    const scope = state.campaign_id;
+    let worksheet;
+    async function show(focus) {
+      const result = await read("session-zero-worksheet");
+      if (!row.isConnected || result.campaign_id !== scope) return;
+      const next = worksheetView(result);
+      if (worksheet) worksheet.replaceWith(next);
+      else row.append(next);
+      worksheet = next;
+      openWorksheetFor = scope;
+      if (focus) worksheet.querySelector("h4").focus();
+    }
+    row.append(button("View group worksheet", () => show(true)));
+    if (scope && openWorksheetFor === scope) {
+      show(false).catch(error => { if (row.isConnected) status.textContent = error.message; });
+    }
+  }
+
   function renderSessionZero(state) {
     const nameFor = id => state.member_names?.[id] ?? "Recruit";
     const missing = Object.entries(state.sheets ?? {}).filter(([,status]) => status !== "attached");
@@ -985,16 +1088,20 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     const row = setupSection(body, "Session Zero", "campaign-setup-session-zero");
     if (state.owner_preview) {
       const plan = {approved:"Approved", pending:"Awaiting approval", not_filed:"Not filed"};
+      if (state.handler_picker) row.append(handlerPicker(state.handler_picker));
       row.append(
-        element("p", "Campaign owner preview · Read only"),
+        element("p", state.handler_picker ? "Campaign owner" : "Campaign owner preview · Read only"),
         campaignFacts([
-          ["Handler", "HarpyEngine bot"],
+          ...(state.handler_picker ? [] : [["Handler", "HarpyEngine bot"]]),
           ["Session Zero group", state.group_configured ? "Filed" : "Not set"],
           ["Campaign plan", plan[state.plan_status]],
           ["Facilitator", state.facilitator_appointed ? "Appointed" : "Unassigned"],
         ]),
       );
       return;
+    }
+    if (state.handler_picker && (!state.in_group || !state.members.length)) {
+      row.append(handlerPicker(state.handler_picker));
     }
     const revision = state.revision;
     const member = id => id === state.viewer
@@ -1048,6 +1155,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       }));
     }
     if (!state.in_group) return;
+    if (state.members.length) mountWorksheet(row, state);
     if (profile && !state.bot_managed) {
       const handler = card(row, "Handler");
       handler.append(
@@ -1430,25 +1538,6 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         }
       }
       if (state.first_briefing?.ready) renderFirstMissionBriefing(intro, state);
-    }
-    if (state.can_generate) {
-      const worksheet = element("section");
-      const view = button("View group worksheet", async () => {
-        worksheet.remove();
-        const result = await read("session-zero-worksheet");
-        if (!row.isConnected) return;
-        const roster = element("dl");
-        roster.className = "campaign-setup-facts";
-        roster.append(...result.pilots.map(worksheetPilot));
-        const summary = element("pre", result.worksheet);
-        summary.className = "worksheet-overview";
-        const heading = element("h4", "Group worksheet");
-        heading.tabIndex = -1;
-        worksheet.replaceChildren(heading, roster, summary);
-        row.append(worksheet);
-        heading.focus();
-      });
-      row.append(view);
     }
   }
 

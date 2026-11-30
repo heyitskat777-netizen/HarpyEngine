@@ -47,6 +47,14 @@ class CampaignRegistry:
                 is not None
             )
 
+    def owner(self, campaign_id, application_id, guild_id):
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            row = db.execute(
+                "SELECT owner_id FROM bindings WHERE id=? AND application_id=? AND guild_id=?",
+                (campaign_id, application_id, guild_id),
+            ).fetchone()
+        return int(row[0]) if row else None
+
     def bindings(self, application_id, guild_id):
         if not self.path.is_file():
             return []
