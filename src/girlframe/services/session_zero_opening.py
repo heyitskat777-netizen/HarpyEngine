@@ -10,6 +10,8 @@ from girlframe.scenes.campaign_time import Anchor, Cut, Position, ScenePlan
 from girlframe.services import campaign_time_history as calendar
 from girlframe.services.campaign_difficulty import EVENT, historical_mission, opening
 from girlframe.services.campaign_time import CampaignTimeService
+from girlframe.services.m2_state import load_state
+from girlframe.services.m3_access import Access
 from girlframe.services.onboarding import OnboardingStore, WorkflowError
 from girlframe.services.read_only_bot import GuildViewer
 
@@ -85,6 +87,27 @@ def launch(
             other.plan.overlaps(plan) and set(other.plan.participants).intersection(session.pilots)
         ):
             raise WorkflowError("Close or schedule other open scenes before the introduction.")
+
+    starting_scenario = session.starting_scenario
+    if starting_scenario is not None:
+        state = load_state(c, store.campaign_id)
+        if state.strain is None:
+            from girlframe.services.m3_strain import initialize_strain
+
+            Access(store).authorize(c, viewer, "strain")
+            initialize_strain(
+                c,
+                time.game,
+                viewer.user_id,
+                key,
+                state,
+                starting_scenario.scenario,
+                frozenset(starting_scenario.high),
+                event_index=5,
+                plan=session.plan_proposal,
+            )
+        else:
+            starting_scenario = None
     if saved is None:
         store._audit(
             c,
@@ -129,6 +152,7 @@ def launch(
         first_mission_day=earliest,
         handler_control=session.handler.control if session.handler is not None else None,
         seats=session.seats or CampaignSeats(player_count=session.human_players),
+        starting_scenario=starting_scenario,
     )
     store._audit(
         c,

@@ -1904,7 +1904,7 @@ export function renderPlayerSetup(target, state, send, bondTarget = target, wiza
   target.append(sheet);
   if (state.stage === "active") {
     const scene = state.scene;
-    if (!scene.joined) {
+    if (scene && !scene.joined) {
       sheet.append(action("Join scene", () => send("join-scene", {})));
     }
   } else {

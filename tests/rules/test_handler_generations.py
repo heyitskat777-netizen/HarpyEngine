@@ -20,7 +20,7 @@ from girlframe.engine.m3_actor_bonds import current_ref, depth
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.engine.m3_handler_state import NpcStarting
 from girlframe.services.inbox import InboxService
-from girlframe.services.m3_handler_creation import NPC_AGREEMENT
+from girlframe.services.m3_handler_creation import AGREEMENT, NPC_AGREEMENT
 from girlframe.services.onboarding import WorkflowError
 
 
@@ -101,9 +101,7 @@ def test_actual_death_starts_new_generation_and_rejects_old_native_form(ledger):
     assert len(state(game).handler_archives) == 1
 
 
-def test_post_death_insurgent_needs_real_new_npc_relationship_and_explicit_same_human_consent(
-    ledger,
-):
+def test_insurgent_activation_can_file_all_starting_bonds_when_the_campaign_ruling_allows(ledger):
     svc, game = ready(ledger)
     old = end_original(svc, game)
     archived_depth = depth(state(game), old, ActorRef(kind="npc", entity="actual-npc"))
@@ -130,6 +128,26 @@ def test_post_death_insurgent_needs_real_new_npc_relationship_and_explicit_same_
         }
     )
     save_fresh(svc, draft, "new-npc-package")
+    svc.propose(
+        ADMIN,
+        "legacy-propose-new-persona",
+        svc.view(ADMIN)["revision"],
+        generation=svc.view(ADMIN)["generation"],
+    )
+    pilot_request = next(x for x in svc.tasks(PLAYER) if x["kind"] == AGREEMENT)
+    assert pilot_request["actionable"]
+    rulings = ledger.policy.owner_m3_rulings
+    ledger.policy = ledger.policy.model_copy(
+        update={
+            "owner_m3_rulings": rulings.model_copy(
+                update={"handler_creation": "pilot_bonds_at_activation"}
+            )
+        }
+    )
+    legacy = svc.get_agreement(PLAYER, pilot_request["id"])
+    assert legacy["stale"] and not legacy["can_answer"]
+    with pytest.raises(WorkflowError, match="STALE_HANDLER_AGREEMENT"):
+        svc.answer(PLAYER, "no-old-pilot-request", pilot_request["id"], legacy["revision"], True)
     proposed = svc.propose(
         ADMIN,
         "propose-new-persona",
@@ -137,29 +155,35 @@ def test_post_death_insurgent_needs_real_new_npc_relationship_and_explicit_same_
         generation=svc.view(ADMIN)["generation"],
     )
     task = next(x for x in svc.tasks(ADMIN) if x["kind"] == NPC_AGREEMENT)
+    assert proposed["ids"] == [task["id"]]
+    assert svc.get_agreement(PLAYER, pilot_request["id"])["decision"] == "superseded"
     assert task["actionable"]
     inbox = next(x for x in InboxService(ledger).items(ADMIN) if x.identity == task["id"])
     assert inbox.task == NPC_AGREEMENT and inbox.incoming
-    for identity in proposed["ids"]:
-        offer = svc.get_agreement(ADMIN, identity)
-        if "bond" in offer["proposal"]:
-            uid = int(offer["proposal"]["bond"]["pilot"]["entity"])
-            svc.answer(
-                PLAYER if uid == 2 else OTHER, str(uuid4()), identity, offer["revision"], True
-            )
     view = svc.view(ADMIN)
     with pytest.raises(WorkflowError, match="NPC controller"):
         svc.activate(
             ADMIN, "same-human-not-auto-consent", view["revision"], view["game_revision"], True
         )
+    ledger.policy = ledger.policy.model_copy(
+        update={
+            "owner_m3_rulings": rulings.model_copy(
+                update={"handler_creation": "starting_bonds_at_activation"}
+            )
+        }
+    )
     response = svc.get_agreement(ADMIN, task["id"])
-    svc.answer(ADMIN, "actual-npc-controller-accepts", task["id"], response["revision"], True)
+    assert response["stale"] and not response["can_answer"]
     view = svc.view(ADMIN)
     svc.activate(ADMIN, "new-insurgent-activation", view["revision"], view["game_revision"], True)
+    assert svc.get_agreement(ADMIN, task["id"])["decision"] == "superseded"
     actual = state(game)
     fresh = current_ref(actual, 1)
     assert fresh != old and depth(actual, fresh, ActorRef(kind="npc", entity="actual-npc")) == 1
+    for starting in draft.starting:
+        assert depth(actual, fresh, starting.pilot) == starting.depth
     assert depth(actual, old, ActorRef(kind="npc", entity="actual-npc")) == archived_depth
+    assert {tag.label for tag in actual.world.npcs[0].tags} >= {"Surveilled", "Sympathizer"}
     assert len(actual.world.npcs) == 1 and actual.handler_heat == 0 and actual.handler_tags == []
 
 

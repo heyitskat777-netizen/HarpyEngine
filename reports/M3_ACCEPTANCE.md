@@ -6254,3 +6254,51 @@ Session Zero order. The Session Zero variant verifies otherwise-ordinary late
 enrollment after succession. The demotion test file is now in focused CI.
 These receipts are not full regression, independent rules sign-off, live Discord
 testing, or release packaging.
+
+### Activity Handler advancement and starting Pilot Bonds
+
+The managed Activity files starting Pilot Bonds and ranks at confirmed Handler
+activation. Insurgent NPC controllers answer their own requests. Earlier Pilot
+requests become stale and can be retired without creating a response.
+The AI packet carries the playbook's advancement triggers and the selected
+Handler's editable Off-Duty cue, habit, and ambition.
+
+- The first Activity API run found that an active Handler's Bond was saved but
+  absent from Pilot Profile. The known-actor projection now uses the current
+  Handler's incarnation.
+- The focused Handler creation, succession, role projection, and AI guidance
+  pytest selection passed 36 tests on Windows with loopback available. The
+  Facilitator sheet API suite passed two tests, including a restart with Personal
+  and Intense Bonds on the right sheets and duplicate activation replay.
+- The Activity emulator passed mobile preset selection and editing, direct
+  activation, and the desktop Pilot inbox check. Model replies were synthetic.
+
+### Playbook-specific starting Bond selectors
+
+The Activity uses the same starting depths as engine validation. The facilitator
+can select different Girls, assign Ace or Dog where the playbook allows it, and
+load or edit a playbook history. The managed setup files starting Pilot and NPC
+Bonds at activation. Legacy signed proposals retain their original records.
+
+The focused Activity and engine suites passed 27 checks on Windows. The API
+rejected activation with two Personal Mistress Bonds and rejected an ordinary
+Pilot attempting to file the sheet. The engine filed the Insurgent's starting
+NPC Bond and both selected labels and retired the old pending request. The
+Discord Activity emulator checked all seven layouts, the mobile Mistress
+picker through activation, and the desktop Pilot inbox.
+
+### Starting scenarios in Campaign Setup
+
+The Session Zero plan saves one of four opening scenarios and the selected High
+Strain tables. The native opening transaction initializes Strain once and keeps
+any previously filed values. The Activity keeps the roleplay-only introduction
+out of the relay Play directory so it can reopen the Pilot Profile during that
+scene.
+
+- On Windows, `pytest tests/rules/test_campaign_opening.py tests/rules/test_strain.py
+  tests/rules/test_strain_service.py tests/test_session_zero.py` passed 118 checks.
+  Three focused Activity API checks also passed, including a restart during the
+  introduction and a fresh Pilot sign-in.
+- The Discord Activity emulator checked all four options, the mobile plan form,
+  the approved opening, the worksheet, and Pilot Profile on reopening. The
+  synthetic Activity API returned the filed scenario after a fresh lab startup.

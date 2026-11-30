@@ -6,6 +6,7 @@ from pydantic import AfterValidator, Field, field_validator
 
 from girlframe.engine.identity import Snowflake
 from girlframe.engine.m2 import Model
+from girlframe.engine.m3_strain import StartingScenario
 from girlframe.engine.pilot_portrayal import PilotPortrayal
 
 Difficulty = Literal["narrative", "normal", "hard"]
@@ -58,3 +59,4 @@ class Opening(Model):
     seats: CampaignSeats | None = Field(default=None, exclude_if=lambda x: x is None)
     facilitator: Snowflake | None = Field(default=None, exclude_if=lambda x: x is None)
     facilitator_only: bool = Field(default=False, exclude_if=lambda x: not x)
+    starting_scenario: StartingScenario | None = Field(default=None, exclude_if=lambda x: x is None)

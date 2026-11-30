@@ -329,6 +329,13 @@ Implementation: Use trusted handler_creation=owned_shared_choices_preserve_exist
 
 Changing it: Change future creation proposals prospectively. Existing accepted source-bound proposals, canonical initial effects, current relationships and private draft history require explicit review before reinterpretation; do not reset M2 resources or fabricate another human response.
 
+For managed Discord Activities, the owner approved `starting_bonds_at_activation`.
+The facilitator selects the starting Bonds for HarpyEngine and confirms activation.
+The engine validates the playbook's depths, ranks, and required NPC labels. It files
+the starting Pilot and NPC Bonds in the activation transaction, preserves stronger
+Bonds, and retires superseded requests without recording anyone else's response.
+Session consent, Play consent, and later Bond changes use their existing workflows.
+
 ### `defeat-medical-waking-and-unused-playbook` (revision 1)
 
 Actual medical waking clears only confirmed incapacity/vitals; the original Girl then owns an available Girl Play exchange from a currently unused base Girl book.

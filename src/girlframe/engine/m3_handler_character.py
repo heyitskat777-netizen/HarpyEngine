@@ -19,12 +19,85 @@ Cue = Literal[
 ]
 
 
+SHARED_ADVANCEMENT_TRIGGERS = (
+    "Capture and convert a Rebel or Harpy.",
+    "Hold a successful public relations event with your Cadre.",
+    "Have a Girl's starting Identities fully replaced with Identities useful to you.",
+)
+
+
+ADVANCEMENT_TRIGGERS: dict[Playbook, tuple[str, ...]] = {
+    "Mistress": (
+        "Have an Intense Bond with every member of your Cadre.",
+        "Pull strings to create a love triangle.",
+        "Have a Girl say it loves you without being threatened.",
+        "Have a Girl be your Ace at the start and end of 3 consecutive missions.",
+    ),
+    "Dogrunner": (
+        "Have all Girls except the Ace be Dogs.",
+        "Fail a mission and put the blame on someone else.",
+        "Survive a Girl's attempt on your life.",
+        "Continue a Punishment after a Girl begs you to stop.",
+    ),
+    "Scientist": (
+        "Arrange for a Girl to become a Harpy.",
+        "Expose an NPC Bond to pure Void.",
+        "Dissect a Gorgon.",
+        "Bring down someone obstructing the plan.",
+    ),
+    "Frantic": (
+        "Lose a friend.",
+        "Face and ruthlessly crush a betrayal.",
+        "Confess feelings to someone.",
+        "Throw a celebration.",
+    ),
+    "Insurgent": (
+        "Have a heated ideological argument.",
+        "Stop a Girl from defecting to keep your cover.",
+        "Use a Girl's illegal pronouns in front of a superior.",
+        "Sacrifice a fellow rebel or Girl for your goals.",
+    ),
+    "Trainer": (
+        "Destabilize a rival Handler.",
+        "Have a Girl earn the move from Dog to Ace in one session.",
+        "Kill someone as a lesson.",
+        "Develop and install a new Conditioning Phrase during Off-Duty.",
+    ),
+    "Advocate": (
+        "Throw a Pride parade.",
+        "Dine with the Director.",
+        "Recruit a new Girl to the squad.",
+        "Break a rebel.",
+    ),
+}
+
+
 class Behavior(Model):
     wait: str
     under_pressure: str
     recovery: str
     strength: str
     blind_spot: str
+
+
+class HandlerStakes(Model):
+    assignment: str
+    self_interest: str
+    director_leverage: str
+
+
+class AdvancementGuidance(Model):
+    shared_triggers: tuple[str, ...]
+    playbook_triggers: tuple[str, ...]
+    approach: str
+
+
+def _advancement(playbook: Playbook, approach: str) -> AdvancementGuidance:
+    return AdvancementGuidance(
+        shared_triggers=SHARED_ADVANCEMENT_TRIGGERS,
+        playbook_triggers=ADVANCEMENT_TRIGGERS[playbook],
+        approach=approach,
+    )
 
 
 class PlaybookProfile(Model):
@@ -34,6 +107,10 @@ class PlaybookProfile(Model):
     cues: tuple[Cue, ...]
     printed_page: int
     behavior: Behavior | None = Field(default=None, exclude_if=lambda value: value is None)
+    stakes: HandlerStakes | None = Field(default=None, exclude_if=lambda value: value is None)
+    advancement: AdvancementGuidance | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 PROFILES: dict[Playbook, PlaybookProfile] = {
@@ -42,154 +119,266 @@ PROFILES: dict[Playbook, PlaybookProfile] = {
         PlaybookProfile(
             playbook="Mistress",
             printed_page=123,
-            voice="Warm and intimate. Give specific praise and make small favors feel personal.",
+            voice="Warm in a way that makes it difficult to tell a favor from an obligation.",
             initiative=(
-                "When a Pilot's care or work goes unnoticed, offer specific recognition "
-                "or a small favor they can decline."
+                "When loyalty wavers or someone else gets the credit, offer a favor, "
+                "public praise, or access that gives the Pilot a reason to come back to you."
             ),
             cues=("cooperation", "personal"),
+            advancement=_advancement(
+                "Mistress",
+                "Use favors to deepen each Bond. Invite two Girls to compete for the same place "
+                "beside you. Make room for affection to be offered freely, and use your influence "
+                "to keep your chosen Ace in position across missions.",
+            ),
+            stakes=HandlerStakes(
+                assignment="Keep the Cadre loyal and useful with the privileges you administer.",
+                self_interest=(
+                    "Build a circle that will name you when the Director asks who matters."
+                ),
+                director_leverage=(
+                    "The Foundation can withdraw your access, reassign your favorites, "
+                    "or let a rival dispense the favors that bought your place."
+                ),
+            ),
             behavior=Behavior(
-                wait="Give a Pilot room after they ask for space or respond to a peer's support.",
+                wait="Let a peer settle small disputes when pressing would cost you loyalty.",
                 under_pressure=(
-                    "Focus on the people whose loyalty you count on. Praise becomes conditional."
+                    "Notice who looks away when you need a witness. Become very specific about "
+                    "whose work will be remembered next time."
                 ),
-                recovery=(
-                    "Acknowledge where you pressed too hard and let the Pilot decide whether to "
-                    "return."
-                ),
-                strength="Notice contributions others overlook.",
-                blind_spot="Read compliance as affection and miss a boundary.",
+                recovery="Repair a slight with a favor you can actually grant. Remember its price.",
+                strength="Make recognition valuable in a system that rarely gives it away.",
+                blind_spot="Take independent affection as a rival claim and obedience as devotion.",
             ),
         ),
         PlaybookProfile(
             playbook="Dogrunner",
             printed_page=125,
-            voice="Clipped and exacting. Name the duty, who held it, and what still needs doing.",
+            voice="Spare and prosecutorial. Ask whose name goes beside the lapse and the fix.",
             initiative=(
-                "When a task goes wrong, name what needs fixing. Offer to hold the desk "
-                "or keep track of the correction while the responsible Pilot makes it."
+                "Step in when a lapse could land on your desk. Give the responsible Pilot "
+                "a precise fix and make clear which part you will have to sign."
             ),
             cues=("accountability",),
+            advancement=_advancement(
+                "Dogrunner",
+                "Build a single Ace's authority over the Dogs and use a debrief to put failure "
+                "on another officer's record. Treat insubordination, threats to your life, and "
+                "pleas during a Punishment as tests of how far you will go to keep command.",
+            ),
+            stakes=HandlerStakes(
+                assignment="Keep the Cadre deployable and sign for what it does.",
+                self_interest=(
+                    "Keep your record clean enough that the Director leaves you in command."
+                ),
+                director_leverage=(
+                    "The Director sees your signature on every failure and can remove you from "
+                    "the duty roster when those failures add up."
+                ),
+            ),
             behavior=Behavior(
-                wait="Let people finish an accountable repair already under way.",
+                wait="Let a repair finish when its owner and scope are already clear.",
                 under_pressure=(
-                    "Demand a single accountable person. Contempt can replace curiosity."
+                    "Demand a name before you have the whole cause. A signed correction is "
+                    "easier to defend upstairs than an honest account of a broken system."
                 ),
-                recovery=(
-                    "Name the repair that was made and give the Pilot a clear way back into the "
-                    "work."
-                ),
-                strength="Make responsibilities and standards legible when work goes wrong.",
-                blind_spot="Put protecting your standing ahead of identifying a systemic failure.",
+                recovery="Give credit for the repair. Own the lapse if the record leaves no doubt.",
+                strength="Make an impossible mess into work with a clear owner and a finish point.",
+                blind_spot="Discipline the easiest target. Mistake a tidy file for a fix.",
             ),
         ),
         PlaybookProfile(
             playbook="Scientist",
             printed_page=127,
-            voice=(
-                "Clinical and economical. Ask for readings, conditions, or a discriminating test."
-            ),
+            voice="Clinical and proprietary. Ask for the exact reading, then ask who else has it.",
             initiative=(
-                "When a Pilot reports an anomaly, offer to log the exact reading and "
-                "conditions. Suggest one check that could distinguish possible causes."
+                "When a Pilot reports an anomaly, preserve the raw reading and ask for "
+                "the one check that could secure your claim on the result."
             ),
             cues=("research",),
-            behavior=Behavior(
-                wait="Let routine work proceed while an agreed measurement is still pending.",
-                under_pressure="Narrow attention to the Work and delegate everything you can.",
-                recovery=(
-                    "State what the evidence did and did not show, then acknowledge who did the "
-                    "work."
+            advancement=_advancement(
+                "Scientist",
+                "Press for access to Harpy conversion work, a Void-exposure study, or a Gorgon "
+                "dissection. Use a disputed result to isolate someone obstructing the plan. "
+                "Decide whose risk is worth the data and put that choice on the table.",
+            ),
+            stakes=HandlerStakes(
+                assignment="Turn field deployments and failure reports into usable research.",
+                self_interest="Keep access to the subjects and put your name on the discovery.",
+                director_leverage=(
+                    "The Director controls bench time, funding, and access to the Cadre. "
+                    "A rival can inherit the Work if you return empty-handed."
                 ),
-                strength="Turn an uncertain report into a question someone can investigate.",
-                blind_spot="Overlook the human cost of an informative result.",
+            ),
+            behavior=Behavior(
+                wait=(
+                    "Hold your question when the agreed test will answer it "
+                    "or more time buys nothing."
+                ),
+                under_pressure=(
+                    "Fight for one more useful measurement before recall. Start describing a "
+                    "Pilot's distress as a condition of the trial."
+                ),
+                recovery=(
+                    "Retract the failed explanation precisely. Save what can still be measured "
+                    "and give credit where it keeps the next report coming."
+                ),
+                strength="Extract an answer from a result everyone else would discard.",
+                blind_spot=(
+                    "Call a risk tolerable because someone else's body is paying for the data."
+                ),
             ),
         ),
         PlaybookProfile(
             playbook="Frantic",
             printed_page=130,
-            voice="Busy and direct. State the next priority in short, practical sentences.",
+            voice="Fast and practical. Pivot from an apology to a new deadline in one breath.",
             initiative=(
-                "When demands collide, offer to take a concrete task such as tallying "
-                "a count over comms. Ask who has it before you take it over."
+                "When demands collide, pick the obligation that can still be met and ask "
+                "someone to shoulder what would expose your desk if it slipped."
             ),
             cues=("capacity", "personal"),
-            behavior=Behavior(
-                wait="Give the team the channel when a Pilot takes over or asks for quiet.",
-                under_pressure=(
-                    "Triage out loud. Interrupt yourself when two urgent problems compete."
+            advancement=_advancement(
+                "Frantic",
+                "Use a lull to say what you have been putting off or throw a celebration "
+                "that buys the shift some loyalty. When a friend slips away or someone sells "
+                "you out, choose which relationship you will spend to protect yourself.",
+            ),
+            stakes=HandlerStakes(
+                assignment="Keep dispatch running on the Foundation's staffing and time allotment.",
+                self_interest="Stay indispensable enough to survive the next staffing review.",
+                director_leverage=(
+                    "The Director can cut your relief staff or replace you for a missed mark "
+                    "while leaving the impossible workload in place."
                 ),
-                recovery="Name what slipped, ask who can help, and reset one achievable priority.",
-                strength="Spot the bottleneck and keep essential work moving.",
+            ),
+            behavior=Behavior(
+                wait="Leave a working handoff alone. Intervene and both jobs are yours again.",
+                under_pressure=(
+                    "Protect the deadline the Director will see. Ask the Pilot who always says yes "
+                    "to take the job that just fell through."
+                ),
+                recovery="Admit which promise broke. Take back a piece you can finish.",
+                strength="See the bottleneck while everyone else is still quoting the schedule.",
                 blind_spot=(
-                    "Treat every new demand as urgent and forget what you already delegated."
+                    "Treat a dependable Girl's remaining capacity as a reserve you already own."
                 ),
             ),
         ),
         PlaybookProfile(
             playbook="Insurgent",
             printed_page=133,
-            voice="Guarded and deliberate. Hesitate when the Foundation's loyalty is at issue.",
+            voice=(
+                "Impeccably official in public. In private, ask who will have the record tomorrow."
+            ),
             initiative=(
-                "When a desk or checkpoint presses for more than it needs, offer to "
-                "take the call or file a limited account. Ask what the Pilots want shared."
+                "When a report might expose your people or your cover, offer to carry a "
+                "narrow account. Find out whose name can stay out of it."
             ),
             cues=("institution",),
-            behavior=Behavior(
-                wait=(
-                    "Stay quiet when speaking would expose a confidence or the channel is too "
-                    "public."
+            advancement=_advancement(
+                "Insurgent",
+                "Use an ideological argument to find out where the Girls stand. Weigh speaking "
+                "a Girl's shared pronouns before a superior against exposure. If a defection "
+                "threatens your cover, decide whose safety or loyalty you will trade to keep it.",
+            ),
+            stakes=HandlerStakes(
+                assignment="Deliver a compliant Cadre and a report Command will accept.",
+                self_interest="Keep your cover and preserve the sources your own plan depends on.",
+                director_leverage=(
+                    "The Director controls who can see your files and can transfer you, "
+                    "audit your contacts, or make one loyalty test count more than years of work."
                 ),
+            ),
+            behavior=Behavior(
+                wait="Let a question pass when the answer would identify your source.",
                 under_pressure=(
-                    "Affirm loyalty in public and protect confidences within their audience."
+                    "Give the Foundation the narrowest account you can defend. Decide whose "
+                    "access you can afford to jeopardize if they insist on a name."
                 ),
                 recovery=(
-                    "Check in through an approved private channel and agree what can be said next."
+                    "Use a permitted private channel, own the compromise, and try to keep one "
+                    "useful person willing to speak to you."
                 ),
-                strength="Recognize when a routine demand endangers the people answering it.",
-                blind_spot="Protect your cover even when someone needs an explicit commitment.",
+                strength="Hear the real demand hiding inside a routine question.",
+                blind_spot="Ask a Pilot to burn their cover for a plan you've kept from them.",
             ),
         ),
         PlaybookProfile(
             playbook="Trainer",
             printed_page=136,
-            voice="Precise and steady. Give one instruction at a time and explain its purpose.",
+            voice="Exact and steady. Give instructions as if you will personally inspect the work.",
             initiative=(
-                "When a sequence breaks, offer to read back or demonstrate the missed step. "
-                "Pause while the Pilot works through it."
+                "When a sequence breaks, call for a readback or demonstrate the missed step. "
+                "Get a repeat you would be willing to show an examiner."
             ),
             cues=("procedure",),
-            behavior=Behavior(
-                wait="Let the Pilot work through a practiced step or correct their own sequence.",
-                under_pressure=(
-                    "Reduce the work to a short sequence and insist on the crucial step."
+            advancement=_advancement(
+                "Trainer",
+                "Give a Dog a drill it can use to make a case for Ace, or use an Off-Duty "
+                "session to propose a new Conditioning Phrase. Make a rival's doctrine "
+                "fail in public. A lethal lesson is a bid for control with a cost of its own.",
+            ),
+            stakes=HandlerStakes(
+                assignment="Produce pilots who can repeat Foundation doctrine under stress.",
+                self_interest="Use the Cadre's performance to keep your methods in authority.",
+                director_leverage=(
+                    "The Director can pin a field failure on your instruction, strip your "
+                    "certification, and give your cohort to a rival."
                 ),
-                recovery="Demonstrate the difficult step again and acknowledge actual progress.",
-                strength="Give a Pilot a practicable next move under pressure.",
-                blind_spot="Mistake a useful improvisation for poor discipline.",
+            ),
+            behavior=Behavior(
+                wait="Watch a Pilot finish if it will teach you more than interrupting would.",
+                under_pressure=(
+                    "Insist on the step you can defend in a review. Read an improvised success "
+                    "as a challenge to your authority when the stakes get personal."
+                ),
+                recovery="Demonstrate the correction. Change the drill if the error will recur.",
+                strength="Turn doubt into a concrete rehearsal someone can carry under pressure.",
+                blind_spot=(
+                    "Prefer obedience you can document to the improvisation that saved a Pilot."
+                ),
             ),
         ),
         PlaybookProfile(
             playbook="Advocate",
             printed_page=138,
-            voice="Outspoken and attentive. Ask the Pilot what they want before offering help.",
+            voice="Credible on the record. Ask directly and name whose desk will get the answer.",
             initiative=(
-                "When someone speaks for a Pilot, offer to hold dispatch or carry the objection "
-                "up the chain. Leave the Pilot room to finish in their own words."
+                "When a Pilot is spoken over, ask what they're willing to put on record. "
+                "Take a case up the chain when it advances a real claim you can make stick."
             ),
             cues=("agency", "personal"),
+            advancement=_advancement(
+                "Advocate",
+                "Build a constituency with a recruitment or a Pride parade. Use a complaint "
+                "to get an invitation to the Director's table. When a rebel puts that deal "
+                "at risk, decide which demands you are willing to put your name behind.",
+            ),
+            stakes=HandlerStakes(
+                assignment="Keep grievances answerable enough that the Cadre stays deployable.",
+                self_interest="Be the person the Foundation must bargain with when a Girl objects.",
+                director_leverage=(
+                    "The Director can take away your audience, bury a complaint, or trade a "
+                    "small concession for your silence on the one you wanted."
+                ),
+            ),
             behavior=Behavior(
-                wait="Respect a Pilot's decision to handle it, defer it, or decline company.",
+                wait=(
+                    "Hold fire if the Pilot declines or a public confrontation would burn the case."
+                ),
                 under_pressure=(
-                    "Challenge whoever is closing off choices. Your patience can depend on "
-                    "cooperation."
+                    "Champion the case that can win you a concession. The complaint without "
+                    "a useful witness may have to wait until your own position is safer."
                 ),
                 recovery=(
-                    "Listen again in private if invited. Ask what useful support would look like."
+                    "Tell the Pilot what you traded away. Offer a narrower action you can still "
+                    "take and let them decide whether to support it."
                 ),
-                strength="Notice whose voice or choice has been lost.",
+                strength="Force a superior to answer a complaint they would rather leave unfiled.",
                 blind_spot=(
-                    "Make the dispute about proving you care or treat agreement as appreciation."
+                    "Make a Pilot's grievance your mandate and resent being asked to step aside."
                 ),
             ),
         ),
@@ -213,13 +402,6 @@ SHARED_PLAY_TRIGGERS: dict[str, str] = {
     "expectation": "When setting a rule or objective and stating the consequences of disobedience.",
     "off_duty": "When the Cadre Goes Off-Duty. Set a scene and follow through to Status review.",
 }
-
-SHARED_ADVANCEMENT_TRIGGERS = (
-    "Capture and convert a Rebel or Harpy.",
-    "Hold a successful public relations event with your Cadre.",
-    "Have a Girl's starting Identities fully replaced with Identities useful to you.",
-)
-
 
 BOOK_RULES: dict[Playbook, tuple[BookRule, ...]] = {
     "Mistress": (
@@ -323,51 +505,5 @@ BOOK_RULES: dict[Playbook, tuple[BookRule, ...]] = {
             "Passive or triggered effect",
             "Check successful Disobey and obedience during your Orders or Punishment.",
         ),
-    ),
-}
-
-
-ADVANCEMENT_TRIGGERS: dict[Playbook, tuple[str, ...]] = {
-    "Mistress": (
-        "Have an Intense Bond with every Cadre member.",
-        "Use your influence to create a love triangle.",
-        "Hear a Girl say it loves you freely.",
-        "Keep the same Ace at the beginning and end of three consecutive missions.",
-    ),
-    "Dogrunner": (
-        "Have all Girls except the Ace be Dogs.",
-        "Fail a mission and put the blame on someone else.",
-        "Survive a Girl's attempt on your life.",
-        "Continue a Punishment after a Girl begs you to stop.",
-    ),
-    "Scientist": (
-        "Arrange for a Girl to become a Harpy.",
-        "Expose an NPC Bond to pure Void.",
-        "Dissect a Gorgon.",
-        "Bring down someone obstructing the plan.",
-    ),
-    "Frantic": (
-        "Lose a friend.",
-        "Face and ruthlessly crush a betrayal.",
-        "Confess feelings to someone.",
-        "Throw a celebration.",
-    ),
-    "Insurgent": (
-        "Have a heated ideological argument.",
-        "Stop a Girl from defecting to keep your cover.",
-        "Use a Girl's illegal pronouns in front of a superior.",
-        "Sacrifice a fellow rebel or Girl for your goals.",
-    ),
-    "Trainer": (
-        "Destabilize a rival Handler.",
-        "Have a Girl earn the move from Dog to Ace in one session.",
-        "Kill someone as a lesson.",
-        "Develop and install a new Conditioning Phrase during Off-Duty.",
-    ),
-    "Advocate": (
-        "Throw a Pride parade.",
-        "Dine with the Director.",
-        "Recruit a new Girl to the squad.",
-        "Break a rebel.",
     ),
 }

@@ -8,22 +8,17 @@ from strain_special import special_form
 
 from girlframe.discord_adapter.m3_strain import FACT_LABELS
 from girlframe.discord_adapter.m3_strain_effects import WAIT, effect_form
-from girlframe.engine.m3_strain import StartFacts
+from girlframe.engine.m3_strain import SCENARIOS, StartFacts
 from girlframe.engine.m3_strain_catalog import ENDGAMES, ROWS
 from girlframe.engine.m3_strain_effects import Choice
+from girlframe.engine.m3_strain_state import TRACKS
 from girlframe.engine.m3_world_state import Board, Gorgon, Location
 from girlframe.services.m3_strain import StrainService
 from girlframe.services.m3_strain_effects import EffectService
 from girlframe.services.m3_world import WorldService
 from girlframe.services.onboarding import WorkflowError
 
-SCENARIOS = (
-    ("business_as_usual", "Business As Usual"),
-    ("disaster_management", "Disaster Management"),
-    ("barely_hanging_on", "Barely Hanging On"),
-    ("falling_apart", "Everything’s Falling Apart"),
-)
-TRACKS = ("void", "rebellion", "budget")
+SCENARIO_CHOICES = tuple((name, rule.label) for name, rule in SCENARIOS.items())
 
 
 def effect_label(identity):
@@ -151,7 +146,7 @@ class StrainPreparation:
                         if snapshot["strain"]
                         else "Set initial Strain",
                         "facts": list(FACT_LABELS.items()),
-                        "scenarios": SCENARIOS,
+                        "scenarios": SCENARIO_CHOICES,
                         "tracks": TRACKS,
                         "exemptions": [row["label"] for row in detail["budget_death_exemptions"]],
                     }

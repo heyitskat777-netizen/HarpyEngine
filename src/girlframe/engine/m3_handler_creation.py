@@ -80,6 +80,8 @@ def activate(
     event: str,
     *,
     npc_accepted: tuple[NpcAgreement, ...] = (),
+    require_pilot_countersigns: bool = True,
+    require_npc_countersigns: bool = True,
 ) -> GameState:
     state = GameState.model_validate_json(original.model_dump_json())
     if state.handler != owner or state.handler_persona is not None:
@@ -94,7 +96,7 @@ def activate(
     if draft.missing:
         raise ValueError("Complete Handler creation: " + ", ".join(draft.missing))
     expected = tuple(agreement(saved, owner, x) for x in draft.starting)
-    if sorted(x.model_dump_json() for x in accepted) != sorted(
+    if require_pilot_countersigns and sorted(x.model_dump_json() for x in accepted) != sorted(
         x.model_dump_json() for x in expected
     ):
         raise ValueError("Every original Girl must accept the exact current shared proposal")
@@ -108,7 +110,7 @@ def activate(
         npcs = {x.id: x for x in state.world.npcs} if state.world else {}
         packages = {x.npc.entity: x for x in draft.npc_starting}
         expected_npcs = tuple(npc_agreement(saved, owner, x) for x in draft.npc_starting)
-        if sorted(x.model_dump_json() for x in npc_accepted) != sorted(
+        if require_npc_countersigns and sorted(x.model_dump_json() for x in npc_accepted) != sorted(
             x.model_dump_json() for x in expected_npcs
         ):
             raise ValueError(
@@ -121,11 +123,11 @@ def activate(
             package = packages.get(identity)
             if package is not None:
                 if package.controller != npc.controller:
-                    raise ValueError("Recover the actual NPC controller's source-bound response")
+                    raise ValueError("The selected NPC's controller changed. Review the Bond.")
             elif (
                 not initial or depth(state, old_handler, ActorRef(kind="npc", entity=identity)) < 1
             ):
-                raise ValueError("Propose and obtain the actual NPC's new Personal starting Bond")
+                raise ValueError("File the actual NPC's Personal starting Bond history")
         assert state.world is not None
         state.world = state.world.model_copy(
             update={

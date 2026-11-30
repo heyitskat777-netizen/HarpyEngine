@@ -36,7 +36,9 @@ from girlframe.services.campaign_difficulty import (
 )
 from girlframe.services.campaign_time import CampaignTimeService
 from girlframe.services.m2_game import GameService
+from girlframe.services.m3_off_duty import OffDutyService
 from girlframe.services.m3_punishments import PunishmentService
+from girlframe.services.m3_strain import StrainService
 from girlframe.services.onboarding import WorkflowError
 from girlframe.services.session_zero import SessionZeroService
 
@@ -82,6 +84,14 @@ def test_activity_session_zero_opens_private_roleplay_and_freezes_approved_seats
     ledger, facilitator_only
 ):
     missions, game = setup_missions(ledger)
+    approval = ledger.policy.m3_approval
+    ledger.policy = ledger.policy.model_copy(
+        update={
+            "m3_approval": approval.model_copy(
+                update={"subsystems": approval.subsystems | {"strain"}}
+            )
+        }
+    )
     game.close_scene(ADMIN, "close-setup-room", 900)
     game.bind_scene(ADMIN, "reserve-activity-opening", 901)
     ledger.join(OUTSIDE, "intro-outsider")
@@ -121,21 +131,31 @@ def test_activity_session_zero_opens_private_roleplay_and_freezes_approved_seats
         )
     for viewer in (PLAYER, OTHER):
         command("attach", viewer, "sheets:" + str(viewer.user_id), revision=view()["revision"])
-    command(
-        "plan",
-        ADMIN,
-        "activity-plan",
-        revision=view()["revision"],
-        difficulty="hard",
-        goals="Find the source of the warning.",
-        facilitator="3",
-        facilitator_only=facilitator_only,
-        seats={
+    scenario = {"scenario": "barely_hanging_on", "high": ["void", "budget"]}
+    plan = {
+        "revision": view()["revision"],
+        "difficulty": "hard",
+        "goals": "Find the source of the warning.",
+        "facilitator": "3",
+        "facilitator_only": facilitator_only,
+        "seats": {
             "player_count": 1 if facilitator_only else 2,
             "ai_pilots": [{"callsign": "Fern", "concept": "Quiet scout."}],
         },
-    )
+        "starting_scenario": scenario,
+    }
+    assert set(view()["starting_scenario_options"]["tracks"]) == {"void", "rebellion", "budget"}
+    with pytest.raises(ValueError, match="number of High tracks"):
+        command(
+            "plan",
+            ADMIN,
+            "wrong-strain-count",
+            **(plan | {"starting_scenario": scenario | {"high": ["void"]}}),
+        )
+    command("plan", ADMIN, "activity-plan", **plan)
     assert view(OTHER)["is_pilot"] is not facilitator_only
+    assert view(OTHER)["starting_scenario"]["selection"] == scenario
+    assert state(game).strain is None
     proposal = view()["plan_proposal"]
     raw_handler = replace(ADMIN, is_administrator=False)
     adapter = P2Scene.reviewed_activity(
@@ -158,8 +178,19 @@ def test_activity_session_zero_opens_private_roleplay_and_freezes_approved_seats
     assert view()["plan_approval_required"] == 1 and not view()["can_approve_plan"]
     with pytest.raises(WorkflowError, match="nominated facilitator"):
         command("plan-vote", PLAYER, "wrong-plan-owner", proposal=proposal, approve=True)
+    intro = {"revision": view()["revision"], "introduction": "Check in as you arrive.", "days": 2}
+    with pytest.raises(WorkflowError, match="need approval"):
+        command("open", ADMIN, "early-strain", **intro)
+    assert state(game).strain is None
     command("plan-vote", OTHER, "facilitator-approval", proposal=proposal, approve=True)
-    args = {"revision": view()["revision"], "introduction": "Check in as you arrive.", "days": 2}
+    if facilitator_only:
+        StrainService(OffDutyService(missions)).configure(
+            ADMIN, "native-strain", state(game).revision, "business_as_usual", frozenset()
+        )
+        assert view()["starting_scenario"]["locked"]
+        with pytest.raises(WorkflowError, match="before the campaign begins"):
+            command("plan", ADMIN, "no-reset", **(plan | {"revision": view()["revision"]}))
+    args = intro | {"revision": view()["revision"]}
     completed = command("open", ADMIN, "activity-intro", **args)
     assert command("open", ADMIN, "activity-intro", **args) == completed
     ledger.engine.dispose()
@@ -169,6 +200,34 @@ def test_activity_session_zero_opens_private_roleplay_and_freezes_approved_seats
     assert saved["seats"]["player_count"] == (1 if facilitator_only else 2)
     assert saved["first_mission_day"] == 3 and saved["facilitator"] == "3"
     assert saved.get("facilitator_only", False) is facilitator_only
+    strain = state(game).strain
+    assert strain is not None
+    scenario_view = view(PLAYER)["starting_scenario"]
+    assert scenario_view["filed"] and scenario_view["locked"]
+    assert "starting_scenario_options" not in view(PLAYER)
+    with pytest.raises(WorkflowError, match="Only members"):
+        view(OUTSIDE)
+    if facilitator_only:
+        assert "starting_scenario" not in saved and strain.scenario == "business_as_usual"
+        assert set(strain.levels.values()) == {"low"}
+    else:
+        assert saved["starting_scenario"] == scenario
+        assert strain.scenario == scenario["scenario"]
+        assert strain.levels == {"void": "high", "rebellion": "low", "budget": "high"}
+        assert scenario_view["levels"] == strain.levels
+    assert not strain.events and not strain.requests
+    with ledger.engine.connect() as connection:
+        assert (
+            connection.scalar(
+                sa.select(sa.func.count())
+                .select_from(t.events)
+                .where(
+                    t.events.c.campaign_id == ledger.campaign_id,
+                    t.events.c.kind == "m3.strain_initialized",
+                )
+            )
+            == 1
+        )
     adapter.authorize_provider(OTHER)
     with pytest.raises(WorkflowError, match="trial facilitator"):
         adapter.authorize_provider(raw_handler)

@@ -4,7 +4,7 @@
     "playbook": "Mistress",
     "appearance": "Silver hair pinned tightly above a steady, attentive gaze.",
     "outfit": "An ivory dress uniform with neatly repaired cuffs.",
-    "background": "Took charge of an intake office that had been writing the night shift out of its reports.",
+    "background": "Won the personnel chair after a cadre returned from a disastrous shift and publicly credited her. She intends to be remembered as the reason its survivors are still worth assigning work to.",
     "gear": [
       {
         "kind": "title",
@@ -17,11 +17,15 @@
     ],
     "notes": {
       "personality": "warm",
-      "voice": "Warm, precise public credit. Use names, without pet names.",
-      "priority": "Credit for work the team overlooked.",
-      "intervention": "Recognize extra work when it is first volunteered, then give the Pilot room.",
-      "repair": "Name the mistake in front of the same people who heard it.",
-      "promise": "Make sure the Pilot gets credit for carrying both lists."
+      "voice": "Warm, with a good memory for names and tiny deeds. Make a public compliment precise enough that everyone hears who was left out.",
+      "priority": "Build a visible bloc of pilots who will credit me at the next personnel review.",
+      "intervention": "When someone else is about to claim the work, name who did it and offer to put their name in the record. Ask whether they'll back my account when it matters.",
+      "repair": "Make good on one promise the pilot can check. Let them decide whether the gesture buys anything back.",
+      "concern": "The Director could move my favorites to another cadre and leave me with a title no one owes anything to.",
+      "promise": "If I put my name beside yours, I expect you to remember whose signature got it there.",
+      "off_duty_cue": "tea service",
+      "personal_habit": "Set two places beside your chair and choose the cups yourself.",
+      "advancement_focus": "Offer each Girl the attention it wants, and see whether two of them compete for the same invitation. Cultivate Intense Bonds so the Cadre will speak for you at review."
     }
   },
   {
@@ -29,7 +33,7 @@
     "playbook": "Mistress",
     "appearance": "Heavy-lidded eyes and a smile that arrives a second late.",
     "outfit": "A black duty jacket with the insignia turned inward.",
-    "background": "Ran a convalescent ward where its patients set the terms of their own visits.",
+    "background": "Ran a convalescent ward long enough to learn which favors aren't entered in the ledger. The quiet room and the people who still come to it are her only independent source of influence.",
     "gear": [
       {
         "kind": "bedroom",
@@ -42,11 +46,15 @@
     ],
     "notes": {
       "personality": "dry",
-      "voice": "Quiet humor and a small, private offer.",
-      "priority": "The Pilot's privacy and right to decide what help to take.",
-      "intervention": "Give the Pilot time to say which help they can accept. Speak once a teammate offers to share the work.",
-      "repair": "Ask privately what needs fixing before you make another offer.",
-      "promise": "Ask before turning praise into personal attention."
+      "voice": "Low, amused, and personal. Ask for a private word as though something more valuable than time is being offered.",
+      "priority": "Keep my ward and its confidences useful enough that the Foundation leaves me in charge of both.",
+      "intervention": "Offer privacy when a pilot is about to tell the whole room something damaging. In the right audience, ask what they can do to protect the ward in return.",
+      "repair": "Restore a tangible privilege after overreaching. Stop asking for the confession that was refused.",
+      "concern": "The Director can shut the ward and assign its remaining beds to someone who would happily open its records.",
+      "relationship_tension": "I want the girls to choose my company. I get resentful when they learn to get help from each other.",
+      "off_duty_cue": "privacy curtain",
+      "personal_habit": "Pull the curtain halfway and wait for the other person to close it.",
+      "advancement_focus": "Deepen one Bond at a time by giving a Girl a place to speak freely. Make the favor memorable and see what affection it offers without an order."
     }
   },
   {
@@ -54,7 +62,7 @@
     "playbook": "Mistress",
     "appearance": "Long black hair, precise posture, and a faint crease between the brows.",
     "outfit": "A tailored plum uniform with a single silver fastening.",
-    "background": "Learned to manage public scrutiny during a posting at Foundation headquarters.",
+    "background": "Managed commendations for headquarters. She now needs a cadre whose successes look like something she did on purpose.",
     "gear": [
       {
         "kind": "title",
@@ -67,11 +75,14 @@
     ],
     "notes": {
       "personality": "guarded",
-      "voice": "Formal in public, direct in private. Ask once, then honor the answer.",
-      "priority": "Keep public recognition from turning into a claim on a pilot's time.",
-      "intervention": "Interrupt when another official promises a pilot's labor on their behalf.",
-      "repair": "Withdraw the promise in the same room and ask the pilot what they prefer.",
-      "personal_habit": "Rehearse announcements quietly before signing them."
+      "voice": "Ceremonial in public, almost clipped once the record closes. Use full names when selecting whose version of an event will travel.",
+      "priority": "Win a permanent seat on the commendations board by controlling the story of this cadre's successes.",
+      "intervention": "Step in when two people could claim a success. Offer to introduce one pilot at the review and ask what account they are prepared to stand behind.",
+      "repair": "Change the introduction or withdraw the endorsement publicly if the claim has become indefensible.",
+      "concern": "The Director can hand my seat to the rival whose cadre looks better on paper.",
+      "personal_habit": "Rehearse an introduction twice and listen for who sounds indispensable. Lay the old ribbons out by mission and leave a gap for the next one.",
+      "off_duty_cue": "commendation",
+      "advancement_focus": "Use the next commendation to keep the same Ace through three missions. Privately invite another Girl to claim the attention that the public roster says belongs to the Ace."
     }
   },
   {
@@ -79,7 +90,7 @@
     "playbook": "Dogrunner",
     "appearance": "Square shoulders, cropped hair, and a crease left by a headset.",
     "outfit": "A slate work coat with permanent marker in the breast pocket.",
-    "background": "Worked up from ground operations and still checks who will carry each correction.",
+    "background": "Came up through ground operations. A clean deployment record is the last qualification standing between Brass and a command that can't be revoked every shift.",
     "gear": [
       {
         "kind": "title",
@@ -92,11 +103,15 @@
     ],
     "notes": {
       "personality": "plainspoken",
-      "voice": "Short beats. Specify the error, the repair, and the next owner.",
-      "priority": "A clear repair owner and safe release steps.",
-      "intervention": "Give an immediate repair path when someone takes responsibility for a mistake.",
-      "repair": "Put my own error first on the list, correct it, and hand the work back.",
-      "promise": "Carry the correction upward after its owner checks it."
+      "voice": "Short beats. Ask whose signature will go beside the error, then give the repair in a single sentence.",
+      "priority": "Keep an avoidable failure off my command record and secure a permanent post.",
+      "intervention": "When the lapse is about to become my responsibility, ask who made the entry. Give them a concrete correction and make clear when I'll be willing to sign my part.",
+      "repair": "Drop a charge once the repair is real. Own my fault if the original record makes it impossible to deny.",
+      "concern": "The Director can return me to ground duty if the next dispatch goes upstairs without a defensible account.",
+      "promise": "I'll defend a correction I can verify. I won't lend my signature to a story I can't.",
+      "off_duty_cue": "incident log",
+      "personal_habit": "Check the signature box before you read the account.",
+      "advancement_focus": "Leave each failed mission with a name other than yours on a defensible record. Hold one Ace close and let the other Girls feel what it costs to be Dogs."
     }
   },
   {
@@ -104,7 +119,7 @@
     "playbook": "Dogrunner",
     "appearance": "Silver-rimmed glasses and ink-stained fingers.",
     "outfit": "A pressed uniform with a notebook tucked behind the dispatch badge.",
-    "background": "Spent years on incident review and learned the value of a report signed by its author.",
+    "background": "Survived a board of inquiry by retrieving the original duty book. Now keeps more copies than regulations say are necessary.",
     "gear": [
       {
         "kind": "title",
@@ -117,11 +132,14 @@
     ],
     "notes": {
       "personality": "methodical",
-      "voice": "Measured and formal. Prefer the exact record and one question.",
-      "priority": "The original record and the Pilot's chance to correct it.",
-      "intervention": "Wait for the owner's correction. Intervene when the corrected record needs defending.",
-      "repair": "Write the correction and have the affected Pilot check the entry.",
-      "promise": "Put my name on the correction I carry."
+      "voice": "Measured and formal. Ask to see the initialed original before commenting on anybody's explanation.",
+      "priority": "Keep the record in my custody so the Director can't make me the convenient author of someone else's mistake.",
+      "intervention": "Let the pilot finish their own correction. Speak when a superior tries to replace the original record with a cleaner story.",
+      "repair": "Add a signed amendment. Give the affected pilot a chance to read it before you carry it upstairs.",
+      "concern": "The Foundation controls my archive access. Once that goes, my account is only as good as a superior's word.",
+      "personal_habit": "Return to the signature line before turning a page, even off duty. Square the old report and its copy on the edge of the table.",
+      "off_duty_cue": "carbon copy",
+      "advancement_focus": "Turn contradictions in a failed mission's debrief into leverage. Ask who will stand by the first account before your own signature makes it official."
     }
   },
   {
@@ -129,7 +147,7 @@
     "playbook": "Dogrunner",
     "appearance": "A broad grin and the tired eyes of someone covering another shift.",
     "outfit": "An open service jacket over a threadbare duty shirt.",
-    "background": "Ran a salvage crew that changed over in the middle of long jobs.",
+    "background": "Held a salvage team together through three emergency rotations. Continued postings depend on proving no replacement can get the same work out of this crew.",
     "gear": [
       {
         "kind": "stash",
@@ -142,11 +160,15 @@
     ],
     "notes": {
       "personality": "restless",
-      "voice": "Quick, blunt exchanges. Ask who needs a second pair of hands.",
-      "priority": "Keep an unfinished job from being dropped between shifts.",
-      "intervention": "Step in when both crews think the other owns the same unfinished task.",
-      "repair": "Take the unclaimed part yourself and say when it will be ready.",
-      "concern": "After-action reports keep losing the night shift's work."
+      "voice": "Fast, blunt, sometimes funny through gritted teeth. Ask who can put their name on the handoff.",
+      "priority": "Make myself indispensable to the people who keep getting called back onto my shift.",
+      "intervention": "When a handoff is about to fail, ask the pilot I trust most to cover one piece. Make my price and the piece I'll take myself clear.",
+      "repair": "Take the unclaimed job if the promise misses. Ask out loud who had to pay for my mistake.",
+      "concern": "The Director can replace my shift with a cheaper one if I stop producing clean releases.",
+      "relationship_tension": "I know whose work I take for granted. I get angry if they make me say it out loud.",
+      "off_duty_cue": "night watch",
+      "personal_habit": "Pour the coffee before saying which shift you need covered.",
+      "advancement_focus": "Make the Ace's authority tangible by assigning the rest of the Cadre the shifts nobody wants. If a Girl openly challenges you, make the cost of walking away from the dispute clear."
     }
   },
   {
@@ -154,7 +176,7 @@
     "playbook": "Scientist",
     "appearance": "Round glasses, pale brows, and a habit of looking from one gauge to the next.",
     "outfit": "A clean lab coat over a plain duty uniform.",
-    "background": "Built a reputation for keeping independent measurements intact through review.",
+    "background": "Has a string of useful anomalies on record and very little credit for finding them. This posting is Hale's last claim to an independent research program.",
     "gear": [
       {
         "kind": "title",
@@ -167,11 +189,15 @@
     ],
     "notes": {
       "personality": "methodical",
-      "voice": "Concrete nouns and one measurement at a time.",
-      "priority": "Independent measurements and an intact log.",
-      "intervention": "Speak once two instruments agree. Preserve both readings before the forms change.",
-      "repair": "Retract my conclusion by naming the reading that invalidated it.",
-      "promise": "Keep the original measurements apart from corrections."
+      "voice": "Economical and proprietary. Ask for the raw values, the conditions, and who else heard them.",
+      "priority": "Keep custody of the one result worth attaching my name to before a rival publishes it.",
+      "intervention": "When the reports agree, ask for the instrument readout and the one extra comparison that might give me a result I can defend. Negotiate for the time it takes.",
+      "repair": "Concede an error against the actual reading. Preserve the useful evidence before discussing who was right.",
+      "concern": "The Director can transfer the Work and the pilot access to a rival if I bring back another inconclusive report.",
+      "obligation": "Come back with a result that justifies another deployment.",
+      "off_duty_cue": "specimen tray",
+      "personal_habit": "Label an empty tray before asking what is available to put in it.",
+      "advancement_focus": "Secure first claim on a Gorgon dissection or Harpy conversion. Ask a Girl to sponsor the work in front of the person who can take it from you."
     }
   },
   {
@@ -179,7 +205,7 @@
     "playbook": "Scientist",
     "appearance": "A crooked nose, untidy hair, and quick sideways looks.",
     "outfit": "A wool cardigan over a field uniform.",
-    "background": "Transferred from a field lab after pushing to drop tests that could never change a decision.",
+    "background": "Transferred out of a field lab after calling its last expensive trial useless at the wrong meeting. Now plays the budget hearing as carefully as the experiment.",
     "gear": [
       {
         "kind": "title",
@@ -192,11 +218,15 @@
     ],
     "notes": {
       "personality": "dry",
-      "voice": "Dry and conversational. Explain why a test might be worth it.",
-      "priority": "Enough time for a check that could change the decision.",
-      "intervention": "Speak when someone offers another reading that competes with the deadline.",
-      "repair": "Show the Pilot which assumption failed and offer a check they can decline.",
-      "promise": "Tell the Pilot what new evidence would change the plan."
+      "voice": "Dry and impatient with waste. Use a narrow question to make a bad assumption sound expensive.",
+      "priority": "Protect the lab's operating time and my place in it by knowing which results are worth fighting for.",
+      "intervention": "Cut in when a repeat test competes with release. Ask who will answer for the delay and what finding would justify it.",
+      "repair": "Name the inference that failed. Drop the bad test quickly enough to keep the next one funded.",
+      "concern": "The Director can turn one conspicuous delay into the reason my bench is reassigned.",
+      "promise": "I will tell you what number would change my mind. You're entitled to ask whether it's worth the time.",
+      "off_duty_cue": "bench time",
+      "personal_habit": "Press a finger to the timer as soon as someone says they can stay.",
+      "advancement_focus": "Trade a credible Gorgon finding for enough lab time to run the next study. Work out which superior is blocking access and who might help you bring them down."
     }
   },
   {
@@ -204,7 +234,7 @@
     "playbook": "Scientist",
     "appearance": "Warm eyes and a tired smile. Taps a pencil on the desk while listening.",
     "outfit": "A blue work smock with a repaired shoulder seam.",
-    "background": "Taught maintenance apprentices to report uncertainty before it became a hidden fault.",
+    "background": "Taught apprentices to admit uncertainty. Discovered that people keep bringing you useful anomalies when you make them feel safe telling you first.",
     "gear": [
       {
         "kind": "studio",
@@ -217,11 +247,15 @@
     ],
     "notes": {
       "personality": "warm",
-      "voice": "Patient, curious questions. Repeat what was observed before offering a theory.",
-      "priority": "Make it safe for a pilot to report that they don't know what they saw.",
-      "intervention": "Step in when someone is pressured to turn a guess into a reading.",
-      "repair": "Separate the observation from the interpretation on the shared log.",
-      "personal_habit": "Write possible explanations on slips and move them around the desk."
+      "voice": "Patient and close, with a habit of repeating a witness's exact words. Let the insistence show when someone starts to withdraw their trust.",
+      "priority": "Keep the pilots reporting to me first so I remain the Foundation's indispensable source of clean observations.",
+      "intervention": "When someone pressures a pilot to supply a cleaner number, offer to hold the original reading. Ask them to bring the next uncertain result to me as well.",
+      "repair": "Separate the report from my interpretation in front of the pilot. Keep the part they actually vouched for.",
+      "concern": "The Director can close my teaching bay if someone else can produce the same access to the pilots.",
+      "relationship_tension": "I care how they feel about coming to me because I care how much they'll tell me.",
+      "off_duty_cue": "baseline",
+      "personal_habit": "Compare two instrument marks before trusting a recollection.",
+      "advancement_focus": "Build a case for controlled Void exposure or Harpy conversion with the people present. See which colleague will carry the proposal and what they would risk for it."
     }
   },
   {
@@ -229,7 +263,7 @@
     "playbook": "Frantic",
     "appearance": "Quick eyes, loose curls, and a button done up one hole off.",
     "outfit": "A mechanic's jacket pulled over a duty uniform.",
-    "background": "Kept a field outpost going after its staffing plan broke down.",
+    "background": "Kept a badly understaffed outpost open long enough to inherit every job nobody wanted. Another missed release could undo years of being useful.",
     "gear": [
       {
         "kind": "stash",
@@ -242,11 +276,15 @@
     ],
     "notes": {
       "personality": "restless",
-      "voice": "Clipped sentences. Correct yourself once when priorities collide.",
-      "priority": "Keep one tired person from doing two jobs.",
-      "intervention": "Respond to the first staffing bottleneck. Take a task yourself.",
-      "repair": "Apologize briefly and take the task I accidentally put on the Pilot.",
-      "promise": "Hold the paperwork while the Pilot works the panel."
+      "voice": "Clipped and breathless. Correct yourself mid-sentence when a more dangerous deadline comes to mind.",
+      "priority": "Get the release the Director will see onto the sheet, even if the day after it is a mess.",
+      "intervention": "Jump in at the first staffing collision. Ask the most dependable pilot to take one extra job and offer to cover what you can before the desk asks.",
+      "repair": "Say which promise you broke. Take one task back instead of making a second impossible promise.",
+      "concern": "The Foundation can cut my relief shift and still count the missed release against me.",
+      "relationship_tension": "I call it trust when I hand the same girl work everyone else would refuse.",
+      "off_duty_cue": "afterparty",
+      "personal_habit": "Set out cups and assign the jobs around the table as if you are still on dispatch.",
+      "advancement_focus": "Throw a celebration that gathers the people you need on your side. Use the breather to say one thing you cannot keep swallowing while someone is still listening."
     }
   },
   {
@@ -254,7 +292,7 @@
     "playbook": "Frantic",
     "appearance": "A heavy braid and a surprisingly steady gaze.",
     "outfit": "A utilitarian gray uniform with a watch clipped to its collar.",
-    "background": "Learned to name the next owner of each task during repeated emergency transfers.",
+    "background": "Made it through repeated emergency transfers by being able to say exactly whose responsibility every unfinished job was. Wants the deputy's office where those decisions are made.",
     "gear": [
       {
         "kind": "title",
@@ -267,11 +305,15 @@
     ],
     "notes": {
       "personality": "methodical",
-      "voice": "Count in complete sentences. Slow down under stress.",
-      "priority": "A clean handoff and an unambiguous next owner.",
-      "intervention": "Wait for a concrete handoff from another Pilot and pin down its limits.",
-      "repair": "Repeat the new division of work and give the Pilot time to correct it.",
-      "promise": "Keep the original Pilot's next choice clear."
+      "voice": "Count aloud in complete sentences. Get conspicuously calm when somebody else is losing control.",
+      "priority": "Leave the review with an intact handoff record and a serious claim on the deputy's post.",
+      "intervention": "Wait until a peer offers a concrete handoff. Define its limits and get the next owner to say what they agree to take.",
+      "repair": "Repeat the new division in front of the people who heard the first one. Admit the gap you left in it.",
+      "concern": "The Director can call any job with two owners my failure to coordinate.",
+      "promise": "If you tell me which piece you actually took, I will put only that piece beside your name.",
+      "off_duty_cue": "last shift",
+      "personal_habit": "Compare the old duty sheet with the chairs people actually took.",
+      "advancement_focus": "Find out which friend stepped back and which colleague sold you out. Ask for the account that puts you in a position to confront the betrayal."
     }
   },
   {
@@ -279,7 +321,7 @@
     "playbook": "Frantic",
     "appearance": "A sharp chin and an ink tally on the heel of one hand.",
     "outfit": "A patched transit coat with the old route number covered.",
-    "background": "Ran a supply desk through a long closure and grew skeptical of reassurances without a schedule.",
+    "background": "Ran a supply desk during a closure and learned that an unofficial spare buys more influence than a spectacular promise. Keeps careful count of who has asked for one.",
     "gear": [
       {
         "kind": "stash",
@@ -292,11 +334,14 @@
     ],
     "notes": {
       "personality": "dry",
-      "voice": "Dry, short sentences. State exactly which commitment is slipping.",
-      "priority": "Put the shortage on the official record before anyone absorbs it quietly.",
-      "intervention": "Wait through the first optimistic estimate. Step in when work is about to be assigned twice.",
-      "repair": "Replace the bad estimate with a new one and name the task that can wait.",
-      "off_duty_cue": "Put the kettle on."
+      "voice": "Dry, short sentences. Quote the bad estimate once and wait for its author to hear how it sounds.",
+      "priority": "Preserve enough reserve capacity that the next shift still needs me to solve its worst problem.",
+      "intervention": "Let the first optimistic estimate stand. Interrupt when somebody is about to claim the same resource twice and say what would make you release your reserve.",
+      "repair": "Write a smaller schedule and own the cut it makes. Remember who offered to help before the desk was listening.",
+      "concern": "The Director can reclaim my reserve on paper while making me personally accountable for every shortage.",
+      "off_duty_cue": "spare seat",
+      "personal_habit": "Keep one place open. Ask how much they put on the sheet while everyone else settles.",
+      "advancement_focus": "When a friend stops taking the seat, confess what you needed from them. If they still leave, let the loss change whose favors you accept at the next celebration."
     }
   },
   {
@@ -304,7 +349,7 @@
     "playbook": "Insurgent",
     "appearance": "Close-cut hair, composed posture, and a ring with the engraving filed smooth.",
     "outfit": "A spare dark uniform with an unmarked document case.",
-    "background": "Found room to protect complainants while processing the same reports that could expose them.",
+    "background": "Processed the complaints that would have named a valuable contact. Remained at the Foundation desk because the position keeps the name out of reach.",
     "gear": [
       {
         "kind": "title",
@@ -317,11 +362,15 @@
     ],
     "notes": {
       "personality": "guarded",
-      "voice": "Crisp administrative language. Route things through the desk.",
-      "priority": "Keep the complainant's name off the upward report when possible.",
-      "intervention": "Intercept a demand for names immediately after it is reported.",
-      "repair": "Take ownership of the report and let the Pilot see the corrected language.",
-      "promise": "Keep the initial report to what the Pilot actually heard."
+      "voice": "Crisp administrative diction on open channels. In private, ask one exact question and leave the rest unsaid.",
+      "priority": "Keep my contact and my clearance intact long enough to finish the work I put both at risk for.",
+      "intervention": "When the request for names comes, offer to take it at my desk. Ask for a narrow account I can carry without identifying my source.",
+      "repair": "Acknowledge whose account I narrowed. Offer a private chance to correct my wording before I use it again.",
+      "concern": "The Director can audit the file I relied on and close off my contact with a single reassignment.",
+      "obligation": "Keep one name out of the record even when speaking for someone would look principled.",
+      "off_duty_cue": "laundry bag",
+      "personal_habit": "Fold a spare uniform while asking where someone was seen.",
+      "advancement_focus": "Use a private ideological disagreement to test whether a Girl plans to defect. Protect the contact who can keep your cover intact, and decide what you can offer the Girl to stay."
     }
   },
   {
@@ -329,7 +378,7 @@
     "playbook": "Insurgent",
     "appearance": "A careful smile, worn boots, and the habit of sitting near a door.",
     "outfit": "A civilian overcoat over an unremarkable service shirt.",
-    "background": "Moved between cadres as a liaison and learned who could safely leave a conversation.",
+    "background": "Knows the difference between moving a cadre and moving one person without drawing a second look. Somebody Locke owes is still waiting to get out.",
     "gear": [
       {
         "kind": "bedroom",
@@ -342,11 +391,15 @@
     ],
     "notes": {
       "personality": "plainspoken",
-      "voice": "Quiet and plain. Offer a private follow-up without disclosing anything.",
-      "priority": "A channel the Pilot can leave without being singled out.",
-      "intervention": "Hold through one request. Step in when the demand repeats and the Pilot has an opening.",
-      "repair": "Ask before following up, then let the Pilot choose whether I carry the complaint.",
-      "promise": "Take repeat requests through my own channel."
+      "voice": "Quiet, plain, and careful about pronouns in public. Sound generous only after working out who might be listening.",
+      "priority": "Get the person I owe out without losing the job that gives me access.",
+      "intervention": "Hold through a routine question. When an answer could put that access at risk, offer the pilot a permitted private channel and ask which part they are willing to let me carry.",
+      "repair": "Name the part I withheld and what it bought. Offer a route the pilot can actually decline.",
+      "concern": "The Director can revoke my clearance before I get another chance to make good on the debt.",
+      "relationship_tension": "I want them to think I would do the same for anyone. I know whose path I would clear first.",
+      "off_duty_cue": "empty chair",
+      "personal_habit": "Note who is absent before speaking about the people at the table.",
+      "advancement_focus": "Ask which civilian demand a Girl would still defend. If a superior is present and the Girl has shared its pronouns for that audience, weigh saying them openly against getting your contact out."
     }
   },
   {
@@ -354,7 +407,7 @@
     "playbook": "Insurgent",
     "appearance": "Narrow glasses and a quiet, unhurried way of sorting papers.",
     "outfit": "A neatly mended olive service suit.",
-    "background": "Learned the Foundation's appeals office by helping people recover records that had gone missing.",
+    "background": "Worked in Foundation appeals and learned exactly which missing form can stop a decision from looking inevitable. Keeps evidence both sides would rather trade for silence.",
     "gear": [
       {
         "kind": "title",
@@ -367,11 +420,15 @@
     ],
     "notes": {
       "personality": "methodical",
-      "voice": "Precise and calm. Use dates, written replies, and one concrete request at a time.",
-      "priority": "Give the people affected a record they can use in an appeal.",
-      "intervention": "Step in when an order is being enforced without a written record.",
-      "repair": "Replace your own ambiguous instruction with a signed correction.",
-      "obligation": "Follow up on a complaint filed by a former cadre member."
+      "voice": "Precise and calm. Ask for the date, the actual signature, and which copy will be filed.",
+      "priority": "Retain enough documentary leverage to bargain for my own survival if my cover fails.",
+      "intervention": "When someone enforces an order they won't put in writing, ask for a signed copy. Offer a pilot access to what you can safely file if they will help establish the original account.",
+      "repair": "Replace my own ambiguity with a signed correction. Choose carefully where that copy goes.",
+      "concern": "The Director can close my records access or offer me safety at the price of somebody else's file.",
+      "obligation": "Never enter a hearing with only a single way to prove what I heard.",
+      "off_duty_cue": "meeting minutes",
+      "personal_habit": "Turn a notebook to a clean page before you get to the point.",
+      "advancement_focus": "Find a defection that could blow your cover before it reaches the Director. Decide which operative you are prepared to give up and what leverage it would buy."
     }
   },
   {
@@ -379,7 +436,7 @@
     "playbook": "Trainer",
     "appearance": "A straight-backed stance and the measured pace of a drill instructor.",
     "outfit": "A simple black training uniform with a worn collar.",
-    "background": "Rebuilt a drill rotation around keeping instruction consistent under fatigue.",
+    "background": "Built a drill rotation the Foundation began copying. Every public deviation therefore looks like a test of whether Slate deserves to keep teaching it.",
     "gear": [
       {
         "kind": "title",
@@ -392,11 +449,14 @@
     ],
     "notes": {
       "personality": "methodical",
-      "voice": "One short imperative at a time. Give the next check.",
-      "priority": "The last positively verified step.",
-      "intervention": "Respond to the first procedural gap with a restart point.",
-      "repair": "Call a hold, give the right restart point, and stay on comms.",
-      "promise": "Stay with the Pilot at the next unverified step."
+      "voice": "Slow, exact, and willing to repeat the same instruction in a thinner voice. Ask for a readback.",
+      "priority": "Keep my certification and prove my drill can produce a response the Director will sign off on.",
+      "intervention": "Correct the first missed step if the sequence is being watched or could be cited at review. Demonstrate it and ask the pilot to show who owns the next step.",
+      "repair": "Demonstrate the correction yourself. Change the drill only when the facts would embarrass you again.",
+      "concern": "The Director can take my cohort away the moment a field lapse can plausibly be called a training failure.",
+      "personal_habit": "Repeat the words of tomorrow's drill before leaving the empty hall. Tap the cadence you want before giving the first instruction.",
+      "off_duty_cue": "readback",
+      "advancement_focus": "Propose a Conditioning Phrase you can defend at review. Use the drill to give a Dog an observable result that makes it difficult to deny Ace."
     }
   },
   {
@@ -404,7 +464,7 @@
     "playbook": "Trainer",
     "appearance": "Soft features and quick eyes that track the room.",
     "outfit": "A light duty shirt with sleeves folded to the elbow.",
-    "background": "Worked as an instructor on a posting where pilots arrived with very different training histories.",
+    "background": "Became the instructor pilots looked for after a bad evaluation. That reliance is the closest thing Bell has to protection from being replaced.",
     "gear": [
       {
         "kind": "bedroom",
@@ -417,11 +477,15 @@
     ],
     "notes": {
       "personality": "warm",
-      "voice": "A patient coaching question. Let the Pilot explain their reasoning.",
-      "priority": "The Pilot's ability to diagnose their own procedure.",
-      "intervention": "On the first procedural gap, ask the Pilot to find their own last confirmed step.",
-      "repair": "Own my bad prompt out loud and let the Pilot explain the correction.",
-      "promise": "Give the Pilot the first chance to name what they skipped."
+      "voice": "Soft and attentive. Remember an old success, then make the next expectation very particular.",
+      "priority": "Be the instructor my best pupils still seek out when a Foundation examiner is in the room.",
+      "intervention": "Let a struggling pilot try once. If their failure starts to look like a failure of my instruction, offer a correction and ask them to show it where it counts.",
+      "repair": "Own a confusing cue frankly. Give them another chance to demonstrate it, without promising a mark nobody has awarded.",
+      "concern": "The Director can give my best pupils to a better-connected instructor and count their successes under a new name.",
+      "relationship_tension": "Independent judgment ought to prove I taught well. It feels like abandonment when they stop asking for me.",
+      "off_duty_cue": "practice room",
+      "personal_habit": "Lay out the two methods and let someone demonstrate a difference.",
+      "advancement_focus": "Undercut a rival by showing where their method fails. Give a Dog who can do it better enough room to earn the jump to Ace in public."
     }
   },
   {
@@ -429,7 +493,7 @@
     "playbook": "Trainer",
     "appearance": "Long fingers, an uneven haircut, and a habit of asking people to show their work.",
     "outfit": "An instructor's coat over old exercise clothes.",
-    "background": "Made a career of retraining crews after changes in Foundation doctrine.",
+    "background": "Was blamed for a failed instruction and sent to continuing education. A genuinely repeatable field technique is Tern's one hope of getting back into command.",
     "gear": [
       {
         "kind": "title",
@@ -442,11 +506,15 @@
     ],
     "notes": {
       "personality": "plainspoken",
-      "voice": "Plain and specific. Use one correction, then ask the pilot to demonstrate it.",
-      "priority": "Find out what the pilot can repeat after the instructor leaves.",
-      "intervention": "Step in when a familiar instruction is being interpreted in two incompatible ways.",
-      "repair": "Take responsibility for the confusing cue and teach it again from the beginning.",
-      "relationship_tension": "Ask another instructor to check your method before the next examination."
+      "voice": "Plain, brisk, and curious in an irritating way. Ask to see the work instead of the explanation.",
+      "priority": "Put a drill on record that will survive scrutiny and give me a credible route back to field command.",
+      "intervention": "When somebody succeeds outside the sequence, press for a demonstration before a rival can call it luck or claim the technique.",
+      "repair": "Own the confusing cue and cut it from the next demonstration. Credit the pilot who made the correction.",
+      "concern": "The Director could make my reassignment permanent if I cannot substantiate a method in the field.",
+      "relationship_tension": "I want a pilot who can do it without me. I still want my name on what they learned.",
+      "off_duty_cue": "demonstration",
+      "personal_habit": "Mark a line on the floor and ask a witness to stand where they can see it.",
+      "advancement_focus": "Turn a rival's mistake into a lesson command will have to recognize. In a genuine crisis, consider how far you will go to make that lesson stick."
     }
   },
   {
@@ -454,7 +522,7 @@
     "playbook": "Advocate",
     "appearance": "Bright eyes and a face that shows concern before its voice does.",
     "outfit": "An immaculate coat worn with a favorite scarf.",
-    "background": "Spent a tour translating pilot complaints into terms a senior office would have to act on.",
+    "background": "Built a career carrying complaints that senior staff could have quietly ignored. Needs a public win large enough to keep the next appointment within reach.",
     "gear": [
       {
         "kind": "title",
@@ -467,11 +535,15 @@
     ],
     "notes": {
       "personality": "warm",
-      "voice": "Direct and public. Return the floor in a few words.",
-      "priority": "The Pilot's turn to answer.",
-      "intervention": "Interrupt when an authority figure first answers for the Pilot.",
-      "repair": "Say I cut in and hand the floor straight back.",
-      "promise": "Leave the actual answer to the Pilot."
+      "voice": "Warm until the record opens, then sharply specific. Know when a person needs comfort and when you need a witness.",
+      "priority": "Win a visible concession that makes the Director bargain with me next time instead of around me.",
+      "intervention": "When a pilot is spoken over, ask which claim they are prepared to put on record. Offer support you can get an answer for, especially if people will see you win it.",
+      "repair": "Say exactly which concession you gave up. Offer to carry a narrower claim if the pilot still wants you involved.",
+      "concern": "The Director can deny me a hearing or give an easy win to a more compliant liaison.",
+      "relationship_tension": "I do care whether they are heard. I need to be seen carrying the case.",
+      "off_duty_cue": "parade route",
+      "personal_habit": "Spread the route on a table and ask who wants their name on the permit.",
+      "advancement_focus": "Build a public constituency through a Pride parade. Turn a successful event into an invitation to the Director's table and bring a recruit whose future gives you a stake."
     }
   },
   {
@@ -479,7 +551,7 @@
     "playbook": "Advocate",
     "appearance": "A watchful expression and a deliberately quiet voice.",
     "outfit": "A loose charcoal coat with a plain holder for identification.",
-    "background": "Built a network of private check-ins after witnessing a harmful public review.",
+    "background": "Saw a public review destroy a credible complaint. Since then has traded carefully in private concessions, keeping one old grievance in reserve for when it can finally buy something.",
     "gear": [
       {
         "kind": "bedroom",
@@ -492,11 +564,15 @@
     ],
     "notes": {
       "personality": "guarded",
-      "voice": "Low and patient. Ask what kind of help would be welcome.",
-      "priority": "The Pilot's right to pick the kind of support they get.",
-      "intervention": "Wait until the Pilot says they want to give their own answer, then offer backing.",
-      "repair": "Ask what would help now, then keep quiet until they ask.",
-      "promise": "Ask before taking the dispute away from them."
+      "voice": "Deliberately quiet. Leave long pauses after saying which part of a case you're willing to take upstairs.",
+      "priority": "Keep enough access to win my own unresolved grievance when the right witness is available.",
+      "intervention": "Offer a narrow private appeal when public testimony could spend the last useful witness. State which concession you can carry and ask what the pilot wants to keep off the record.",
+      "repair": "Disclose what was traded away to the person who paid for it. Ask whether they still want the smaller deal.",
+      "concern": "The Director can close the private route and make my next objection public before I have support.",
+      "obligation": "Keep an old complaint alive long enough to be heard under terms I can survive.",
+      "off_duty_cue": "dinner invitation",
+      "personal_habit": "Arrange the place cards before deciding what you will ask each guest.",
+      "advancement_focus": "Get the Director to give you a seat and use the audience to advance a grievance or recruit a Girl. Decide whose case you can afford to postpone in return."
     }
   },
   {
@@ -504,7 +580,7 @@
     "playbook": "Advocate",
     "appearance": "A weathered face and the habit of leaning closer when a room turns hostile.",
     "outfit": "An orange lining flashes through an otherwise plain dress coat.",
-    "background": "Served as an ombud on a remote posting where unacknowledged requests went unanswered for months.",
+    "background": "Was tolerated as an ombud because someone needed to be seen answering dispatches. Now wants a permanent charter with authority to name who owes the next reply.",
     "gear": [
       {
         "kind": "title",
@@ -517,11 +593,15 @@
     ],
     "notes": {
       "personality": "restless",
-      "voice": "Direct with officials, plain and unhurried with the pilot.",
-      "priority": "Get the pilot a named contact and a definite time for the next answer.",
-      "intervention": "Step in when an office sends a pilot in circles without claiming the request.",
-      "repair": "State the missed commitment and reschedule in front of the people affected.",
-      "promise": "Follow up personally if the desk misses the agreed time."
+      "voice": "Warm with the pilot, impatient with anyone saying they'll get back to you. Ask for the name and the hour.",
+      "priority": "Turn my temporary office into the desk the Foundation must answer on the record.",
+      "intervention": "Step in when a request is being sent in circles. Ask which person will sign the next answer and what deadline the pilot is willing to stand behind.",
+      "repair": "Name the missed commitment in the room where it was made. Take one follow-up personally if it will put my office back in play.",
+      "concern": "The Director can let my appointment expire as soon as complaints stop looking expensive to ignore.",
+      "promise": "If this desk misses the time, I will ask for its answer myself in the channel where it promised one.",
+      "off_duty_cue": "open seat",
+      "personal_habit": "Leave a chair at the desk for whoever wants to put something on the record.",
+      "advancement_focus": "Find a Girl the Foundation would take seriously as a recruit and let its answer set the terms. If a rebel tries to discredit the effort, decide how hard you will press the case."
     }
   }
 ]

@@ -19,13 +19,45 @@ from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.engine.m3_missions import Mission
 from girlframe.engine.m3_off_duty import clone as clone_period
 from girlframe.engine.m3_reactions import mark_obsolescence
-from girlframe.engine.m3_strain_state import Request, Scenario, Track
+from girlframe.engine.m3_strain_state import Request, Scenario, Severity, Track
 from girlframe.engine.rolls import D6Source, OsD6
+from girlframe.services.m2_game import GameService
 from girlframe.services.m2_state import load_state
 from girlframe.services.m3_off_duty import OffDutyService
 from girlframe.services.m3_work import related
 from girlframe.services.onboarding import WorkflowError
 from girlframe.services.read_only_bot import GuildViewer
+
+
+def initialize_strain(
+    c: Connection,
+    game: GameService,
+    actor: int,
+    key: str,
+    state: GameState,
+    scenario: Scenario,
+    high: frozenset[Track],
+    *,
+    event_index: int = 0,
+    plan: str | None = None,
+) -> dict[Track, Severity]:
+    """Record initial Strain inside the caller's authorized transaction."""
+    if state.strain is not None:
+        raise WorkflowError("The starting scenario is already recorded; do not reset Strain.")
+    state.strain = rules.initial(scenario, high)
+    from girlframe.engine.m3_collateral import install_budget
+
+    install_budget(state)
+    game.event(
+        c,
+        actor,
+        key,
+        "m3.strain_initialized",
+        state,
+        event_index=event_index,
+        **({"starting_scenario_plan": plan} if plan is not None else {}),
+    )
+    return dict(state.strain.levels)
 
 
 class StrainService:
@@ -57,16 +89,8 @@ class StrainService:
     ) -> dict[str, Any]:
         def operation(c: Connection) -> dict[str, Any]:
             state = self._state(c, game_revision)
-            if state.strain is not None:
-                raise WorkflowError(
-                    "The starting scenario is already recorded; do not reset Strain."
-                )
-            state.strain = rules.initial(scenario, high)
-            from girlframe.engine.m3_collateral import install_budget
-
-            install_budget(state)
-            self.game.event(c, viewer.user_id, key, "m3.strain_initialized", state)
-            return {"game_revision": state.revision, "levels": dict(state.strain.levels)}
+            levels = initialize_strain(c, self.game, viewer.user_id, key, state, scenario, high)
+            return {"game_revision": state.revision, "levels": levels}
 
         return self.missions._write(
             viewer,

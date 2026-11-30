@@ -31,32 +31,32 @@ class Personality(NamedTuple):
 PERSONALITIES: dict[HandlerPersonality, Personality] = {
     "dry": Personality(
         "Dry",
-        "Make one understated observation. Let humor ease the pressure after giving her a choice.",
+        "Use one dry observation to expose a cost or contradiction. Get sharper when cornered.",
         ("Scientist", "Frantic"),
     ),
     "warm": Personality(
         "Warm",
-        "Notice one personal detail and offer something specific she can comfortably decline.",
+        "Give specific warmth when loyalty or credit matters to you. Let the favor have a price.",
         ("Mistress", "Advocate"),
     ),
     "methodical": Personality(
         "Methodical",
-        "Name what you observed and one useful next step. Give her time to try it or answer.",
+        "Name the evidence you can defend. Under scrutiny, show which part of the record you need.",
         ("Scientist", "Trainer"),
     ),
     "restless": Personality(
         "Restless",
-        "Make a short, concrete offer early. Ask who owns the job before you take it on.",
+        "Move before a deadline lands on your desk. Ask for a concrete handoff and own your part.",
         ("Frantic", "Dogrunner"),
     ),
     "guarded": Personality(
         "Guarded",
-        "Commit to one thing. Keep sensitive matters for an agreed private exchange.",
+        "Give away only what you will commit to. Save risky admissions for a permitted audience.",
         ("Insurgent", "Advocate"),
     ),
     "plainspoken": Personality(
         "Plainspoken",
-        "Name the difficult part and your own stake in it. Leave a clear choice with the Girl.",
+        "Say what you need, why it costs you, and what you're willing to do for it.",
         ("Dogrunner", "Advocate"),
     ),
 }
@@ -72,18 +72,94 @@ GEAR = (
     ("weapon", "Custom weapon"),
     ("pet", "Pet"),
 )
-HISTORY_LABELS: dict[str, tuple[str, ...]] = {
-    "Mistress": ("Private journal", "Personal recruitment", "Previous pet"),
-    "Dogrunner": ("First-day treatment", "Post-mission care", "Unequal treatment"),
-    "Scientist": ("Regular lab upkeep", "Protection from the Director", "Family relationship"),
-    "Frantic": ("Called for comfort", "Former team", "Repeated second chances"),
-    "Insurgent": ("Civilian rebel concerns", "Unexplained nighttime outings", "Known secret"),
-    "Trainer": (
-        "Long control: Sit and Heel",
-        "Resistance: Hunt",
-        "Slow conditioning: Speak and Play Gentle",
+
+
+class BondHistory(NamedTuple):
+    label: str
+    text: str
+
+
+BOND_HISTORIES: dict[Playbook, tuple[BondHistory, ...]] = {
+    "Mistress": (
+        BondHistory(
+            "Private journal",
+            "I keep a journal in a locked drawer of my desk. "
+            "It is filled near cover-to-cover with notes on you.",
+        ),
+        BondHistory(
+            "Personal recruitment",
+            "I recruited you personally, and you didn’t even know I was a Handler "
+            "until the contracts were already signed.",
+        ),
+        BondHistory("Previous pet", "You saw my last ‘pet’ die."),
     ),
-    "Advocate": ("Unwanted attention", "Personal recruitment request", "Prior online friendship"),
+    "Dogrunner": (
+        BondHistory(
+            "First-day treatment", "On your first day, I watched while the guards beat you."
+        ),
+        BondHistory(
+            "Post-mission care",
+            "After a mission, I took you out of your cockpit and cleaned you up myself.",
+        ),
+        BondHistory("Unequal treatment", "I’ve never hit you. You don’t know what spares you."),
+    ),
+    "Scientist": (
+        BondHistory(
+            "Regular lab upkeep",
+            "You spend much of the night in my lab maintaining your body and link.",
+        ),
+        BondHistory(
+            "Protection from the Director",
+            "The Director wants you gone. I keep delaying because I need you for the work.",
+        ),
+        BondHistory(
+            "Family relationship", "You’re my daughter. We haven’t seen each other in years."
+        ),
+    ),
+    "Frantic": (
+        BondHistory("Called for comfort", "I call you when I’m drunk or in tears."),
+        BondHistory("Former team", "We were on the same team when I was still a pilot."),
+        BondHistory(
+            "Repeated second chances",
+            "I’ve given you too many second chances. The Director is demanding an end to that.",
+        ),
+    ),
+    "Insurgent": (
+        BondHistory(
+            "Civilian rebel concerns",
+            "I requested you in part because you were flagged for rebel activity as a civilian.",
+        ),
+        BondHistory(
+            "Unexplained nighttime outings", "I know you slip out of the bunks some nights."
+        ),
+        BondHistory("Known secret", "You know my secret. I still don’t know how you learned it."),
+    ),
+    "Trainer": (
+        BondHistory(
+            "Long control: Sit and Heel",
+            "We’ve worked together the longest. You know my Sit and Heel Conditioning Phrases.",
+        ),
+        BondHistory(
+            "Resistance: Hunt",
+            "You’ve resisted my commands from the start. You have the Hunt Conditioning Phrase.",
+        ),
+        BondHistory(
+            "Slow conditioning: Speak and Play Gentle",
+            "I’ve conditioned you slowly. You have the Speak and Play Gentle Conditioning Phrases.",
+        ),
+    ),
+    "Advocate": (
+        BondHistory("Unwanted attention", "I keep looking at you whenever we’re in the same room."),
+        BondHistory(
+            "Personal recruitment request",
+            "You were a poor fit on paper, and I requested you anyway.",
+        ),
+        BondHistory("Prior online friendship", "We were friends online before we met in person."),
+    ),
+}
+HISTORY_LABELS: dict[str, tuple[str, ...]] = {
+    book: tuple(history.label for history in histories)
+    for book, histories in BOND_HISTORIES.items()
 }
 TRAINER_PHRASES = {0: ("sit", "heel"), 1: ("hunt",), 2: ("speak", "play_gentle")}
 HANDLER_NOTE_FIELDS = (
@@ -92,6 +168,7 @@ HANDLER_NOTE_FIELDS = (
     ("intervention", "When do you step in or wait?"),
     ("repair", "How do you repair trust after a mistake?"),
     ("concern", "Current concern"),
+    ("advancement_focus", "Advancement ambition"),
     ("obligation", "An obligation outside the current mission"),
     ("promise", "Your view of a relationship or promise"),
     ("personal_habit", "A small habit you fall back on Off-Duty"),
@@ -111,6 +188,7 @@ class HandlerNotes(Model):
     intervention: str = Field(default="", max_length=400, exclude_if=lambda value: not value)
     repair: str = Field(default="", max_length=400, exclude_if=lambda value: not value)
     concern: str = Field(default="", max_length=400, exclude_if=lambda value: not value)
+    advancement_focus: str = Field(default="", max_length=400, exclude_if=lambda value: not value)
     obligation: str = Field(default="", max_length=400, exclude_if=lambda value: not value)
     promise: str = Field(default="", max_length=400, exclude_if=lambda value: not value)
     personal_habit: str = Field(default="", max_length=400, exclude_if=lambda value: not value)
@@ -149,6 +227,14 @@ class NpcStarting(Model):
         if self.npc.kind != "npc" or not self.history.strip():
             raise ValueError("Choose an actual NPC and describe the proposed shared relationship")
         return self
+
+
+def starting_bond_depths(playbook: Playbook | None) -> tuple[Literal[1, 2], ...]:
+    if playbook == "Mistress":
+        return (1, 2)
+    if playbook == "Scientist":
+        return (1,)
+    return (1, 1)
 
 
 class Draft(Model):
@@ -202,13 +288,15 @@ class Draft(Model):
         if len(self.gear) != 2:
             fields.append("two gear choices")
         fields.extend(dict(GEAR)[x.kind] + " description" for x in self.gear if not x.description)
-        expected = 1 if self.playbook == "Scientist" else 2
-        if len(self.starting) != expected:
+        expected = starting_bond_depths(self.playbook)
+        if len(self.starting) != len(expected):
             fields.append("starting Bond and rank selections")
-        elif self.playbook == "Mistress" and sorted(x.depth for x in self.starting) != [1, 2]:
-            fields.append("one Personal and one Intense starting Bond")
-        elif self.playbook != "Mistress" and any(x.depth != 1 for x in self.starting):
-            fields.append("Personal starting Bonds")
+        elif tuple(sorted(x.depth for x in self.starting)) != expected:
+            fields.append(
+                "one Personal and one Intense starting Bond"
+                if 2 in expected
+                else "Personal starting Bonds"
+            )
         if self.playbook == "Insurgent" and (not self.surveilled or not self.sympathizer):
             fields.append("Insurgent starting NPC labels")
         return tuple(fields)

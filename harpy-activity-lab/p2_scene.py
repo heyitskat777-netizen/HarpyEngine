@@ -49,7 +49,15 @@ from girlframe.engine.m2 import ChoiceAnswer
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.engine.m3_advocate_alone import Order as AdvocateOrder
 from girlframe.engine.m3_handler_character import PROFILES
-from girlframe.engine.m3_handler_state import GEAR, HISTORY_LABELS, PLAYBOOKS, Draft, HandlerNotes
+from girlframe.engine.m3_handler_state import (
+    BOND_HISTORIES,
+    GEAR,
+    HISTORY_LABELS,
+    PLAYBOOKS,
+    Draft,
+    HandlerNotes,
+    starting_bond_depths,
+)
 from girlframe.engine.pilot_portrayal import PilotPortrayal
 from girlframe.scenes.opening import OpeningDraft as SceneOpeningDraft
 from girlframe.services.activity_canon import ActivityCanon
@@ -845,6 +853,16 @@ class P2Scene:
                 else {},
                 "gear": GEAR if appointed else (),
                 "histories": HISTORY_LABELS if appointed else {},
+                "starting_bonds": {
+                    book: {
+                        "depths": starting_bond_depths(book),
+                        "histories": [item._asdict() for item in BOND_HISTORIES[book]],
+                        "npc_labels": book == "Insurgent",
+                    }
+                    for book in PLAYBOOKS
+                }
+                if appointed
+                else {},
             }
             if facilitator_sheet:
                 result["presets"] = json.loads(

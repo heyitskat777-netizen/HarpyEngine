@@ -11,6 +11,7 @@ from girlframe.engine import m3_actors as rules
 from girlframe.engine.m2 import GameState
 from girlframe.engine.m3_actor_state import ActorRef, ActorView, ProfileBinding
 from girlframe.engine.m3_careers import profile_character
+from girlframe.engine.m3_handler_consequences import active_handler
 from girlframe.services.m2_state import load_state
 from girlframe.services.m3_incarnations import proof
 from girlframe.services.m3_missions import MissionService
@@ -198,8 +199,9 @@ class ActorService:
                 for x in bindings
                 if str(x.owner) in state.sheets and x.owner in state.order
             )
-            if state.handler is not None and not any(x.active for x in state.director_contexts):
-                refs.append(ActorRef(kind="handler", entity=str(state.handler)))
+            handler = active_handler(state)
+            if handler is not None and not any(x.active for x in state.director_contexts):
+                refs.append(handler)
             if state.world:
                 linked = {
                     x.npc
