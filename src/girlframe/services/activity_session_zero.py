@@ -8,6 +8,8 @@ from pydantic import TypeAdapter
 from girlframe.engine.campaign_opening import DIFFICULTIES, CampaignSeats, Difficulty
 from girlframe.engine.identity import Snowflake
 from girlframe.engine.m3_handler_state import PLAYBOOKS
+from girlframe.engine.m3_strain import SCENARIOS, StartingScenario
+from girlframe.engine.m3_strain_state import TRACKS
 from girlframe.engine.pilot_portrayal import PILOT_CALLSIGNS, PILOT_PORTRAYALS
 from girlframe.engine.playbooks import FRAME_TYPES, GIRL_TYPES
 from girlframe.engine.session_zero import (
@@ -85,6 +87,11 @@ class SessionZeroDesk:
         state.update(viewer=str(viewer.user_id), playbooks=PLAYBOOKS, limit=MAX_GROUP)
         if state["in_group"]:
             state["character_notes_limit"] = CHARACTER_NOTES_LIMIT
+            if not state["starting_scenario"]["locked"]:
+                state["starting_scenario_options"] = {
+                    "scenarios": {name: choice._asdict() for name, choice in SCENARIOS.items()},
+                    "tracks": {name: name.title() + " Strain" for name in TRACKS},
+                }
         if state.get("opening") is None and (
             state["handler_ready"] == state["viewer"] or state.get("can_edit_plan")
         ):
@@ -108,6 +115,8 @@ class SessionZeroDesk:
                 fields |= {"facilitator_only"}
         if route == "session-zero-plan" and "starting_status" in data:
             fields = (fields or set()) | {"starting_status"}
+        if route == "session-zero-plan" and "starting_scenario" in data:
+            fields = (fields or set()) | {"starting_scenario"}
         if fields != data.keys():
             raise ValueError("Use the current Session Zero form.")
         service = self.service
@@ -191,6 +200,11 @@ class SessionZeroDesk:
                 starting_status=(
                     StartingStatus(ace=_member(status["ace"]), dog=_member(status["dog"]))
                     if status is not None
+                    else None
+                ),
+                starting_scenario=(
+                    StartingScenario.model_validate_json(json.dumps(data["starting_scenario"]))
+                    if "starting_scenario" in data
                     else None
                 ),
             )

@@ -22,6 +22,7 @@ from girlframe.engine.campaign_opening import (
 from girlframe.engine.handler_setup import HandlerSetup
 from girlframe.engine.identity import Snowflake
 from girlframe.engine.m2 import GameState
+from girlframe.engine.m3_strain import SCENARIOS, StartingScenario
 from girlframe.engine.session_zero import (
     MAX_GROUP,
     CharacterNotes,
@@ -122,6 +123,27 @@ class SessionZeroService:
                 if uid in members and profile["callsign"].casefold() != "recruit"
             }
         )
+
+    def _starting_scenario_view(
+        self, c: Connection, current: SessionZero, record: Opening | None, state: GameState
+    ) -> dict[str, Any]:
+        strain = state.strain
+        locked = (
+            record is not None
+            or strain is not None
+            or historical_mission(c, self.store.campaign_id)
+        )
+        selection = record.starting_scenario if record else None
+        if not locked:
+            selection = current.starting_scenario
+        scenario = strain.scenario if strain else selection.scenario if selection else None
+        return {
+            "label": SCENARIOS[scenario].label if scenario else None,
+            "selection": selection.model_dump(mode="json") if selection else None,
+            "levels": selection.levels if selection else None,
+            "filed": strain is not None,
+            "locked": locked,
+        }
 
     @staticmethod
     def _expect(current: SessionZero, expected: int) -> None:
@@ -504,6 +526,7 @@ class SessionZeroService:
         facilitator: Snowflake | None = None,
         facilitator_only: bool = False,
         starting_status: StartingStatus | None = None,
+        starting_scenario: StartingScenario | None = None,
     ) -> dict[str, Any]:
         if len(goals.strip()) > 800:
             raise WorkflowError("Use at most 800 characters for the short-term goals.")
@@ -537,7 +560,14 @@ class SessionZeroService:
                 current.facilitator_only = facilitator_only
             if not current.pilots:
                 raise WorkflowError("Keep at least one Pilot in the group.")
-            status_locked = bool(load_state(c, self.store.campaign_id).order)
+            state = load_state(c, self.store.campaign_id)
+            if starting_scenario is not None:
+                if state.strain is not None or historical_mission(c, self.store.campaign_id):
+                    raise WorkflowError(
+                        "Starting Strain can only be selected before the campaign begins."
+                    )
+                current.starting_scenario = starting_scenario
+            status_locked = bool(state.order)
             if starting_status is not None:
                 if status_locked:
                     raise WorkflowError("Starting Status was filed when the first pilot activated.")
@@ -590,6 +620,11 @@ class SessionZeroService:
             | (
                 {"starting_status": starting_status.model_dump(mode="json")}
                 if starting_status is not None
+                else {}
+            )
+            | (
+                {"starting_scenario": starting_scenario.model_dump(mode="json")}
+                if starting_scenario is not None
                 else {}
             )
             | (
@@ -946,6 +981,7 @@ class SessionZeroService:
                     ),
                     starting_wings=[str(uid) for uid in current.starting_order[1:-1]],
                     status_locked=bool(campaign.order),
+                    starting_scenario=self._starting_scenario_view(c, current, record, campaign),
                     status_names=status_profiles,
                     status_recommendation=ranked,
                     own_plan_approval=viewer.user_id in current.plan_approvals,
@@ -1075,6 +1111,7 @@ class SessionZeroService:
                 ],
                 "goals": current.goals,
                 "plan_approved": current.plan_approved,
+                "starting_scenario": self._starting_scenario_view(c, current, record, state),
                 "introduction": {
                     "text": record.introduction,
                     "first_mission_day": record.first_mission_day,

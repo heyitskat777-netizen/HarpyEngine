@@ -13,6 +13,7 @@ from girlframe.engine.campaign_opening import (
 from girlframe.engine.identity import Snowflake
 from girlframe.engine.m2 import Model
 from girlframe.engine.m3_handler_state import Playbook
+from girlframe.engine.m3_strain import StartingScenario
 
 MAX_GROUP = 15
 CHARACTER_NOTES_LIMIT = 4_000
@@ -92,6 +93,7 @@ class SessionZero(Model):
     facilitator: Snowflake | None = Field(default=None, exclude_if=lambda x: x is None)
     facilitator_only: bool = Field(default=False, exclude_if=lambda x: not x)
     starting_status: StartingStatus | None = Field(default=None, exclude_if=lambda x: x is None)
+    starting_scenario: StartingScenario | None = Field(default=None, exclude_if=lambda x: x is None)
 
     @property
     def starting_order(self) -> tuple[Snowflake, ...]:

@@ -6286,3 +6286,19 @@ Pilot attempting to file the sheet. The engine filed the Insurgent's starting
 NPC Bond and both selected labels and retired the old pending request. The
 Discord Activity emulator checked all seven layouts, the mobile Mistress
 picker through activation, and the desktop Pilot inbox.
+
+### Starting scenarios in Campaign Setup
+
+The Session Zero plan saves one of four opening scenarios and the selected High
+Strain tables. The native opening transaction initializes Strain once and keeps
+any previously filed values. The Activity keeps the roleplay-only introduction
+out of the relay Play directory so it can reopen the Pilot Profile during that
+scene.
+
+- On Windows, `pytest tests/rules/test_campaign_opening.py tests/rules/test_strain.py
+  tests/rules/test_strain_service.py tests/test_session_zero.py` passed 118 checks.
+  Three focused Activity API checks also passed, including a restart during the
+  introduction and a fresh Pilot sign-in.
+- The Discord Activity emulator checked all four options, the mobile plan form,
+  the approved opening, the worksheet, and Pilot Profile on reopening. The
+  synthetic Activity API returned the filed scenario after a fresh lab startup.

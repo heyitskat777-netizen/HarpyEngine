@@ -1,6 +1,8 @@
 """Pure Strain start/selection/cascade scheduling, not generic event completion."""
 
-from pydantic import Field
+from typing import NamedTuple
+
+from pydantic import Field, model_validator
 
 from girlframe.engine.m3_strain_state import (
     TRACKS,
@@ -25,6 +27,46 @@ PAGES = {
 TABLES: tuple[Severity, ...] = ("low", "high")
 
 
+class ScenarioRule(NamedTuple):
+    label: str
+    high_count: int
+    description: str
+
+
+SCENARIOS: dict[Scenario, ScenarioRule] = {
+    "business_as_usual": ScenarioRule(
+        "Business As Usual", 0, "The war continues on its usual footing."
+    ),
+    "disaster_management": ScenarioRule(
+        "Disaster Management",
+        1,
+        "A major failure has put one part of the Foundation under pressure.",
+    ),
+    "barely_hanging_on": ScenarioRule(
+        "Barely Hanging On", 2, "The Foundation is under serious threat. Everyone is on overtime."
+    ),
+    "falling_apart": ScenarioRule(
+        "Everything’s Falling Apart", len(TRACKS), "Quadrant 12 is in chaos."
+    ),
+}
+
+
+class StartingScenario(Model):
+    scenario: Scenario
+    high: tuple[Track, ...]
+
+    @model_validator(mode="after")
+    def validate_high_tracks(self) -> "StartingScenario":
+        if len(self.high) != len(set(self.high)):
+            raise ValueError("Choose different High Strain tables.")
+        initial(self.scenario, frozenset(self.high))
+        return self
+
+    @property
+    def levels(self) -> dict[Track, Severity]:
+        return initial(self.scenario, frozenset(self.high)).levels
+
+
 class StartFacts(Model):
     """Explicit factual trigger review; booleans have no silently false defaults."""
 
@@ -45,13 +87,8 @@ class StartFacts(Model):
 
 
 def initial(scenario: Scenario, high: frozenset[Track]) -> State:
-    count = {
-        "business_as_usual": 0,
-        "disaster_management": 1,
-        "barely_hanging_on": 2,
-        "falling_apart": 3,
-    }.get(scenario)
-    if count is None or len(high) != count or not high <= set(TRACKS):
+    rule = SCENARIOS.get(scenario)
+    if rule is None or len(high) != rule.high_count or not high <= set(TRACKS):
         raise ValueError("Choose exactly the starting scenario's number of High tracks")
     return State(scenario=scenario, levels={x: "high" if x in high else "low" for x in TRACKS})
 

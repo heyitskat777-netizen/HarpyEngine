@@ -385,3 +385,59 @@ def test_actual_tester_id_enrolls_its_own_sheet_in_only_its_role_campaign(tmp_pa
         request(
             host, "/api/player-setup?campaign=" + second["id"], token, status=HTTPStatus.FORBIDDEN
         )
+
+
+def test_starting_scenario_and_pilot_profile_reopen_during_introduction(tmp_path):
+    from test_facilitator_handler_sheet import prepare_handler_campaign
+    from test_handler_pilot_view import login
+
+    zero = "/api/campaign-opening/session-zero"
+    with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as host:
+        owner, pilot = (login(host, code) for code in ("handler", "invited"))
+        campaign = request(host, "/api/campaigns", owner)["campaigns"][0]["id"]
+        query = "?campaign=" + campaign
+        prepare_handler_campaign(host, owner, pilot, query)
+        for viewer in (owner, pilot):
+            review = request(host, zero + query, viewer)
+            request(host, zero + "-attach" + query, viewer, {"revision": review["revision"]})
+        review = request(host, zero + query, owner)
+        scenario = {"scenario": "disaster_management", "high": ["rebellion"]}
+        request(
+            host,
+            zero + "-plan" + query,
+            owner,
+            {
+                key: review[key]
+                for key in ("revision", "difficulty", "goals", "seats", "facilitator")
+            }
+            | {"starting_scenario": scenario},
+        )
+        review = request(host, zero + query, owner)
+        assert not review["plan_approved"]
+        request(
+            host,
+            zero + "-plan-vote" + query,
+            owner,
+            {"proposal": review["plan_proposal"], "approve": True},
+        )
+        review = request(host, zero + query, owner)
+        request(
+            host,
+            zero + "-open" + query,
+            owner,
+            {"revision": review["revision"], "introduction": "Report to the briefing.", "days": 3},
+        )
+
+    with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as host:
+        pilot = login(host, "invited")
+        profile = request(host, "/api/player-setup" + query, pilot)
+        assert profile["stage"] == "active" and profile["scene"] is None
+        assert all(room["id"] != "relay" for room in profile["directory"]["rooms"])
+        saved = request(host, zero + query, pilot)
+        assert saved["opening"]["starting_scenario"] == scenario
+        assert saved["starting_scenario"]["levels"] == {
+            "void": "low",
+            "rebellion": "high",
+            "budget": "low",
+        }
+        assert saved["starting_scenario"]["filed"] and saved["starting_scenario"]["locked"]

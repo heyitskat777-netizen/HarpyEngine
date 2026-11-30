@@ -57,6 +57,7 @@ from girlframe.engine.m3_mentorship import active_mentors
 from girlframe.engine.playbooks import FRAME_TYPES, GIRL_TYPES, canonical_frame
 from girlframe.services.activity_timing import _snowflake
 from girlframe.services.bonds import BondService
+from girlframe.services.campaign_difficulty import opening
 from girlframe.services.character_direction import CharacterDirectionService, DirectionEdit
 from girlframe.services.creation import CreationService
 from girlframe.services.creation_review import CreationReviewService
@@ -338,9 +339,26 @@ class PlayerSetup:
             raise WorkflowError("Join the relay scene to read its transcript.")
         return canonical
 
+    def relay_reserved_for_introduction(self, connection):
+        record = opening(connection, self.store.campaign_id)
+        if record is None or record.channel != SCENE:
+            return False
+        scenes = tables.m2["m2_scenes"]
+        return (
+            connection.scalar(
+                sa.select(scenes.c.id).where(
+                    scenes.c.campaign_id == self.store.campaign_id,
+                    scenes.c.channel_id == str(SCENE),
+                )
+            )
+            == record.scene
+        )
+
     def relay_member(self, viewer):
         with self.store.engine.connect() as connection:
             self.game.authorize(connection, viewer, game=False)
+            if self.relay_reserved_for_introduction(connection):
+                return False
             events = tables.events
             return (
                 viewer.user_id in self.game.scene(connection, SCENE)["participants"]
@@ -640,7 +658,11 @@ class PlayerSetup:
         return self.store.join(viewer, f"discord-role-join-{viewer.user_id}")
 
     def handler_rooms(self):
-        return self.records.bound_rooms() | {SCENE: (RELAY["id"], RELAY["name"])}
+        rooms = self.records.bound_rooms()
+        with self.store.engine.connect() as connection:
+            if not self.relay_reserved_for_introduction(connection):
+                rooms[SCENE] = (RELAY["id"], RELAY["name"])
+        return rooms
 
     def specialist_assignments(self, viewer, state):
         rooms = self.handler_rooms()
@@ -1379,6 +1401,7 @@ class PlayerSetup:
         if canonical:
             with self.store.engine.connect() as connection:
                 game_state = load_state(connection, self.store.campaign_id)
+                relay_reserved = self.relay_reserved_for_introduction(connection)
                 direction = self.direction.owner_view(connection, viewer, game_state)
                 intel_pilots = self.intel_pilots(connection, game_state)
                 relationships = cadre_relationships(
@@ -1400,14 +1423,15 @@ class PlayerSetup:
             own_sheet = self.game.sheet(viewer)
             self.game.gate()
             safety = self.scene_plays.safety_status(viewer)
-            rooms.insert(
-                0,
-                RELAY
-                | {
-                    "joined": self.relay_member(viewer),
-                    "can_invite": viewer == self.owner,
-                },
-            )
+            if not relay_reserved:
+                rooms.insert(
+                    0,
+                    RELAY
+                    | {
+                        "joined": self.relay_member(viewer),
+                        "can_invite": viewer == self.owner,
+                    },
+                )
         directory = {
             "locations": scene_locations(rooms),
             "rooms": rooms,
@@ -1461,15 +1485,12 @@ class PlayerSetup:
             active_room = self.room_play_directory(
                 viewer, rooms, channels, game_state, safety, off_duty, scene_id=scene_id
             )
-            relay = self.scene_projection(
-                viewer,
-                rooms[0],
-                SCENE,
-                canonical,
-                own_sheet,
-                game_state,
-                safety,
-                off_duty,
+            relay = (
+                self.scene_projection(
+                    viewer, rooms[0], SCENE, canonical, own_sheet, game_state, safety, off_duty
+                )
+                if not relay_reserved
+                else None
             )
             active_scene = (
                 self.scene_projection(
@@ -1526,7 +1547,9 @@ class PlayerSetup:
                 "directory": directory,
                 "cadre": cadre,
                 "cadre_cores": cores,
-                "scene_activity": scene_activity(rooms, pilot_callsigns, relay["pilot_ids"]),
+                "scene_activity": scene_activity(
+                    rooms, pilot_callsigns, relay["pilot_ids"] if relay else []
+                ),
                 "communications": self.communication_view(viewer, game_state),
                 "intel_targets": [
                     {"id": sheet.character_id, "callsign": sheet.callsign}

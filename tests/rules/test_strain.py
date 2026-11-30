@@ -27,8 +27,11 @@ def facts(**updates):
 def test_starting_scenario_requires_explicit_exact_high_tracks(scenario, count):
     state = rules.initial(scenario, frozenset(TRACKS[:count]))
     assert sum(level == "high" for level in state.levels.values()) == count
+    assert rules.StartingScenario(scenario=scenario, high=TRACKS[:count]).levels == state.levels
     with pytest.raises(ValueError):
         rules.initial(scenario, frozenset(TRACKS[: (count + 1) % 4]))
+    with pytest.raises(ValidationError):
+        rules.StartingScenario(scenario=scenario, high=("void", "void"))
 
 
 @pytest.mark.parametrize(

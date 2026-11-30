@@ -9,8 +9,9 @@ from girlframe.discord_adapter.bot import viewer_from_interaction
 from girlframe.discord_adapter.m2_forms import Field, NativeForm
 from girlframe.discord_adapter.m3_off_duty import open_period
 from girlframe.discord_adapter.onboarding import reply
-from girlframe.engine.m3_strain import PAGES, StartFacts
+from girlframe.engine.m3_strain import PAGES, SCENARIOS, StartFacts
 from girlframe.engine.m3_strain_catalog import ENDGAMES, ROWS
+from girlframe.engine.m3_strain_state import TRACKS
 from girlframe.services.m3_strain import StrainService
 from girlframe.services.onboarding import WorkflowError
 
@@ -62,19 +63,17 @@ async def open_strain(interaction: discord.Interaction, service: StrainService) 
             Field(
                 "scenario",
                 "Starting situation",
-                (
-                    ("business_as_usual", "Business As Usual — 0 High"),
-                    ("disaster_management", "Disaster Management — 1 High"),
-                    ("barely_hanging_on", "Barely Hanging On — 2 High"),
-                    ("falling_apart", "Everything's Falling Apart — 3 High"),
+                tuple(
+                    (name, f"{rule.label} · {rule.high_count} High")
+                    for name, rule in SCENARIOS.items()
                 ),
             ),
             Field(
                 "high",
                 "Which tracks start High?",
-                (("void", "Void"), ("rebellion", "Rebellion"), ("budget", "Budget")),
+                tuple((track, track.title()) for track in TRACKS),
                 0,
-                3,
+                len(TRACKS),
                 required=False,
             ),
         ],

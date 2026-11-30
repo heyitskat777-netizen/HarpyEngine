@@ -108,7 +108,7 @@ function setupSection(parent, title, id) {
   return section;
 }
 
-function setupChoices(name, title, choices, selected) {
+function setupChoices(name, title, choices, selected, required = true) {
   const group = element("fieldset");
   group.className = "campaign-setup-choices";
   group.append(element("legend", title));
@@ -120,12 +120,83 @@ function setupChoices(name, title, choices, selected) {
     input.name = name;
     input.value = value;
     input.checked = value === selected;
-    input.required = true;
+    input.required = required;
     row.append(input, element("span", label));
     options.append(row);
   }
   group.append(options);
   return group;
+}
+
+function startingScenarioFacts(info) {
+  if (!info?.label) return [];
+  const facts = [["Starting scenario", info.label + (info.filed ? " · Filed" : "")]];
+  if (info.levels) {
+    const titles = value => value[0].toUpperCase() + value.slice(1);
+    const levels = Object.entries(info.levels).map(([track, severity]) =>
+      titles(track) + " " + titles(severity));
+    facts.push(["Opening Strain", levels.join(" · ")]);
+  }
+  return facts;
+}
+
+function startingScenarioForm(panel, state) {
+  const {scenarios, tracks} = state.starting_scenario_options;
+  const saved = state.starting_scenario.selection;
+  const sizes = ["All Low", "1 High", "2 High", "All High"];
+  const options = setupChoices("setup-starting-scenario", "Starting scenario",
+    Object.entries(scenarios).map(([id, rule]) => [id, rule.label + " · " + sizes[rule.high_count]]),
+    saved?.scenario, false);
+  const selected = () => options.querySelector("input:checked")?.value ?? "";
+  const explanation = element("p");
+  const opening = element("fieldset");
+  opening.className = "campaign-setup-choices";
+  const inputs = element("div");
+  const instruction = element("p");
+  const checkboxes = Object.entries(tracks).map(([id, name]) => {
+    const row = element("label");
+    const input = element("input");
+    input.type = "checkbox";
+    input.value = id;
+    input.setAttribute("aria-label", name);
+    const level = recordStatus("Low", {stamp:true});
+    row.append(input, element("span", name), level);
+    inputs.append(row);
+    return {input, level};
+  });
+  opening.append(element("legend", "Opening Strain"), instruction, inputs);
+  panel.append(options, explanation, opening);
+
+  const high = () => checkboxes.filter(({input}) => input.checked).map(({input}) => input.value);
+  function renderTracks() {
+    const rule = scenarios[selected()];
+    opening.hidden = !rule;
+    explanation.hidden = !rule;
+    if (!rule) {
+      for (const {input} of checkboxes) input.disabled = true;
+      return;
+    }
+    const count = high().length;
+    const fixed = rule.high_count === 0 || rule.high_count === checkboxes.length;
+    instruction.hidden = fixed;
+    const prompt = "Choose " + rule.high_count + (rule.high_count === 1 ? " High table." : " High tables.");
+    instruction.textContent = prompt;
+    explanation.textContent = rule.description;
+    for (const {input, level} of checkboxes) {
+      input.disabled = fixed || (!input.checked && count >= rule.high_count);
+      level.textContent = input.checked ? "High" : "Low";
+    }
+    checkboxes[0].input.setCustomValidity(count === rule.high_count ? "" : prompt);
+  }
+  function loadTracks(previous = []) {
+    const allHigh = scenarios[selected()]?.high_count === checkboxes.length;
+    for (const {input} of checkboxes) input.checked = allHigh || previous.includes(input.value);
+    renderTracks();
+  }
+  options.addEventListener("change", () => loadTracks());
+  opening.addEventListener("change", renderTracks);
+  loadTracks(saved?.high);
+  return () => selected() ? {starting_scenario:{scenario:selected(), high:high()}} : {};
 }
 
 export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
@@ -1447,6 +1518,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       ["Difficulty", result.difficulty],
       ["Human players", result.human_players],
       ["AI players", result.ai_pilots.length],
+      ...startingScenarioFacts(result.starting_scenario),
     ]));
     const goals = element("div");
     goals.className = "worksheet-line";
@@ -1706,6 +1778,8 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       element("p", title(state.difficulty) + " · " + players + (players === 1 ? " human player" : " human players")),
       element("p", state.difficulty_options[state.difficulty]),
     );
+    const scenarioFacts = startingScenarioFacts(state.starting_scenario);
+    if (scenarioFacts.length) plan.append(campaignFacts(scenarioFacts));
     if (state.goals) plan.append(element("p", state.goals));
     const pilotName = id => state.status_names?.[id] ?? member(id);
     if (state.starting_status) {
@@ -1741,7 +1815,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       }
     }
     if ((isHandler || state.can_edit_plan) && !open) {
-      const panel = timeForm(plan, "Draft campaign roles, difficulty, and goals");
+      const panel = timeForm(plan, "Draft campaign plan");
       const facilitator = setupChoices("setup-facilitator", "Facilitator",
         state.members.map(id => [id, member(id) + (id === state.handler_ready ? " · Handler controller" : "")]),
         state.facilitator ?? state.handler_ready);
@@ -1773,6 +1847,8 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       panel.append(facilitator, onlyLabel,
         element("p", "The facilitator reviews AI drafts and can also play a Pilot or control the Handler."),
         difficulty, difficultyNote, seatNote);
+      const startingScenario = state.starting_scenario_options
+        ? startingScenarioForm(panel, state) : null;
       let startingStatus;
       if (!state.status_locked) {
         const status = element("fieldset");
@@ -1948,6 +2024,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         revision, difficulty: difficultyId(), goals: goals.value, facilitator: facilitatorId(),
         facilitator_only: only.checked,
         seats: {player_count: seatCount(), ai_pilots: pilots.map(pilot => pilot.save())},
+        ...startingScenario?.(),
         ...startingStatus?.(),
       }));
     }
