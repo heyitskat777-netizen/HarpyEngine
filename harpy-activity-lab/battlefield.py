@@ -202,8 +202,8 @@ class Battlefield:
             )
         )
 
-    def start_worker(self):
-        return start_game_worker(self.game, self.gateway)
+    def start_worker(self, *, activity_work=None):
+        return start_game_worker(self.game, self.gateway, activity_work=activity_work)
 
     def authorize(self, viewer):
         if self.private:

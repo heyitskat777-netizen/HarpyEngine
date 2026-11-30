@@ -4,7 +4,7 @@ import asyncio
 import logging
 import secrets
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from hashlib import sha256
 from time import time
@@ -435,11 +435,13 @@ def pending_interactions(setup, missions, battlefield, viewer, *, lookup=None):
     return items
 
 
-async def scan_notices(bot, scan):
+async def scan_notices(bot, scan, activity_work=None):
     await bot.wait_until_ready()
     while True:
         try:
-            await asyncio.to_thread(scan)
+            with activity_work() if activity_work else nullcontext(True) as allowed:
+                if allowed:
+                    await asyncio.to_thread(scan)
         except (OSError, sqlite3.Error, SQLAlchemyError, RuntimeError) as error:
             logger.warning(
                 "Activity assignment notifications could not be scanned (%s).", type(error).__name__
@@ -517,16 +519,19 @@ async def retire_one(bot, registry, notices, pending, item, dm):
     await asyncio.to_thread(notices.finish_cleanup, item, dm, "removed")
 
 
-async def deliver_notices(bot, registry, notices, pending):
+async def deliver_notices(bot, registry, notices, pending, activity_work=None):
     await bot.wait_until_ready()
     while True:
         try:
-            item = await asyncio.to_thread(notices.claim)
-            if item is not None:
-                await deliver_one(bot, registry, notices, pending, item)
-            cleanup = await asyncio.to_thread(notices.claim_cleanup)
-            if cleanup is not None:
-                await retire_one(bot, registry, notices, pending, *cleanup)
+            item = None
+            with activity_work() if activity_work else nullcontext(True) as allowed:
+                if allowed:
+                    item = await asyncio.to_thread(notices.claim)
+                    if item is not None:
+                        await deliver_one(bot, registry, notices, pending, item)
+                    cleanup = await asyncio.to_thread(notices.claim_cleanup)
+                    if cleanup is not None:
+                        await retire_one(bot, registry, notices, pending, *cleanup)
             if item is None:
                 await asyncio.sleep(2)
         except (
