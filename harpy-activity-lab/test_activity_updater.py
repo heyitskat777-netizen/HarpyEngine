@@ -514,7 +514,9 @@ def install(tmp_path, monkeypatch):
 
             # A Windows venv launcher can be the parent of the real Activity.
             # Only the process that opened the gate reports the service PID.
-            pid = wait_for(launched_pid, timeout=18)
+            # A hosted Windows runner can spend longer verifying the copied tree
+            # and initializing its synthetic SQLite store under scanner load.
+            pid = wait_for(launched_pid, timeout=45 if sys.platform == "win32" else 18)
             processes[pid] = proc
             return pid
 
