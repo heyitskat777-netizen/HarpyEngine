@@ -1,5 +1,5 @@
 /** Private work for the current authenticated Activity scene. */
-import {popupAction, recordStatus} from "./popup-ui.js";
+import {popupAction, recordStatus} from "/popup-ui.js";
 
 const characterInput = [
   ["goal", "Character goal"], ["hook", "Story hook"], ["spotlight", "Desired spotlight"],
