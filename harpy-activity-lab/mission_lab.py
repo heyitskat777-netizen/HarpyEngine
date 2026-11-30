@@ -590,6 +590,8 @@ def serve(
         raise ValueError("P2 fixture routes require a disposable offline Activity lab.")
     if bound_roster and not discord:
         raise ValueError("The private roster requires Discord sign-in.")
+    if discord and discord.config.multi_server and not (bound_roster and campaign_roles_only):
+        raise ValueError("Multi-server hosting requires managed campaign roles.")
     if discord and discord.config.tester_role_ids and not bound_roster:
         raise ValueError("Girl and Frame roles require the private roster campaign.")
     if campaign_roles_only:
@@ -763,7 +765,8 @@ def serve(
     if inbox_dms and bound_roster and catalog and campaign_bot_token:
         from campaign_inbox import InboxNotices
 
-        namespace = f"{discord.config.client_id}-{discord.config.guild_id}"
+        # Keep the existing home's outbox if the same Activity is upgraded in place.
+        namespace = f"{discord.config.client_id}-{discord.config.guild_id or 'multi-server'}"
         inbox_notices = InboxNotices(RUNTIME / f"activity-inbox-notices-{namespace}.sqlite3")
     ai_trial = None
     if discord and catalog:
@@ -794,9 +797,10 @@ def serve(
     reset_jobs_lock = Lock()
 
     def bindings():
-        return (
-            catalog.bindings(discord.config.client_id, discord.config.guild_id) if catalog else []
-        )
+        if not catalog:
+            return []
+        guild = None if discord.config.multi_server else discord.config.guild_id
+        return catalog.bindings(discord.config.client_id, guild)
 
     def campaign_owner(campaign):
         if not campaign.managed:
@@ -840,7 +844,10 @@ def serve(
             UUID(campaign.service.store.campaign_id).hex == campaign_id
             and str(campaign.setup.handler.user_id) == discord.config.client_id
             and catalog.owns_bot_managed_campaign(
-                campaign_id, discord.config.client_id, discord.config.guild_id, owner
+                campaign_id,
+                discord.config.client_id,
+                str(campaign.setup.store.policy.guild_id),
+                owner,
             )
         ):
             return int(owner)
@@ -882,7 +889,7 @@ def serve(
             scanned[store.campaign_id] = version
 
     def notice_pending(binding, item):
-        from campaign_inbox import pending_interactions
+        from campaign_inbox import NoticeReady, communication_notice_cutoff, pending_interactions
 
         _, kind, identity, recipient = item
         with runtime_lock:
@@ -904,6 +911,13 @@ def serve(
                 if kind in ("mission_review", "play_work", "off_duty", "battlefield"):
                     players.game.unpaused(connection)
             original = ledger_sequence(source.store)
+            if kind == "communication":
+                label = players.communication_notice_sender(
+                    owner, identity, since=communication_notice_cutoff()
+                )
+                if ledger_sequence(source.store) != original:
+                    return None
+                return NoticeReady(sender=label) if label is not None else False
             key = (kind, identity)
             current = pending_interactions(players, source, arena, owner, lookup=key)
             if ledger_sequence(source.store) != original:
@@ -917,6 +931,7 @@ def serve(
 
     if catalog:
         discord.managed_roles = lambda: frozenset(item.role_id for item in bindings())
+        discord.managed_bindings = bindings
         discord.campaign_roles_only = campaign_roles_only or campaign_registry is not None
 
     def managed_runtime(binding):
@@ -1117,7 +1132,7 @@ def serve(
                 return default
             identity = discord.resolve(self.headers.get("Authorization", ""))
             if selected == DEFAULT_CAMPAIGN and discord.campaign_roles_only:
-                permitted = [item for item in bindings() if item.role_id in identity.role_ids]
+                permitted = discord.campaigns(identity, bindings())
                 if len(permitted) != 1:
                     raise SignInError(
                         HTTPStatus.CONFLICT,
@@ -1181,6 +1196,8 @@ def serve(
                     self.admit(default, self.selected_session[1], legacy=True)
                 return default
             binding = next((item for item in bindings() if item.id == selected), None)
+            if binding is not None:
+                identity = discord.guild_session(identity, binding.guild_id)
             if binding is None or binding.role_id not in identity.role_ids:
                 raise SignInError(
                     HTTPStatus.FORBIDDEN,
@@ -1414,6 +1431,7 @@ def serve(
             if binding is None or data["confirmation"] != binding.name:
                 raise ValueError("Type the exact current campaign name.")
             identity = discord.resolve(self.headers.get("Authorization", ""), force=True)
+            identity = discord.guild_session(identity, binding.guild_id, force=True)
             if (
                 identity.discord_id != str(viewer.user_id)
                 or binding.role_id not in identity.role_ids
@@ -1423,6 +1441,7 @@ def serve(
             job = {
                 "owner": identity.discord_id,
                 "role": binding.role_id,
+                "guild": binding.guild_id,
                 "state": "pending",
                 "expires": monotonic() + 600,
             }
@@ -1470,17 +1489,21 @@ def serve(
                 raise SignInError(HTTPStatus.NOT_FOUND, "Campaign reset progress is unavailable.")
             identity = discord.resolve(self.headers.get("Authorization", ""))
             with reset_jobs_lock:
-                job = reset_jobs.get(job_id)
-                if (
-                    job is None
-                    or job["owner"] != identity.discord_id
-                    or job["role"] not in identity.role_ids
-                    or job["expires"] <= monotonic()
-                ):
-                    raise SignInError(
-                        HTTPStatus.NOT_FOUND, "Campaign reset progress is unavailable."
-                    )
-                return {key: job[key] for key in ("state", "campaign_id", "error") if key in job}
+                job = dict(reset_jobs.get(job_id, {}))
+            unavailable = SignInError(
+                HTTPStatus.NOT_FOUND, "Campaign reset progress is unavailable."
+            )
+            if not job or job["owner"] != identity.discord_id or job["expires"] <= monotonic():
+                raise unavailable
+            try:
+                identity = discord.guild_session(identity, job["guild"])
+            except SignInError as error:
+                if error.status == HTTPStatus.FORBIDDEN:
+                    raise unavailable from None
+                raise
+            if job["role"] not in identity.role_ids:
+                raise unavailable
+            return {key: job[key] for key in ("state", "campaign_id", "error") if key in job}
 
         def session_zero_preview(self, campaign, viewer, adapter):
             game = campaign.setup.game
@@ -1578,12 +1601,23 @@ def serve(
         def list_campaigns(self, query):
             identity = discord.resolve(self.headers.get("Authorization", ""))
             channel = parse_qs(query).get("channel", [None])[0]
-            permitted = [item for item in bindings() if item.role_id in identity.role_ids]
+            permitted = discord.campaigns(identity, bindings())
             preferred = next(
                 (item.id for item in permitted if channel and item.channel_id == channel),
                 None,
             )
-            available = [{"id": item.id, "name": item.name} for item in permitted]
+            available = [
+                {"id": item.id, "name": item.name}
+                | (
+                    {
+                        "server": identity.guild_labels.get(item.guild_id)
+                        or f"Server …{item.guild_id[-6:]}"
+                    }
+                    if discord.config.multi_server and identity.guild_labels
+                    else {}
+                )
+                for item in permitted
+            ]
             if discord.can_use_default(identity):
                 available.insert(0, {"id": DEFAULT_CAMPAIGN, "name": "The Long Winter"})
             self.send_json(
@@ -1745,8 +1779,29 @@ def serve(
                             and discord.config.tester_role_ids
                         ),
                         "campaign_role_gate": bool(discord and discord.campaign_roles_only),
+                        "multi_server": bool(discord and discord.config.multi_server),
                     },
                 )
+            elif path.removeprefix("/") in assets and path != "/index.html":
+                version = parse_qs(request.query).get("v")
+                if version and version != [asset_version]:
+                    self.send_json(
+                        HTTPStatus.GONE,
+                        {"error": "Reload the Activity to use the current files."},
+                    )
+                else:
+                    self.send_payload(
+                        HTTPStatus.OK,
+                        assets[path.removeprefix("/")],
+                        {
+                            ".css": "text/css; charset=utf-8",
+                            ".json": "application/json; charset=utf-8",
+                        }.get(Path(path).suffix, "text/javascript; charset=utf-8"),
+                    )
+            elif campaign is None:
+                # A managed host has no default campaign. Its public launch page and
+                # assets must work before sign-in, without opening campaign state.
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
             elif path == CAMPAIGN_SAFETY_PATH:
                 try:
                     _, viewer = self.session()
@@ -2048,22 +2103,6 @@ def serve(
                     self.send_access_error(error)
                 except WorkflowError as error:
                     self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
-            elif path.removeprefix("/") in assets and path != "/index.html":
-                version = parse_qs(request.query).get("v")
-                if version and version != [asset_version]:
-                    self.send_json(
-                        HTTPStatus.GONE,
-                        {"error": "Reload the Activity to use the current files."},
-                    )
-                else:
-                    self.send_payload(
-                        HTTPStatus.OK,
-                        assets[path.removeprefix("/")],
-                        {
-                            ".css": "text/css; charset=utf-8",
-                            ".json": "application/json; charset=utf-8",
-                        }.get(Path(path).suffix, "text/javascript; charset=utf-8"),
-                    )
             elif path.startswith("/api/artwork/"):
                 try:
                     _, viewer = self.session()
@@ -3051,6 +3090,7 @@ if __name__ == "__main__":
     parser.add_argument("--discord", action="store_true")
     parser.add_argument("--allow-dm", action="store_true")
     parser.add_argument("--bound-roster", action="store_true")
+    parser.add_argument("--multi-server", action="store_true")
     parser.add_argument("--inbox-dms", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--port", type=int, default=8799)
     parser.add_argument("--audit", action="store_true")
@@ -3066,7 +3106,13 @@ if __name__ == "__main__":
     if args.rehearsal_origin is not None and (args.p2_trial is None or not args.discord):
         parser.error("--rehearsal-origin requires --p2-trial and --discord.")
     if args.p2_trial is not None:
-        if args.bound_roster or args.audit or args.campaign or (args.allow_dm and not args.discord):
+        if (
+            args.bound_roster
+            or args.multi_server
+            or args.audit
+            or args.campaign
+            or (args.allow_dm and not args.discord)
+        ):
             parser.error("--p2-trial cannot use an ordinary campaign or managed bindings.")
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", args.p2_trial):
             parser.error("Use a lowercase trial name with letters, numbers and hyphens.")
@@ -3100,6 +3146,8 @@ if __name__ == "__main__":
         parser.error("--allow-dm requires --discord.")
     if args.bound_roster and (not args.discord or args.audit):
         parser.error("--bound-roster requires a Discord serving command.")
+    if args.multi_server and not args.bound_roster:
+        parser.error("--multi-server requires --discord --bound-roster.")
     campaign = args.campaign or ("discord-private" if args.discord else "mission-offer")
     discord = None
     if args.discord:
@@ -3112,6 +3160,7 @@ if __name__ == "__main__":
                         os.environ,
                         allow_dm=args.allow_dm,
                         campaign_roles_only=args.bound_roster,
+                        multi_server=args.multi_server,
                     )
                 )
             except ValueError as error:
@@ -3122,8 +3171,13 @@ if __name__ == "__main__":
         os.environ.pop("GIRLFRAME_ACTIVITY_SETUP_BOT_TOKEN", None) if args.bound_roster else None
     )
     if args.bound_roster:
+        if args.multi_server and not bot_token:
+            parser.error("Multi-server hosting needs the Activity setup bot.")
         campaign_registry = CampaignRegistry(RUNTIME / "activity-campaigns.sqlite3")
-        registered = campaign_registry.bindings(discord.config.client_id, discord.config.guild_id)
+        if not args.multi_server or discord.config.guild_id:
+            registered = campaign_registry.bindings(
+                discord.config.client_id, discord.config.guild_id
+            )
         if not registered and not bot_token:
             parser.error("Configure the setup bot before binding this server's first campaign.")
     service = (

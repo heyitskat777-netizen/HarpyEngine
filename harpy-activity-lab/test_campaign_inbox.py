@@ -113,7 +113,9 @@ def test_delivery_rechecks_role_and_reuses_discord_nonce(kind, content):
         return member
 
     registry = SimpleNamespace(
-        bindings=lambda *_: [SimpleNamespace(id=CAMPAIGN, role_id=str(ROLE))]
+        bindings=lambda *_: [
+            SimpleNamespace(id=CAMPAIGN, guild_id="222", role_id=str(ROLE), name="TLW")
+        ]
     )
     bot = SimpleNamespace(
         activity_id=111,
@@ -129,12 +131,16 @@ def test_delivery_rechecks_role_and_reuses_discord_nonce(kind, content):
     asyncio.run(send_notice(bot, registry, item, pending))
     assert recipients == [int(SECOND), int(SECOND)]
     assert len(calls) == 2
-    assert calls[0][0] == content
+    assert calls[0][0] == f"**TLW** — {content}"
     assert calls[0][1]["allowed_mentions"].to_dict() == {"parse": []}
     assert calls[0][1]["nonce"] == calls[1][1]["nonce"]
     asyncio.run(send_notice(bot, registry, item, lambda *_: False))
-    member.get_role = lambda _: None
-    asyncio.run(send_notice(bot, registry, item, pending))
+
+    def role_removed_during_read(*_):
+        member.get_role = lambda _: None
+        return True
+
+    assert asyncio.run(send_notice(bot, registry, item, role_removed_during_read)) == "unavailable"
     assert len(calls) == 2
 
 
@@ -242,7 +248,9 @@ def test_sender_receipt_reports_only_confirmed_dm_outcomes(tmp_path, monkeypatch
         return member
 
     registry = SimpleNamespace(
-        bindings=lambda *_: [SimpleNamespace(id=CAMPAIGN, role_id=str(ROLE))]
+        bindings=lambda *_: [
+            SimpleNamespace(id=CAMPAIGN, guild_id="222", role_id=str(ROLE), name="TLW")
+        ]
     )
     bot = SimpleNamespace(
         activity_id=111,

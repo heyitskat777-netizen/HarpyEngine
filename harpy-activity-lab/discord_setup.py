@@ -6,6 +6,7 @@ import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 import discord
 from campaign_registry import CampaignBindingError
@@ -306,7 +307,8 @@ async def private_reply(interaction, text, **kwargs):
 
 
 def discord_setup_command(registry, application_id, guild_id):
-    service = ServerSetup(registry, application_id, guild_id)
+    fixed_service = ServerSetup(registry, application_id, guild_id) if guild_id else None
+    services = WeakValueDictionary()
 
     @app_commands.command(
         name="discord-setup",
@@ -323,6 +325,13 @@ def discord_setup_command(registry, application_id, guild_id):
     ):
         await interaction.response.defer(ephemeral=True)
         try:
+            server = interaction.guild_id
+            if server is None or interaction.application_id != application_id:
+                raise CampaignBindingError("Run this command in a Discord server with HarpyEngine.")
+            service = fixed_service or services.get(server)
+            if service is None:
+                service = ServerSetup(registry, application_id, server)
+                services[server] = service
             setup = await service.provision(interaction, name, role.id if role else None)
         except CampaignBindingError as error:
             await private_reply(interaction, str(error))
@@ -345,4 +354,9 @@ def discord_setup_command(registry, application_id, guild_id):
             view=picker,
         )
 
+    if fixed_service is None:
+        discord_setup.allowed_installs = app_commands.AppInstallationType(guild=True, user=False)
+        discord_setup.allowed_contexts = app_commands.AppCommandContext(
+            guild=True, dm_channel=False, private_channel=False
+        )
     return discord_setup

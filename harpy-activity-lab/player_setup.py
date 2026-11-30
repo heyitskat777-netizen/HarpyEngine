@@ -565,6 +565,12 @@ class PlayerSetup:
         identities = self._communication_ids(viewer.user_id, self.store.draft(viewer))
         return self.records.private_message_for(entry, identities, since=since)
 
+    def communication_notice_sender(self, viewer, entry, *, since):
+        if not self.bound_roster or not self.records:
+            return None
+        identities = self._communication_ids(viewer.user_id, self.store.draft(viewer))
+        return self.records.private_notice_sender(entry, identities, since=since)
+
     def intel_pilots(self, connection, state):
         members = tables.members
         active = connection.scalars(

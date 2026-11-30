@@ -12,7 +12,7 @@ from uuid import uuid4
 import mission_lab
 import sqlalchemy as sa
 from campaign_registry import CampaignRegistry
-from discord_session import DiscordConfig, DiscordSessions, SignInError
+from discord_session import GUILDS_PATH, DiscordConfig, DiscordSessions, SignInError
 from mission_lab import HANDLER, OFFERED, open_campaign, serve
 
 CONFIG = DiscordConfig(
@@ -282,6 +282,7 @@ if __name__ == "__main__":
     parser.add_argument("--tester-roles", action="store_true")
     parser.add_argument("--managed-campaigns", action="store_true")
     parser.add_argument("--empty-managed", action="store_true")
+    parser.add_argument("--multi-managed", action="store_true")
     parser.add_argument("--ai-provider-stub", action="store_true")
     parser.add_argument("--tactical-tier", choices=TACTICAL_DICE)
     parser.add_argument("--scene-tier", choices=TACTICAL_DICE)
@@ -299,6 +300,8 @@ if __name__ == "__main__":
         parser.error("--managed-campaigns requires --bound-roster.")
     if args.empty_managed and not args.managed_campaigns:
         parser.error("--empty-managed requires --managed-campaigns.")
+    if args.multi_managed and not args.empty_managed:
+        parser.error("--multi-managed requires the empty managed fixture.")
     if args.ai_provider_stub:
         if not args.managed_campaigns:
             parser.error("--ai-provider-stub requires --managed-campaigns.")
@@ -332,13 +335,97 @@ if __name__ == "__main__":
         )
         raise SystemExit
     if args.empty_managed:
-        from contextlib import nullcontext
+        import asyncio
+        from contextlib import contextmanager
+        from threading import Event, Thread
+        from types import SimpleNamespace
 
         import campaign_bot
+        import discord_session
+        from campaign_inbox import deliver_one
 
-        # Secure boot mode without a gateway, campaign seed or network callback.
-        def offline_commands(*_args, **_kwargs):
-            return nullcontext()
+        if args.multi_managed:
+            clock = mission_lab.RUNTIME / "offline-multi-clock"
+            actual_time = discord_session.monotonic
+
+            def fixture_time():
+                return actual_time() + (int(clock.read_text()) if clock.is_file() else 0)
+
+            discord_session.monotonic = fixture_time
+
+        def multi_roster():
+            path = mission_lab.RUNTIME / "offline-multi-roster.json"
+            return json.loads(path.read_bytes()) if path.is_file() else {}
+
+        @contextmanager
+        def offline_commands(config, registry, *_args, inbox_notices, notice_pending, **_kwargs):
+            if not args.multi_managed:
+                yield
+                return
+            stopped = Event()
+            out = mission_lab.RUNTIME / "offline-multi-dms.jsonl"
+
+            def get_guild(guild):
+                async def fetch_member(recipient):
+                    entry = multi_roster().get(str(guild), {}).get(str(recipient))
+
+                    async def send(text, *, nonce, **_options):
+                        with out.open("a", encoding="utf-8") as log:
+                            log.write(json.dumps([guild, recipient, nonce, text]) + "\n")
+                        return SimpleNamespace(channel=SimpleNamespace(id=987), id=654)
+
+                    return SimpleNamespace(
+                        bot=False,
+                        pending=entry is None,
+                        get_role=lambda role: (
+                            SimpleNamespace(id=role)
+                            if str(role) in (entry or {}).get("roles", ())
+                            else None
+                        ),
+                        send=send,
+                    )
+
+                return SimpleNamespace(fetch_member=fetch_member)
+
+            bot = SimpleNamespace(
+                activity_id=int(config.client_id), multi_server=True, get_guild=get_guild
+            )
+
+            async def run():
+                while not stopped.is_set():
+                    if item := inbox_notices.claim():
+                        await deliver_one(bot, registry, inbox_notices, notice_pending, item)
+                    else:
+                        await asyncio.sleep(0.1)
+
+            thread = Thread(target=lambda: asyncio.run(run()), daemon=True)
+            thread.start()
+            try:
+                yield
+            finally:
+                stopped.set()
+                thread.join(timeout=10)
+
+        def multi_discord_request(path, *, token=None, form=None):
+            if path == GUILDS_PATH:
+                return [
+                    {
+                        "id": guild,
+                        "name": "North Server" if guild == CONFIG.guild_id else "South Server",
+                    }
+                    for guild, people in multi_roster().items()
+                    if IDENTITIES.get(token) in people
+                ]
+            if match := re.fullmatch(r"/users/@me/guilds/(\d+)/member", path):
+                owner = IDENTITIES.get(token)
+                entry = multi_roster().get(match[1], {}).get(owner)
+                if entry is None:
+                    raise SignInError(HTTPStatus.FORBIDDEN, "Not a member of this synthetic guild.")
+                return {"user": {"id": owner}, "pending": False, **entry}
+            result = offline_discord_request(path, token=token, form=form)
+            if path == "/oauth2/token":
+                result["scope"] += " guilds"
+            return result
 
         def setup_discord_request(path, *, token=None, form=None):
             result = offline_discord_request(path, token=token, form=form)
@@ -353,7 +440,10 @@ if __name__ == "__main__":
             None,
             0,
             True,
-            DiscordSessions(CONFIG, setup_discord_request),
+            DiscordSessions(
+                replace(CONFIG, allow_dm=True, multi_server=True) if args.multi_managed else CONFIG,
+                multi_discord_request if args.multi_managed else setup_discord_request,
+            ),
             bound_roster=True,
             campaign_roles_only=True,
             campaign_registry=CampaignRegistry(mission_lab.RUNTIME / "activity-campaigns.sqlite3"),

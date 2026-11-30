@@ -48,6 +48,20 @@ class SentDM:
     message: str
 
 
+@dataclass(frozen=True)
+class NoticeReady:
+    sender: str | None = None
+
+
+def communication_notice_cutoff():
+    return int(time()) - DELIVERY_WINDOW
+
+
+def notice_label(label):
+    label = "".join(char for char in label if char.isprintable())
+    return discord.utils.escape_mentions(discord.utils.escape_markdown(label[:80]))
+
+
 class InboxNotices:
     def __init__(self, path):
         self.path = path
@@ -294,7 +308,7 @@ def pending_interactions(setup, missions, battlefield, viewer, *, lookup=None):
     if (
         lookup
         and wants("communication")
-        and setup.can_notify_communication(viewer, lookup[1], since=int(time()) - DELIVERY_WINDOW)
+        and setup.can_notify_communication(viewer, lookup[1], since=communication_notice_cutoff())
     ):
         add("communication", lookup[1])
 
@@ -434,7 +448,11 @@ async def scan_notices(bot, scan):
 
 
 async def notice_binding(bot, registry, campaign):
-    bindings = await asyncio.to_thread(registry.bindings, str(bot.activity_id), str(bot.target.id))
+    if getattr(bot, "multi_server", False) is True:
+        guild = None
+    else:
+        guild = str(bot.target.id)
+    bindings = await asyncio.to_thread(registry.bindings, str(bot.activity_id), guild)
     return next((row for row in bindings if UUID(row.id) == UUID(campaign)), None)
 
 
@@ -444,12 +462,10 @@ async def send_notice(bot, registry, item, pending):
     if binding is None:
         return "unavailable"
     try:
-        guild = bot.get_guild(bot.target.id)
+        guild_id = int(binding.guild_id)
+        guild = bot.get_guild(guild_id)
         if guild is None:
-            guild = await bot.fetch_guild(bot.target.id)
-        member = await guild.fetch_member(int(recipient))
-        if member.bot or member.pending or member.get_role(int(binding.role_id)) is None:
-            return "unavailable"
+            guild = await bot.fetch_guild(guild_id)
         still_pending = await asyncio.to_thread(pending, binding, item)
         if still_pending is None:
             return None
@@ -457,9 +473,19 @@ async def send_notice(bot, registry, item, pending):
             return "skipped"
         nonce = sha256(":".join(item).encode()).hexdigest()[:25]
         destination = DESTINATIONS.get(kind, "Open HarpyEngine and check your Inbox.")
+        reason = NOTICES[kind]
+        if kind == "communication" and isinstance(still_pending, NoticeReady):
+            if sender := notice_label(still_pending.sender or ""):
+                reason = f"{sender} sent you a communication."
+        # Reading the native assignment can take time. Recheck Discord after that
+        # read, before exposing the campaign and sender in a private reminder.
+        member = await guild.fetch_member(int(recipient))
+        if member.bot or member.pending or member.get_role(int(binding.role_id)) is None:
+            return "unavailable"
         message = await member.send(
-            f"{NOTICES[kind]} {destination}",
+            f"**{notice_label(binding.name)}** — {reason} {destination}",
             allowed_mentions=discord.AllowedMentions.none(),
+            suppress_embeds=True,
             nonce=nonce,
         )
         return SentDM(str(message.channel.id), str(message.id))
