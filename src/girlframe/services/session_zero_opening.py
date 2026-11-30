@@ -31,6 +31,7 @@ def launch(
     *,
     reuse_empty: bool = False,
     handler: int | None = None,
+    location: str | None = None,
 ) -> Opening:
     if opening(c, store.campaign_id) is not None:
         raise WorkflowError("The campaign introduction is already open.")
@@ -149,6 +150,7 @@ def launch(
         goals=session.goals,
         difficulty=session.difficulty,
         introduction=introduction,
+        location=location,
         first_mission_day=earliest,
         handler_control=session.handler.control if session.handler is not None else None,
         seats=session.seats or CampaignSeats(player_count=session.human_players),
@@ -166,6 +168,23 @@ def launch(
     return result
 
 
+def next_day_cut(
+    c: Connection, time: CampaignTimeService, expected_anchor: str, record: Opening
+) -> Cut:
+    anchor_receipt, current = time._current(c)
+    if anchor_receipt != expected_anchor:
+        raise WorkflowError("STALE_CUT: refresh today's opening scene before moving forward.")
+    if current.position.day >= record.first_mission_day:
+        raise WorkflowError("The introductory window is complete.")
+    next_day = current.position.day + 1
+    return Cut(
+        target=Anchor(
+            chapter=CHAPTER if next_day < record.first_mission_day else "First Mission",
+            position=Position(day=next_day, slot="morning"),
+        )
+    )
+
+
 def advance(
     c: Connection,
     store: OnboardingStore,
@@ -175,18 +194,7 @@ def advance(
     record: Opening,
 ) -> dict[str, object]:
     time = CampaignTimeService(store)
-    anchor_receipt, current = time._current(c)
-    if anchor_receipt != expected_anchor:
-        raise WorkflowError("STALE_CUT: refresh today's opening scene before moving forward.")
-    if current.position.day >= record.first_mission_day:
-        raise WorkflowError("The introductory window is complete.")
-    next_day = current.position.day + 1
-    cut = Cut(
-        target=Anchor(
-            chapter=CHAPTER if next_day < record.first_mission_day else "First Mission",
-            position=Position(day=next_day, slot="morning"),
-        )
-    )
+    cut = next_day_cut(c, time, expected_anchor, record)
     preview, late = time._preview(c, viewer, cut)
     return time._record_cut(c, viewer, key, preview, late)
 

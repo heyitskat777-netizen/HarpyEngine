@@ -1229,7 +1229,7 @@ export async function mountFacilitatorHandlerSheet(contents, feedback, request, 
   await refresh();
 }
 
-export function mountDirectorDesk(parent, scene, activityFetch, activityShadow = false, liveTrial = false, reviewOnly = false, openNativePlay, picture) {
+export function mountDirectorDesk(parent, scene, activityFetch, activityShadow = false, liveTrial = false, reviewOnly = false, openNativePlay, picture, openRecordedScene) {
   const desk = element(scene ? "details" : "div");
   if (scene) desk.append(element("summary", "Director work"));
   const body = element("div");
@@ -1571,6 +1571,101 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     if (scope && openWorksheetFor === scope) {
       show(false).catch(error => { if (row.isConnected) status.textContent = error.message; });
     }
+  }
+
+  function prepareIntroduction(state) {
+    const dialog = element("dialog");
+    dialog.className = "activity-dialog terminal-dialog";
+    dialog.setAttribute("aria-label", "Prepare Cadre introduction");
+    dialog.addEventListener("close", () => dialog.remove(), {once:true});
+    const form = element("section", undefined, "campaign-setup-flow");
+    const note = element("p");
+    note.setAttribute("role", "status");
+    let draft = state.intro_ai_suggestion?.id;
+    const briefing = textArea(form, "Handler brief", state.intro_ai_suggestion?.text ?? "", 1200);
+    const [locationLabel, location] = field("Scene location", "Foundation briefing room");
+    location.maxLength = 80;
+    const [daysLabel, days] = field("Introductory days", "3");
+    days.type = "number";
+    days.min = "2";
+    days.max = "7";
+    days.required = true;
+    form.prepend(locationLabel, daysLabel);
+    const values = () => ({
+      revision:state.revision, introduction:briefing.value.trim(), days:Number(days.value),
+      location:location.value.trim(), ...(draft ? {draft} : {}),
+    });
+    const approve = button("Approve and open scene", async key => {
+      if (!briefing.reportValidity() || !days.reportValidity()) return;
+      note.textContent = "";
+      try {
+        const result = await write("session-zero-open", values(), key);
+        dialog.close();
+        await refresh();
+        await openRecordedScene?.(result.room);
+      } catch (error) {
+        note.textContent = error.message;
+        throw error;
+      }
+    }, () => JSON.stringify(values()));
+    approve.classList.add("primary");
+    if (state.intro_ai_available) {
+      const generate = button("Draft with AI Handler", async key => {
+        approve.disabled = true;
+        briefing.readOnly = true;
+        note.textContent = "Handler drafting…";
+        try {
+          const result = await write("session-zero-intro-draft", {revision:state.revision}, key);
+          if (result.status === "ready") {
+            draft = result.id;
+            briefing.value = result.text;
+            note.textContent = "Draft ready. Edit the brief before approving it.";
+          } else {
+            note.textContent = result.status === "drafting"
+              ? "The draft is still being prepared." : "Draft unavailable. You can write the brief here.";
+          }
+        } catch (error) {
+          note.textContent = error.message;
+          throw error;
+        } finally {
+          briefing.readOnly = false;
+          approve.disabled = false;
+        }
+      });
+      form.append(element("p", "A draft request sends the shared worksheet, opening Strain, and Handler profile to the configured Handler model."), generate);
+    } else if (state.intro_ai_blocker) form.append(element("p", state.intro_ai_blocker));
+    form.append(note, approve, button("Close", () => dialog.close()));
+    dialog.append(element("h2", "Prepare Cadre introduction"), form);
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
+  function renderIntroductionDay(parent, state) {
+    if (state.intro_advance_blocker) {
+      parent.append(element("p", state.intro_advance_blocker));
+      return;
+    }
+    if (!state.can_advance_introduction) return;
+    if (state.intro_ai_available) {
+      parent.append(button("Request Handler day proposal", async key => {
+        const result = await write("session-zero-day-proposal", {anchor:state.opening_anchor}, key);
+        await refresh();
+        if (result.status !== "ready") status.textContent = "Handler proposal unavailable.";
+      }));
+    }
+    const proposal = state.intro_ai_suggestion;
+    if (proposal) {
+      parent.append(element("h5", "Handler day proposal"), element("p", proposal.text),
+        recordStatus("Facilitator review"));
+    }
+    const advance = button(proposal ? "Approve and advance one day" : "Advance one introductory day", async key => {
+      await write("session-zero-advance", {
+        anchor:state.opening_anchor, ...(proposal ? {proposal:proposal.id} : {}),
+      }, key);
+      await refresh();
+    });
+    advance.classList.add("primary");
+    parent.append(advance);
   }
 
   function renderSessionZero(state) {
@@ -2028,7 +2123,9 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         ...startingStatus?.(),
       }));
     }
-    if (state.can_open_introduction) {
+    if (state.can_open_introduction && state.intro_scene_flow) {
+      row.append(button("Prepare introduction", () => prepareIntroduction(state)));
+    } else if (state.can_open_introduction) {
       const launch = timeForm(row, "Open the approved introduction");
       const introduction = textArea(launch, "Handler introduction", "", 1200);
       const [daysLabel, days] = field("Introductory days", "3");
@@ -2042,11 +2139,23 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     }
     if (open) {
       const intro = card(row, "Cadre introduction");
-      intro.append(element("p", open.introduction), element("p", inIntro
+      intro.append(element("p", inIntro
         ? "Roleplay only · Day " + state.opening_day + ". First mission opens on Day " + open.first_mission_day + "."
         : "The first mission can be offered in the Mission Desk."));
-      for (const post of state.opening_posts) intro.append(element("p", post.author + " · " + post.text));
-      if (inIntro && (isHandler || (state.is_pilot ?? true))) {
+      const room = state.introduction_room;
+      if (room) {
+        intro.append(button(room.archived_at ? "Open archived introduction" : "Open introduction scene",
+          () => openRecordedScene?.(room.id)));
+      } else {
+        intro.append(element("p", open.introduction));
+        for (const post of state.opening_posts ?? []) intro.append(element("p", post.author + " · " + post.text));
+        if (state.can_file_introduction) intro.append(button("File introduction in Scenes", async key => {
+          const result = await write("session-zero-intro-file", {}, key);
+          await refresh();
+          await openRecordedScene?.(result.room);
+        }));
+      }
+      if (!state.intro_scene_flow && inIntro && (isHandler || (state.is_pilot ?? true))) {
         const composer = element("div");
         intro.append(composer);
         const text = textArea(composer, "Introductory roleplay", "", 1200);
@@ -2054,10 +2163,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
           anchor: state.opening_anchor, text: text.value,
         }));
       }
-      if (state.can_advance_introduction) intro.append(button("Advance one introductory day", async key => {
-        await write("session-zero-advance", {anchor: state.opening_anchor}, key);
-        await refresh();
-      }));
+      if (!state.intro_scene_flow || room) renderIntroductionDay(intro, state);
       if (state.first_briefing?.offered) {
         intro.append(element("p", "First mission offered."));
         if (state.first_briefing.ai_on && state.first_briefing.paired_ai_ready) {

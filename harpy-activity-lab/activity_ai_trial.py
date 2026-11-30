@@ -63,6 +63,10 @@ class ReviewedResponses(OpenAIResponses):
             raise ModelUnavailable("AI assistance is off for this campaign.")
         return super().generate(instructions, packet, result_type)
 
+    def generate_setup_draft(self, instructions, packet, result_type):
+        # A facilitator's explicit Session Zero request is separate from live scene AI.
+        return super().generate(instructions, packet, result_type)
+
 
 @dataclass(frozen=True)
 class ActivityAITrial:
@@ -112,6 +116,13 @@ class ActivityAITrial:
             "pilot": self.pilot_model,
             "director": self.director_model,
         }
+
+    def generate_introduction(self, store, instructions, packet, result_type):
+        if store.campaign_id != self.campaign:
+            raise ModelUnavailable("This campaign has no configured Handler model.")
+        with store.engine.connect() as connection:
+            handler = self._select_models(self.model_selection(connection)["models"])["handler"]
+        return handler.generate_setup_draft(instructions, packet, result_type)
 
     @classmethod
     def from_environment(cls, env: Mapping[str, str] = environ) -> "ActivityAITrial | None":

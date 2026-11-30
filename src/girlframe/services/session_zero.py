@@ -696,6 +696,19 @@ class SessionZeroService:
             update,
         )
 
+    def require_introduction_ready(
+        self, c: Connection, viewer: GuildViewer, current: SessionZero
+    ) -> None:
+        self._group_member(c, viewer, current)
+        if self._opening_operator(c, current) != viewer.user_id:
+            if self._bot_setup(c):
+                raise WorkflowError("Only the approved facilitator can open the introduction.")
+            raise WorkflowError("The approved and appointed Handler opens the introduction.")
+        if not current.plan_approved:
+            raise WorkflowError("The current goals and difficulty still need approval.")
+        if any(status != "attached" for status in self._submissions(c, current).values()):
+            raise WorkflowError("Every Pilot must attach a current character sheet first.")
+
     def complete(
         self,
         viewer: GuildViewer,
@@ -706,17 +719,14 @@ class SessionZeroService:
         days: int = introduction.DEFAULT_ROLEPLAY_DAYS,
         *,
         reuse_empty: bool = False,
+        location: str | None = None,
+        verify_draft: Callable[[Connection, SessionZero], None] | None = None,
     ) -> dict[str, Any]:
         def update(c: Connection, current: SessionZero) -> SessionZero:
             self._expect(current, expected)
-            if self._opening_operator(c, current) != viewer.user_id:
-                if self._bot_setup(c):
-                    raise WorkflowError("Only the approved facilitator can open the introduction.")
-                raise WorkflowError("The approved and appointed Handler opens the introduction.")
-            if not current.plan_approved:
-                raise WorkflowError("The current goals and difficulty still need approval.")
-            if any(status != "attached" for status in self._submissions(c, current).values()):
-                raise WorkflowError("Every Pilot must attach a current character sheet first.")
+            self.require_introduction_ready(c, viewer, current)
+            if verify_draft is not None:
+                verify_draft(c, current)
             introduction.launch(
                 c,
                 self.store,
@@ -728,6 +738,7 @@ class SessionZeroService:
                 days,
                 reuse_empty=reuse_empty,
                 handler=self._ready_handler(c, current),
+                location=location,
             )
             return current
 
@@ -736,12 +747,19 @@ class SessionZeroService:
             key,
             "complete",
             {"expected": expected, "channel": channel, "introduction": account, "days": days}
-            | ({"reuse_empty": True} if reuse_empty else {}),
+            | ({"reuse_empty": True} if reuse_empty else {})
+            | ({"location": location} if location else {}),
             update,
         )
 
     def advance_opening(
-        self, viewer: GuildViewer, key: str, expected_anchor: str
+        self,
+        viewer: GuildViewer,
+        key: str,
+        expected_anchor: str,
+        *,
+        proposal: str | None = None,
+        verify_day: Callable[[Connection, Opening], None] | None = None,
     ) -> dict[str, Any]:
         def access(c: Connection) -> None:
             current = self._latest(c)
@@ -757,13 +775,15 @@ class SessionZeroService:
             record = opening(c, self.store.campaign_id)
             if record is None or record.handler != self._ready_handler(c, self._latest(c)):
                 raise WorkflowError("Open the group's introduction first.")
+            if verify_day is not None:
+                verify_day(c, record)
             return introduction.advance(c, self.store, viewer, key, expected_anchor, record)
 
         return self.store._write(
             viewer,
             key,
             "session_zero.advance_opening",
-            {"anchor": expected_anchor},
+            {"anchor": expected_anchor} | ({"proposal": proposal} if proposal else {}),
             operation,
             authorize=access,
             auto_audit=False,
@@ -1034,92 +1054,95 @@ class SessionZeroService:
     def activity_worksheet(self, viewer: GuildViewer, expected: int) -> dict[str, Any]:
         with self.store.engine.connect() as c:
             c.exec_driver_sql("BEGIN")
-            current = self._latest(c)
-            self._group_member(c, viewer, current)
-            self._expect(current, expected)
-            state = load_state(c, self.store.campaign_id)
-            roster = self.handler._roster(c)
-            statuses = self._submissions(c, current) if self._ready_handler(c, current) else {}
-            record = opening(c, self.store.campaign_id)
-            filed = self._input_status(c, current, state) if record else {}
-            pilots = []
-            for uid in current.pilots:
-                owner = str(uid)
-                if not self.handler._member(c, uid):
-                    continue
-                submission = (
-                    current.submissions.get(owner)
-                    if statuses.get(uid) == "attached" or filed.get(owner) == "filed"
-                    else None
-                )
-                active = state.sheets.get(owner)
-                direction = (
-                    self.direction.stored(c, owner, active.character_id)
-                    if active and active.character_id
-                    else None
-                )
-                sheet = submission.sheet if submission and not direction else active
-                callsign = sheet.callsign if sheet else roster.get(uid, {}).get("callsign")
-                pilot = {
-                    "id": owner,
-                    "callsign": callsign if callsign and callsign.casefold() != "recruit" else None,
-                    "answers": None,
-                }
-                notes = direction.notes if direction else submission.notes if submission else None
-                if direction and active and notes and notes.filed:
-                    pilot.update(
-                        girl=active.girl,
-                        frame=active.frame,
-                        kind="active",
-                        answers=notes.model_dump(mode="json"),
-                    )
-                elif submission and notes and notes.filed:
-                    pilot.update(
-                        girl=submission.sheet.girl,
-                        frame=submission.sheet.frame,
-                        kind=submission.sheet.kind,
-                        answers=notes.model_dump(mode="json"),
-                    )
-                pilots.append(pilot)
-            appointed = self.handler.current(c)[1].handler_id
-            profile = (
-                current.handler if current.handler and current.handler.member == appointed else None
+            return self.worksheet(c, viewer, expected)
+
+    def worksheet(self, c: Connection, viewer: GuildViewer, expected: int) -> dict[str, Any]:
+        current = self._latest(c)
+        self._group_member(c, viewer, current)
+        self._expect(current, expected)
+        state = load_state(c, self.store.campaign_id)
+        roster = self.handler._roster(c)
+        statuses = self._submissions(c, current) if self._ready_handler(c, current) else {}
+        record = opening(c, self.store.campaign_id)
+        filed = self._input_status(c, current, state) if record else {}
+        pilots = []
+        for uid in current.pilots:
+            owner = str(uid)
+            if not self.handler._member(c, uid):
+                continue
+            submission = (
+                current.submissions.get(owner)
+                if statuses.get(uid) == "attached" or filed.get(owner) == "filed"
+                else None
             )
-            is_bot = appointed == self.store.policy.application_id
-            return {
-                "handler": {
-                    "id": str(appointed),
-                    "name": "HarpyEngine" if is_bot else profile.name if profile else None,
-                    "kind": "bot" if is_bot else "player",
-                    "profile": (
-                        {
-                            "playbook": profile.archetype,
-                            "appearance": profile.appearance,
-                            "personality": profile.personality,
-                        }
-                        if profile
-                        else None
-                    ),
-                }
-                if appointed
-                else None,
-                "difficulty": current.difficulty.title(),
-                "human_players": current.human_players,
-                "ai_pilots": [
-                    {"callsign": pilot.callsign, "concept": pilot.concept}
-                    for pilot in (current.seats.ai_pilots if current.seats else ())
-                ],
-                "goals": current.goals,
-                "plan_approved": current.plan_approved,
-                "starting_scenario": self._starting_scenario_view(c, current, record, state),
-                "introduction": {
-                    "text": record.introduction,
-                    "first_mission_day": record.first_mission_day,
-                }
-                if record
-                else None,
-                "pilots": pilots,
+            active = state.sheets.get(owner)
+            direction = (
+                self.direction.stored(c, owner, active.character_id)
+                if active and active.character_id
+                else None
+            )
+            sheet = submission.sheet if submission and not direction else active
+            callsign = sheet.callsign if sheet else roster.get(uid, {}).get("callsign")
+            pilot = {
+                "id": owner,
+                "callsign": callsign if callsign and callsign.casefold() != "recruit" else None,
+                "answers": None,
             }
+            notes = direction.notes if direction else submission.notes if submission else None
+            if direction and active and notes and notes.filed:
+                pilot.update(
+                    girl=active.girl,
+                    frame=active.frame,
+                    kind="active",
+                    answers=notes.model_dump(mode="json"),
+                )
+            elif submission and notes and notes.filed:
+                pilot.update(
+                    girl=submission.sheet.girl,
+                    frame=submission.sheet.frame,
+                    kind=submission.sheet.kind,
+                    answers=notes.model_dump(mode="json"),
+                )
+            pilots.append(pilot)
+        appointed = self.handler.current(c)[1].handler_id
+        profile = (
+            current.handler if current.handler and current.handler.member == appointed else None
+        )
+        is_bot = appointed == self.store.policy.application_id
+        return {
+            "handler": {
+                "id": str(appointed),
+                "name": "HarpyEngine" if is_bot else profile.name if profile else None,
+                "kind": "bot" if is_bot else "player",
+                "profile": (
+                    {
+                        "playbook": profile.archetype,
+                        "appearance": profile.appearance,
+                        "personality": profile.personality,
+                    }
+                    if profile
+                    else None
+                ),
+            }
+            if appointed
+            else None,
+            "difficulty": current.difficulty.title(),
+            "human_players": current.human_players,
+            "ai_pilots": [
+                {"callsign": pilot.callsign, "concept": pilot.concept}
+                for pilot in (current.seats.ai_pilots if current.seats else ())
+            ],
+            "goals": current.goals,
+            "plan_approved": current.plan_approved,
+            "starting_scenario": self._starting_scenario_view(c, current, record, state),
+            "introduction": {
+                "text": record.introduction,
+                "first_mission_day": record.first_mission_day,
+            }
+            if record
+            else None,
+            "pilots": pilots,
+        }
 
 
 def _text(value: str) -> str:

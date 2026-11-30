@@ -25,6 +25,7 @@ NOTICES = {
     "mission": "The Handler filed a mission offer for your response.",
     "mission_review": "A mission is ready for your Handler review.",
     "scene_invite": "A scene host invited you to join a scene.",
+    "introduction": "The Handler opened the Cadre introduction. Your attendance is filed.",
     "communication": "A new private transmission is available.",
     "play": "HarpyEngine assigned you a Play choice.",
     "play_work": "HarpyEngine assigned you a Play follow-up.",
@@ -39,6 +40,7 @@ DESTINATIONS = {
     "off_duty": "Open Off-Duty in HarpyEngine.",
     "mission_review": "Open the Missions tab in HarpyEngine.",
     "communication": "Open Comms in HarpyEngine to read it.",
+    "introduction": "Open Scenes in HarpyEngine and select Cadre introduction.",
 }
 
 
@@ -255,6 +257,9 @@ class InboxNotices:
     def scene_invite(self, setup, sender, receipt):
         self.file(setup.store.campaign_id, "scene_invite", receipt["id"], [receipt["recipient"]])
 
+    def introduction(self, setup, sender, receipt):
+        self.file(setup.store.campaign_id, "introduction", receipt["id"], receipt["recipients"])
+
     def communication(self, setup, sender, receipt):
         self.file(setup.store.campaign_id, "communication", receipt["id"], [receipt["recipient"]])
 
@@ -304,6 +309,13 @@ def pending_interactions(setup, missions, battlefield, viewer, *, lookup=None):
     if wants("scene_invite") and lookup is not None:
         for card in setup.records.scene_invites(viewer):
             add("scene_invite", card["id"])
+
+    if (
+        lookup
+        and wants("introduction")
+        and setup.records.introduction_notice_pending(viewer, lookup[1])
+    ):
+        add("introduction", lookup[1])
 
     if (
         lookup

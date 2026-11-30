@@ -1715,6 +1715,7 @@ const dmDelivery = document.getElementById("dm-delivery");
 const dmDeliveryRecords = document.getElementById("dm-delivery-records");
 const dmSubjects = {
   bond:"Starting Bond", live_bond:"Bond update", mission:"Mission dispatch", scene_invite:"Scene invitation",
+  introduction:"Cadre introduction",
   communication:"Private transmission",
 };
 const dmStates = {queued:"Queued", skipped:"Skipped", unavailable:"Unavailable", unconfirmed:"Unconfirmed"};
@@ -3015,7 +3016,12 @@ async function start() {
       const pane = document.getElementById("campaign-setup-panels");
       if (campaignSwitcher) refreshMentorBonds = mountMentorBonds(pane);
       if (rosterEnabled) refreshIntakeRulings = intake.mountRulings(pane);
-      const showSetup = mountDirectorDesk(pane, null, activityFetch, false, false, false, undefined, artwork.picture);
+      const showSetup = mountDirectorDesk(pane, null, activityFetch, false, false, false, undefined, artwork.picture,
+        async room => {
+          await refreshScene();
+          ui.openRecordedScene(room);
+          refreshDmDelivery();
+        });
       let review;
       if (campaignSwitcher) {
         const openReview = config.reviewed_ai_trial ? () => review.open() : null;

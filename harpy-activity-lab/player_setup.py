@@ -331,6 +331,8 @@ class PlayerSetup:
     def check_room(self, viewer, target, *, posting=False):
         if not isinstance(target, str):
             raise TypeError
+        if source := self.records and self.records.introduction_source(target):
+            return self.introduction_author(viewer, source, posting=posting)
         profile = self.store.draft(viewer)
         canonical = profile.get("canonical") if profile else None
         if not canonical:
@@ -338,6 +340,45 @@ class PlayerSetup:
         if not posting and target == RELAY["id"] and not self.relay_member(viewer):
             raise WorkflowError("Join the relay scene to read its transcript.")
         return canonical
+
+    def introduction_author(self, viewer, source, *, posting):
+        from activity_introduction import handler_name
+
+        with self.store.engine.connect() as c:
+            self.game.authorize(c, viewer, game=False)
+            record = opening(c, self.store.campaign_id)
+            if record is None or record.scene != source or viewer.user_id not in record.audience:
+                raise WorkflowError("This introduction is private to its approved group.")
+            if posting:
+                if record.facilitator_only and viewer.user_id == record.facilitator:
+                    raise WorkflowError("Only the cast can post introductory roleplay.")
+                self.game.unpaused(c)
+            state = load_state(c, self.store.campaign_id)
+            if viewer.user_id == record.handler:
+                return {
+                    "callsign": handler_name(
+                        state, record.handler, self.store.policy.application_id
+                    )
+                }
+            sheet = state.sheets.get(str(viewer.user_id))
+        if sheet:
+            return {"callsign": sheet.callsign, "character_id": sheet.character_id}
+        pilot = self.store.draft(viewer)
+        return {"callsign": pilot["callsign"] if pilot else "Pilot"}
+
+    def scene_directory_rooms(self, viewer, pilot_callsigns, *, handler=False):
+        rooms = self.records.directory(viewer, pilot_callsigns) if self.records else []
+        introductions = [room for room in rooms if room["kind"] == "introduction"]
+        if introductions:
+            with self.store.engine.connect() as c:
+                record = opening(c, self.store.campaign_id)
+            for room in introductions:
+                room["can_post"] = bool(
+                    record
+                    and room["joined"]
+                    and (not record.facilitator_only or record.facilitator != viewer.user_id)
+                )
+        return introductions if handler else rooms
 
     def relay_reserved_for_introduction(self, connection):
         record = opening(connection, self.store.campaign_id)
@@ -734,6 +775,8 @@ class PlayerSetup:
             ]
             for room in rooms:
                 if room.get("archived_at") is not None:
+                    continue
+                if room["kind"] == "introduction":
                     continue
                 if not room["joined"] and room["id"] != RELAY["id"]:
                     continue
@@ -1274,6 +1317,11 @@ class PlayerSetup:
                 pilot_callsigns = {
                     identity: sheet.callsign for identity, sheet in state.sheets.items()
                 }
+                introductions = self.scene_directory_rooms(viewer, pilot_callsigns, handler=True)
+                record["directory"] = {
+                    "rooms": introductions,
+                    "locations": scene_locations(introductions),
+                }
                 try:
                     relay_pilots = [
                         str(uid) for uid in self.game.scene_info(viewer, SCENE).get("pilots", ())
@@ -1416,7 +1464,7 @@ class PlayerSetup:
             pilot_callsigns = {actor: sheet.callsign for actor, sheet in game_state.sheets.items()}
         else:
             pilot_callsigns = {}
-        rooms = self.records.directory(viewer, pilot_callsigns) if self.records else []
+        rooms = self.scene_directory_rooms(viewer, pilot_callsigns)
         channels = {room["id"]: room.pop("_channel") for room in rooms}
         channels[RELAY["id"]] = SCENE
         if canonical:
@@ -1903,8 +1951,9 @@ class PlayerSetup:
             if not isinstance(data["text"], str) or not 1 <= len(data["text"].strip()) <= 1200:
                 raise WorkflowError("Enter dialogue or narration of 1 to 1200 characters.")
             pilot = self.check_room(viewer, data["target"], posting=True)
-            adapter = self.room_plays(viewer, data["target"], enter=True)
-            adapter.enter(viewer, "dialogue-join:" + key)
+            if not self.records.introduction_source(data["target"]):
+                adapter = self.room_plays(viewer, data["target"], enter=True)
+                adapter.enter(viewer, "dialogue-join:" + key)
             return self.records.post_dialogue(
                 viewer,
                 key,

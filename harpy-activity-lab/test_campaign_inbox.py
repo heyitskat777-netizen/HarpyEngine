@@ -95,6 +95,11 @@ def test_queue_uses_authoritative_recipient_and_deduplicates(tmp_path, monkeypat
             "communication",
             "A new private transmission is available. Open Comms in HarpyEngine to read it.",
         ),
+        (
+            "introduction",
+            "The Handler opened the Cadre introduction. Your attendance is filed. "
+            "Open Scenes in HarpyEngine and select Cadre introduction.",
+        ),
     ],
 )
 def test_delivery_rechecks_role_and_reuses_discord_nonce(kind, content):

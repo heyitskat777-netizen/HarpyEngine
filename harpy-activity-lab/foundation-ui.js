@@ -811,7 +811,8 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
   function renderScenePersonnel(room) {
     const panel = document.getElementById("present-pilots");
     const castPanel = document.getElementById("scene-cast");
-    const current = player.stage === "active" && view.folder === "scenes" && room?.joined && room.archived_at == null;
+    const current = (player.stage === "active" || room?.kind === "introduction") &&
+      view.folder === "scenes" && room?.joined && room.archived_at == null;
     const active = current && player.active_scene?.id === room.id ? player.active_scene : null;
     const ids = current ? active?.pilot_ids ?? (room.id === "relay" ? player.scene?.pilot_ids : room.pilot_ids) ?? [] : [];
     const pilots = (player.cadre ?? []).filter(pilot => ids.includes(pilot.id));
@@ -1136,7 +1137,9 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
   function renderTranscript(room) {
     const panel = document.getElementById("room-dialogue");
     const composer = document.getElementById("scene-composer-host");
-    const visible = (room?.joined || room?.id === "relay") && player.stage === "active" && view.folder === "scenes";
+    const introduction = room?.kind === "introduction";
+    const visible = (room?.joined || room?.id === "relay") &&
+      (player.stage === "active" || introduction) && view.folder === "scenes";
     panel.hidden = !visible;
     if (!visible || transcriptTarget?.room !== room?.id) transcriptTarget = undefined;
     if (!visible) {
@@ -1162,7 +1165,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       input.maxLength = 1200;
       input.required = true;
       input.rows = 2;
-      input.placeholder = "Record the pilot’s words or actions…";
+      input.placeholder = introduction ? "Record dialogue or narration…" : "Record the pilot’s words or actions…";
       const draft = sceneDraft(roomId);
       input.value = draft.text;
       input.addEventListener("input",() => { draft.text = input.value; });
@@ -1191,7 +1194,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
         event.preventDefault();
         if (draft.pending) return;
         const command = /^\/play(?:[ \t]+([^\r\n]+))?$/i.exec(input.value.trim());
-        if (command) {
+        if (command && !introduction) {
           input.value = "";
           draft.text = "";
           status.textContent = "";
@@ -1227,7 +1230,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
           submit.disabled = false;
         }
       });
-      composer.replaceChildren(...(archived ? [] : [form]));
+      composer.replaceChildren(...(archived || introduction && !room.can_post ? [] : [form]));
       panel.replaceChildren(element("h3", "Scene transcript"), history);
     }
     refreshTranscript(roomId, isNew).catch(() => {
@@ -1456,7 +1459,8 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     document.getElementById("room-name").textContent = room?.name ?? "";
     renderTranscript(room);
     renderScenePersonnel(room);
-    const hasComposer = room?.joined && room.archived_at == null && player.stage === "active" && view.folder === "scenes";
+    const hasComposer = room?.joined && room.kind !== "introduction" &&
+      room.archived_at == null && player.stage === "active" && view.folder === "scenes";
     const activeScene = hasComposer && player.active_scene?.id === room.id ? player.active_scene : null;
     sceneCommands.hidden = !hasComposer;
     if (!hasComposer && scenePlayPanel.open) scenePlayPanel.close();
@@ -1490,7 +1494,8 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       document.getElementById("scene-assigned-controls").replaceChildren();
       return;
     }
-    roomActions.append(dialogButton("Scene access", openSceneAccess));
+    if (room.kind === "introduction") roomActions.append(recordStatus("Roleplay only"));
+    else roomActions.append(dialogButton("Scene access", openSceneAccess));
     if (hasComposer && player.handler_speech_rooms?.some(scene => scene.id === room.id)) {
       const speak = dialogButton("Speak as Handler", () => openHandlerSpeech(room.id, speak));
       roomActions.append(speak);
@@ -2107,7 +2112,8 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     communicationsToggle.hidden = !player || (player.stage !== "active" && player.stage !== "handler");
     handover.setVisible(canHandover && view.folder === "handover");
     const handlerDesk = document.getElementById("handler-desk");
-    handlerDesk.hidden = !handler || view.folder !== "scenes";
+    const handlerIntroduction = handler && view.folder === "scenes" && selectedRoom()?.kind === "introduction";
+    handlerDesk.hidden = !handler || view.folder !== "scenes" || handlerIntroduction;
     if (noticeFolder !== view.folder) {
       noticeFolder = view.folder;
       showNotice(folderNotices[view.folder] ?? signs[0]);
@@ -2115,7 +2121,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     document.getElementById("open-off-duty").hidden = !player?.off_duty || view.folder !== "scenes";
     document.getElementById("open-punishment-work").hidden = !player?.handler_punishments?.length || view.folder !== "scenes";
     if (punishmentDialog.open && !player?.handler_punishments?.length) punishmentDialog.close();
-    if (handler) {
+    if (handler && !handlerIntroduction) {
       syncPlaySelection();
       const onBattlefield = view.folder === "battlefield" && battlefield.enabled();
       deskContext.textContent = onBattlefield ? "Handler · Battlefield" : "Handler desk";
@@ -2156,6 +2162,10 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     openSetupSection(section) {
       if (view.folder !== "campaign-setup") navigate({folder:"campaign-setup", tacticalPilot:null});
       return openCampaignSetup?.(section);
+    },
+    openRecordedScene(id) {
+      const room = player?.directory?.rooms.find(item => item.id === id && item.joined);
+      if (room) openDirectoryRoom(room);
     },
     setDossierReview(setVisible) { setDossierVisible = setVisible; if (player) render(); },
     playSelection() { return playSelection; },

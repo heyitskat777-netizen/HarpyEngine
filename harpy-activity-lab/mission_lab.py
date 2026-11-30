@@ -48,6 +48,7 @@ if Path(girlframe.__file__).resolve().parent != ENGINE / "src" / "girlframe":
 import sqlalchemy as sa
 from activity_ai_trial import ActivityAITrial
 from activity_artwork import ARTWORK, CATALOG, artwork_bytes
+from activity_introduction import INTRO_WRITES, ActivityIntroduction
 from activity_maintenance import (
     DISCORD_HEADER,
     HEADER,
@@ -141,6 +142,7 @@ SETUP_WRITE = (
     }
     | SESSION_ZERO_WRITES.keys()
     | FACILITATOR_HANDLER_WRITES.keys()
+    | INTRO_WRITES
 )
 SETUP_WRITE_LIMITS = {
     "opening-save": 96_000,
@@ -844,6 +846,16 @@ def serve(
         with store.engine.connect() as connection:
             models = ai_trial.model_selection(connection)["models"]
         return bool(models["handler"] and models["director"])
+
+    def introduction_flow(campaign, adapter):
+        store = campaign.setup.store
+        provider = None
+        if ai_trial is not None and ai_trial.campaign == store.campaign_id:
+
+            def provider(instructions, packet, result_type):
+                return ai_trial.generate_introduction(store, instructions, packet, result_type)
+
+        return ActivityIntroduction(adapter.session_zero, campaign.setup, provider)
 
     participants = {
         secrets.token_urlsafe(32): (label, viewers[role])
@@ -2203,6 +2215,10 @@ def serve(
                                 campaign.reviewed_director
                                 and campaign.reviewed_director.ai_enabled()
                             )
+                    if match[1] == "session-zero":
+                        introduction_flow(campaign, adapter).view(viewer, record)
+                        if record.get("introduction_room"):
+                            record.pop("opening_posts", None)
                     if match[1] == "session-zero-worksheet":
                         for person in record["pilots"]:
                             if not person["callsign"]:
@@ -2887,10 +2903,39 @@ def serve(
                         raise WorkflowError(
                             "Configure both the Handler and Director models before enabling them."
                         )
-                    adapter, scene = campaign_opening(campaign, match[1])
-                    self.send_json(
-                        HTTPStatus.OK, adapter.write(session[1], key, scene, match[1], data)
-                    )
+                    route, viewer = match[1], session[1]
+                    adapter, scene = campaign_opening(campaign, route)
+                    if route in INTRO_WRITES | {
+                        "session-zero-open",
+                        "session-zero-post",
+                        "session-zero-advance",
+                    }:
+                        lock = (
+                            nullcontext()
+                            if route in {"session-zero-intro-draft", "session-zero-day-proposal"}
+                            else campaign.enrollment_lock
+                        )
+                        with lock:
+                            result = introduction_flow(campaign, adapter).perform(
+                                viewer,
+                                key,
+                                route,
+                                data,
+                                lambda saved: adapter.write(viewer, key, scene, route, saved),
+                            )
+                        recipients = result.pop("notice_recipients", ())
+                        if recipients:
+                            notice = self.queue_notice(
+                                "introduction",
+                                setup,
+                                viewer,
+                                {"id": result["room"], "recipients": recipients},
+                            )
+                            if token := notice.get("dm_receipt"):
+                                result["dm_receipt"] = token
+                    else:
+                        result = adapter.write(viewer, key, scene, route, data)
+                    self.send_json(HTTPStatus.OK, result)
                 except (TypeError, ValueError, UnicodeError):
                     self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid setup command."})
                 except WorkflowError as error:
@@ -3049,6 +3094,8 @@ def serve(
                     )
                     return
                 handler_steps.update(handler_plays | {"/api/player-setup/handler-punishment"})
+            if campaign.managed:
+                handler_steps.update(("/api/player-setup/room-post", "/api/player-setup/room-end"))
             battle = BATTLEFIELD_ROUTE.fullmatch(path) if battlefield else None
             native = isinstance(battlefield, PrivateBattlefield)
             if (
@@ -3118,12 +3165,27 @@ def serve(
                             "purge-sheet",
                             "career-status",
                             "share-intel",
+                            "room-create",
+                            "room-post",
+                            "room-end",
+                            "scene-invite-decision",
+                            "invite-redeem",
                         )
                         else battlefield.commands
                         if native and step == "enter-scene"
                         else nullcontext()
                     )
                     with lock:
+                        if (
+                            session[1] == handler
+                            and step in ("room-post", "room-end")
+                            and parse_qs(request_path.query).get("perspective") != ["pilot"]
+                        ):
+                            room = data.get("target" if step == "room-post" else "room")
+                            if not isinstance(room, str) or not setup.records.introduction_source(
+                                room
+                            ):
+                                raise WorkflowError("Use the scene's Handler controls.")
                         if bound_roster and step in ("review", "activate"):
                             setup.bot_enrollment.reconcile(owner=session[1].user_id)
                         if step == "room-post" and director_room(data.get("target")):

@@ -138,6 +138,7 @@ def role_activity(
     local=False,
     rolls=None,
     session_zero_setup=False,
+    introduction_ai=False,
 ):
     candidate = Path(__file__).resolve().parent
     runtime = tmp_path / "role-runtime"
@@ -152,7 +153,7 @@ from dataclasses import replace
 from pathlib import Path
 candidate, runtime = map(Path, sys.argv[1:3])
 tester = sys.argv[3]
-bot_mode, decisions, inbox, local, rolls, session_zero_setup = sys.argv[4:]
+bot_mode, decisions, inbox, local, rolls, session_zero_setup, introduction_ai = sys.argv[4:]
 sys.argv = [str(candidate / 'mission_lab.py')]
 sys.path.insert(0, str(candidate))
 import mission_lab as mission
@@ -229,6 +230,31 @@ if inbox:
 
     campaign_bot.serve_commands = offline_commands
     bot_token = 'synthetic-bot-token'
+trial = None
+if introduction_ai:
+    from activity_ai_trial import ActivityAITrial
+
+    def opening_model(request, _timeout):
+        body = json.loads(request.data)
+        assert body['model'] == 'synthetic-handler'
+        packet = json.loads(body['input'][1]['content'])['packet']
+        with (runtime / 'introduction-calls.jsonl').open('a', encoding='utf-8') as calls:
+            print(json.dumps(packet), file=calls)
+        text = (
+            "The files are closed. Give me one day to assemble the assignment."
+            if 'proposed_day' in packet else
+            "Pilots, payroll will count this briefing against your time. Take a seat."
+        )
+        return json.dumps({
+            'status': 'completed',
+            'output': [{'type': 'message', 'role': 'assistant', 'content': [
+                {'type': 'output_text', 'text': json.dumps({'text': text})},
+            ]}],
+        }).encode()
+
+    trial = ActivityAITrial(service.store.campaign_id, None, 'synthetic-handler', 'offline-key')
+    trial._clients['synthetic-handler']._post = opening_model
+mission.ActivityAITrial.from_environment = classmethod(lambda cls: trial)
 mission.serve(service, 0, True, DiscordSessions(config, provider),
               bound_roster=True, campaign_registry=catalog, campaign_roles_only=True,
               campaign_bot_token=bot_token)
@@ -248,6 +274,7 @@ mission.serve(service, 0, True, DiscordSessions(config, provider),
             "local" if local else "",
             json.dumps(rolls) if rolls else "",
             "session-zero" if session_zero_setup else "",
+            "introduction-ai" if introduction_ai else "",
         ],
         cwd=candidate,
         stdin=subprocess.PIPE,

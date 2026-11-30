@@ -1,0 +1,263 @@
+"""Run the managed opening through real Activity endpoints with a synthetic Handler model."""
+
+import json
+from http import HTTPStatus
+from uuid import uuid4
+
+from p2_scene import FACILITATOR_HANDLER_READ
+from test_campaign_role_access import CONFIG, request, role_activity
+from test_facilitator_handler_sheet import ROOT, SETUP, ZERO, prepare_handler_campaign
+from test_handler_pilot_view import login
+
+
+def file_handler(host, owner, query):
+    model = request(host, ROOT + FACILITATOR_HANDLER_READ + query, owner)
+    sheet = model["sheet"]
+    preset = next(row for row in model["presets"] if row["name"] == "Mara")
+    starting = [
+        {
+            "pilot": pilot["ref"],
+            "rank": rank,
+            "depth": depth,
+            "history": "Opened the relay together.",
+        }
+        for pilot, rank, depth in zip(sheet["pilots"], ("ace", "dog"), (2, 1), strict=True)
+    ]
+    request(
+        host,
+        ROOT + "facilitator-persona-save" + query,
+        owner,
+        {
+            "revision": sheet["revision"],
+            "generation": sheet["generation"],
+            "appointment": sheet["appointment"],
+            "draft": preset | {"starting": starting},
+        },
+    )
+    sheet = request(host, ROOT + FACILITATOR_HANDLER_READ + query, owner)["sheet"]
+    request(
+        host,
+        ROOT + "facilitator-persona-activate" + query,
+        owner,
+        {
+            "revision": sheet["revision"],
+            "game_revision": sheet["game_revision"],
+            "confirmed": True,
+        },
+    )
+
+
+def attach_sheets(host, people, query):
+    for uid in people:
+        state = request(host, ZERO + query, uid)
+        request(host, ZERO + "-attach" + query, uid, {"revision": state["revision"]})
+
+
+def test_handler_draft_and_day_approval_with_private_scene_and_dm_queue(tmp_path):
+    options = dict(bot_handler=True, session_zero_setup=True, introduction_ai=True, inbox=True)
+    calls = tmp_path / "role-runtime" / "introduction-calls.jsonl"
+    with role_activity(tmp_path, **options) as host:
+        facilitator, pilot = (login(host, code) for code in ("handler", "invited"))
+        query = "?campaign=" + request(host, "/api/campaigns", facilitator)["campaigns"][0]["id"]
+        prepare_handler_campaign(host, facilitator, pilot, query)
+        file_handler(host, facilitator, query)
+        attach_sheets(host, (facilitator, pilot), query)
+        state = request(host, ZERO + query, pilot)
+        request(
+            host,
+            ZERO + "-notes" + query,
+            pilot,
+            {
+                "revision": state["revision"],
+                "notes": {"goal": "Find the last courier.", "hook": "", "spotlight": ""},
+            },
+        )
+        state = request(host, ZERO + query, facilitator)
+        scenario = {"scenario": "disaster_management", "high": ["budget"]}
+        request(
+            host,
+            ZERO + "-plan" + query,
+            facilitator,
+            {
+                **{
+                    key: state[key]
+                    for key in ("revision", "difficulty", "goals", "seats", "facilitator")
+                },
+                "starting_scenario": scenario,
+            },
+        )
+        state = request(host, ZERO + query, facilitator)
+        request(
+            host,
+            ZERO + "-plan-vote" + query,
+            facilitator,
+            {
+                "proposal": state["plan_proposal"],
+                "approve": True,
+            },
+        )
+        state = request(host, ZERO + query, facilitator)
+        assert state["intro_ai_available"]
+        draft_input = {"revision": state["revision"]}
+        request(host, ZERO + "-intro-draft" + query, pilot, draft_input, HTTPStatus.CONFLICT)
+        key = str(uuid4())
+        draft = request(host, ZERO + "-intro-draft" + query, facilitator, draft_input, key=key)
+        assert draft["status"] == "ready"
+        assert (
+            request(host, ZERO + "-intro-draft" + query, facilitator, draft_input, key=key) == draft
+        )
+        assert request(host, ZERO + query, pilot)["opening"] is None
+        assert "intro_ai_suggestion" not in request(host, ZERO + query, pilot)
+        (packet,) = [json.loads(line) for line in calls.read_text().splitlines()]
+        assert packet["handler"]["name"] == "Mara"
+        assert packet["handler"]["portrayal"]["voice"]
+        assert packet["starting_scenario"]["selection"] == scenario
+        assert any(
+            (person["answers"] or {}).get("goal") == "Find the last courier."
+            for person in packet["pilots"]
+        )
+        assert all("id" not in person for person in packet["pilots"])
+
+    with role_activity(tmp_path, **options) as host:
+        facilitator, pilot = (login(host, code) for code in ("handler", "invited"))
+        state = request(host, ZERO + query, facilitator)
+        assert state["intro_ai_suggestion"]["id"] == draft["id"]
+        text = "Report to the briefing office. Bring the courier's record."
+        form = {
+            "revision": state["revision"],
+            "draft": draft["id"],
+            "introduction": text,
+            "location": "Briefing office",
+            "days": 2,
+        }
+        key = str(uuid4())
+        filed = request(host, ZERO + "-open" + query, facilitator, form, key=key)
+        assert request(host, ZERO + "-open" + query, facilitator, form, key=key) == filed
+        identity = filed["room"]
+        path = "/api/rooms/" + identity + "/transcript" + query
+        for uid in (facilitator, pilot):
+            directory = request(host, SETUP + query, uid)["directory"]
+            row = next(room for room in directory["rooms"] if room["id"] == identity)
+            assert row["joined"] and row["kind"] == "introduction"
+            assert row["name"] == "Cadre introduction" and row["location_name"] == "Briefing office"
+            (brief,) = request(host, path, uid)["entries"]
+            assert brief["callsign"] == "Mara" and brief["body"] == text
+        delivery = request(host, "/api/dm-receipts/" + filed["dm_receipt"] + query, facilitator)
+        recipients = delivery["recipients"]
+        assert len(recipients) == 2 and all(row["status"] == "queued" for row in recipients)
+        request(
+            host, SETUP + "/enter-scene" + query, pilot, {"room": identity}, HTTPStatus.CONFLICT
+        )
+        request(
+            host,
+            SETUP + "/room-post" + query,
+            pilot,
+            {
+                "target": identity,
+                "text": "I place the courier's folder on the desk.",
+            },
+        )
+        assert len(request(host, path, pilot)["entries"]) == 2
+        state = request(host, ZERO + query, facilitator)
+        advance = {"anchor": state["opening_anchor"]}
+        request(host, ZERO + "-day-proposal" + query, facilitator, advance, HTTPStatus.CONFLICT)
+        request(host, ZERO + "-advance" + query, facilitator, advance, HTTPStatus.CONFLICT)
+        request(host, SETUP + "/room-end" + query, facilitator, {"room": identity})
+        assert request(host, path, pilot)["archived_at"] is not None
+        proposal = request(host, ZERO + "-day-proposal" + query, facilitator, advance)
+        assert proposal["status"] == "ready"
+        assert len(calls.read_text().splitlines()) == 2
+        assert request(host, ZERO + query, facilitator)["opening_day"] == 1
+        review = advance | {"proposal": proposal["id"]}
+        request(host, ZERO + "-advance" + query, pilot, review, HTTPStatus.CONFLICT)
+        key = str(uuid4())
+        moved = request(host, ZERO + "-advance" + query, facilitator, review, key=key)
+        assert request(host, ZERO + "-advance" + query, facilitator, review, key=key) == moved
+        next_day = request(host, ZERO + query, facilitator)
+        assert next_day["opening_day"] == 2 and not next_day.get("intro_ai_suggestion")
+        request(
+            host, ZERO + "-advance" + query, facilitator, {"anchor": next_day["opening_anchor"]}
+        )
+        assert request(host, ZERO + query, facilitator)["first_briefing"]["ready"]
+
+
+def test_existing_introduction_can_be_filed_with_earlier_posts(tmp_path, monkeypatch):
+    import mission_lab
+    from campaign_registry import CampaignRegistry
+
+    from girlframe.services.read_only_bot import GuildViewer
+    from girlframe.services.session_zero import SessionZeroService
+
+    with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as host:
+        facilitator, pilot = (login(host, code) for code in ("handler", "invited"))
+        campaign = request(host, "/api/campaigns", facilitator)["campaigns"][0]["id"]
+        query = "?campaign=" + campaign
+        prepare_handler_campaign(host, facilitator, pilot, query)
+        attach_sheets(host, (facilitator, pilot), query)
+        runtime = tmp_path / "role-runtime"
+        catalog = CampaignRegistry(
+            runtime
+            / "playtest-campaigns"
+            / "discord-offline-single-role"
+            / "managed-fixture.sqlite3"
+        )
+        binding = next(
+            row for row in catalog.bindings(CONFIG.client_id, CONFIG.guild_id) if row.id == campaign
+        )
+        monkeypatch.setattr(mission_lab, "RUNTIME", runtime)
+        service = mission_lab.open_managed_campaign(binding, initialize=False)
+        try:
+            native = SessionZeroService(
+                service.store,
+                group_owner=int(binding.application_id),
+                setup_organizer=int(CONFIG.handler_user_id),
+            )
+            owner = GuildViewer(int(CONFIG.handler_user_id), int(binding.guild_id), True, False)
+            state = request(host, ZERO + query, facilitator)
+            native.complete(
+                owner,
+                "legacy-intro",
+                state["revision"],
+                mission_lab.SCENE,
+                "Keep this opening brief.",
+                reuse_empty=True,
+            )
+        finally:
+            service.store.engine.dispose()
+        state = request(host, ZERO + query, pilot)
+        request(
+            host,
+            ZERO + "-post" + query,
+            pilot,
+            {
+                "anchor": state["opening_anchor"],
+                "text": "Keep this earlier transmission.",
+            },
+        )
+        request(host, ZERO + "-intro-file" + query, pilot, {}, HTTPStatus.CONFLICT)
+        filed = request(host, ZERO + "-intro-file" + query, facilitator, {})
+        assert request(host, ZERO + "-intro-file" + query, facilitator, {}) == filed
+        path = "/api/rooms/" + filed["room"] + "/transcript" + query
+        entries = request(host, path, pilot)["entries"]
+        assert [entry["body"] for entry in entries] == [
+            "Keep this opening brief.",
+            "Keep this earlier transmission.",
+        ]
+        request(
+            host,
+            ZERO + "-post" + query,
+            pilot,
+            {
+                "anchor": state["opening_anchor"],
+                "text": "This belongs in Scenes.",
+            },
+            HTTPStatus.CONFLICT,
+        )
+        outsider = GuildViewer(int(CONFIG.other_user_id), int(binding.guild_id), True, False)
+        from activity_records import ActivityRecords
+
+        records = ActivityRecords(
+            service.store.policy.sandbox / "activity-records.sqlite3", owner.user_id
+        )
+        assert not any(row["id"] == filed["room"] for row in records.directory(outsider, {}))
+        assert not records.introduction_notice_pending(outsider, filed["room"])

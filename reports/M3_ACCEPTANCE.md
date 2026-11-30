@@ -6302,3 +6302,30 @@ scene.
 - The Discord Activity emulator checked all four options, the mobile plan form,
   the approved opening, the worksheet, and Pilot Profile on reopening. The
   synthetic Activity API returned the filed scenario after a fresh lab startup.
+
+### Reviewed introduction in Scenes
+
+An approved facilitator can request a Handler draft using the shared Session Zero
+worksheet, selected Starting Scenario, and active Handler portrayal. The draft
+uses the configured Handler model for an explicit request. The facilitator's
+approved text becomes the first entry in a private Cadre introduction scene.
+The group is admitted when the scene is filed and eligible pilots receive
+Discord notices through the existing outbox. Filing a legacy opening imports
+its original brief and roleplay entries into the same scene.
+
+The closing review checks the scene archive, other open cadre scenes, and the
+engine's proposed calendar cut. A Handler proposal and the facilitator's advance
+have separate receipts. The regular Activity assistance setting governs live
+scene AI.
+
+The isolated Discord Activity emulator checked the mobile draft and editor,
+desktop pilot attendance and dialogue, archiving, and day approval. The
+managed API checks cover the same-key draft and open retries, a lab restart
+with the saved draft, the DM queue and private audience, and the end of the
+roleplay window. All model responses and Discord deliveries were synthetic.
+
+The focused Windows run passed 52 tests from `test_activity_introduction.py`,
+`test_campaign_opening.py`, `test_session_zero.py`, `test_activity_scene_directory.py`,
+`test_campaign_inbox.py`, and the starting-scenario reopening case in
+`test_campaign_role_access.py`. Ruff, mypy on the changed native modules, and
+JavaScript syntax checks passed.
