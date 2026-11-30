@@ -18,7 +18,7 @@ from zipfile import ZipFile
 
 import activity_updater as updater
 import pytest
-from activity_maintenance import HEADER, Gate, MaintenanceError
+from activity_maintenance import HEADER, Gate, MaintenanceError, WaitingForActivity
 from activity_release import MANIFEST, REQUIRED, SDK, digest, runtime_path
 from activity_updater import (
     WORKFLOW,
@@ -585,8 +585,8 @@ def allowed(host, sha):
     def wait_apply():
         try:
             return host.apply(sha, quiet_seconds=1)
-        except MaintenanceError as error:
-            if "not yet quiet" not in str(error):
+        except WaitingForActivity as error:
+            if error.reason not in ("quiet-window", "work-in-flight"):
                 raise
 
     return wait_for(wait_apply, timeout=6)
@@ -863,5 +863,5 @@ def test_failed_rollback_keeps_admission_closed_and_retains_evidence(install, mo
     directory, status = attempt_status(host)
     assert status["phase"] == "manual-recovery"
     assert (directory / status["backup"] / "backup.json").is_file()
-    with pytest.raises(MaintenanceError, match="in maintenance"):
+    with pytest.raises(MaintenanceError, match="maintenance-in-progress"):
         host.apply(NEXT, quiet_seconds=1)

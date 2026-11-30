@@ -325,6 +325,7 @@
     <div class="terminal-line"><span>Foundation / Personnel intake</span><span id="enrollment-state" class="terminal-state" aria-live="polite"></span></div>
     <div id="enrollment-identity"></div>
     <button data-campaign-safety type="button" aria-haspopup="dialog">Campaign safety</button>
+    <button type="button" data-leave-view hidden>End Activity view</button>
     <button id="enrollment-choices-link" type="button" aria-haspopup="dialog" hidden>Enrollment assignments</button>
     <nav class="enrollment-steps" aria-label="Enrollment steps">
       <button type="button" data-enrollment-tab="callsign">Callsign</button>
@@ -601,15 +602,21 @@ const switchKey = "harpy-activity-campaign-switch";
 let viewId = crypto.randomUUID(), platformInstance, presenceSession;
 let trackInstance = false, heartbeatPending = false, departurePending = false, viewEnded = false;
 let transferredView;
+const validPresenceId = value => typeof value === "string" && /^[a-f0-9-]{36}$/.test(value);
 try {
+  // Same-frame reloads (including a sign-in retry) may recover this view.
+  // A new Discord iframe is a new view even for the same Discord account.
+  if (performance.getEntriesByType("navigation")[0]?.type === "reload" &&
+      validPresenceId(history.state?.harpyActivityView)) viewId = history.state.harpyActivityView;
   const saved = sessionStorage.getItem(switchKey);
   sessionStorage.removeItem(switchKey);
   const transfer = JSON.parse(saved);
   if (transfer?.next === campaignId && transfer.expires > Date.now()) {
     transferredView = transfer;
-    if (/^[a-f0-9-]{36}$/.test(transfer.view ?? "")) viewId = transfer.view;
+    if (validPresenceId(transfer.view)) viewId = transfer.view;
     platformInstance = transfer.instance;
   }
+  history.replaceState({...history.state, harpyActivityView:viewId}, "");
 } catch { /* A failed transfer cannot clear the old view. */ }
 
 function presenceRequest(action) {
@@ -2847,7 +2854,7 @@ async function selectAvailableCampaign(expectedUser, channelId, inDm = false) {
   const selected = campaigns.find(item => item.id === initial) ?? campaigns[0];
   if (!selected) throw new Error("Your duty group has no clearance for these campaign files.");
   campaignId = selected.id;
-  history.replaceState(null, "", campaignUrl(campaignId));
+  history.replaceState(history.state, "", campaignUrl(campaignId));
   document.getElementById("campaign-name").textContent = selected.name;
   const switcher = document.getElementById("campaign-switch");
   switcher.replaceChildren(...campaigns.map(campaignOption));
@@ -2863,7 +2870,15 @@ function switchCampaign(next) {
       session, discordUserId, next, expires:Date.now() + 30000, view:viewId, instance:platformInstance,
     }));
   } catch {}
-  location.replace(campaignUrl(next));
+  const target = campaignUrl(next);
+  try {
+    // Embedded browsers can deny third-party sessionStorage. Keep the view
+    // in this frame's history even if the campaign now needs fresh sign-in.
+    history.replaceState({...history.state, harpyActivityView:viewId}, "", target);
+    location.reload();
+  } catch {
+    location.replace(target);
+  }
 }
 
 document.getElementById("campaign-switch").addEventListener("change", event => {

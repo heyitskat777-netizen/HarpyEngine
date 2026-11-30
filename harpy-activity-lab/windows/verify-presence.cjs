@@ -58,7 +58,9 @@ async function open(browser, hidden) {
 }
 
 async function end(view, dialog) {
-  const locator = dialog ? view.activity.locator("#dm-campaign-dialog") : view.activity.locator(".campaign-actions");
+  const enrollment = view.activity.locator("#enrollment-dialog[open]");
+  const locator = dialog ? view.activity.locator("#dm-campaign-dialog")
+    : (await enrollment.count()) ? enrollment : view.activity.locator(".campaign-actions");
   await locator.getByRole("button", {name:"End Activity view"}).click();
   await view.activity.getByText("HarpyEngine confirmed this view ended.", {exact:false}).waitFor();
 }
@@ -78,6 +80,9 @@ async function end(view, dialog) {
     const changed = Date.now() + 15000;
     while (b.views.configs < 2 && Date.now() < changed) await b.page.waitForTimeout(200);
     assert(b.views.configs >= 2, "Campaign switch did not reload the Activity");
+    const signIn = b.activity.getByRole("button", {name:"Present credentials"});
+    await switcher.or(signIn).filter({visible:true}).first().waitFor();
+    if (await signIn.isVisible()) await signIn.click();
     await switcher.waitFor();
     assert.notEqual(await switcher.inputValue(), previous);
     assert.equal(b.views.ids.size, 1, "Campaign navigation created a new view");
