@@ -112,3 +112,17 @@ scheduled task's Windows user to fetch the exact verified Actions archive. It do
 new sign-in, persist a token, forward the Authorization header to the archive redirect, or open
 the maintenance gate. A missing credential or ongoing CI is reported without updating the service.
 The download is checked against the Actions digest and the package manifest before staging.
+
+### Guarded auto-apply on the Windows host
+
+The same trusted verifier can enqueue with `--enqueue --control <service-control>` if the host's
+`enable-auto-apply` file exists. A separate, single-instance task runs `--watch` under the same
+Windows user at sign-in. The watcher checks local presence first and rechecks GitHub main only
+when it would otherwise cut over. A newer main or failed lookup cannot trigger a stale restart.
+The existing service task remains responsible for the reserved stop and launch.
+
+An occupied, unknown, or unhealthy Activity stays queued. A lost browser or Discord connection
+is not evidence of departure. Only an acknowledged End Activity or a separately confirmed empty
+window can resolve an unknown view. The controller reserves a quiet window, verifies a fresh
+backup by restoring it offline, and checks the exact replacement process before reopening.
+Remove the enable flag to keep staging but stop new automatic cutovers.

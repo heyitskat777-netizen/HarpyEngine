@@ -736,7 +736,7 @@ class Host:
     def apply_enabled(self) -> bool:
         return (self.control / "enable-auto-apply").is_file()
 
-    def queue_stage(self, *, enqueue: bool):
+    def queue_stage(self, *, enqueue: bool, api=None):
         """Verify and record an exact main artifact. No service operation runs here."""
         with queue_lock(self.control / "queue.lock") as locked:
             if not locked:
@@ -747,7 +747,8 @@ class Host:
             if enqueue:
                 write_json(queued, {})
             try:
-                sha, install = stage_main(self.config["repository"], self.releases)
+                kwargs = {"api": api} if api is not None else {}
+                sha, install = stage_main(self.config["repository"], self.releases, **kwargs)
             except EvidencePending as error:
                 return {"main_sha": error.sha, "state": "waiting-for-exact-release-ci"}
             enabled = enqueue and self.apply_enabled
@@ -761,8 +762,8 @@ class Host:
                 "state": "staged-queued" if enabled else "staged-not-applied",
             }
 
-    def queue_once(self):
-        """Evaluate local presence only. Never check GitHub from this path."""
+    def queue_once(self, *, current_main=None):
+        """Evaluate presence first; optionally confirm a still-current candidate before apply."""
         with queue_lock(self.control / "queue.lock") as locked:
             if not locked:
                 return {"state": "maintenance-in-progress"}
@@ -788,6 +789,10 @@ class Host:
                         wait = self.gate.waiting_reason(state, quiet)
                         if wait and (state["sha"] != sha or not state["fresh"]):
                             raise WaitingForActivity(wait)
+                        if current_main is not None and state["sha"] != sha:
+                            if sha != current_main():
+                                write_json(path, {})
+                                raise WaitingForActivity("main-advanced")
                         result["state"] = self.apply(sha, quiet_seconds=quiet)
                         write_json(path, {})
                 except WaitingForActivity as error:
@@ -806,13 +811,13 @@ class Host:
                 write_json(status, result)
             return result
 
-    def watch_queue(self):
+    def watch_queue(self, *, current_main=None):
         with queue_lock(self.control / "watch.lock") as locked:
             if not locked:
                 return
             while self.apply_enabled:
                 try:
-                    self.queue_once()
+                    self.queue_once(current_main=current_main)
                 except (OSError, ValueError, TypeError, sqlite3.Error):
                     # A broken control store is never treated as an empty Activity.
                     with suppress(OSError):
