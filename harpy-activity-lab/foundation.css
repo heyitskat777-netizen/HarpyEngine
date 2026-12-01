@@ -606,6 +606,47 @@ dialog:modal {
 .enrollment-steps { display: flex; flex-wrap: wrap; gap: 4px; }
 .enrollment-steps button { font: 600 12px/1.4 var(--ui-font); }
 .enrollment-steps button[aria-current="step"] { background: var(--key); color: var(--key-ink); }
+#ai-pilot-enrollment { width: min(680px, calc(100vw - 24px)); }
+#ai-pilot-enrollment .terminal-form,
+.ai-pilot-fields,
+.ai-pilot-roster { display: grid; gap: 10px; }
+.ai-pilot-fields[hidden] { display: none; }
+.ai-pilot-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+.ai-pilot-profile-picker {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+.ai-pilot-form-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.ai-pilot-field-heading, .ai-pilot-reroll {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 5px 10px;
+  flex-wrap: wrap;
+}
+.ai-pilot-field-heading .ai-pilot-lock { display: inline-flex; align-items: center; gap: 4px; }
+#ai-pilot-enrollment select, #ai-pilot-enrollment input:not([type="checkbox"]) { min-block-size: 42px; }
+.ai-pilot-profile-status { margin: 0; color: var(--quiet-ink); font-size: 12px; }
+.ai-pilot-profile-status:empty { display: none; }
+#ai-pilot-enrollment .enrollment-steps { border-block-end: 1px solid var(--line); padding-block-end: 5px; }
+.ai-pilot-roster :is(ol, li) { min-inline-size: 0; }
+.ai-pilot-roster ol { display: grid; gap: 4px; list-style: none; margin: 0; padding: 0; }
+.ai-pilot-roster li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ai-pilot-roster li .ai-pilot-summary { flex: 1 1 10rem; overflow-wrap: anywhere; }
+.ai-pilot-summary small { display: block; color: var(--quiet-ink); }
+@media (max-width: 500px) {
+  .ai-pilot-pair { grid-template-columns: minmax(0, 1fr); }
+}
+@media (pointer: coarse) {
+  #ai-pilot-enrollment :is(button, select, input:not([type="checkbox"])) { min-block-size: 44px; }
+  #ai-pilot-enrollment .field :is(input, select, textarea) { font-size: 16px; }
+}
 #enrollment-feedback { color: var(--quiet-ink); overflow-wrap: anywhere; }
 #enrollment-feedback:empty { display: none; }
 #enrollment-record > article { margin-block: 12px 0; }

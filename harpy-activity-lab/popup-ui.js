@@ -215,6 +215,7 @@ for (const [id, status] of [
   ["scene-action-dialog", "scene-action-feedback"],
   ["tactical-action-dialog", "tactical-action-status"],
   ["utility-dialog", "utility-feedback"],
+  ["ai-pilot-enrollment", "ai-pilot-enrollment-feedback"],
   ["handler-plays-dialog", "handler-play-feedback"],
   ["sheet-reset-dialog", "sheet-reset-feedback"],
   ["mail-reader", ""],

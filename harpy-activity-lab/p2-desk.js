@@ -1,5 +1,6 @@
 /** Private work for the current authenticated Activity scene. */
 import {popupAction, recordStatus} from "/popup-ui.js";
+import {aiPilotProfiles} from "/ai-pilot-profiles.js";
 
 const characterInput = [
   ["goal", "Character goal"], ["hook", "Story hook"], ["spotlight", "Desired spotlight"],
@@ -97,6 +98,284 @@ function choiceField(label, choices, value) {
   control.value = value ?? "";
   row.append(control);
   return [row, control];
+}
+
+function editAIPilot(panel, generator, draft, editing, onFile) {
+  const dialog = document.getElementById("ai-pilot-enrollment");
+  const fields = document.getElementById("ai-pilot-enrollment-fields");
+  const feedback = document.getElementById("ai-pilot-enrollment-feedback");
+  const form = element("form");
+  form.className = "terminal-form";
+  const current = draft.portrayal ?? {};
+  const [girlLabel, girl] = choiceField("Girl playbook",
+    Object.entries(generator.girl_types ?? {}), current.girl_playbook);
+  const [frameLabel, frame] = choiceField("Frame playbook",
+    Object.entries(generator.frame_types ?? {}), current.frame_playbook);
+  girlLabel.className = frameLabel.className = "field";
+  const pairing = element("div");
+  pairing.className = "ai-pilot-pair";
+  pairing.append(girlLabel, frameLabel);
+  const [presetLabel, preset] = choiceField("Starting profile", []);
+  presetLabel.className = "field";
+  const load = element("button", "Load profile");
+  load.type = "button";
+  const picker = element("div");
+  picker.className = "ai-pilot-profile-picker";
+  picker.append(presetLabel, load);
+  const note = element("p");
+  note.className = "ai-pilot-profile-status";
+  note.setAttribute("role", "status");
+  const profiles = () => aiPilotProfiles(girl.value, frame.value);
+  function refreshProfiles(selected) {
+    const choices = profiles();
+    preset.replaceChildren(new Option("Choose…", ""),
+      ...choices.map(({portrayal}, i) => new Option(portrayal.archetype, String(i))),
+      new Option("Custom · Blank profile", "custom"));
+    const match = choices.findIndex(({portrayal}) => portrayal.archetype === selected);
+    preset.value = match < 0 ? "" : String(match);
+    load.disabled = !preset.value;
+    note.textContent = choices.length ? "" : "Choose a Girl and Frame to see their presets.";
+  }
+  for (const select of [girl, frame]) select.addEventListener("change", () => {
+    refreshProfiles();
+    reroll.disabled = !profiles().length;
+  });
+  preset.addEventListener("change", () => {
+    load.disabled = !preset.value;
+    note.textContent = preset.value ? "Load the profile to replace the current fields." : "";
+  });
+
+  const dossier = element("section");
+  const portrayal = element("section");
+  const tabs = element("nav");
+  tabs.className = "enrollment-steps";
+  tabs.setAttribute("aria-label", "AI Pilot enrollment sections");
+  const sections = [["Dossier", dossier], ["Portrayal", portrayal]].map(([name, page]) => {
+    page.className = "ai-pilot-fields";
+    page.id = "ai-pilot-page-" + name.toLowerCase();
+    const tab = element("button", name);
+    tab.type = "button";
+    tab.setAttribute("aria-controls", page.id);
+    tab.addEventListener("click", () => openSection(page));
+    tabs.append(tab);
+    return {page, tab};
+  });
+  function openSection(active) {
+    for (const {page, tab} of sections) {
+      page.hidden = page !== active;
+      if (page === active) tab.setAttribute("aria-current", "step");
+      else tab.removeAttribute("aria-current");
+    }
+  }
+
+  const edits = {};
+  function inputRow(container, key, label, value, limit, {singleLine = false, lockable = false} = {}) {
+    const row = element("div");
+    row.className = "ai-pilot-form-field";
+    const heading = element("div");
+    heading.className = "ai-pilot-field-heading";
+    const title = element("label", label);
+    title.className = "field";
+    const input = element(singleLine ? "input" : "textarea");
+    input.id = title.htmlFor = "ai-pilot-field-" + key;
+    input.value = value ?? "";
+    input.maxLength = limit;
+    if (!singleLine) input.rows = 3;
+    heading.append(title);
+    let lock;
+    if (lockable) {
+      const keep = element("label");
+      keep.className = "field ai-pilot-lock";
+      lock = element("input");
+      lock.type = "checkbox";
+      lock.setAttribute("aria-label", "Keep " + label.toLowerCase() + " on reroll");
+      keep.append(lock, "Keep");
+      heading.append(keep);
+    }
+    row.append(heading, input);
+    container.append(row);
+    return {input, lock};
+  }
+  const callsignPair = element("div");
+  callsignPair.className = "ai-pilot-pair";
+  const {input:callsign} = inputRow(callsignPair, "callsign", "Callsign", draft.callsign, 100, {singleLine:true});
+  callsign.required = true;
+  edits.vibe = inputRow(callsignPair, "vibe", "Vibe", current.vibe, 60, {singleLine:true, lockable:true});
+  dossier.append(callsignPair);
+  const {input:concept} = inputRow(dossier, "concept", "Background", draft.concept, 400);
+  const voicePair = element("div");
+  voicePair.className = "ai-pilot-pair";
+  edits.initiative = inputRow(voicePair, "initiative", "When it steps in", current.initiative, 400);
+  edits.voice = inputRow(voicePair, "voice", "Voice", current.voice, 1000, {lockable:true});
+  dossier.append(voicePair);
+  const reroll = element("button", "Reroll unlocked traits");
+  reroll.type = "button";
+  const tools = element("div");
+  tools.className = "ai-pilot-reroll";
+  const rerollNote = element("p", "Keep selected traits when rerolling.");
+  rerollNote.className = "ai-pilot-profile-status";
+  tools.append(rerollNote, reroll);
+  portrayal.append(tools);
+  edits.archetype = inputRow(portrayal, "archetype", "Archetype", current.archetype, 60, {singleLine:true});
+  const traits = element("div");
+  traits.className = "ai-pilot-pair";
+  for (const [key, label, limit] of [
+    ["approach", "Typical first move", 1000], ["pressure", "Under pressure", 500],
+    ["repair", "After a mistake", 400], ["value", "What it values", 500],
+    ["fear", "What it fears", 500], ["contradiction", "Contradiction", 500], ["goal", "Personal goal", 400],
+  ]) edits[key] = inputRow(traits, key, label, current[key], limit, {lockable:true});
+  portrayal.append(traits);
+  load.addEventListener("click", () => {
+    const profile = profiles()[preset.value];
+    if (!profile) callsign.value = "";
+    concept.value = profile?.concept ?? "";
+    for (const [key, {input, lock}] of Object.entries(edits)) {
+      input.value = profile?.portrayal[key] ?? "";
+      if (lock) lock.checked = false;
+    }
+    note.textContent = profile ? profile.portrayal.archetype + " loaded" : "Custom draft opened";
+    feedback.textContent = "";
+  });
+  reroll.addEventListener("click", () => {
+    const pool = profiles();
+    for (const [key, {input, lock}] of Object.entries(edits)) {
+      if (!lock || lock.checked) continue;
+      const alternatives = [...new Set(pool.map(({portrayal}) => portrayal[key]))]
+        .filter(value => input.value !== value);
+      if (alternatives.length) input.value = pickPilotOption(alternatives);
+    }
+    note.textContent = "Unlocked traits rerolled.";
+  });
+  const file = element("button", editing ? "Update campaign plan draft" : "Add to campaign plan");
+  file.type = "submit";
+  file.className = "primary";
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (!panel.isConnected) {
+      feedback.textContent = "Campaign Setup changed. Reopen the pilot draft to continue.";
+      return;
+    }
+    const name = callsign.value.trim();
+    if (!name) {
+      openSection(dossier);
+      feedback.textContent = "Enter the Pilot’s callsign.";
+      callsign.focus();
+      return;
+    }
+    const traits = {
+      girl_playbook: girl.value, frame_playbook: frame.value,
+      ...Object.fromEntries(Object.entries(edits).map(([key, {input}]) => [key, input.value.trim()])),
+    };
+    if (!onFile({callsign:name, concept:concept.value,
+      ...(Object.values(traits).some(Boolean) ? {portrayal:traits} : {}),
+    })) {
+      openSection(dossier);
+      feedback.textContent = "Choose a callsign that isn’t already in the AI Pilot list.";
+      callsign.focus();
+      return;
+    }
+    dialog.close();
+  });
+  form.addEventListener("invalid", event => {
+    if (event.target === callsign) {
+      openSection(dossier);
+      feedback.textContent = "Enter the Pilot’s callsign.";
+    }
+  }, true);
+  form.addEventListener("input", () => { feedback.textContent = ""; });
+  form.append(pairing, picker, note, tabs, dossier, portrayal, file);
+  fields.replaceChildren(form);
+  feedback.textContent = "";
+  document.getElementById("ai-pilot-enrollment-state").textContent = editing ? "Editing draft" : "Draft";
+  refreshProfiles(current.archetype);
+  reroll.disabled = !profiles().length;
+  openSection(dossier);
+  dialog.addEventListener("close", () => {
+    if (!dialog.open && form.parentElement === fields) {
+      fields.replaceChildren();
+      feedback.textContent = "";
+    }
+  }, {once:true});
+  dialog.showModal();
+}
+
+function pickPilotOption(options) {
+  return options[Math.floor(Math.random() * options.length)];
+}
+
+function mountAIPilotRoster(panel, state) {
+  const pilots = [...(state.seats?.ai_pilots ?? [])];
+  const generator = state.pilot_generator ?? {};
+  const girlTypes = generator.girl_types ?? {};
+  const frameTypes = generator.frame_types ?? {};
+  const roster = element("section");
+  roster.className = "ai-pilot-roster";
+  const list = element("ol");
+  list.setAttribute("aria-label", "Planned AI Pilots");
+  const actions = element("div");
+  actions.className = "actions";
+  const add = element("button", "Add AI Pilot");
+  const generate = element("button", "Generate AI Pilot");
+  for (const button of [add, generate]) {
+    button.type = "button";
+    button.setAttribute("aria-haspopup", "dialog");
+  }
+  function open(index, draft) {
+    editAIPilot(panel, generator, draft, index < pilots.length, record => {
+      if (pilots.some((pilot, i) => i !== index && pilot.callsign.toLowerCase() === record.callsign.toLowerCase())) {
+        return false;
+      }
+      pilots[index] = record;
+      render();
+      return true;
+    });
+  }
+  function render() {
+    list.replaceChildren(...pilots.map((pilot, i) => {
+      const row = element("li");
+      row.className = "stamped-row";
+      const label = element("div");
+      label.className = "ai-pilot-summary";
+      const portrayal = pilot.portrayal ?? {};
+      const summary = [girlTypes[portrayal.girl_playbook], frameTypes[portrayal.frame_playbook],
+        portrayal.archetype].filter(Boolean).join(" · ");
+      label.append(element("strong", pilot.callsign));
+      if (summary) label.append(element("small", summary));
+      const edit = element("button", "Edit");
+      edit.type = "button";
+      edit.setAttribute("aria-label", "Edit " + pilot.callsign);
+      edit.setAttribute("aria-haspopup", "dialog");
+      edit.addEventListener("click", () => open(i, pilot));
+      const remove = element("button", "Remove");
+      remove.type = "button";
+      remove.setAttribute("aria-label", "Remove " + pilot.callsign);
+      remove.addEventListener("click", () => {
+        pilots.splice(i, 1);
+        render();
+        add.focus();
+      });
+      row.append(label, edit, remove);
+      return row;
+    }));
+    list.hidden = !pilots.length;
+    add.disabled = generate.disabled = pilots.length >= state.limit;
+  }
+  add.addEventListener("click", () => open(pilots.length, {}));
+  generate.addEventListener("click", () => {
+    const profiles = aiPilotProfiles(pickPilotOption(Object.keys(girlTypes)), pickPilotOption(Object.keys(frameTypes)));
+    const used = new Set(pilots.map(pilot => pilot.callsign.toLowerCase()));
+    const available = (generator.callsigns ?? []).filter(name => !used.has(name.toLowerCase()));
+    let number = 1;
+    while (used.has("pilot " + number)) number += 1;
+    const callsign = pickPilotOption(available) ?? "Pilot " + number;
+    open(pilots.length, {...pickPilotOption(profiles), callsign});
+  });
+  actions.append(add);
+  if (Object.keys(girlTypes).length && Object.keys(frameTypes).length) actions.append(generate);
+  roster.append(element("h4", "AI Pilots"), list, actions);
+  panel.append(roster);
+  render();
+  return () => pilots;
 }
 
 function setupSection(parent, title, id) {
@@ -1889,7 +2168,8 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     if (state.facilitator) plan.append(element("p", (state.bot_managed && !state.plan_approved ? "Proposed facilitator · " : "Facilitator · ") + member(state.facilitator) +
       (state.facilitator === state.handler_ready ? " · Also controls the Handler" :
         state.facilitator_only ? " · Facilitator only" : " · Also plays a Pilot")));
-    for (const pilot of state.seats?.ai_pilots ?? []) {
+    const canDraftPlan = (isHandler || state.can_edit_plan) && !open;
+    for (const pilot of canDraftPlan ? [] : (state.seats?.ai_pilots ?? [])) {
       const portrayal = timeForm(plan, "Planned AI Pilot · " + pilot.callsign);
       if (pilot.concept) portrayal.append(element("p", pilot.concept));
       const labels = {girl_playbook: "Girl playbook", frame_playbook: "Frame",
@@ -1910,7 +2190,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         vote(voting, "the campaign plan", "session-zero-plan-vote", state.plan_proposal, state.own_plan_approval);
       }
     }
-    if ((isHandler || state.can_edit_plan) && !open) {
+    if (canDraftPlan) {
       const panel = timeForm(plan, "Draft campaign plan");
       const facilitator = setupChoices("setup-facilitator", "Facilitator",
         state.members.map(id => [id, member(id) + (id === state.handler_ready ? " · Handler controller" : "")]),
@@ -2005,121 +2285,11 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
           ? {starting_status:{ace:ace.value,dog:dog.value}} : {};
       }
       const goals = textArea(panel, "Shared short-term goals", state.goals, 800);
-      const pilots = [];
-      const list = element("div");
-      panel.append(list);
-      const generator = state.pilot_generator ?? {portrayals: [], callsigns: []};
-      let deck = [];
-      const traits = {
-        vibe: "Vibe",
-        voice: "Voice",
-        approach: "Typical first move",
-        pressure: "Under pressure",
-        repair: "After a mistake",
-        value: "What they value",
-        fear: "What they fear",
-        contradiction: "Contradiction",
-        goal: "Personal goal",
-      };
-      const pick = choices => choices[Math.floor(Math.random() * choices.length)];
-      function nextArchetype(previous) {
-        if (!deck.length) deck = [...generator.portrayals];
-        const choices = deck.filter(item => item.archetype !== previous);
-        const next = pick(choices.length ? choices : deck);
-        deck.splice(deck.indexOf(next), 1);
-        return next;
-      }
-
-      function unusedCallsign() {
-        const used = new Set(pilots.map(pilot => pilot.callsign.value.trim().toLowerCase()));
-        const names = generator.callsigns.filter(name => !used.has(name.toLowerCase()));
-        if (names.length) return pick(names);
-        let number = 1;
-        while (used.has("pilot " + number)) number += 1;
-        return "Pilot " + number;
-      }
-
-      function addPilot(saved) {
-        const slot = element("fieldset");
-        slot.append(element("legend", "AI Pilot"));
-        const [label, callsign] = field("AI Pilot callsign", saved?.callsign);
-        callsign.maxLength = 100;
-        slot.append(label);
-        const concept = textArea(slot, "AI Pilot background", saved?.concept, 400, false);
-        const editor = timeForm(slot, "Edit AI Pilot personality");
-        const archetypes = generator.portrayals.map(item => item.archetype);
-        const savedArchetype = saved?.portrayal?.archetype;
-        if (savedArchetype && !archetypes.includes(savedArchetype)) archetypes.push(savedArchetype);
-        const [archetypeLabel, archetype] = choiceField("AI Pilot archetype",
-          archetypes.map(name => [name, name]), savedArchetype);
-        const [girlLabel, girl] = choiceField("Girl playbook",
-          Object.entries(generator.girl_types ?? {}), saved?.portrayal?.girl_playbook);
-        const [frameLabel, frame] = choiceField("Frame playbook",
-          Object.entries(generator.frame_types ?? {}), saved?.portrayal?.frame_playbook);
-        archetype.setAttribute("aria-label", "AI Pilot archetype");
-        editor.append(girlLabel, frameLabel, archetypeLabel);
-        const initiative = textArea(editor, "When this Girl steps in", saved?.portrayal?.initiative, 400, false);
-        const edits = Object.entries(traits).map(([key, label]) => {
-          const input = textArea(editor, label, saved?.portrayal?.[key], key === "vibe" ? 60 : 400, false);
-          const keepLabel = element("label", "Keep " + label.toLowerCase() + " on reroll");
-          const lock = element("input");
-          lock.type = "checkbox";
-          keepLabel.prepend(lock);
-          editor.append(keepLabel);
-          return {key, input, lock};
-        });
-        editor.append(button("Use selected archetype", () => {
-          const preset = generator.portrayals.find(item => item.archetype === archetype.value);
-          if (!preset) throw new Error("Choose an AI Pilot archetype first.");
-          for (const edit of edits) if (!edit.lock.checked) edit.input.value = preset[edit.key];
-        }), button("Reroll unlocked traits", () => {
-          const pool = generator.portrayals;
-          for (const edit of edits) {
-            if (edit.lock.checked) continue;
-            const choices = pool.map(item => item[edit.key]).filter(value => value !== edit.input.value);
-            if (choices.length) edit.input.value = pick(choices);
-          }
-        }));
-        const entry = {
-          callsign,
-          save() {
-            const portrayal = {
-              archetype: archetype.value, girl_playbook: girl.value,
-              frame_playbook: frame.value, initiative: initiative.value.trim(),
-            };
-            for (const {key, input} of edits) portrayal[key] = input.value.trim();
-            return {
-              callsign: callsign.value,
-              concept: concept.value,
-              ...(Object.values(portrayal).some(Boolean) ? {portrayal} : {}),
-            };
-          },
-        };
-        pilots.push(entry);
-        slot.append(button("Remove AI Pilot", () => {
-          pilots.splice(pilots.indexOf(entry), 1);
-          slot.remove();
-        }));
-        list.append(slot);
-      }
-      for (const pilot of state.seats?.ai_pilots ?? []) addPilot(pilot);
-      panel.append(button("Add AI Pilot", () => {
-        if (pilots.length >= state.limit) throw new Error("The AI Pilot list is full.");
-        addPilot();
-      }));
-      if (generator.portrayals.length) panel.append(button("Generate AI Pilot", () => {
-        if (pilots.length >= state.limit) throw new Error("The AI Pilot list is full.");
-        const last = pilots.at(-1)?.save().portrayal?.archetype;
-        addPilot({callsign: unusedCallsign(), portrayal: {
-          ...nextArchetype(last),
-          girl_playbook: pick(Object.keys(generator.girl_types ?? {})) ?? "",
-          frame_playbook: pick(Object.keys(generator.frame_types ?? {})) ?? "",
-        }});
-      }));
+      const plannedPilots = mountAIPilotRoster(panel, state);
       sessionZeroSave(panel, "Save campaign plan for approval", "session-zero-plan", () => ({
         revision, difficulty: difficultyId(), goals: goals.value, facilitator: facilitatorId(),
         facilitator_only: only.checked,
-        seats: {player_count: seatCount(), ai_pilots: pilots.map(pilot => pilot.save())},
+        seats: {player_count: seatCount(), ai_pilots: plannedPilots()},
         ...startingScenario?.(),
         ...startingStatus?.(),
       }));

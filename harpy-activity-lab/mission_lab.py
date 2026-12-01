@@ -205,6 +205,7 @@ UI_FILES = (
     "communications-ui.js",
     "director-trial.js",
     "p2-desk.js",
+    "ai-pilot-profiles.js",
     "character-sheet-ui.js",
     "character-draft-ui.js",
     "character-sheets/harpyengine-sheets.mjs",
