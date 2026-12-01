@@ -1,5 +1,28 @@
 # M3 acceptance — scoped, implementation not yet certified
 
+## Keep Your Head in both workspaces — 2026-11-30
+
+A player appointed as Handler can start Keep Your Head in Pilot mode using
+their active Pilot and the selected scene. The acting Pilot's participant
+choices appear in Pilot mode. Rulings and Tag adjudication stay with the
+assigned reviewer. The Activity checks the original choice, owner, and scene
+before handing the response to HarpyEngine.
+
+The synthetic API regression rejected a wrong role and a second account,
+recovered the pending ruling after restarting the host, and preserved one
+`4 + 4 = 8` receipt through retries. The desktop Activity simulator opened the
+same receipt with Review as Handler and returned to it in Pilot mode. A new
+390 px simulated sign-in recovered the original roll and the filed ruling.
+
+```text
+python -B -m pytest -q --tb=short harpy-activity-lab/test_handler_pilot_view.py harpy-activity-lab/test_handler_scene_choices.py harpy-activity-lab/test_scene_lessons.py harpy-activity-lab/test_scene_beneath_followups.py tests/test_dual_role_setup.py
+36 passed in 161.04s in the focused scene regression
+```
+
+After splitting Tag adjudication from participant choices, the two targeted
+tests in `test_handler_pilot_view.py` passed in 21.86s. Ruff and JavaScript
+syntax checks passed.
+
 ## Player Handler enrollment — 2026-11-30
 
 A player appointed as Handler is prompted to file a Handler sheet in the
@@ -11,7 +34,7 @@ The same account enrolled and activated a separate Pilot, received Status, and
 posted under the Pilot callsign. Both records survived re-sign-in and a test
 host restart. A different pilot could neither view nor save the Handler's
 draft. The old warning about Pilot activation and Status was removed.
-Keep Your Head still rejected the appointed Handler in Activity Pilot mode.
+That revision still rejected the appointed Handler's Keep Your Head in Pilot mode.
 The native engine suite did allow the dual-role Pilot to start and resolve
 Flirt with the other Pilot's own choice.
 
