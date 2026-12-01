@@ -158,11 +158,16 @@ sys.argv = [str(candidate / 'mission_lab.py')]
 sys.path.insert(0, str(candidate))
 import mission_lab as mission
 mission.RUNTIME = runtime
+from discord_test_host import FixedTacticalDice
 if local:
-    from discord_test_host import FixedTacticalDice
     dice = FixedTacticalDice(*map(tuple, json.loads(rolls))) if rolls else None
     mission.serve(mission.open_campaign('local-invites'), 0, True, scene_dice=dice)
     raise SystemExit
+if rolls:
+    enable_plays = mission.PlayerSetup.enable_scene_plays
+    def fixed_plays(self, dice=None, **options):
+        enable_plays(self, FixedTacticalDice(*map(tuple, json.loads(rolls))), **options)
+    mission.PlayerSetup.enable_scene_plays = fixed_plays
 from discord_test_host import CONFIG, IDENTITIES, managed_campaign_fixture, managed_discord_request
 from discord_session import DiscordSessions
 IDENTITIES['role-pilot'] = tester

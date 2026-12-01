@@ -705,6 +705,54 @@ class PlayerSetup:
                 rooms[SCENE] = (RELAY["id"], RELAY["name"])
         return rooms
 
+    def handler_scene_choices(self, viewer, rooms, *, references_only=False):
+        return [
+            card | {"room": rooms[card["channel"]][0], "room_name": rooms[card["channel"]][1]}
+            for card in self.scene_plays.handler_choices(viewer, references_only=references_only)
+            if card["channel"] in rooms
+        ]
+
+    def handler_workspace(self, account, state):
+        """Read the signed-in participant's rooms using the ordinary transcript audience."""
+        pilot_callsigns = {identity: sheet.callsign for identity, sheet in state.sheets.items()}
+        active_pilot = str(account.user_id) in pilot_callsigns
+        rooms = [
+            room
+            for room in self.scene_directory_rooms(account, pilot_callsigns)
+            if room["joined"] and (active_pilot or room["kind"] == "introduction")
+        ]
+        if active_pilot and self.relay_member(account):
+            pilots = self.game.scene_info(account, SCENE).get("pilots", ())
+            rooms.insert(
+                0, RELAY | {"joined": True, "_channel": SCENE, "pilot_ids": list(map(str, pilots))}
+            )
+        channels = set()
+        artwork = self.records.artwork()
+        for room in rooms:
+            channel = room.pop("_channel")
+            if channel is not None and room.get("archived_at") is None:
+                channels.add(str(channel))
+            room.update(
+                can_end=False,
+                can_invite=False,
+                can_post=room.get("can_post", True) and room.get("archived_at") is None,
+                artwork=artwork.get(("scene", room["id"])),
+            )
+        visible = {identity for room in rooms for identity in room["pilot_ids"]}
+        return {
+            "directory": {"rooms": rooms, "locations": scene_locations(rooms)},
+            "scene_pilots": [
+                {
+                    "id": identity,
+                    "callsign": sheet.callsign,
+                    "status": public_sheet(sheet, state).get("rank"),
+                    "artwork": artwork.get(("pilot", sheet.character_id)),
+                }
+                for identity, sheet in state.sheets.items()
+                if identity in visible
+            ],
+        }, channels
+
     def specialist_assignments(self, viewer, state):
         rooms = self.handler_rooms()
         return [
@@ -1299,6 +1347,8 @@ class PlayerSetup:
                     if self.bound_roster
                     else None
                 )
+            persona = state.handler_persona
+            name = persona.draft.name if persona and persona.owner == viewer.user_id else None
             record = {
                 "stage": "handler",
                 "off_duty": self.off_duty.view(viewer),
@@ -1308,7 +1358,7 @@ class PlayerSetup:
                 "specialist_assignments": self.specialist_assignments(viewer, state)
                 if self.bound_roster
                 else [],
-                "callsign": (self.store.draft(viewer) or {}).get("callsign") or "Handler",
+                "callsign": name or (self.store.draft(viewer) or {}).get("callsign") or "Handler",
                 "communications": self.communication_view(viewer, state),
                 "bonds": [],
                 "live_bonds": live_bonds,
@@ -1357,26 +1407,9 @@ class PlayerSetup:
                         + SceneOrders(self.game, channel).view(viewer, room)
                     )
                 ]
-                record["handler_choices"] = [
-                    {
-                        **card,
-                        "room": rooms[card["channel"]][0],
-                        "room_name": rooms[card["channel"]][1],
-                    }
-                    for card in self.scene_plays.handler_choices(viewer)
-                    if card["channel"] in rooms
-                ]
+                record["handler_choices"] = self.handler_scene_choices(viewer, rooms)
             elif self.scene_plays and not self.scene_plays.handler_proxy:
-                rooms = self.handler_rooms()
-                record["handler_choices"] = [
-                    {
-                        **card,
-                        "room": rooms[card["channel"]][0],
-                        "room_name": rooms[card["channel"]][1],
-                    }
-                    for card in self.scene_plays.handler_choices(viewer)
-                    if card["channel"] in rooms
-                ]
+                record["handler_choices"] = self.handler_scene_choices(viewer, self.handler_rooms())
             if self.scene_plays:
                 cancellation_rooms = (
                     self.handler_rooms() if self.records else {SCENE: (RELAY["id"], RELAY["name"])}

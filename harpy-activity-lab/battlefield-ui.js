@@ -56,7 +56,7 @@ function account(title) {
   return [label(title, input), input];
 }
 
-export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork) {
+export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork, onWorkChanged, onMapReady) {
   const root = document.getElementById("tactical-panel");
   const board = document.getElementById("tactical-grid");
   const controls = document.getElementById("tactical-controls");
@@ -82,6 +82,40 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork)
   let target;
   let lastIntent;
   let state;
+  let workspace;
+  let perspective;
+  let mapKey;
+  let mapReference;
+  let incomingSelection;
+  const roleSelections = new Map();
+
+  function clearSelection() {
+    selection = frameSelection = destination = target = lastIntent = undefined;
+  }
+
+  function setPerspective(scope, role, callsign) {
+    const name = role === "handler" ? "Handler" : (callsign ? callsign + " · Pilot" : "Pilot");
+    document.getElementById("tactical-action-identity").textContent = "Acting as " + name;
+    if (workspace === scope && perspective === role) return;
+    if (workspace !== scope) {
+      roleSelections.clear();
+      mapReference = mapKey = undefined;
+    } else if (state) {
+      roleSelections.set(perspective, {
+        selection, frameSelection, destination, target, lastIntent,
+        revision:state.revision, turn:state.encounter?.turn,
+      });
+    }
+    workspace = scope;
+    perspective = role;
+    clearSelection();
+    incomingSelection = roleSelections.get(role);
+    state = undefined;
+    generation++;
+    for (const panel of [board, controls, receipt, toolbar, playFields, menuOptions]) panel.replaceChildren();
+    turnStrip.hidden = true;
+    if (visible) reload();
+  }
   function status(message) {
     feedback.textContent = message;
     playFeedback.textContent = message;
@@ -104,6 +138,14 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork)
     try {
       let latest = await read();
       if (!visible || pass !== generation) return;
+      const key = JSON.stringify([latest.board, latest.facility?.floor, latest.encounter?.id]);
+      if (mapKey !== key) mapReference = undefined;
+      mapKey = key;
+      const saved = incomingSelection;
+      if (saved && saved.revision === latest.revision && saved.turn === latest.encounter?.turn) {
+        ({selection, frameSelection, destination, target, lastIntent} = saved);
+      }
+      incomingSelection = undefined;
       const move = latest.actions.find(item => item.id === "move");
       if (selection === "move" && move) {
         const previous = state?.actions.find(item => item.id === "move");
@@ -126,6 +168,7 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork)
         render();
         updateRoster(state.roster ?? [], state.title);
       }
+      onMapReady();
       poll();
       return true;
     } catch (error) {
@@ -149,6 +192,7 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork)
   async function submit(path, body) {
     if (working) return;
     working = true;
+    onWorkChanged();
     clearTimeout(timer);
     const active = [root, playDialog, document.getElementById("utility-dialog")]
       .flatMap(group => [...group.querySelectorAll(":is(button, select, input, textarea):not(:disabled)")]);
@@ -181,6 +225,7 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork)
       status(advanced ? "" : error.message);
     } finally {
       working = false;
+      onWorkChanged();
       for (const element of active) element.disabled = false;
       poll();
     }
@@ -285,6 +330,11 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork)
     const destinations = action?.id === "move" && action.range.cells
       ? new Set(action.range.cells.map(cell => cell.join(","))) : null;
     const cells = [];
+    const markReference = (tile, cell) => {
+      board.querySelector("[data-map-reference]")?.removeAttribute("data-map-reference");
+      tile.setAttribute("data-map-reference", "");
+      mapReference = cell.join();
+    };
     for (let y = minY; y <= maxY; y++) {
       for (let x = minX; x <= maxX; x++) {
         const cell = [x, y];
@@ -309,15 +359,18 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork)
         tile.toggleAttribute("data-active-unit", currentActor);
         tile.toggleAttribute("data-reachable", Boolean(reachable));
         tile.toggleAttribute("data-valid-target", Boolean(validActor));
+        tile.toggleAttribute("data-map-reference", cell.join() === mapReference);
         tile.setAttribute("aria-label", ["Cell " + x + ", " + y, terrain !== "." && terrainNames[terrain],
           place?.name, ...here.map(actor => actor.label), currentActor && "Active unit",
-          reachable && "Reachable", validActor && "Valid target"].filter(Boolean).join(" · "));
+          reachable && "Reachable", validActor && "Valid target",
+          cell.join() === mapReference && "Map reference"].filter(Boolean).join(" · "));
         if (action?.id === "move" && destination?.join() === cell.join() || validActor && target === validActor.id) {
           tile.setAttribute("aria-pressed", "true");
         }
         tile.append(node("span", `${x}, ${y}`, "cell-coordinate"));
         if (place) tile.append(node("span", place.name, "cell-location"));
         tile.addEventListener("click", () => {
+          markReference(tile, cell);
           if (validActor) {
             target = validActor.id;
             if (selectCell) {
@@ -340,7 +393,10 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork)
           if (isPilot) {
             token.type = "button";
             token.setAttribute("aria-label", "Open pilot file for " + actor.label);
-            token.addEventListener("click", () => openPilot(actor.id));
+            token.addEventListener("click", () => {
+              markReference(tile, cell);
+              openPilot(actor.id);
+            });
           }
           if (actor.core_exposed) token.append(node("small", " · Core exposed"));
           tokens.append(token);
@@ -1199,6 +1255,8 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork)
   }
 
   return {
+    setPerspective,
+    busy: () => working,
     async openFramePlay(id) {
       if (!await reload()) return;
       if (!state.frame_work?.some(card => card.id === id && card.operations?.length)) {

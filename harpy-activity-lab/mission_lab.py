@@ -146,6 +146,8 @@ SETUP_WRITE = (
 )
 SETUP_WRITE_LIMITS = {
     "opening-save": 96_000,
+    "persona-save": 192_000,
+    "persona-notes": 48_000,
     "facilitator-persona-save": 192_000,
     "facilitator-persona-notes": 48_000,
     # A supplementary character can use twelve bytes when escaped in JSON.
@@ -1613,12 +1615,14 @@ def serve(
                 else [],
             }
 
-        def handler_speech(self, campaign, viewer, key, message, *, room=None, review=None):
+        def handler_speech(
+            self, campaign, viewer, key, message, *, room=None, review=None, acting=False
+        ):
             setup = campaign.setup
             with setup.store.engine.connect() as c:
                 setup.game.authorize(c, viewer, game=False)
                 if not (
-                    may_review(c, setup.game, viewer)
+                    (not acting and may_review(c, setup.game, viewer))
                     or HandlerControl(setup.store).allows(c, viewer)
                     or viewer == setup.handler
                 ):
@@ -2484,6 +2488,7 @@ def serve(
             elif path == "/api/player-setup":
                 try:
                     _, viewer = self.session()
+                    account = self.handler_operator or viewer
                     query = parse_qs(request.query, keep_blank_values=True)
                     pilot_mode = (
                         bound_roster and viewer == handler and query.get("perspective") == ["pilot"]
@@ -2512,7 +2517,6 @@ def serve(
                             state = load_state(connection, setup.store.campaign_id)
                         record["communications"] = setup.communication_view(viewer, state)
                     if campaign.managed:
-                        account = self.handler_operator or viewer
                         with setup.store.engine.connect() as connection:
                             control = HandlerControl(setup.store)
                             can_operate = control.allows(connection, account)
@@ -2520,9 +2524,19 @@ def serve(
                             can_file = can_review and may_file_handler_sheet(
                                 connection, setup.store, account
                             )
+                            handler_creation = HandlerCreationService(setup.store)
+                            if (
+                                not self.handler_operator
+                                and viewer == handler
+                                and viewer.user_id != setup.store.policy.application_id
+                                and record["stage"] == "handler"
+                            ):
+                                record["handler_enrollment"] = handler_creation.enrollment(
+                                    connection, viewer
+                                )
                             relationships = [
                                 item
-                                for item in HandlerCreationService(setup.store)._tasks(
+                                for item in handler_creation._tasks(
                                     connection, account, history=True
                                 )
                                 if item.get("incoming")
@@ -2545,6 +2559,47 @@ def serve(
                             can_file_handler_sheet=can_file,
                             handler_relationships=relationships,
                         )
+                        if self.handler_operator:
+                            workspace, channels = setup.handler_workspace(account, state)
+                            record.update(workspace)
+                            record["communications"] = setup.communication_view(account, state)
+                            handler_choices = record.get("handler_choices", ())
+                        elif can_operate:
+                            mapped = setup.handler_rooms()
+                            handler_choices = setup.handler_scene_choices(
+                                handler, mapped, references_only=True
+                            )
+                            joined = (
+                                {
+                                    room["id"]
+                                    for room in record["directory"]["rooms"]
+                                    if room["joined"] and room.get("archived_at") is None
+                                }
+                                if record["stage"] == "active"
+                                else set()
+                            )
+                            channels = {
+                                str(channel)
+                                for channel, (room, _) in mapped.items()
+                                if room in joined
+                            }
+                            record["handler_review_links"] = [
+                                {
+                                    "room": card["room"],
+                                    "receipt": card["receipt"],
+                                    "choice": card["choice"]["id"],
+                                }
+                                for card in handler_choices
+                                if card["room"] in joined
+                                and account.user_id in card["participants"]
+                            ]
+                        if can_operate:
+                            record["scene_decision_counts"] = {
+                                "pilot": setup.scene_plays.pilot_scene_decision_count(
+                                    account, channels
+                                ),
+                                "handler": len(handler_choices),
+                            }
                         if can_review or can_operate or account == handler:
                             rooms = (record.get("directory") or {}).get("rooms")
                             if rooms is None:
@@ -2558,8 +2613,6 @@ def serve(
                                 for room in rooms
                                 if room["joined"] and room.get("archived_at") is None
                             ]
-                        if self.handler_operator:
-                            record["communications"] = setup.communication_view(account, state)
                     self.send_json(
                         HTTPStatus.OK,
                         record
@@ -2569,19 +2622,13 @@ def serve(
                                 if self.handler_operator
                                 else f"{setup.store.campaign_id}:{viewer.user_id}"
                             ),
+                            "workspace": f"{setup.store.campaign_id}:{account.user_id}",
                             "handler_account": bound_roster and viewer == handler,
                             "perspective": "pilot"
                             if pilot_mode
                             else "handler"
                             if viewer == handler
                             else "pilot",
-                            "handler_pilot_notice": (
-                                "The current engine excludes the Handler account from Pilot "
-                                "activation and Status ranks. You can prepare your own draft here; "
-                                "playing it requires native dual-role support."
-                            )
-                            if pilot_mode and record["stage"] != "active"
-                            else None,
                         },
                     )
                 except SignInError as error:
@@ -2796,7 +2843,13 @@ def serve(
                             and re.fullmatch(r"relay|[0-9a-f]{16}", data["room"])
                         ):
                             result = self.handler_speech(
-                                campaign, session[1], key, data["text"], room=data["room"]
+                                campaign,
+                                session[1],
+                                key,
+                                data["text"],
+                                room=data["room"],
+                                acting=parse_qs(request_path.query).get("perspective")
+                                == ["handler"],
                             )
                         elif data.keys() == {"review", "text"} and isinstance(data["review"], str):
                             result = self.handler_speech(
