@@ -1,0 +1,87 @@
+"""Select and run the affected offline Activity checks for a main push."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ACTIVITY = "harpy-activity-lab/"
+INTEGRATION = "integrations/activity/tests/"
+# Shared UI/HTTP paths need a workflow smoke in addition to matched specific checks.
+WORKSPACE = {
+    ACTIVITY + "test_handler_pilot_view.py",
+    ACTIVITY + "test_campaign_role_access.py",
+    ACTIVITY + "test_bot_enrollment.py",
+}
+UPDATER = {
+    ACTIVITY + "test_activity_updater.py",
+    ACTIVITY + "test_stage_verified_main.py",
+}
+
+
+def select(paths):
+    tests = set()
+    js = False
+    for path in paths:
+        name = Path(path).name
+        if (
+            path.startswith((ACTIVITY, INTEGRATION))
+            and name.startswith("test_")
+            and name.endswith(".py")
+        ):
+            if Path(path).is_file():
+                tests.add(path)
+        elif path.startswith(ACTIVITY) and name in (
+            "activity_updater.py",
+            "activity_maintenance.py",
+            "activity_release.py",
+            "stage_verified_main.py",
+        ):
+            tests.update(UPDATER)
+        elif path.startswith(ACTIVITY) and name.endswith((".js", ".cjs", ".css", ".html")):
+            js = True
+            tests.update(WORKSPACE)
+        elif path.startswith((ACTIVITY, "src/girlframe/", "integrations/activity/")):
+            tests.update(WORKSPACE)
+            related = ACTIVITY + "test_" + Path(path).stem + ".py"
+            if Path(related).is_file():
+                tests.add(related)
+        elif path in (
+            ".github/workflows/activity-release.yml",
+            ".github/workflows/ci.yml",
+            "tools/focused_activity_release.py",
+        ):
+            tests.update(UPDATER)
+    return sorted(tests), js
+
+
+def main():
+    base = os.environ["COMPARE_BASE"]
+    if len(base) != 40 or not set(base) <= set("0123456789abcdef") or not int(base, 16):
+        raise SystemExit("An exact previous main SHA is required for a focused release.")
+    paths = (
+        subprocess.check_output(
+            ["git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD"],
+        )
+        .decode()
+        .split("\0")
+    )
+    tests, js = select(paths)
+    print(f"Activity scope from {base}: {tests or 'no affected Activity paths'}", flush=True)
+    if tests:
+        subprocess.run([sys.executable, "-m", "pytest", "-q", *tests], check=True)
+    if js:
+        for path in paths:
+            if path.startswith(ACTIVITY) and Path(path).is_file():
+                if path.endswith(".js"):
+                    subprocess.run(
+                        ["node", "--input-type=module", "--check"],
+                        input=Path(path).read_bytes(),
+                        check=True,
+                    )
+                elif path.endswith(".cjs"):
+                    subprocess.run(["node", "--check", path], check=True)
+
+
+if __name__ == "__main__":
+    main()

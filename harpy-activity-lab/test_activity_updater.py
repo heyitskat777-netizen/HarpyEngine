@@ -880,3 +880,35 @@ def test_failed_rollback_keeps_admission_closed_and_retains_evidence(install, mo
     assert (directory / status["backup"] / "backup.json").is_file()
     with pytest.raises(MaintenanceError, match="maintenance-in-progress"):
         host.apply(NEXT, quiet_seconds=1)
+
+
+@pytest.mark.parametrize("major", (False, True))
+def test_explicit_release_scope_must_have_matching_exact_checks(major):
+    run, _ = evidence()
+    run["event"] = "workflow_dispatch" if major else "push"
+    marker = "Major release selected" if major else "Minor release selected"
+    required = (updater.REQUIRED if major else updater.FOCUSED_REQUIRED) | {
+        "release-target": {"Require main release target", marker}
+    }
+    jobs = [
+        {
+            "name": name,
+            "status": "completed",
+            "conclusion": "success",
+            "steps": [{"name": step, "conclusion": "success"} for step in steps],
+        }
+        for name, steps in required.items()
+    ]
+    verified_run(run, jobs, repository="owner/repo", sha=NEXT)
+    jobs[-1]["steps"].append(
+        {
+            "name": "Minor release selected" if major else "Major release selected",
+            "conclusion": "success",
+        }
+    )
+    with pytest.raises(MaintenanceError, match="conflicting"):
+        verified_run(run, jobs, repository="owner/repo", sha=NEXT)
+    jobs[-1]["steps"].pop()
+    jobs[0]["steps"].pop()
+    with pytest.raises(MaintenanceError, match="Missing"):
+        verified_run(run, jobs, repository="owner/repo", sha=NEXT)

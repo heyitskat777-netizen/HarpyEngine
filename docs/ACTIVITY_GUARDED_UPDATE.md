@@ -99,3 +99,16 @@ The hosted Windows rehearsal uses disposable Task Scheduler, DPAPI fixture
 settings, two synthetic stores, and offline substitutes for Discord and GitHub
 verification responses. It does not test the installed private launcher on the
 user's desktop or the behavior of a real Discord client.
+
+### Release selection and Windows download
+
+A push to main runs the focused Foundation checks and affected Activity checks before packaging the
+exact commit. To verify a major release, run **Verified Activity release** manually on main with
+`major_release` checked. The resulting major run takes precedence over a minor run for the same
+commit; a failed major run cannot silently fall back to a previously successful minor run.
+
+The Windows stage-only entry point can use the existing Git Credential Manager sign-in under the
+scheduled task's Windows user to fetch the exact verified Actions archive. It does not request a
+new sign-in, persist a token, forward the Authorization header to the archive redirect, or open
+the maintenance gate. A missing credential or ongoing CI is reported without updating the service.
+The download is checked against the Actions digest and the package manifest before staging.

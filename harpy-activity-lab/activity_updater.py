@@ -39,6 +39,20 @@ REQUIRED = {
     },
     "package": {"Build SHA-bound Activity and engine"},
 }
+FOCUSED_REQUIRED = {
+    "verification / offline-foundation": {
+        "Select verification scope",
+        "Lint, format and applicable types",
+        "Focused expected gameplay",
+        "Runtime rules contract",
+        "Publishable file and manifest check",
+    },
+    "verification / offline-activity": {
+        "Verify checkout provenance",
+        "Focused Activity regression",
+    },
+    "package": REQUIRED["package"],
+}
 DATABASE_SUFFIXES = {".db", ".sqlite", ".sqlite3"}
 SIDECARS = ("-journal", "-wal", "-shm")
 BACKUP_FORMAT = "harpyengine-activity-update-backup-v1"
@@ -47,7 +61,7 @@ BACKUP_FORMAT = "harpyengine-activity-update-backup-v1"
 class EvidencePending(MaintenanceError):
     def __init__(self, sha):
         self.sha = sha
-        super().__init__("The current main revision has no completed full release evidence.")
+        super().__init__("The current main revision has no completed release evidence.")
 
 
 class StopNotAttempted(MaintenanceError):
@@ -82,15 +96,30 @@ def verified_run(run, jobs, *, repository: str, sha: str) -> None:
     if (
         not SHA.fullmatch(sha)
         or run.get("path") != WORKFLOW
-        or run.get("event") != "push"
+        or run.get("event") not in {"push", "workflow_dispatch"}
         or run.get("head_branch") != "main"
         or run.get("head_sha") != sha
         or (run.get("head_repository") or {}).get("full_name") != repository
         or run.get("status") != "completed"
         or run.get("conclusion") != "success"
     ):
-        raise MaintenanceError("There is no successful full release run for this main SHA.")
-    for name, steps in REQUIRED.items():
+        raise MaintenanceError("There is no successful release run for this main SHA.")
+    targets = [job for job in jobs if job.get("name") == "release-target"]
+    required = REQUIRED
+    if targets or run["event"] == "workflow_dispatch":
+        major = run["event"] == "workflow_dispatch"
+        marker = "Major release selected" if major else "Minor release selected"
+        required = (REQUIRED if major else FOCUSED_REQUIRED) | {
+            "release-target": {"Require main release target", marker},
+        }
+        opposite = "Minor release selected" if major else "Major release selected"
+        if any(
+            step.get("name") == opposite and step.get("conclusion") == "success"
+            for job in targets
+            for step in job.get("steps", ())
+        ):
+            raise MaintenanceError("Release has conflicting CI scopes.")
+    for name, steps in required.items():
         matches = [job for job in jobs if job.get("name") == name]
         if not (
             len(matches) == 1
@@ -104,7 +133,7 @@ def verified_run(run, jobs, *, repository: str, sha: str) -> None:
             if step.get("conclusion") == "success"
         }
         if not steps <= passed:
-            raise MaintenanceError(f"Missing full verification steps for {name}.")
+            raise MaintenanceError(f"Missing release verification steps for {name}.")
 
 
 def gh(path: str) -> bytes:
@@ -119,15 +148,24 @@ def release_evidence(repository: str, *, api=gh) -> tuple[str, dict, dict]:
     if not SHA.fullmatch(sha):
         raise ValueError("GitHub returned an invalid main SHA.")
     runs = json.loads(
-        api(
-            prefix + "/actions/workflows/activity-release.yml/runs"
-            f"?branch=main&event=push&head_sha={sha}"
-        )
+        api(prefix + f"/actions/workflows/activity-release.yml/runs?branch=main&head_sha={sha}")
     )["workflow_runs"]
+    runs = [
+        row
+        for row in runs
+        if row.get("head_sha") == sha and row.get("event") in {"push", "workflow_dispatch"}
+    ]
     if not runs:
         raise EvidencePending(sha)
-    # Never fall back to an earlier run/attempt if the latest attempt failed.
-    run = max(runs, key=lambda row: (row["run_number"], row["run_attempt"]))
+    # An explicit major verification supersedes the minor attempt for that exact SHA.
+    run = max(
+        runs,
+        key=lambda row: (
+            row["event"] == "workflow_dispatch",
+            row["run_number"],
+            row["run_attempt"],
+        ),
+    )
     if run.get("status") != "completed" or run.get("conclusion") != "success":
         raise EvidencePending(sha)
     workflow = prefix + f"/actions/runs/{run['id']}"
@@ -711,7 +749,7 @@ class Host:
             try:
                 sha, install = stage_main(self.config["repository"], self.releases)
             except EvidencePending as error:
-                return {"main_sha": error.sha, "state": "waiting-for-exact-full-ci"}
+                return {"main_sha": error.sha, "state": "waiting-for-exact-release-ci"}
             enabled = enqueue and self.apply_enabled
             if enabled:
                 ticket = {"sha": sha, "manifest": db_digest(install / MANIFEST)}
@@ -959,7 +997,7 @@ def main():
             sha, _, _ = release_evidence(config["repository"])
             print(json.dumps({"main_sha": sha, "state": "eligible-dry-run"}))
         except EvidencePending as error:
-            print(json.dumps({"main_sha": error.sha, "state": "waiting-for-exact-full-ci"}))
+            print(json.dumps({"main_sha": error.sha, "state": "waiting-for-exact-release-ci"}))
         return
     host = Host(args.control, config)
     if args.operation == "confirm-empty":

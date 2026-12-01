@@ -3,19 +3,43 @@ name: Verified Activity release
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      major_release:
+        description: Run a full regression for an explicitly designated major release
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: harpy-activity-package-${{ github.ref }}
+  group: harpy-activity-package-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
+  release-target:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require main release target
+        run: test "$GITHUB_REF" = refs/heads/main
+      - name: Minor release selected
+        if: github.event_name == 'push'
+        run: echo "Focused verification for a main push"
+      - name: Major release selected
+        if: github.event_name == 'workflow_dispatch' && inputs.major_release
+        run: echo "Full regression explicitly requested"
+      - name: Require explicit major selection for dispatch
+        if: github.event_name == 'workflow_dispatch' && !inputs.major_release
+        run: exit 1
+
   verification:
+    needs: release-target
     uses: ./.github/workflows/ci.yml
     with:
-      full_suite: true
+      full_suite: ${{ github.event_name == 'workflow_dispatch' && inputs.major_release }}
+      release_focused: ${{ github.event_name == 'push' }}
 
   package:
     needs: verification
