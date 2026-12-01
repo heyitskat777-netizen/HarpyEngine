@@ -66,6 +66,9 @@ from girlframe.services.onboarding import WorkflowError
 from girlframe.services.p1_source_pause import require_clear as require_source_clear
 
 PLAY = "keep_your_head"
+KEEP_PILOT_CHOICES = TAG_DECISIONS | {"actor_keep", RISK_CHOICE}
+KEEP_CHOICES = KEEP_PILOT_CHOICES | {"handler_keep"}
+TAG_REVIEW_CHOICES = {"tag_marker_selection", "actor_tag_selection"}
 FOLLOW_THROUGH = "flirt_followthrough"
 REJECT_TAG = "reject_tag"
 OFF_DUTY_PLAYS = ("go_off_duty", "void_observation")
@@ -133,6 +136,16 @@ SCENE_CHOICES = frozenset(
     }
 )
 BENEATH_CHILDREN = (PLAY, DEFEAT)
+
+
+def pilot_keep_choice(action, choice):
+    """Split an original Keep's participant steps from its adjudicator's steps."""
+    actor = (action["data"].get("actor_basic") or {}).get("ref")
+    return (
+        choice["kind"] in KEEP_PILOT_CHOICES - TAG_REVIEW_CHOICES
+        and choice["actor_id"] == action["actor_id"]
+        and (actor is None or actor["kind"] == "pilot" and actor["entity"] == action["actor_id"])
+    )
 
 
 def activity_choice_answer(payload):
@@ -663,7 +676,7 @@ class ScenePlays:
                 .limit(11)
             ).all()
 
-    def receipts(self, viewer, rooms, limit=75):
+    def receipts(self, viewer, rooms, limit=75, *, pilot_mode=False):
         """Read filed outcomes and expose only decisions this account can answer."""
         if not rooms:
             return []
@@ -742,9 +755,14 @@ class ScenePlays:
                         continue
                     owner = owner if owner is not None else int(item["actor_id"])
                     pilot = state.sheets.get(str(owner))
+                    pilot_step = (
+                        source["data"]["play"] == PLAY
+                        and not source["parent_id"]
+                        and pilot_keep_choice(source, item)
+                    )
                     label = (
                         "Handler"
-                        if owner == state.handler
+                        if owner == state.handler and not pilot_step
                         else (
                             pilot.callsign
                             if pilot and owner in source["data"]["participants"]
@@ -755,6 +773,14 @@ class ScenePlays:
             receipts = []
             for row in rows:
                 view = self.game.inspect(viewer, row["id"])
+                source = unresolved.get(row["id"])
+                split_keep = (
+                    not self.handler_proxy
+                    and viewer == self.handler
+                    and source is not None
+                    and view["play"] == PLAY
+                    and not row["parent_id"]
+                )
                 audience = [(item, "viewer") for item in own]
                 if row["actor_id"] == str(viewer.user_id):
                     audience.extend((item, "handler") for item in proxy)
@@ -762,7 +788,9 @@ class ScenePlays:
                     [
                         {key: item[key] for key in ("id", "revision", "kind")} | {"owner": owner}
                         for item, owner in audience
-                        if item["action_id"] == row["id"] and item["kind"] in SCENE_CHOICES
+                        if item["action_id"] == row["id"]
+                        and item["kind"] in SCENE_CHOICES
+                        and (not split_keep or pilot_keep_choice(source, item) == pilot_mode)
                     ]
                     if view["state"] not in ("complete", "aborted")
                     else []
@@ -833,12 +861,17 @@ class ScenePlays:
                 principals = self.roles(viewer, held)
         choices = []
         if current and current["state"] not in ("complete", "aborted"):
+            # This projection is used by the active Pilot's workspace.
+            same_account = not self.handler_proxy and viewer == self.handler
+            if same_account:
+                with self.game.store.engine.connect() as connection:
+                    source = self.game.action(connection, identity)
+                principals = {"pilot": viewer}
             for role, principal in principals.items():
                 for item in self.game.choices(principal):
-                    if item["action_id"] != identity:
+                    if item["action_id"] != identity or item["kind"] not in KEEP_CHOICES:
                         continue
-                    kind = item["kind"]
-                    if kind not in TAG_DECISIONS | {"actor_keep", "handler_keep", RISK_CHOICE}:
+                    if same_account and not pilot_keep_choice(source, item):
                         continue
                     choices.append(self.choice_card(principal, role, item))
         can_start = not locked and not paused and not blocked
@@ -1215,10 +1248,10 @@ class ScenePlays:
                     continue
                 play = root["data"].get("play")
                 if play == PLAY and not action["parent_id"]:
-                    kinds = ("tag_window", "handler_keep")
+                    kinds = TAG_DECISIONS | {"handler_keep"}
                     if action["data"].get("actor_basic"):
-                        kinds += ("actor_keep",)
-                    if choice["kind"] not in kinds:
+                        kinds = KEEP_CHOICES
+                    if choice["kind"] not in kinds or pilot_keep_choice(action, choice):
                         continue
                     step = "keep-choice"
                 elif (
@@ -1254,6 +1287,12 @@ class ScenePlays:
                 if choice["kind"] not in SCENE_CHOICES:
                     continue
                 action = self.game.action(connection, choice["action_id"])
+                if viewer == self.handler and (
+                    action["data"]["play"] != PLAY
+                    or action["parent_id"]
+                    or not pilot_keep_choice(action, choice)
+                ):
+                    continue
                 if (
                     str(action["channel_id"]) in channels
                     and action["data"].get("play") in (PLAY, DISOBEY, *SCENE_PLAYS)
@@ -1538,12 +1577,12 @@ class ScenePlays:
             ),
         )
 
-    def perform(self, viewer, key, step, data):
+    def perform(self, viewer, key, step, data, *, pilot_mode=False):
         signed_in_handler = not self.handler_proxy and viewer == self.handler
         allowed = (
             viewer in (self.owner, self.recruit)
             if self.handler_proxy
-            else viewer != self.handler or (signed_in_handler and step == "keep-choice")
+            else not signed_in_handler or pilot_mode or step == "keep-choice"
         )
         if not allowed:
             raise WorkflowError("Keep Your Head belongs to the active pilot.")
@@ -1579,42 +1618,44 @@ class ScenePlays:
                 raise ValueError
             if self.handler_proxy:
                 principal = self.handler if data["role"] == "handler" else viewer
-            elif data["role"] == ("handler" if signed_in_handler else "pilot"):
+            elif data["role"] == ("handler" if signed_in_handler and not pilot_mode else "pilot"):
                 principal = viewer
             else:
                 raise WorkflowError("This choice is unavailable.")
             table = tables.m2["m2_choices"]
             with self.game.store.engine.connect() as connection:
-                choice = connection.execute(
-                    sa.select(table.c.action_id, table.c.actor_id, table.c.kind).where(
-                        table.c.campaign_id == self.game.store.campaign_id,
-                        table.c.id == data["id"],
+                choice = (
+                    connection.execute(
+                        sa.select(table.c.action_id, table.c.actor_id, table.c.kind).where(
+                            table.c.campaign_id == self.game.store.campaign_id,
+                            table.c.id == data["id"],
+                        )
                     )
-                ).first()
+                    .mappings()
+                    .first()
+                )
                 permitted = (
                     TAG_DECISIONS | {"handler_keep"}
-                    if principal == self.handler
-                    else TAG_DECISIONS | {"actor_keep", RISK_CHOICE}
+                    if data["role"] == "handler"
+                    else KEEP_PILOT_CHOICES
                 )
-                if not choice or choice.actor_id != str(principal.user_id):
+                if not choice or choice["actor_id"] != str(principal.user_id):
                     raise WorkflowError("This choice is unavailable.")
-                action = self.game.action(connection, choice.action_id)
+                action = self.game.action(connection, choice["action_id"])
                 actual_role = action["data"].get("actor_basic")
-                if actual_role:
-                    permitting = TAG_DECISIONS | {"actor_keep", "handler_keep", RISK_CHOICE}
-                else:
-                    permitting = permitted
                 if (
-                    choice.kind not in permitting
+                    choice["kind"] not in (KEEP_CHOICES if actual_role else permitted)
                     or action["data"]["play"] != PLAY
                     or str(action["channel_id"]) != str(self.channel)
                     or action["parent_id"]
+                    or signed_in_handler
+                    and pilot_keep_choice(action, choice) != pilot_mode
                     or (
                         action["actor_id"] != str(viewer.user_id)
                         and (
                             principal != viewer
                             or (
-                                choice.kind not in TAG_DECISIONS
+                                choice["kind"] not in TAG_DECISIONS
                                 and not signed_in_handler
                                 and not actual_role
                             )

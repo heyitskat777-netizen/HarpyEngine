@@ -62,10 +62,107 @@ def test_handler_own_draft_view_and_roster_callsign(tmp_path):
         assert request(host, route + "&perspective=pilot", reopened)["callsign"] == "HANDLER PILOT"
 
 
-def test_player_handler_enrolls_and_owns_a_separate_pilot(tmp_path):
+def keep_choice_data(room, choice, answer):
+    return {
+        "room": room,
+        "id": choice["id"],
+        "revision": choice["revision"],
+        "role": choice["role"],
+        "answer": answer,
+    }
+
+
+def test_keep_tag_adjudication_stays_with_the_handler_for_a_shared_account():
+    from scene_plays import pilot_keep_choice
+
+    owner = CONFIG.handler_user_id
+    source = {
+        "actor_id": owner,
+        "data": {"actor_basic": {"ref": {"kind": "pilot", "entity": owner}}},
+    }
+    assert pilot_keep_choice(source, {"actor_id": owner, "kind": "tag_window"})
+    for kind in ("tag_marker_selection", "actor_tag_selection", "handler_keep"):
+        assert not pilot_keep_choice(source, {"actor_id": owner, "kind": kind})
+
+
+def prepare_dual_role_keep(host, query, handler, peer, room):
+    setup = "/api/player-setup"
+    pilot = query + "&perspective=pilot"
+    view = setup + pilot + "&scene=" + room
+    keep = setup + "/keep-choice"
+    roll = setup + "/keep-start"
+    transcript = f"/api/rooms/{room}/transcript"
+    revision = request(host, view, handler)["active_scene"]["keep"]["character_revision"]
+    start = {
+        "room": room,
+        "context": "Hold the relay.",
+        "confirmed": True,
+        "character_revision": revision,
+    }
+    request(host, roll + query, handler, start, HTTPStatus.FORBIDDEN)
+    request(host, roll + pilot + "&perspective=", handler, start, HTTPStatus.FORBIDDEN)
+    began = request(host, roll + pilot, handler, start, key="native-keep-start")
+    assert request(host, roll + pilot, handler, start, key="native-keep-start") == began
+    receipt_id = began["action_id"]
+
+    def own_choice(kind):
+        return wait_for(
+            lambda: request(host, view, handler)["active_scene"]["keep"]["choices"],
+            lambda card: card["kind"] == kind,
+        )
+
+    tag = own_choice("tag_window")
+    assert tag["role"] == "pilot"
+    desk = request(host, setup + query, handler)
+    assert room in {row["id"] for row in desk["directory"]["rooms"] if row["joined"]}
+    assert desk["scene_decision_counts"] == {"pilot": 1, "handler": 0}
+    assert not desk["handler_choices"]
+    assert not request(host, transcript + query, handler)["receipts"][0]["pending"]
+    assert (
+        request(host, transcript + pilot, handler)["receipts"][0]["pending"][0]["id"] == tag["id"]
+    )
+    passing = {"options": ["pass"]}
+    payload = keep_choice_data(room, tag, passing)
+    request(host, keep + query, handler, payload | {"role": "handler"}, HTTPStatus.CONFLICT)
+    request(host, keep + pilot, peer, payload, HTTPStatus.CONFLICT)
+    request(host, keep + pilot, handler, payload)
+    peer_tag = wait_for(
+        lambda: request(host, setup + query + "&scene=" + room, peer)["active_scene"]["keep"][
+            "choices"
+        ],
+        lambda card: card["kind"] == "tag_window",
+    )
+    request(host, keep + query, peer, keep_choice_data(room, peer_tag, passing))
+
+    traits = own_choice("actor_keep")
+    request(
+        host,
+        keep + pilot,
+        handler,
+        keep_choice_data(room, traits, {"options": ["vicious", "tough"], "denied": ["desperate"]}),
+    )
+    card = wait_for(
+        lambda: request(host, setup + query, handler)["handler_choices"],
+        lambda item: item["receipt"] == receipt_id and item["choice"]["kind"] == "handler_keep",
+    )
+    ruling = card["choice"]
+    assert ruling["role"] == "handler"
+    as_pilot = request(host, view, handler)
+    assert as_pilot["active_scene"]["keep"]["choices"] == []
+    assert as_pilot["handler_review_links"] == [
+        {"room": room, "receipt": receipt_id, "choice": ruling["id"]}
+    ]
+    assert as_pilot["scene_decision_counts"] == {"pilot": 0, "handler": 1}
+    (waiting,) = request(host, transcript + pilot, handler)["receipts"]
+    assert waiting["pending"] == [] and waiting["waiting_on"] == ["Handler"]
+    assert waiting["roll"] == {"faces": [4, 4], "pre_total": 8}
+    return receipt_id, ruling, waiting["roll"]
+
+
+def test_player_handler_enrolls_and_resolves_keep_in_both_workspaces(tmp_path):
     from test_bot_enrollment import enroll_two_discord_pilots
 
-    options = {"session_zero_setup": True}
+    options = {"session_zero_setup": True, "rolls": [(4, 4)]}
     with role_activity(tmp_path, **options) as host:
         handler, peer = (login(host, code) for code in ("handler", "invited"))
         campaign = request(host, "/api/campaigns", handler)["campaigns"][0]["id"]
@@ -154,12 +251,24 @@ def test_player_handler_enrolls_and_owns_a_separate_pilot(tmp_path):
         assert at_desk["stage"] == "handler" and at_desk["handler_enrollment"]["status"] == "active"
         assert at_desk["callsign"] == "Relay Warden"
 
-        room = request(
+        created = request(
             host,
             setup + "/room-create" + pilot,
             handler,
-            {"name": "Dual-role checkout", "location": "Relay"},
-        )["room"]
+            {
+                "name": "Dual-role checkout",
+                "location": "Relay",
+                "recipients": [CONFIG.invited_user_id],
+            },
+        )
+        room = created["room"]
+        request(
+            host,
+            setup + "/scene-invite-decision" + query,
+            peer,
+            {"id": created["invitations"][0]["id"], "decision": "accept"},
+        )
+        request(host, setup + "/enter-scene" + query, peer, {"room": room})
         request(
             host,
             setup + "/room-post" + pilot,
@@ -168,30 +277,33 @@ def test_player_handler_enrolls_and_owns_a_separate_pilot(tmp_path):
         )
         transcript = f"/api/rooms/{room}/transcript" + query
         assert request(host, transcript, handler)["entries"][-1]["callsign"] == "BOT ZERO"
-        active_scene = request(host, setup + pilot + "&scene=" + room, handler)["active_scene"]
-        assert (
-            "active pilot"
-            in request(
-                host,
-                setup + "/keep-start" + pilot,
-                handler,
-                {
-                    "room": room,
-                    "context": "Hold the relay.",
-                    "confirmed": True,
-                    "character_revision": active_scene["keep"]["character_revision"],
-                },
-                HTTPStatus.CONFLICT,
-            )["error"]
-        )
+        receipt_id, ruling, original_roll = prepare_dual_role_keep(host, query, handler, peer, room)
 
     with role_activity(tmp_path, **options) as host:
-        handler = login(host, "handler")
+        handler, peer = (login(host, code) for code in ("handler", "invited"))
         sheet = request(host, handler_sheet, handler)["sheet"]
         assert sheet["activated"] and sheet["persona_id"] == result["id"]
         assert sheet["draft"]["name"] == draft["name"]
         assert request(host, setup + pilot, handler)["callsign"] == "BOT ZERO"
         assert request(host, transcript, handler)["entries"][-1]["body"] == "I checked the relay."
+        (recovered,) = request(host, setup + query, handler)["handler_choices"]
+        assert recovered["receipt"] == receipt_id and recovered["choice"] == ruling
+        keep = setup + "/keep-choice"
+        ruling_payload = keep_choice_data(room, ruling, {"flag": True, "text": "Hold confirmed."})
+        request(
+            host, keep + pilot, handler, ruling_payload | {"role": "pilot"}, HTTPStatus.CONFLICT
+        )
+        request(host, keep + query, peer, ruling_payload, HTTPStatus.CONFLICT)
+        response = request(host, keep + query, handler, ruling_payload, key="native-keep-ruling")
+        assert (
+            request(host, keep + query, handler, ruling_payload, key="native-keep-ruling")
+            == response
+        )
+        (filed,) = request(host, transcript + "&perspective=pilot", handler)["receipts"]
+        assert filed["id"] == receipt_id and filed["roll"] == original_roll
+        assert filed["state"] == "complete" and filed["pending"] == []
+        assert filed["result"]["enough"] and filed["result"]["ruling"] == "Hold confirmed."
+        assert request(host, setup + pilot, handler)["handler_review_links"] == []
 
 
 def shared_role_scene(host):

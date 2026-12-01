@@ -1785,7 +1785,9 @@ async function activityFetch(path, options = {}) {
   if (/^[A-Za-z0-9_-]{1,128}$/.test(platformInstance ?? "")) {
     headers.set("X-Harpy-Discord-Instance", platformInstance);
   }
-  if (pilotPerspective && /^\/api\/player-setup(?:\/|\?|$)/.test(path)) target.searchParams.set("perspective","pilot");
+  if (pilotPerspective && /^\/api\/(?:player-setup(?:\/|$)|rooms\/[^/]+\/transcript$)/.test(target.pathname)) {
+    target.searchParams.set("perspective", "pilot");
+  }
   if (operatorPerspective && /^\/api\/(?:player-setup|battlefield|mission-offers|mission-desk|specialist-work|campaign-opening\/intake-rulings)(?:\/|$)/.test(target.pathname)) {
     target.searchParams.set("perspective", "handler");
   }
