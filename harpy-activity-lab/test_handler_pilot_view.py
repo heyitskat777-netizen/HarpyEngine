@@ -27,7 +27,7 @@ def test_handler_own_draft_view_and_roster_callsign(tmp_path):
         own = request(host, route + "&perspective=pilot", token)
         assert own["stage"] == "profile"
         assert own["enrollment"]["owner_id"] == CONFIG.handler_user_id
-        assert "native dual-role support" in own["handler_pilot_notice"]
+        assert "handler_pilot_notice" not in own
         request(
             host,
             "/api/player-setup/profile?campaign=" + campaign + "&perspective=pilot",
@@ -36,7 +36,6 @@ def test_handler_own_draft_view_and_roster_callsign(tmp_path):
         )
         draft = request(host, route + "&perspective=pilot", token)
         assert draft["stage"] == "draft" and draft["callsign"] == "HANDLER PILOT"
-        assert "native dual-role support" in draft["handler_pilot_notice"]
         assert not draft["review"]["ready"]
         request(
             host,
@@ -61,6 +60,138 @@ def test_handler_own_draft_view_and_roster_callsign(tmp_path):
         )
         reopened = login(host, "handler")
         assert request(host, route + "&perspective=pilot", reopened)["callsign"] == "HANDLER PILOT"
+
+
+def test_player_handler_enrolls_and_owns_a_separate_pilot(tmp_path):
+    from test_bot_enrollment import enroll_two_discord_pilots
+
+    options = {"session_zero_setup": True}
+    with role_activity(tmp_path, **options) as host:
+        handler, peer = (login(host, code) for code in ("handler", "invited"))
+        campaign = request(host, "/api/campaigns", handler)["campaigns"][0]["id"]
+        query = "?campaign=" + campaign
+        setup = "/api/player-setup"
+        opening = "/api/campaign-opening/"
+        handler_sheet = opening + "persona-setup" + query
+
+        def save_draft(sheet, draft, token, status=HTTPStatus.OK):
+            return request(
+                host,
+                opening + "persona-save" + query,
+                token,
+                {key: sheet[key] for key in ("revision", "generation", "appointment")}
+                | {"draft": draft},
+                status,
+            )
+
+        enrollment = request(host, setup + query, handler)["handler_enrollment"]
+        assert enrollment["status"] == "unfiled"
+        assert not request(host, setup + query, peer).get("handler_enrollment")
+        assert request(host, handler_sheet, peer)["sheet"] is None
+        sheet = request(host, handler_sheet, handler)["sheet"]
+        assert sheet["editable"] and sheet["missing"]
+        draft = {
+            "name": "Relay Warden",
+            "playbook": "Scientist",
+            "appearance": "Copper spectacles",
+            "outfit": "Unmarked slate uniform",
+            "background": "Filed forty relay repairs · 試験",
+            "gear": [
+                {"kind": "weapon", "description": "Service baton"},
+                {"kind": "studio", "description": "Bench laboratory"},
+            ],
+        }
+        save_draft(sheet, draft, peer, HTTPStatus.CONFLICT)
+        save_draft(sheet, draft, handler)
+        handler = login(host, "handler")
+        assert request(host, setup + query, handler)["handler_enrollment"] == enrollment | {
+            "status": "draft"
+        }
+        assert (
+            request(host, handler_sheet, handler)["sheet"]["draft"]["background"]
+            == draft["background"]
+        )
+
+        enroll_two_discord_pilots(host, handler, peer, query, handler_pilot=True)
+        pilot = query + "&perspective=pilot"
+        active = request(host, setup + pilot, handler)
+        assert active["stage"] == "active" and active["callsign"] == "BOT ZERO"
+        assert active["profile"]["status"] in {"Ace", "Wings", "Dog"}
+        assert not active.get("handler_enrollment")
+        sheet = request(host, handler_sheet, handler)["sheet"]
+        other = next(
+            row for row in sheet["pilots"] if row["ref"]["entity"] == CONFIG.invited_user_id
+        )
+        save_draft(
+            sheet,
+            draft
+            | {
+                "starting": [
+                    {
+                        "pilot": other["ref"],
+                        "rank": "ace",
+                        "depth": 1,
+                        "history": "We calibrated the relay together.",
+                    }
+                ]
+            },
+            handler,
+        )
+        sheet = request(host, handler_sheet, handler)["sheet"]
+        assert not sheet["missing"]
+        result = request(
+            host,
+            opening + "persona-activate" + query,
+            handler,
+            {
+                "revision": sheet["revision"],
+                "game_revision": sheet["game_revision"],
+                "confirmed": True,
+            },
+        )
+        assert result["activated"]
+        at_desk = request(host, setup + query, handler)
+        assert at_desk["stage"] == "handler" and at_desk["handler_enrollment"]["status"] == "active"
+        assert at_desk["callsign"] == "Relay Warden"
+
+        room = request(
+            host,
+            setup + "/room-create" + pilot,
+            handler,
+            {"name": "Dual-role checkout", "location": "Relay"},
+        )["room"]
+        request(
+            host,
+            setup + "/room-post" + pilot,
+            handler,
+            {"target": room, "text": "I checked the relay."},
+        )
+        transcript = f"/api/rooms/{room}/transcript" + query
+        assert request(host, transcript, handler)["entries"][-1]["callsign"] == "BOT ZERO"
+        active_scene = request(host, setup + pilot + "&scene=" + room, handler)["active_scene"]
+        assert (
+            "active pilot"
+            in request(
+                host,
+                setup + "/keep-start" + pilot,
+                handler,
+                {
+                    "room": room,
+                    "context": "Hold the relay.",
+                    "confirmed": True,
+                    "character_revision": active_scene["keep"]["character_revision"],
+                },
+                HTTPStatus.CONFLICT,
+            )["error"]
+        )
+
+    with role_activity(tmp_path, **options) as host:
+        handler = login(host, "handler")
+        sheet = request(host, handler_sheet, handler)["sheet"]
+        assert sheet["activated"] and sheet["persona_id"] == result["id"]
+        assert sheet["draft"]["name"] == draft["name"]
+        assert request(host, setup + pilot, handler)["callsign"] == "BOT ZERO"
+        assert request(host, transcript, handler)["entries"][-1]["body"] == "I checked the relay."
 
 
 def shared_role_scene(host):

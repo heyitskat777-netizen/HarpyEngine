@@ -1347,6 +1347,8 @@ class PlayerSetup:
                     if self.bound_roster
                     else None
                 )
+            persona = state.handler_persona
+            name = persona.draft.name if persona and persona.owner == viewer.user_id else None
             record = {
                 "stage": "handler",
                 "off_duty": self.off_duty.view(viewer),
@@ -1356,7 +1358,7 @@ class PlayerSetup:
                 "specialist_assignments": self.specialist_assignments(viewer, state)
                 if self.bound_roster
                 else [],
-                "callsign": (self.store.draft(viewer) or {}).get("callsign") or "Handler",
+                "callsign": name or (self.store.draft(viewer) or {}).get("callsign") or "Handler",
                 "communications": self.communication_view(viewer, state),
                 "bonds": [],
                 "live_bonds": live_bonds,

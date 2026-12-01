@@ -1,5 +1,30 @@
 # M3 acceptance — scoped, implementation not yet certified
 
+## Player Handler enrollment — 2026-11-30
+
+A player appointed as Handler is prompted to file a Handler sheet in the
+Activity. They can resume the engine-backed draft from the workbench or Campaign
+Setup. The sheet uses HarpyEngine's existing playbook, relationship and
+activation checks. Session Zero can render before any Pilot sheets are attached.
+
+The same account enrolled and activated a separate Pilot, received Status, and
+posted under the Pilot callsign. Both records survived re-sign-in and a test
+host restart. A different pilot could neither view nor save the Handler's
+draft. The old warning about Pilot activation and Status was removed.
+Keep Your Head still rejected the appointed Handler in Activity Pilot mode.
+The native engine suite did allow the dual-role Pilot to start and resolve
+Flirt with the other Pilot's own choice.
+
+```text
+python -B -m pytest -q --tb=short harpy-activity-lab/test_handler_pilot_view.py harpy-activity-lab/test_facilitator_handler_sheet.py harpy-activity-lab/test_handler_scene_choices.py tests/test_dual_role_setup.py
+12 passed in 105.91s
+```
+
+The local Discord Activity emulator passed at desktop size and 390 px.
+It verified automatic prompting, draft save and resume, Campaign Setup with
+no sheets attached, and the switch to Pilot enrollment. Ruff and JavaScript
+syntax checks passed. These checks used synthetic accounts and stores.
+
 ## Shared Pilot and Handler folders — 2026-11-30
 
 The signed-in account's joined scene remains open during a role change. The

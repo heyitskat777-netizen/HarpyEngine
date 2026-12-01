@@ -840,6 +840,8 @@ async function openPilot(browser, server, role, failFirstMissionPost = false, ca
     throw new Error(`Discord fixture sign-in as ${role} did not load: ${status || authStatus || setupStatus}`, {cause:error});
   }
   await auth.waitFor({state:"hidden"});
+  const handlerEnrollment = view.locator("#handler-enrollment");
+  if (await handlerEnrollment.isVisible()) await handlerEnrollment.getByRole("button", {name:"Close handler enrollment", exact:true}).click();
   if (!await view.locator("#enrollment-dialog").isVisible()) await view.locator("#inbox-toggle").click();
   assert(session);
   return {page, view, get session() { return session; }};

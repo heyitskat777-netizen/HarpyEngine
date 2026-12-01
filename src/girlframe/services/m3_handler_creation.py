@@ -380,6 +380,24 @@ class HandlerCreationService:
         with self.store.engine.connect() as c:
             return self._view(c, viewer)
 
+    def enrollment(self, c: Connection, viewer: GuildViewer) -> dict[str, str] | None:
+        try:
+            appointment = self._appointment(c, viewer, before_pilots=True)
+        except WorkflowError:
+            return None
+        row = self._draft_row(c, viewer.user_id, appointment)
+        state = load_state(c, self.store.campaign_id)
+        persona = state.handler_persona
+        return {
+            "appointment": appointment,
+            "generation": rules.generation(state),
+            "status": "active"
+            if persona and persona.appointment == appointment and persona.owner == viewer.user_id
+            else "draft"
+            if row
+            else "unfiled",
+        }
+
     def _sheet_rules(
         self, c: Connection, state: GameState, playbook: Playbook | None, active: bool
     ) -> dict[str, Any]:

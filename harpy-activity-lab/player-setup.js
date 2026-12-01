@@ -1912,7 +1912,6 @@ export function renderPlayerSetup(target, state, send, bondTarget = target, wiza
     const buildPanel = wizard?.sections.dossier ?? sheet;
     const bondPanel = wizard?.sections.bond ?? sheet;
     const reviewPanel = wizard?.sections.review ?? sheet;
-    if (state.handler_pilot_notice) (state.stage === "profile" ? callsignPanel : buildPanel).append(element("p",state.handler_pilot_notice,"terminal-notice"));
     if (wizard) sheet.append(...Object.values(wizard.sections));
     if (state.stage === "profile") {
       if (state.recovery_notice) callsignPanel.append(element("p",state.recovery_notice,"terminal-notice"));

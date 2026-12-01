@@ -146,6 +146,8 @@ SETUP_WRITE = (
 )
 SETUP_WRITE_LIMITS = {
     "opening-save": 96_000,
+    "persona-save": 192_000,
+    "persona-notes": 48_000,
     "facilitator-persona-save": 192_000,
     "facilitator-persona-notes": 48_000,
     # A supplementary character can use twelve bytes when escaped in JSON.
@@ -2374,9 +2376,19 @@ def serve(
                             can_file = can_review and may_file_handler_sheet(
                                 connection, setup.store, account
                             )
+                            handler_creation = HandlerCreationService(setup.store)
+                            if (
+                                not self.handler_operator
+                                and viewer == handler
+                                and viewer.user_id != setup.store.policy.application_id
+                                and record["stage"] == "handler"
+                            ):
+                                record["handler_enrollment"] = handler_creation.enrollment(
+                                    connection, viewer
+                                )
                             relationships = [
                                 item
-                                for item in HandlerCreationService(setup.store)._tasks(
+                                for item in handler_creation._tasks(
                                     connection, account, history=True
                                 )
                                 if item.get("incoming")
@@ -2469,13 +2481,6 @@ def serve(
                             else "handler"
                             if viewer == handler
                             else "pilot",
-                            "handler_pilot_notice": (
-                                "The current engine excludes the Handler account from Pilot "
-                                "activation and Status ranks. You can prepare your own draft here; "
-                                "playing it requires native dual-role support."
-                            )
-                            if pilot_mode and record["stage"] != "active"
-                            else None,
                         },
                     )
                 except SignInError as error:

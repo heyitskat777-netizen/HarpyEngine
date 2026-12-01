@@ -886,7 +886,7 @@ function startingPilotBonds(parent, setup, playbook) {
   }));
 }
 
-function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile, button, write, refresh, facilitator = false}) {
+function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile, button, write, refresh, facilitator = false, dialog = false}) {
   function timeForm(parent, label) {
     const panel = element(scene ? "details" : "section");
     panel.append(element(scene ? "summary" : "h4", label));
@@ -894,7 +894,7 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
     return panel;
   }
 
-  const compactReference = scene || facilitator;
+  const compactReference = scene || dialog;
 
   function renderHandlerProfile(parent, profile) {
     parent.replaceChildren();
@@ -997,7 +997,7 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
   const sheet = setup.sheet;
   if (!sheet) return;
   const row = element("section");
-  if (!facilitator) row.append(element(scene ? "h4" : "h3", "Handler character sheet"));
+  if (!dialog) row.append(element(scene ? "h4" : "h3", "Handler character sheet"));
   body.append(row);
   const guidance = element(compactReference ? "details" : "section");
   const rules = element(compactReference ? "details" : "section");
@@ -1005,16 +1005,16 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
   renderHandlerRules(rules, sheet.rules);
   const decisions = setup.requests.filter(item => !item.stale && !item.incoming && item.kind !== "handler_creation");
   if (sheet.activated || !sheet.editable) {
-    row.append(element(facilitator ? "h3" : "p", [sheet.draft.name, sheet.playbook].filter(Boolean).join(" · ")));
+    row.append(element(dialog ? "h3" : "p", [sheet.draft.name, sheet.playbook].filter(Boolean).join(" · ")));
     const notes = sheet.draft.notes ?? {};
-    if (!facilitator) {
+    if (!dialog) {
       for (const key of ["voice", "priority", "intervention", "repair", "concern", "promise"]) {
         const field = sheet.note_fields.find(([name]) => name === key);
         if (notes[key] && field) row.append(element("p", field[1] + " · " + notes[key]));
       }
-      if (sheet.activated) row.append(button("Open Handler portrayal", () =>
-        openSheetPortrayal({activityFetch, scene, kind:"handler"})));
     }
+    if (!facilitator && sheet.activated && activityFetch) row.append(button("Open Handler portrayal", () =>
+      openSheetPortrayal({activityFetch, scene, kind:"handler"})));
     renderHandlerNotes(row, sheet);
     row.append(guidance, rules);
     for (const value of [sheet.draft.appearance, sheet.draft.outfit, sheet.draft.background]) {
@@ -1042,8 +1042,8 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
     ["name", "Handler name"], ["appearance", "Handler appearance"],
     ["outfit", "Handler outfit"], ["background", "Handler background"],
   ].map(([key, label]) => {
-    if (facilitator && key !== "name") {
-      return [key, textArea(row, label, draft[key], 1200, false)];
+    if (dialog && key !== "name") {
+      return [key, textArea(row, label, draft[key] || approvedProfile?.[key], 1200, false)];
     }
     const [inputLabel, input] = field(label, draft[key] || approvedProfile?.[key]);
     input.maxLength = key === "name" ? 120 : 1200;
@@ -1192,8 +1192,8 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
   }
 }
 
-export async function mountFacilitatorHandlerSheet(contents, feedback, request, current, changed) {
-  const root = "/api/campaign-opening/facilitator-";
+export async function mountHandlerSheet(contents, feedback, request, current, changed, {facilitator, approvedProfile, activityFetch}) {
+  const root = "/api/campaign-opening/" + (facilitator ? "facilitator-" : "");
   let receipt = "";
   const labels = {
     "persona-save": "Handler draft filed.",
@@ -1213,15 +1213,16 @@ export async function mountFacilitatorHandlerSheet(contents, feedback, request, 
   }
   const button = (label, action, intent) => deskButton(feedback, label, action, intent);
   async function refresh() {
-    const setup = await request(root + "handler-sheet");
+    const setup = await request(root + (facilitator ? "handler-sheet" : "persona-setup"));
     if (!current()) return;
+    if (!setup.sheet) throw new Error("Only the current appointed Handler can open this file.");
     const line = element("div");
     line.className = "terminal-line";
     const state = element("span", setup.sheet.activated ? "Active" : setup.sheet.id ? "Draft filed" : "Unfiled");
     state.className = "terminal-state";
     line.append(element("span", "Foundation / Handler registry"), state);
     contents.replaceChildren(line);
-    renderHandlerSheet(contents, setup, {facilitator:true, button, write, refresh});
+    renderHandlerSheet(contents, setup, {dialog:true, facilitator, activityFetch, approvedProfile, button, write, refresh});
     contents.append(button("Synchronize Handler sheet", refresh));
     feedback.textContent = receipt;
     receipt = "";
@@ -1229,7 +1230,7 @@ export async function mountFacilitatorHandlerSheet(contents, feedback, request, 
   await refresh();
 }
 
-export function mountDirectorDesk(parent, scene, activityFetch, activityShadow = false, liveTrial = false, reviewOnly = false, openNativePlay, picture, openRecordedScene) {
+export function mountDirectorDesk(parent, scene, activityFetch, activityShadow = false, liveTrial = false, reviewOnly = false, openNativePlay, picture, openRecordedScene, openHandlerEnrollment) {
   const desk = element(scene ? "details" : "div");
   if (scene) desk.append(element("summary", "Director work"));
   const body = element("div");
@@ -1751,7 +1752,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         portrait.setAttribute("aria-hidden", "true");
         if (state.member_portraits?.[id]) picture?.(portrait, state.member_portraits[id], {decorative:true,fallback:initials});
         label.append(input, portrait, element("span", member(id)));
-        const sheet = state.sheets[id];
+        const sheet = state.sheets?.[id];
         if (!open && sheet) label.append(element("small", sheet === "attached" ? "Sheet attached" : "Sheet " + sheet));
         roster.append(label);
         return {id, input};
@@ -1802,7 +1803,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       }));
     }
     if (state.handler_ready === null && !state.bot_managed) return;
-    const sheets = Object.entries(state.sheets);
+    const sheets = Object.entries(state.sheets ?? {});
     const filings = Object.entries(state.input_status ?? {});
     if (filings.length) {
       const checklist = card(row, "Character Direction");
@@ -2594,7 +2595,13 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         row.replaceChildren(response);
       }));
     }
-    renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile, button, write, refresh});
+    if (setup.sheet && openHandlerEnrollment) {
+      const row = card(body, "Handler character sheet");
+      const link = button(setup.sheet.activated ? "Open Handler sheet" : "Open Handler enrollment",
+        () => openHandlerEnrollment(link, approvedProfile));
+      link.setAttribute("aria-haspopup", "dialog");
+      row.append(link);
+    } else renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile, button, write, refresh});
   }
 
   function renderPilotDossiers(options, work) {

@@ -111,6 +111,7 @@
         </div>
         <button id="refresh" class="workbench-action" type="button" aria-label="Synchronize terminal" hidden><span aria-hidden="true">↻</span> <span class="tool-label">Synchronize terminal</span></button>
         <button id="enrollment-trigger" class="workbench-action" type="button" aria-haspopup="dialog" hidden>Create pilot</button>
+        <button id="handler-enrollment-trigger" class="workbench-action" type="button" aria-haspopup="dialog" hidden>Create Handler</button>
         <button id="specialist-work" class="workbench-action" type="button" aria-haspopup="dialog" hidden>Specialist work</button>
         <button id="open-handler-desk" class="workbench-action" type="button" hidden>Handler desk</button>
         <div class="campaign-menu">
@@ -882,30 +883,64 @@ const facilitatorPlan = document.getElementById("facilitator-plan");
 const facilitatorPlanFile = document.getElementById("facilitator-plan-file");
 const facilitatorAIReview = document.getElementById("facilitator-ai-review");
 const facilitatorHandlerSetup = document.getElementById("facilitator-handler-setup");
+const handlerEnrollmentTrigger = document.getElementById("handler-enrollment-trigger");
 const facilitatorSpeech = document.getElementById("facilitator-speech");
 const handlerSpeech = document.getElementById("handler-speech");
 let refreshReviewedScenes;
 let displayedFacilitatorReviews;
+const promptedHandlerEnrollments = new Set();
 for (const button of [facilitatorPlan, facilitatorPlanFile]) {
   button.addEventListener("click", () => openCampaignPlan(button));
 }
 facilitatorAIReview.addEventListener("click", () => ui.openSetupSection("campaign-setup-reviewed"));
-facilitatorHandlerSetup.addEventListener("click", async () => {
-  if (!currentPlayer?.can_file_handler_sheet) return;
-  const {dialog, contents, feedback} = reviewDialog("Handler character sheet", facilitatorHandlerSetup);
-  dialog.id = "facilitator-handler-sheet";
+facilitatorHandlerSetup.addEventListener("click", () => openHandlerSheet(facilitatorHandlerSetup, {facilitator:true}));
+handlerEnrollmentTrigger.addEventListener("click", () => openHandlerSheet(handlerEnrollmentTrigger));
+
+function handlerEnrollmentKey(player) {
+  const enrollment = player?.handler_enrollment;
+  if (enrollment) return JSON.stringify([player.workspace, enrollment.appointment, enrollment.generation]);
+}
+
+async function openHandlerSheet(opener, {facilitator = false, approvedProfile} = {}) {
+  const scope = facilitator ? currentPlayer?.mailbox : handlerEnrollmentKey(currentPlayer);
+  if (!scope || facilitator && !currentPlayer?.can_file_handler_sheet) return;
+  const id = facilitator ? "facilitator-handler-sheet" : "handler-enrollment";
+  if (document.getElementById(id)?.open) return;
+  const title = facilitator || currentPlayer.handler_enrollment.status === "active"
+    ? "Handler character sheet" : "Handler enrollment";
+  const {dialog, contents, feedback} = reviewDialog(title, opener);
+  dialog.id = id;
+  dialog.dataset.sheetScope = scope;
   contents.className = "terminal-panel facilitator-review-panel handler-sheet-form";
   const campaign = perspectiveKey();
-  const current = () => dialog.open && perspectiveKey() === campaign && currentPlayer?.can_file_handler_sheet;
+  const current = () => dialog.open && perspectiveKey() === campaign && (facilitator
+    ? currentPlayer?.mailbox === scope && currentPlayer.can_file_handler_sheet
+    : handlerEnrollmentKey(currentPlayer) === scope);
   try {
-    const {mountFacilitatorHandlerSheet} = await import("/p2-desk.js");
-    await mountFacilitatorHandlerSheet(contents, feedback, async (path, options) =>
+    const {mountHandlerSheet} = await import("/p2-desk.js");
+    if (!current()) return;
+    await mountHandlerSheet(contents, feedback, async (path, options) =>
       responseData(await activityFetch(path, options)), current,
-      () => refreshScene().catch(error => { if (current()) feedback.textContent = error.message; }));
+      () => refreshScene().catch(error => { if (current()) feedback.textContent = error.message; }),
+      {facilitator, approvedProfile, activityFetch});
   } catch (error) {
     if (current()) feedback.textContent = error.message;
   }
-});
+}
+
+function updateHandlerEnrollment(player) {
+  const state = player.handler_enrollment?.status;
+  const key = handlerEnrollmentKey(player);
+  const dialog = document.getElementById("handler-enrollment");
+  if (dialog?.open && dialog.dataset.sheetScope !== key) dialog.close();
+  handlerEnrollmentTrigger.hidden = !key;
+  handlerEnrollmentTrigger.textContent = state === "active" ? "Handler character sheet"
+    : state === "draft" ? "Resume Handler enrollment" : "Create Handler";
+  if (key && state !== "active" && !promptedHandlerEnrollments.has(key) && !document.querySelector("dialog[open]")) {
+    promptedHandlerEnrollments.add(key);
+    openHandlerSheet(handlerEnrollmentTrigger);
+  }
+}
 document.getElementById("facilitator-dossiers-link").addEventListener("click", () => {
   const heading = document.getElementById("facilitator-dossiers-title");
   heading.focus({preventScroll:true});
@@ -2197,12 +2232,6 @@ async function refreshScene({roleChange = false, room} = {}) {
     const key = intentKey({id:"live-bond-" + payload.id, revision:1}, payload.decision);
     return sendRecord("live-bond-decision", payload, key);
   });
-  if (player.handler_pilot_notice) {
-    const notice = document.createElement("p");
-    notice.className = "terminal-notice";
-    notice.textContent = player.handler_pilot_notice;
-    setup.prepend(notice);
-  }
   renderHandlerSceneChoices(document.getElementById("handler-choices"), player.handler_choices, saveSetup);
   ui.renderCancellations(document.getElementById("handler-cancellations"),player.scene_cancellations ?? []);
   const playbook = JSON.stringify(player.handler_playbook);
@@ -2443,6 +2472,7 @@ async function refreshScene({roleChange = false, room} = {}) {
   if (active?.locked) scheduleSceneCheck(1500);
   else if (waitingInPopup || punishments.some(card => card.waiting) || active?.keep?.waiting
     || Object.values(active?.options ?? {}).some(option => option.waiting)) scheduleSceneCheck();
+  updateHandlerEnrollment(player);
   return active;
 }
 
@@ -3131,7 +3161,7 @@ async function start() {
           await refreshScene();
           ui.openRecordedScene(room);
           refreshDmDelivery();
-        });
+        }, campaignSwitcher ? (opener, approvedProfile) => openHandlerSheet(opener, {approvedProfile}) : undefined);
       let review;
       if (campaignSwitcher) {
         const openReview = config.reviewed_ai_trial ? () => review.open() : null;
