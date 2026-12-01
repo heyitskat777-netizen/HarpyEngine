@@ -24,8 +24,10 @@ def test_rate_limit_honors_body_and_blocks_repeated_provider_reads(monkeypatch):
         oauth, "sleep", lambda delay: pytest.fail("Do not retry during Discord's rate limit")
     )
 
-    def provider(*args, **kwargs):
+    def provider(request, **kwargs):
         calls.append(1)
+        if request.get_header("Authorization") == "Bearer separate-offline-user":
+            return io.BytesIO(b'{"roles":[]}')
         raise HTTPError(
             "https://discord.com/api/v10/users/@me/guilds/g/member",
             429,
@@ -42,10 +44,11 @@ def test_rate_limit_honors_body_and_blocks_repeated_provider_reads(monkeypatch):
     with pytest.raises(oauth.SignInError):
         oauth.discord_request("/users/@me", token="synthetic")
     assert len(calls) == 1
+    assert oauth.discord_request("/users/@me", token="separate-offline-user") == {"roles": []}
     clock[0] += 31
     with pytest.raises(oauth.SignInError):
         oauth.discord_request("/users/@me/guilds/g/member", token="synthetic")
-    assert len(calls) == 2
+    assert len(calls) == 3
     oauth._provider_cooldowns.clear()
 
 

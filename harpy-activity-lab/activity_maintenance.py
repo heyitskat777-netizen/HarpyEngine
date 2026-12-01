@@ -237,6 +237,11 @@ class Gate:
 
     def discord_instances(self) -> tuple[str, ...]:
         with self.transaction() as db:
+            if db.execute(
+                "SELECT 1 FROM views WHERE retired=0 AND heard>=? LIMIT 1",
+                (self.clock() - MAX_HEARTBEAT_AGE,),
+            ).fetchone():
+                return ()  # A fresh local view already blocks the updater.
             return tuple(
                 row[0]
                 for row in db.execute("SELECT id FROM discord_instances ORDER BY checked LIMIT 32")

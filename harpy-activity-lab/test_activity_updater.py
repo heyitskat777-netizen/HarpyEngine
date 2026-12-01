@@ -10,12 +10,15 @@ import sys
 from contextlib import closing
 from http.cookiejar import CookieJar
 from pathlib import Path
+from threading import Event
 from time import time
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 from uuid import uuid4
 from zipfile import ZipFile
 
+import activity_participants as discord_presence
 import activity_updater as updater
 import pytest
 from activity_maintenance import HEADER, Gate, MaintenanceError, WaitingForActivity
@@ -165,8 +168,10 @@ def test_discord_lookup_can_veto_but_not_prove_host_empty(tmp_path):
     gate.heartbeat(epoch)
     view = str(uuid4())
     gate.enter(view, "test-owner", instance="synthetic-instance")
+    assert gate.discord_instances() == ()
     gate.observe_discord(epoch, "synthetic-instance", False)
     clock[0] += 26
+    assert gate.discord_instances() == ("synthetic-instance",)
     gate.heartbeat(epoch)
     gate.observe_discord(epoch, "synthetic-instance", False)
     assert gate.status()["unknown"] == 1 and gate.status()["discord_unknown"] == 0
@@ -193,6 +198,56 @@ def test_discord_lookup_can_veto_but_not_prove_host_empty(tmp_path):
     with pytest.raises(MaintenanceError, match="quiet-window"):
         gate.recheck(claim.key, sha=BASE)
     gate.defer_before_stop(claim)
+
+
+def test_discord_presence_honors_backoff_without_treating_an_unknown_view_as_empty(
+    tmp_path, monkeypatch
+):
+    clock = [100.0]
+    monkeypatch.setattr(discord_presence, "monotonic", lambda: clock[0])
+    gate = Gate(tmp_path / "gate.sqlite3", clock=lambda: clock[0])
+    epoch = gate.start(BASE, 1, None)
+    view = str(uuid4())
+    gate.enter(view, "test-owner", instance="synthetic-instance")
+    gate.refresh_view(view, "test-owner", depart=True)
+    stopped, pending = Event(), {}
+    calls = []
+
+    def unavailable(instance):
+        calls.append(instance)
+        return None
+
+    assert discord_presence.check_instances(gate, epoch, unavailable, pending, stopped) == 5
+    clock[0] += 5
+    discord_presence.check_instances(gate, epoch, unavailable, pending, stopped)
+    assert calls == ["synthetic-instance"]
+    assert gate.status()["discord_unknown"] == 1
+
+    def response():
+        return SimpleNamespace(
+            status=429,
+            getheader=lambda _: "45",
+            read=lambda _: b'{"retry_after":"invalid"}',
+        )
+
+    monkeypatch.setattr(
+        discord_presence,
+        "HTTPSConnection",
+        lambda *_, **__: SimpleNamespace(
+            getresponse=response, request=lambda *_, **__: None, close=lambda: None
+        ),
+    )
+    clock[0] += 30
+    delay = discord_presence.check_instances(
+        gate,
+        epoch,
+        lambda instance: discord_presence.discord_occupied(
+            "123456789012345678", "synthetic-token", instance
+        ),
+        pending,
+        stopped,
+    )
+    assert delay == 45 and gate.status()["discord_unknown"] == 1
 
 
 def test_queue_waits_across_updater_restart_without_refetching_main(install, monkeypatch):

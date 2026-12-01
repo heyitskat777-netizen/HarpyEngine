@@ -17,6 +17,7 @@ from urllib.request import Request, urlopen
 SCOPES = frozenset({"identify", "guilds.members.read"})
 GUILDS_PATH = "/users/@me/guilds?limit=200"
 MEMBERSHIP_CACHE_SECONDS = 20
+BACKGROUND_MEMBERSHIP_SECONDS = 60
 logger = logging.getLogger("harpy_activity.discord")
 _provider_cooldowns = {}
 _provider_lock = Lock()
@@ -118,15 +119,30 @@ def relay_limited(delay):
     )
 
 
+def discord_retry_after(body_value, header_value):
+    for value in (body_value, header_value):
+        try:
+            delay = float(value)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(delay):
+            return max(1, delay)
+    return 5.0
+
+
 def discord_request(path, *, token=None, form=None):
     route = ("route", path)
-    auth_route = ("user", path, sha256(token.encode()).digest()) if token else route
+    credential = sha256(token.encode()).digest() if token else None
+    auth_route = ("user", path, credential) if credential else route
+    global_scope = ("global", credential) if credential else "*"
     with _provider_lock:
         now = monotonic()
         for key, deadline in tuple(_provider_cooldowns.items()):
             if deadline <= now:
                 del _provider_cooldowns[key]
-        deadline = max(_provider_cooldowns.get(key, 0) for key in ("*", route, auth_route))
+        deadline = max(
+            _provider_cooldowns.get(key, 0) for key in ("*", global_scope, route, auth_route)
+        )
     if deadline > now:
         raise relay_limited(deadline - now)
     headers = {"User-Agent": "GIRLFRAME Activity Lab (Discord OAuth)"}
@@ -164,23 +180,29 @@ def discord_request(path, *, token=None, form=None):
                 except (ValueError, TypeError):
                     pass
             error.close()
-            logger.warning("Discord %s returned HTTP %s", operation, status)
+            if status != 429:
+                logger.warning("Discord %s returned HTTP %s", operation, status)
             if status in (400, 401, 403, 404):
                 raise SignInError(
                     HTTPStatus.FORBIDDEN,
                     "Identity or duty-group clearance was denied.",
                 ) from None
             if status == 429:
-                try:
-                    delay = max(1, float(limited.get("retry_after", retry_after or 5)))
-                    if not math.isfinite(delay):
-                        delay = 5
-                except (ValueError, TypeError):
-                    delay = 5
+                delay = discord_retry_after(limited.get("retry_after"), retry_after)
+                if limited.get("global") is True or rate_scope == "global":
+                    rate_scope = "global"
+                elif rate_scope not in ("user", "shared"):
+                    rate_scope = "unspecified"
+                logger.warning(
+                    "Discord %s returned HTTP 429 (scope=%s, retry=%ss)",
+                    operation,
+                    rate_scope,
+                    math.ceil(delay),
+                )
                 with _provider_lock:
                     scope = (
-                        "*"
-                        if limited.get("global") is True or rate_scope == "global"
+                        global_scope
+                        if rate_scope == "global"
                         else (auth_route if rate_scope == "user" else route)
                     )
                     _provider_cooldowns[scope] = max(
@@ -404,7 +426,7 @@ class DiscordSessions:
         )
         return verified, _display_name(member.get("nick"))
 
-    def guild_session(self, session, guild_id, *, force=False):
+    def guild_session(self, session, guild_id, *, force=False, background=False):
         """Project roles in exactly one verified guild. Never union them for authorization."""
         if not self.config.multi_server:
             return session
@@ -415,7 +437,20 @@ class DiscordSessions:
             if not session.oauth_token or session.expires <= now:
                 raise SignInError(HTTPStatus.UNAUTHORIZED, "Sign in to the Activity.")
             saved = session.guild_memberships.get(guild_id)
-            if force or saved is None or now - saved[2] >= MEMBERSHIP_CACHE_SECONDS:
+            age = now - saved[2] if saved else math.inf
+            if (
+                background
+                and not force
+                and MEMBERSHIP_CACHE_SECONDS <= age < BACKGROUND_MEMBERSHIP_SECONDS
+            ):
+                # The last proof has expired. Leave the screen in place without serving
+                # protected data or spending a Discord request ahead of a player action.
+                raise SignInError(
+                    HTTPStatus.NO_CONTENT,
+                    "",
+                    retry_after=math.ceil(BACKGROUND_MEMBERSHIP_SECONDS - age),
+                )
+            if force or age >= MEMBERSHIP_CACHE_SECONDS:
                 try:
                     roles, nickname = self._discord_membership(
                         session.discord_id, session.oauth_token, guild_id

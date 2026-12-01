@@ -1343,7 +1343,8 @@ def serve(
                 discord_log.warning("Activity %s %s returned HTTP %s", self.command, family, status)
             self.send_response(status)
             self.send_header("Content-Type", media)
-            self.send_header("Content-Length", str(len(body)))
+            if status != HTTPStatus.NO_CONTENT:
+                self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -1561,7 +1562,12 @@ def serve(
                 return default
             binding = next((item for item in bindings() if item.id == selected), None)
             if binding is not None:
-                identity = discord.guild_session(identity, binding.guild_id)
+                background = (
+                    self.command == "GET"
+                    and path in ("/api/presence", "/api/player-setup", "/api/dm-receipts")
+                    and self.headers.get("X-Harpy-Background") == "1"
+                )
+                identity = discord.guild_session(identity, binding.guild_id, background=background)
             if binding is None or binding.role_id not in identity.role_ids:
                 raise SignInError(
                     HTTPStatus.FORBIDDEN,
@@ -2079,6 +2085,9 @@ def serve(
                 self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
 
         def send_access_error(self, error):
+            if error.status == HTTPStatus.NO_CONTENT:
+                self.send_payload(error.status, b"", Retry_After=str(error.retry_after))
+                return
             reauthenticate = discord is not None and error.status in (
                 HTTPStatus.UNAUTHORIZED,
                 HTTPStatus.FORBIDDEN,

@@ -7,7 +7,7 @@ from http import HTTPStatus
 from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 import discord_session as oauth
 import pytest
@@ -69,6 +69,11 @@ def test_active_views_reuse_discord_membership_until_role_recheck(monkeypatch):
 
     clock[0] += oauth.MEMBERSHIP_CACHE_SECONDS + 1
     roles[str(GUILD)] = []
+    with pytest.raises(oauth.SignInError) as deferred:
+        sessions.guild_session(sessions.resolve(handle), str(GUILD), background=True)
+    assert deferred.value.status == HTTPStatus.NO_CONTENT
+    assert deferred.value.retry_after == 39
+    assert checks == [str(GUILD), str(GUILD_B)]
     assert sessions.campaigns(sessions.resolve(handle), bindings) == [bindings[-1]]
     assert checks == [str(GUILD), str(GUILD_B)] * 2
     launch()
@@ -294,6 +299,27 @@ def test_two_guild_activity_isolation_and_owned_dm_metadata(tmp_path, monkeypatc
         roster[str(GUILD_B)][CONFIG.other_user_id]["roles"] = [ROLE_A]
         save_roles()
         (tmp_path / "offline-multi-clock").write_text("21")
+        for background_route in ("/api/player-setup", "/api/presence", "/api/dm-receipts"):
+            background = Request(
+                host["origin"] + background_route + "?campaign=" + south.id,
+                headers={
+                    "Authorization": "Bearer " + dual_in_dm,
+                    "X-Harpy-Background": "1",
+                },
+            )
+            with urlopen(background, timeout=10) as response:
+                assert response.status == HTTPStatus.NO_CONTENT
+                assert response.headers["Retry-After"] == "39"
+                assert response.read() == b""
+        # Interactive posting rechecks Discord now and rejects the revoked role,
+        # even while optional background refresh is deferred.
+        request(
+            host,
+            "/api/player-setup/room-post?campaign=" + south.id,
+            dual_in_dm,
+            {"target": "relay", "text": "This must not be written."},
+            status=HTTPStatus.FORBIDDEN,
+        )
         assert [row["id"] for row in request(host, "/api/campaigns", dual_in_dm)["campaigns"]] == [
             north.id
         ]

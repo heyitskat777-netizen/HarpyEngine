@@ -1742,8 +1742,9 @@ themeToggle.addEventListener("click", () => {
 
 let relayCooldownUntil = 0;
 const relayDelay = () => Math.max(0, relayCooldownUntil - Date.now());
+const retryDelay = response => (Number(response.headers.get("Retry-After")) || 1) * 1000;
 
-async function activityFetch(path, options = {}) {
+async function activityFetch(path, {background = false, ...options} = {}) {
   const target = new URL(path, location.origin);
   const needsRelay = /^\/api\/(?:discord\/|activity\/(?:ai-|start-fresh)|campaign-opening\/(?:session-zero|facilitator-))/.test(target.pathname);
   const writesWorkspace = options.method === "POST" && target.pathname !== "/api/activity/presence"
@@ -1755,6 +1756,7 @@ async function activityFetch(path, options = {}) {
     throw new Error(`The identity relay is rate-limiting this connection. Retry in ${Math.ceil(relayDelay() / 1000)} seconds.`);
   }
   const headers = new Headers(options.headers);
+  if (background) headers.set("X-Harpy-Background", "1");
   const handle = target.pathname === "/api/activity/presence" ? presenceSession : session;
   if (handle) headers.set("Authorization", `Bearer ${handle}`);
   headers.set("X-Harpy-Activity-Instance", viewId);
@@ -1835,7 +1837,7 @@ function updateDmDeliveryVisibility() {
     || !dmDeliveryRecords.childElementCount;
 }
 
-async function refreshDmDelivery() {
+async function refreshDmDelivery({background = false} = {}) {
   clearTimeout(dmDeliveryPoll);
   const request = ++dmDeliveryRequest;
   const mailbox = currentPlayer?.mailbox;
@@ -1846,8 +1848,22 @@ async function refreshDmDelivery() {
     dmDelivery.hidden = true;
     return;
   }
+  const schedule = delay => {
+    if (active()) dmDeliveryPoll = setTimeout(
+      () => refreshDmDelivery({background:true}), Math.max(delay, relayDelay()),
+    );
+  };
+  if (background && relayDelay()) {
+    schedule(relayDelay());
+    return;
+  }
   try {
-    const {deliveries} = await responseData(await activityFetch("/api/dm-receipts?view=delivery"));
+    const response = await activityFetch("/api/dm-receipts?view=delivery", {background});
+    if (response.status === 204) {
+      schedule(retryDelay(response));
+      return;
+    }
+    const {deliveries} = await responseData(response);
     if (!active()) return;
     communications.setDeliveries(deliveries.filter(receipt => receipt.kind === "communication"));
     const matched = new Map();
@@ -1894,10 +1910,10 @@ async function refreshDmDelivery() {
     }
     updateDmDeliveryVisibility();
     if (deliveries.some(receipt => receipt.recipients.some(recipient => recipient.status === "queued"))) {
-      dmDeliveryPoll = setTimeout(refreshDmDelivery, 2500);
+      schedule(2500);
     }
   } catch {
-    if (active()) dmDeliveryPoll = setTimeout(refreshDmDelivery, 5000);
+    schedule(5000);
   }
 }
 
@@ -2128,11 +2144,11 @@ async function refreshWorkspaceMail() {
   refreshDmDelivery();
 }
 
-function playerSetupRequest(room) {
-  return activityFetch("/api/player-setup" + (room ? "?scene=" + encodeURIComponent(room) : ""));
+function playerSetupRequest(room, background = false) {
+  return activityFetch("/api/player-setup" + (room ? "?scene=" + encodeURIComponent(room) : ""), {background});
 }
 
-async function refreshScene({roleChange = false, room} = {}) {
+async function refreshScene({roleChange = false, room, background = false} = {}) {
   if (switchingRole && !roleChange) return null;
   clearTimeout(playPoll);
   deferredSceneCheck = null;
@@ -2150,13 +2166,17 @@ async function refreshScene({roleChange = false, room} = {}) {
   const request = ++sceneRefresh;
   const stale = () => (!roleChange && selection !== ui.playSelection()) || perspective !== perspectiveKey()
     || pilotMode !== pilotPerspective || operatorMode !== operatorPerspective || request < sceneRefreshApplied;
-  const response = await playerSetupRequest(room ?? selection.room);
+  const response = await playerSetupRequest(room ?? selection.room, background);
   if (stale()) return null;
+  if (response.status === 204) {
+    scheduleSceneCheck(retryDelay(response));
+    return null;
+  }
   if (operatorMode && response.status === 409 && (await response.clone().json().catch(() => null))?.handler_control_changed) {
     if (stale()) return null;
     operatorPerspective = false;
     savePerspective();
-    return refreshScene({roleChange, room});
+    return refreshScene({roleChange, room, background});
   }
   const player = await responseData(response);
   if (stale()) return null;
@@ -2253,7 +2273,6 @@ async function refreshScene({roleChange = false, room} = {}) {
   const active = selection.room === player.active_scene?.id ? player.active_scene : null;
   ui.update(player);
   tactical.setPerspective(player.workspace, player.perspective, player.callsign);
-  if (rosterEnabled) refreshPresence();
   communications.update(player.communications,player.mailbox);
   pilot.dataset.ready = "";
   spool.replace("bonds", [
@@ -2470,7 +2489,7 @@ function scheduleSceneCheck(delay = 700) {
     if (selection !== ui.playSelection()) return;
     if (document.visibilityState !== "visible") return scheduleSceneCheck();
     if (relayDelay()) return scheduleSceneCheck(relayDelay());
-    refreshScene().catch(() => {
+    refreshScene({background:true}).catch(() => {
       if (selection !== ui.playSelection()) return;
       if (relayDelay()) scheduleSceneCheck(relayDelay());
       else status.textContent = "Synchronize terminal to recover the current Play.";
@@ -2488,7 +2507,9 @@ async function refreshPresence() {
   if (!mailbox || document.visibilityState !== "visible" || presencePending || relayDelay()) return;
   presencePending = true;
   try {
-    const updates = await responseData(await activityFetch("/api/presence"));
+    const response = await activityFetch("/api/presence", {background:true});
+    if (response.status === 204) return;
+    const updates = await responseData(response);
     if (updates.mailbox !== mailbox || currentPlayer?.mailbox !== mailbox) return;
     communications.update(updates.communications, mailbox);
   } catch {
