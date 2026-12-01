@@ -1,4 +1,4 @@
-"""Register approved Activity AI seats and scope their native enrollment controls."""
+"""Register Activity AI seats and scope their native enrollment controls."""
 
 import json
 from typing import TYPE_CHECKING, Any
@@ -7,7 +7,13 @@ import sqlalchemy as sa
 from sqlalchemy import Connection
 
 from girlframe.database import tables as t
-from girlframe.engine.ai_pilot_intake import AI_PILOT_ROLE, ai_pilot_id, frame_kit, girl_kit
+from girlframe.engine.ai_pilot_intake import (
+    AI_PILOT_ROLE,
+    ai_pilot_id,
+    frame_kit,
+    girl_kit,
+    refresh_kit_descriptions,
+)
 from girlframe.engine.campaign_opening import PlannedAIPilot
 from girlframe.engine.creation import CreationDraft
 from girlframe.engine.drafts import DraftInput
@@ -56,6 +62,35 @@ class AIPilotIntake:
                 )
             )
         }
+
+    def starting_bond_targets(self, c: Connection) -> tuple[str, dict[int, PlannedAIPilot]]:
+        plan = self.zero._latest(c)
+        registered = set(
+            int(owner)
+            for owner in c.scalars(
+                sa.select(t.members.c.user_id).where(
+                    t.members.c.campaign_id == self.store.campaign_id
+                )
+            )
+        )
+        return str(plan.plan_proposal or plan.revision), {
+            owner: seat
+            for owner, seat in self.seats(plan).items()
+            if owner not in registered
+            and 1 <= len(seat.callsign) <= 32
+            and seat.callsign.casefold() != "recruit"
+            and seat.portrayal
+            and seat.portrayal.girl_playbook
+            and seat.portrayal.frame_playbook
+        }
+
+    def register_bond_target(
+        self, c: Connection, viewer: GuildViewer, key: str, owner: int, expected_plan: str
+    ) -> None:
+        plan, seats = self.starting_bond_targets(c)
+        if plan != expected_plan or owner not in seats:
+            raise WorkflowError("STALE_PLAN: reopen Starting Bonds to use the filed AI Pilot.")
+        self._register(c, viewer, key, owner, seats[owner])
 
     def view(self, c: Connection, viewer: GuildViewer, plan: SessionZero) -> dict[str, Any]:
         registered = self.registered(c)
@@ -143,7 +178,9 @@ class AIPilotIntake:
                     }
                 )
             )
-        draft = draft.model_copy(update={"frame_setup": frame_setup(profile.frame_playbook)})
+        draft = refresh_kit_descriptions(draft).model_copy(
+            update={"frame_setup": frame_setup(profile.frame_playbook)}
+        )
         creation = CreationService(self.store)
         creation._authorize_save(c, actor, draft, None)
         creation._save_in_transaction(c, actor, key + ":kit", 0, saved["revision"], draft)

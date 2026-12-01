@@ -78,11 +78,11 @@ class LiveBondService:
     ) -> str | None:
         if not request.ai_target:
             return request.target.entity
-        if ai is None or ai.controller is None:
+        if ai is None:
             return None
         proposer = int(request.source.entity)
         reviewer: int | None = ai.controller
-        if reviewer == proposer:
+        if reviewer is None or reviewer == proposer:
             reviewer = review_facilitator(c, self.store)
         if (
             reviewer is None

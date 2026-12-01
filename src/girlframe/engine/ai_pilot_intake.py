@@ -3,7 +3,9 @@
 from hashlib import sha256
 from typing import Any
 
+from girlframe.engine.creation import CreationDraft
 from girlframe.engine.creation_catalog import CATALOG
+from girlframe.engine.starting_assets import DESCRIPTIONS, replace_preset_placeholder
 
 AI_PILOT_ROLE = "ai_pilot"
 # Reserved well above current Discord IDs, while remaining within SQLite's signed range.
@@ -54,14 +56,27 @@ def ai_pilot_id(campaign: str, callsign: str) -> int:
 
 def _assets(book: str, variant: int) -> list[dict[str, str]]:
     choices = CATALOG[book]["assets"]
-    finish = ("scuffed from drill", "stamped for immediate deployment", "marked for handover")
     return [
         {
-            "name": choices[(variant + i) % len(choices)],
-            "description": f"Issued to this pilot and {finish[variant]}.",
+            "name": name,
+            "description": DESCRIPTIONS[name],
         }
-        for i in (0, 1)
+        for name in (choices[variant], choices[variant + 1])
     ]
+
+
+def refresh_kit_descriptions(draft: CreationDraft) -> CreationDraft:
+    return draft.model_copy(
+        update={
+            field: tuple(
+                item.model_copy(
+                    update={"description": replace_preset_placeholder(item.name, item.description)}
+                )
+                for item in getattr(draft, field)
+            )
+            for field in ("girl_assets", "frame_assets", "pair_asset_descriptions")
+        }
+    )
 
 
 def girl_kit(girl: str, variant: int) -> dict[str, Any]:

@@ -71,6 +71,10 @@ def test_ai_bond_mail_and_character_bound_acceptance(tmp_path):
             return write(route, {"step": step, "payload": values})
 
         bond = intake(watch, "bond", proposal(read(watch), pilots["LARK"]))
+        write(
+            SETUP + "/bond-decision",
+            {"id": bond["id"], "revision": bond["revision"], "decision": "accept"},
+        )
         draft = read(lark)
         intake(
             lark,
@@ -81,7 +85,11 @@ def test_ai_bond_mail_and_character_bound_acceptance(tmp_path):
                 "character_revision": draft["character_revision"],
             },
         )
-        intake(extra, "bond", proposal(read(extra), pilots["WATCH"]))
+        bond = intake(extra, "bond", proposal(read(extra), pilots["WATCH"]))
+        write(
+            SETUP + "/bond-decision",
+            {"id": bond["id"], "revision": bond["revision"], "decision": "accept"},
+        )
         for route in (watch, lark, extra):
             review = read(route)["review"]
             assert review["ready"], review["issues"]

@@ -2648,7 +2648,15 @@ async function verifyPartialEnrollment(browser, server) {
   const before = await load(pilot);
   const firstAsset = before.options.girl_assets[0];
   await field(pilot, "Pilot asset 1").selectOption(firstAsset);
-  await field(pilot, "Pilot asset 1 description").fill("A scratched visor.");
+  const description = field(pilot, "Pilot asset 1 description");
+  const firstDescription = await description.inputValue();
+  assert(firstDescription.trim());
+  await field(pilot, "Pilot asset 1").selectOption(before.options.girl_assets[1]);
+  assert((await description.inputValue()).trim());
+  assert.notEqual(await description.inputValue(), firstDescription);
+  await description.fill("A scratched visor.");
+  await field(pilot, "Pilot asset 1").selectOption(firstAsset);
+  assert.equal(await description.inputValue(), "A scratched visor.");
   const buildResponse = () => pilot.page.waitForResponse(response =>
     new URL(response.url()).pathname === "/api/player-setup/build" &&
     response.request().method() === "POST");

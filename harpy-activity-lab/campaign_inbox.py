@@ -247,8 +247,9 @@ class InboxNotices:
 
     def bond(self, setup, sender, receipt):
         record = setup.bonds.get(sender, receipt["id"])
-        if record["state"] == "pending" and not record["stale"]:
-            self.file(setup.store.campaign_id, "bond", record["id"], [record["target_id"]])
+        reviewer = record.get("reviewer_id", record["target_id"])
+        if reviewer and record["state"] == "pending" and not record["stale"]:
+            self.file(setup.store.campaign_id, "bond", record["id"], [reviewer])
 
     def live_bond(self, setup, sender, receipt):
         for record in setup.live_bond_requests(sender, receipt["id"]):
@@ -328,18 +329,21 @@ def pending_interactions(setup, missions, battlefield, viewer, *, lookup=None):
         add("communication", lookup[1])
 
     if wants("bond"):
-        if lookup is None:
-            bonds = read(lambda: setup.bonds.list(viewer)) or ()
-        else:
+        if lookup is not None:
             # A pending Bond outside the recent Inbox page is still pending.
-            bonds = (setup.bonds.get(viewer, lookup[1]),)
-        for row in bonds:
-            if (
-                row["target_id"] == str(viewer.user_id)
-                and row["state"] == "pending"
-                and not row["stale"]
-            ):
-                add("bond", row["id"])
+            if setup.bonds.pending_for(viewer, lookup[1]):
+                add("bond", lookup[1])
+        else:
+            bonds = read(lambda: setup.bonds.list(viewer)) or []
+            if getattr(setup, "bound_roster", False):
+                bonds += read(lambda: setup.bonds.reviews(viewer)) or []
+            for row in bonds:
+                if (
+                    row.get("reviewer_id", row["target_id"]) == str(viewer.user_id)
+                    and row["state"] == "pending"
+                    and not row["stale"]
+                ):
+                    add("bond", row["id"])
 
     if wants("live_bond") and getattr(setup, "bound_roster", False):
         requests = read(lambda: setup.live_bond_requests(viewer, lookup[1] if lookup else None))

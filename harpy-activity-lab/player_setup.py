@@ -33,7 +33,7 @@ from snoop_play import SNOOP, snoop_targets
 from specialist_scene import SpecialistScene
 
 from girlframe.database import tables
-from girlframe.engine.ai_pilot_intake import is_ai_pilot_id
+from girlframe.engine.ai_pilot_intake import is_ai_pilot_id, refresh_kit_descriptions
 from girlframe.engine.bonds import (
     BondProposal,
     starting_bond_eligible,
@@ -1347,7 +1347,31 @@ class PlayerSetup:
         result["npc_bonds"].sort(key=lambda row: row["callsign"].casefold())
         return result
 
+    def ai_starting_bond_reviews(self, viewer):
+        return [
+            {
+                "id": row["id"],
+                "revision": row["revision"],
+                "state": row["state"],
+                "role": starting_role(row["girl_playbook"]),
+                "depth": starting_kind(row["girl_playbook"]),
+                "prompt": PROMPTS[row["girl_playbook"]][row["prompt"]],
+                "context": row["context"],
+                "incoming": True,
+                "reviewing": True,
+                "counterpart": (self.store.draft(viewer, int(row["source_id"])) or {}).get(
+                    "callsign"
+                ),
+                "recipient": (self.store.draft(viewer, int(row["target_id"])) or {}).get(
+                    "callsign"
+                ),
+            }
+            for row in self.bonds.reviews(viewer)
+            if not row["stale"]
+        ]
+
     def view(self, viewer, *, pilot_mode=False, scene_id=None):
+        ai_bond_reviews = self.ai_starting_bond_reviews(viewer) if self.bound_roster else []
         if viewer == self.handler and not (self.bound_roster and pilot_mode):
             with self.store.engine.connect() as connection:
                 self.game.authorize(connection, viewer, game=False)
@@ -1371,6 +1395,7 @@ class PlayerSetup:
                 "callsign": name or (self.store.draft(viewer) or {}).get("callsign") or "Handler",
                 "communications": self.communication_view(viewer, state),
                 "bonds": [],
+                "ai_starting_bond_reviews": ai_bond_reviews,
                 "live_bonds": live_bonds,
             }
             if self.records:
@@ -1464,6 +1489,12 @@ class PlayerSetup:
                 "context": item["context"],
             }
             if self.bound_roster:
+                if item["ai_target"]:
+                    bond["awaiting_review"] = (
+                        "Awaiting starting Bond review"
+                        if item["reviewer_id"]
+                        else "Awaiting independent reviewer"
+                    )
                 counterpart = int(item["source_id"] if incoming else item["target_id"])
                 if girl:
                     bond["primary_eligible"] = starting_bond_eligible(
@@ -1655,6 +1686,7 @@ class PlayerSetup:
                 else [],
                 "bonds": bonds,
                 "bond_history": bond_history,
+                "ai_starting_bond_reviews": ai_bond_reviews,
                 "creation_choices": creation_choices,
                 "bond_setup": bond_setup,
                 "live_bonds": live_bonds,
@@ -1712,7 +1744,10 @@ class PlayerSetup:
         reset_pending = False
         pending_live_bonds = {}
         if self.bound_roster:
-            pending_live_bonds = {"live_bonds": {"requests": self.live_bond_requests(viewer)}}
+            pending_live_bonds = {
+                "live_bonds": {"requests": self.live_bond_requests(viewer)},
+                "ai_starting_bond_reviews": ai_bond_reviews,
+            }
             if profile:
                 with self.store.engine.connect() as c:
                     reset_pending = bool(
@@ -1783,7 +1818,10 @@ class PlayerSetup:
         bond_target = None
         if not self.bound_roster:
             bond_target = self.bonds.prepare(viewer, peer)
-        draft = progress.draft.model_dump(mode="json")
+        editor_draft = (
+            refresh_kit_descriptions(progress.draft) if viewer.ai_pilot else progress.draft
+        )
+        draft = editor_draft.model_dump(mode="json")
         for entry in draft["prior_missions"]:
             entry["user_id"] = str(entry["user_id"])
         return {
@@ -2121,7 +2159,7 @@ class PlayerSetup:
                 raise ValueError
             return self.bonds.decide(viewer, key, data["id"], data["revision"], data["decision"])
         if self.bound_roster and step == "bond":
-            if data.keys() != {
+            if data.keys() - {"target_plan"} != {
                 "target",
                 "source_revision",
                 "target_revision",
@@ -2130,11 +2168,16 @@ class PlayerSetup:
             }:
                 raise ValueError
             target = data["target"]
+            target_plan = data.get("target_plan")
             if (
                 not isinstance(target, str)
                 or not target.isascii()
                 or not target.isdecimal()
                 or not 17 <= len(target) <= 20
+                or (
+                    "target_plan" in data
+                    and (not isinstance(target_plan, str) or not 1 <= len(target_plan) <= 36)
+                )
                 or any(
                     type(data[field]) is not int
                     for field in ("source_revision", "target_revision", "prompt")
@@ -2145,7 +2188,12 @@ class PlayerSetup:
                 target_id=int(target), prompt=data["prompt"], context=data["context"]
             )
             return self.bonds.propose(
-                viewer, key, data["source_revision"], data["target_revision"], proposal
+                viewer,
+                key,
+                data["source_revision"],
+                data["target_revision"],
+                proposal,
+                target_plan=target_plan,
             )
         if step == "join-scene" and not data:
             self.game.sheet(viewer)

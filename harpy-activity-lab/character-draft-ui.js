@@ -258,11 +258,19 @@ export function renderCreationFields(target, form, girl, frame, creation, update
   }
   function assetFields(key, title, names) {
     const items = creation[key] ?? [];
+    const descriptionFor = name => catalog.asset_descriptions?.[name] ?? "";
     collection(target, title, items, () => {
-      const name = names.find(name => !items.some(item => item.name === name));
-      updateCreation(key, [...items, {name:name ?? ""}]);
+      const name = names.find(name => !items.some(item => item.name === name)) ?? "";
+      updateCreation(key, [...items, {name, description:descriptionFor(name)}]);
     }, index => updateCreation(key, items.filter((_, i) => i !== index)), (row, item) => {
-      picker(row, title + " name", item.name, named(names), value => { item.name = value ?? ""; redraw(); });
+      picker(row, title + " name", item.name, named(names), value => {
+        const name = value ?? "";
+        if (!item.description || item.description === descriptionFor(item.name)) {
+          item.description = descriptionFor(name);
+        }
+        item.name = name;
+        redraw();
+      });
       text(row, title + " description", item.description, value => { item.description = value; changes(); }, true);
     }, redraw);
   }

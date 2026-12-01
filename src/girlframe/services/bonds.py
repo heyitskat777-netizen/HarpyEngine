@@ -1,10 +1,10 @@
-"""Private, two-party starting-Bond setup agreements with immutable revisions."""
+"""Private starting-Bond setup agreements with immutable revisions."""
 
 from __future__ import annotations
 
 import builtins
 import json
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
 
 import sqlalchemy as sa
@@ -14,10 +14,14 @@ from girlframe.database import tables as t
 from girlframe.engine.ai_pilot_intake import AI_PILOT_ROLE, is_ai_pilot_id
 from girlframe.engine.bonds import PROMPTS, BondProposal, starting_role
 from girlframe.engine.m2 import GameState
+from girlframe.services.campaign_difficulty import review_facilitator
 from girlframe.services.handler_setup import HandlerService
 from girlframe.services.m2_state import load_state
 from girlframe.services.onboarding import OnboardingStore, WorkflowError
 from girlframe.services.read_only_bot import GuildViewer
+
+if TYPE_CHECKING:
+    from girlframe.services.ai_pilot_intake import AIPilotIntake
 
 Decision = Literal["accept", "decline", "withdraw"]
 
@@ -94,6 +98,14 @@ class BondService:
 
     def _latest(self, connection: Connection, user: str) -> list[dict[str, Any]]:
         table = t.bond_revisions
+        return self._current_rows(
+            connection, sa.or_(table.c.source_id == user, table.c.target_id == user)
+        )
+
+    def _current_rows(
+        self, connection: Connection, condition: sa.ColumnElement[bool]
+    ) -> builtins.list[dict[str, Any]]:
+        table = t.bond_revisions
         latest = (
             sa.select(table.c.id, sa.func.max(table.c.revision).label("last"))
             .where(table.c.campaign_id == self.store.campaign_id)
@@ -107,7 +119,7 @@ class BondService:
                 .join(latest, sa.and_(table.c.id == latest.c.id, table.c.revision == latest.c.last))
                 .where(
                     table.c.campaign_id == self.store.campaign_id,
-                    sa.or_(table.c.source_id == user, table.c.target_id == user),
+                    condition,
                 )
             ).mappings()
         ]
@@ -129,18 +141,28 @@ class BondService:
             identity = str(UUID(identity))
         except ValueError:
             raise WorkflowError("This proposal is unavailable.") from None
-        row = next(
-            (row for row in self._latest(connection, str(viewer.user_id)) if row["id"] == identity),
-            None,
-        )
-        if row is None or str(viewer.user_id) not in (row["source_id"], row["target_id"]):
+        rows = self._current_rows(connection, t.bond_revisions.c.id == identity)
+        if not rows:
+            raise WorkflowError("This proposal is unavailable.")
+        row = rows[0]
+        if str(viewer.user_id) not in (row["source_id"], row["target_id"]) and not self._may_review(
+            connection, row, viewer.user_id
+        ):
             raise WorkflowError("This proposal is unavailable.")
         return row
+
+    def _record(self, connection: Connection, row: dict[str, Any]) -> dict[str, Any]:
+        ai_target = self._ai_target(connection, int(row["target_id"]))
+        return row | {
+            "stale": self._stale(connection, row),
+            "ai_target": ai_target,
+            "reviewer_id": self._reviewer(connection, row) if ai_target else row["target_id"],
+        }
 
     def get(self, viewer: GuildViewer, identity: str) -> dict[str, Any]:
         with self.store.engine.connect() as connection:
             row = self._party(connection, viewer, identity)
-            return row | {"stale": self._stale(connection, row)}
+            return self._record(connection, row)
 
     def list(self, viewer: GuildViewer, before: str | None = None) -> list[dict[str, Any]]:
         with self.store.engine.connect() as connection:
@@ -152,7 +174,38 @@ class BondService:
                 and (before is None or row["id"] < before)
             ]
             rows.sort(key=lambda row: row["id"], reverse=True)
-            return [row | {"stale": self._stale(connection, row)} for row in rows[:20]]
+            return [self._record(connection, row) for row in rows[:20]]
+
+    def _ai_review_rows(self, connection: Connection) -> builtins.list[dict[str, Any]]:
+        recipients = sa.select(t.members.c.user_id).where(
+            t.members.c.campaign_id == self.store.campaign_id,
+            t.members.c.active.is_(True),
+            t.members.c.role == AI_PILOT_ROLE,
+        )
+        return self._current_rows(connection, t.bond_revisions.c.target_id.in_(recipients))
+
+    def reviews(self, viewer: GuildViewer) -> builtins.list[dict[str, Any]]:
+        if not self.enrollment or not self.store.managed_activity or viewer.ai_pilot:
+            return []
+        with self.store.engine.connect() as connection:
+            self._authorize(connection, viewer)
+            records = [
+                self._record(connection, row)
+                for row in self._ai_review_rows(connection)
+                if self._may_review(connection, row, viewer.user_id)
+            ]
+            return sorted(records, key=lambda row: (row["state"] != "pending", row["id"]))[:20]
+
+    def pending_for(self, viewer: GuildViewer, identity: str) -> bool:
+        """Check reminder ownership without revealing a proposal to a former reviewer."""
+        with self.store.engine.connect() as connection:
+            self._authorize(connection, viewer)
+            return any(
+                row["state"] == "pending"
+                and self._reviewer(connection, row) == str(viewer.user_id)
+                and not self._stale(connection, row)
+                for row in self._current_rows(connection, t.bond_revisions.c.id == identity)
+            )
 
     def _open(self, connection: Connection, user: str) -> builtins.list[dict[str, Any]]:
         return [
@@ -207,6 +260,44 @@ class BondService:
             == AI_PILOT_ROLE
         )
 
+    def _ai_intake(self) -> AIPilotIntake:
+        from girlframe.services.ai_pilot_intake import AIPilotIntake
+        from girlframe.services.session_zero import SessionZeroService
+
+        return AIPilotIntake(SessionZeroService(self.store))
+
+    def _reviewer(self, connection: Connection, row: dict[str, Any]) -> str | None:
+        target = int(row["target_id"])
+        if not self._ai_target(connection, target):
+            return str(target)
+        source = int(row["source_id"])
+        reviewer = review_facilitator(connection, self.store)
+        if reviewer == source:
+            intake = self._ai_intake()
+            seat = intake.seats(intake.zero._latest(connection)).get(target)
+            reviewer = int(seat.controller_id) if seat and seat.controller_id else None
+        if (
+            reviewer is None
+            or reviewer in (source, self.store.policy.application_id)
+            or is_ai_pilot_id(reviewer)
+            or not HandlerService(self.store)._member(connection, reviewer)
+        ):
+            return None
+        return str(reviewer)
+
+    def _may_review(self, connection: Connection, row: dict[str, Any], viewer: int) -> bool:
+        if not self._ai_target(connection, int(row["target_id"])) or self._reviewer(
+            connection, row
+        ) != str(viewer):
+            return False
+        return row["state"] == "pending" or (
+            row["state"] in ("accepted", "declined")
+            and connection.scalar(
+                sa.select(t.events.c.actor_id).where(t.events.c.id == row["event_id"])
+            )
+            == str(viewer)
+        )
+
     def enrollment_options(self, viewer: GuildViewer) -> dict[str, Any]:
         with self.store.engine.connect() as connection:
             self._authorize(connection, viewer)
@@ -228,7 +319,11 @@ class BondService:
                     "id": str(uid),
                     "callsign": profile["callsign"],
                     "revision": profile["revision"],
-                    **({"ai_pilot": True} if self._ai_target(connection, uid) else {}),
+                    **(
+                        {"ai_pilot": True, "enrolling": str(uid) not in state.sheets}
+                        if self._ai_target(connection, uid)
+                        else {}
+                    ),
                 }
                 for uid, profile in profiles.items()
                 if uid != viewer.user_id
@@ -241,6 +336,21 @@ class BondService:
                 )
                 is None
             ]
+            if self.enrollment and self.store.managed_activity and slots and girl != "NEWGIRL":
+                current_plan, pending = self._ai_intake().starting_bond_targets(connection)
+                known_callsigns = {row["callsign"].casefold() for row in profiles.values()}
+                targets.extend(
+                    {
+                        "id": str(uid),
+                        "callsign": seat.callsign,
+                        "revision": 0,
+                        "plan": current_plan,
+                        "ai_pilot": True,
+                        "enrolling": True,
+                    }
+                    for uid, seat in pending.items()
+                    if uid not in profiles and seat.callsign.casefold() not in known_callsigns
+                )
             targets.sort(key=lambda entry: (entry["callsign"].casefold(), entry["id"]))
             return {
                 "slots": slots,
@@ -257,14 +367,30 @@ class BondService:
         source_revision: int,
         target_revision: int,
         proposal: BondProposal,
+        *,
+        target_plan: str | None = None,
     ) -> dict[str, Any]:
-        self.prepare(viewer, proposal.target_id)  # Recheck membership even on inbox replay.
         proposal = BondProposal.model_validate_json(proposal.model_dump_json())
 
         def operation(connection: Connection) -> dict[str, Any]:
-            self._authorize(connection, viewer)
-            own, other = self._profiles(connection, viewer.user_id, proposal.target_id)
-            if (own["revision"], other["revision"]) != (source_revision, target_revision):
+            target_id = proposal.target_id
+            if target_plan is not None:
+                if not (
+                    self.enrollment
+                    and self.store.managed_activity
+                    and is_ai_pilot_id(target_id)
+                    and target_revision == 0
+                    and self._profile(connection, str(target_id)) is None
+                ):
+                    raise WorkflowError("STALE_PLAN: reopen Starting Bonds to use the filed pilot.")
+                # Registration and the first proposal either both commit or both roll back.
+                self._ai_intake().register_bond_target(
+                    connection, viewer, key, target_id, target_plan
+                )
+            own, other = self._profiles(connection, viewer.user_id, target_id)
+            if own["revision"] != source_revision or (
+                target_plan is None and other["revision"] != target_revision
+            ):
                 raise WorkflowError("STALE_REVISION: reopen the proposal; profiles changed.")
             girl = json.loads(own["public_json"])["girl_playbook"]
             assignment = (
@@ -319,28 +445,13 @@ class BondService:
                 source_id=source,
                 target_id=target,
                 source_revision=source_revision,
-                target_revision=target_revision,
+                target_revision=other["revision"],
                 girl_playbook=girl,
                 mentor_assignment_id=assignment.assignment_id if assignment else None,
                 prompt=proposal.prompt,
                 context=proposal.context,
             )
             connection.execute(t.bond_revisions.insert().values(**fields, **result, event_id=event))
-            if self._ai_target(connection, proposal.target_id):
-                # The controlled AI seat countersigns its own proposal side. No human
-                # is impersonated and the sender still selects the accepted Bond.
-                result = result | {"revision": 2, "state": "accepted"}
-                event = self.store._audit(
-                    connection,
-                    proposal.target_id,
-                    key,
-                    "character.bond_decided",
-                    result,
-                    event_index=1,
-                )
-                connection.execute(
-                    t.bond_revisions.insert().values(**fields, **result, event_id=event)
-                )
             return result
 
         return self.store._write(
@@ -351,9 +462,11 @@ class BondService:
                 "source_revision": source_revision,
                 "target_revision": target_revision,
                 "proposal": proposal.model_dump(mode="json"),
-            },
+            }
+            | ({"target_plan": target_plan} if target_plan is not None else {}),
             operation,
             auto_audit=False,
+            authorize=lambda c: self._authorize(c, viewer),
         )
 
     def decide(
@@ -365,7 +478,9 @@ class BondService:
             row = self._party(connection, viewer, identity)
             if row["revision"] != revision:
                 raise WorkflowError("STALE_REVISION: reopen /character bonds; proposal preserved.")
-            target = row["target_id"] == str(viewer.user_id)
+            ai_target = self._ai_target(connection, int(row["target_id"]))
+            target = self._reviewer(connection, row) == str(viewer.user_id)
+            participant = str(viewer.user_id) in (row["source_id"], row["target_id"])
             state = row["state"]
             if decision == "accept" and target and state == "pending":
                 if self._stale(connection, row):
@@ -375,15 +490,20 @@ class BondService:
                     enrolling = (
                         row["source_id"] if row["girl_playbook"] == "NEWGIRL" else row["target_id"]
                     )
-                    if enrolling in sheets:
+                    if enrolling in sheets and (not ai_target or row["girl_playbook"] == "NEWGIRL"):
                         raise WorkflowError(
                             "Starting Bond acceptance belongs to a pilot still in enrollment."
                         )
                 new_state = "accepted"
             elif decision == "decline" and target and state == "pending":
                 new_state = "declined"
-            elif decision == "withdraw" and (
-                state == "accepted" or (state == "pending" and not target)
+            elif (
+                decision == "withdraw"
+                and participant
+                and (
+                    state == "accepted"
+                    or (state == "pending" and row["source_id"] == str(viewer.user_id))
+                )
             ):
                 new_state = "withdrawn"
             else:

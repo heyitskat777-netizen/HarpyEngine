@@ -2,16 +2,18 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from http import HTTPStatus
 from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.request import urlopen
 
+import discord_session as oauth
 import pytest
 from campaign_bot import SetupBot
 from campaign_registry import CampaignRegistry
-from discord_session import DiscordConfig
+from discord_session import DiscordConfig, DiscordSessions
 from discord_test_host import CONFIG
 from test_artwork_activity import offline_activity, request
 from test_discord_setup import APP, GUILD, OWNER, PILOT, Guild
@@ -21,6 +23,56 @@ ROLE_A = "999999999999999991"
 ROLE_B = "999999999999999992"
 CHANNEL_A = "888888888888888891"
 CHANNEL_B = "888888888888888892"
+
+
+def test_active_views_reuse_discord_membership_until_role_recheck(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(oauth, "monotonic", lambda: clock[0])
+    roles = {str(GUILD): [ROLE_A], str(GUILD_B): [ROLE_B]}
+    checks = []
+
+    def provider(path, **_):
+        if path == "/oauth2/token":
+            return {
+                "access_token": "synthetic",
+                "expires_in": 3600,
+                "scope": "identify guilds guilds.members.read",
+            }
+        if path == "/users/@me":
+            return {"id": CONFIG.invited_user_id}
+        if path == oauth.GUILDS_PATH:
+            return [{"id": guild} for guild in roles]
+        guild = path.split("/")[-2]
+        checks.append(guild)
+        return {"roles": roles[guild]}
+
+    sessions = DiscordSessions(replace(CONFIG, allow_dm=True, multi_server=True), provider)
+    bindings = (
+        SimpleNamespace(guild_id=str(GUILD), role_id=ROLE_A),
+        SimpleNamespace(guild_id=str(GUILD), role_id=ROLE_A),
+        SimpleNamespace(guild_id=str(GUILD_B), role_id=ROLE_B),
+    )
+    sessions.managed_bindings = lambda: bindings
+    sessions.campaign_roles_only = True
+
+    def launch():
+        handle = sessions.exchange("code", sessions.challenge(), None)["session"]
+        return "Bearer " + handle
+
+    handle = launch()
+    assert checks == [str(GUILD), str(GUILD_B)]
+    for _ in range(24):
+        current = sessions.resolve(handle, fresh=True)
+        assert sessions.guild_session(current, str(GUILD)).role_ids == {ROLE_A}
+        assert sessions.campaigns(current, bindings) == list(bindings)
+    assert checks == [str(GUILD), str(GUILD_B)]
+
+    clock[0] += oauth.MEMBERSHIP_CACHE_SECONDS + 1
+    roles[str(GUILD)] = []
+    assert sessions.campaigns(sessions.resolve(handle), bindings) == [bindings[-1]]
+    assert checks == [str(GUILD), str(GUILD_B)] * 2
+    launch()
+    assert checks == [str(GUILD), str(GUILD_B)] * 3
 
 
 @pytest.mark.parametrize("home", (GUILD, None), ids=("existing-home", "new-host"))

@@ -5,8 +5,9 @@ from typing import Any, cast
 
 from pydantic import TypeAdapter
 
-from girlframe.engine.ai_pilot_intake import frame_kit, girl_kit
+from girlframe.engine.ai_pilot_intake import frame_kit, girl_kit, refresh_kit_descriptions
 from girlframe.engine.campaign_opening import DIFFICULTIES, CampaignSeats, Difficulty
+from girlframe.engine.creation import CreationDraft
 from girlframe.engine.identity import Snowflake
 from girlframe.engine.m3_handler_state import PLAYBOOKS
 from girlframe.engine.m3_strain import SCENARIOS, StartingScenario
@@ -96,6 +97,11 @@ class SessionZeroDesk:
         if state.get("opening") is None and (
             state["handler_ready"] == state["viewer"] or state.get("can_edit_plan")
         ):
+            for seat in (state.get("seats") or {}).get("ai_pilots", ()):
+                if seat.get("creation"):
+                    seat["creation"] = refresh_kit_descriptions(
+                        CreationDraft.model_validate_json(json.dumps(seat["creation"]))
+                    ).model_dump(mode="json")
             state["pilot_generator"] = {
                 "callsigns": PILOT_CALLSIGNS,
                 "portrayals": tuple(item.model_dump(mode="json") for item in PILOT_PORTRAYALS),

@@ -239,8 +239,9 @@ function editAIPilot(panel, generator, controllers, draft, editing, registered, 
   dossier.append(callsignPair);
   const [controllerLabel, controller] = choiceField("AI Pilot controller", controllers, draft.controller_id);
   controllerLabel.className = "field";
-  controller.options[0].textContent = "Use enrollment controller";
-  dossier.append(controllerLabel, element("p", "The assigned controller reviews this pilot’s Bond changes."));
+  controller.options[0].textContent = "Use Facilitator";
+  dossier.append(controllerLabel, element("p",
+    "The Facilitator reviews starting Bonds. The assigned controller reviews later Bond changes."));
   const {input:concept} = inputRow(dossier, "concept", "Background", draft.concept, 400);
   const voicePair = element("div");
   voicePair.className = "ai-pilot-pair";

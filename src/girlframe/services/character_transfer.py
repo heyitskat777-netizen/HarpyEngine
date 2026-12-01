@@ -22,6 +22,7 @@ from girlframe.engine.frame_setup import frame_setup
 from girlframe.engine.m2 import GameState, PilotSheet
 from girlframe.engine.m3_actor_bonds import current_ref, depth
 from girlframe.engine.playbooks import normalize_frame_fields
+from girlframe.engine.starting_assets import DESCRIPTIONS
 from girlframe.services.creation import CreationProgress, CreationService
 from girlframe.services.creation_review import CreationReviewService
 from girlframe.services.m2_game import GameService
@@ -345,7 +346,12 @@ class CharacterTransferService:
                             for x in items
                         ]
                         + [
-                            {"name": name, "family": "frame", "planned": True}
+                            {
+                                "name": name,
+                                "description": DESCRIPTIONS[name],
+                                "family": "frame",
+                                "planned": True,
+                            }
                             for name in draft.intrinsic_frame_assets
                         ],
                         bonds=[

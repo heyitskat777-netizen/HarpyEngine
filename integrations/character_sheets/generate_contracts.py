@@ -17,6 +17,7 @@ from girlframe.engine.creation_details import BODY_PARTS, DESIRES, MAXIMS, STAND
 from girlframe.engine.fanbase import DEMOGRAPHICS, QUALITIES
 from girlframe.engine.npc_bonds import NPC_ROLES, NpcBond
 from girlframe.engine.playbooks import FRAME_TYPES, GIRL_TYPES
+from girlframe.engine.starting_assets import DESCRIPTIONS
 from girlframe.serialization.character_sheet_html import render_sheet
 
 
@@ -39,6 +40,7 @@ def generate(destination: Path) -> None:
         "frame_types": FRAME_TYPES,
         "frame_rules_aliases": {},
         "playbooks": CATALOG,
+        "asset_descriptions": DESCRIPTIONS,
         "npc_roles": NPC_ROLES,
         "standards": STANDARDS,
         "maxims": MAXIMS,

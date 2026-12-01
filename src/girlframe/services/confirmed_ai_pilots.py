@@ -77,7 +77,7 @@ def confirmed_ai_pilots(
             if members.get(owner) != AI_PILOT_ROLE or seat is None or not _filed_portrayal(seat):
                 continue
             registration = c.execute(
-                sa.select(t.events.c.id, t.events.c.actor_id).where(
+                sa.select(t.events.c.id).where(
                     t.events.c.campaign_id == campaign,
                     t.events.c.kind == REGISTERED,
                     sa.func.json_extract(t.events.c.payload_json, "$.pilot") == owner,
@@ -88,7 +88,7 @@ def confirmed_ai_pilots(
             if registration is not None:
                 # The approved plan filed the portrayal. Activation confirmed this exact
                 # registered body, so a later replacement cannot recover the same source.
-                controller = int(seat.controller_id or registration.actor_id)
+                controller = int(seat.controller_id) if seat.controller_id else None
                 confirmed[actor] = ConfirmedAIPilot(
                     f"{plan}:{registration.id}",
                     controller,

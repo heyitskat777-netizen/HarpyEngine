@@ -136,11 +136,11 @@ def discord_request(path, *, token=None, form=None):
     if body is not None:
         headers["Content-Type"] = "application/x-www-form-urlencoded"
     request = Request(f"https://discord.com/api/v10{path}", data=body, headers=headers)
-    operation = (
-        "token exchange"
-        if form is not None
-        else ("identity" if path == "/users/@me" else "membership")
-    )
+    operation = {
+        "/oauth2/token": "token exchange",
+        "/users/@me": "identity",
+        GUILDS_PATH: "server directory",
+    }.get(path, "membership")
     # A Discord authorization code is single-use. Retry only provider reads.
     attempts = 1 if form is not None else 3
     for attempt in range(attempts):

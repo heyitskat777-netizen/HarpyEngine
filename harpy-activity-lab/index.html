@@ -525,6 +525,7 @@ let refreshIntakeRulings;
 let discordUserId;
 let savingSetup = false;
 let playPoll;
+let deferredSceneCheck = null;
 let sceneRefresh = 0;
 let sceneRefreshApplied = 0;
 let battlefieldEnabled = false;
@@ -2134,6 +2135,7 @@ function playerSetupRequest(room) {
 async function refreshScene({roleChange = false, room} = {}) {
   if (switchingRole && !roleChange) return null;
   clearTimeout(playPoll);
+  deferredSceneCheck = null;
   if (perspectiveOwner !== perspectiveKey()) {
     perspectiveOwner = perspectiveKey();
     let saved;
@@ -2254,15 +2256,17 @@ async function refreshScene({roleChange = false, room} = {}) {
   if (rosterEnabled) refreshPresence();
   communications.update(player.communications,player.mailbox);
   pilot.dataset.ready = "";
-  spool.replace("bonds", [...player.bonds, ...(player.bond_history ?? [])].map(bond => ({
+  spool.replace("bonds", [
+    ...player.bonds, ...(player.bond_history ?? []), ...(player.ai_starting_bond_reviews ?? []),
+  ].map(bond => ({
     id:`bond:${bond.id}:${bond.revision}`, file:"bond:" + bond.id,
     title:bond.role === "Mentor" ? "Mentor Bond" : "Starting Bond", actionLabel:"Review Bond",
     sender:bond.incoming ? bond.counterpart ?? "Personnel intake" : player.callsign || "You",
-    recipient:bond.incoming ? undefined : bond.counterpart,
+    recipient:bond.reviewing ? bond.recipient : bond.incoming ? undefined : bond.counterpart,
     deliveryKey:bond.incoming ? undefined : "bond:" + bond.id,
     status:startingBondStatus(bond, player.stage === "active"),
-    required:bond.incoming && bond.state === "pending",
-    waiting:!bond.incoming && bond.state === "pending",
+    required:bond.incoming && !bond.awaiting_review && bond.state === "pending",
+    waiting:(!bond.incoming || !!bond.awaiting_review) && bond.state === "pending",
   })));
   spool.replace("live-bonds", liveBondMail.map(bond => ({
     id:"live-bond:" + bond.id, file:"live-bond:" + bond.id,
@@ -2457,8 +2461,14 @@ async function refreshScene({roleChange = false, room} = {}) {
 function scheduleSceneCheck(delay = 700) {
   clearTimeout(playPoll);
   const selection = ui.playSelection();
+  if (document.visibilityState !== "visible") {
+    deferredSceneCheck = selection;
+    return;
+  }
+  deferredSceneCheck = null;
   playPoll = setTimeout(() => {
     if (selection !== ui.playSelection()) return;
+    if (document.visibilityState !== "visible") return scheduleSceneCheck();
     if (relayDelay()) return scheduleSceneCheck(relayDelay());
     refreshScene().catch(() => {
       if (selection !== ui.playSelection()) return;
@@ -2467,6 +2477,10 @@ function scheduleSceneCheck(delay = 700) {
     });
   }, Math.max(delay, relayDelay()));
 }
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && deferredSceneCheck !== null
+    && deferredSceneCheck === ui.playSelection()) scheduleSceneCheck(0);
+});
 
 let presencePending = false;
 async function refreshPresence() {

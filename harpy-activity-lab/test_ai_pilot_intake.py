@@ -11,7 +11,9 @@ from test_handler_pilot_view import login
 
 from girlframe.engine.ai_pilot_intake import frame_kit, girl_kit
 from girlframe.engine.creation import CreationDraft
+from girlframe.engine.creation_catalog import CATALOG
 from girlframe.engine.playbooks import FRAME_TYPES, GIRL_TYPES
+from girlframe.engine.starting_assets import DESCRIPTIONS
 
 ZERO = "/api/campaign-opening/session-zero"
 SETUP = "/api/player-setup"
@@ -19,6 +21,9 @@ INTAKE = "/api/ai-pilot-enrollment/"
 
 
 def test_all_profile_kits_follow_the_native_catalog():
+    names = {name for playbook in CATALOG.values() for name in playbook["assets"]}
+    assert set(DESCRIPTIONS) == names | {"Enormous"}
+    assert len(set(DESCRIPTIONS.values())) == len(DESCRIPTIONS)
     for girl in GIRL_TYPES:
         for frame in FRAME_TYPES:
             for variant in range(3):
@@ -29,6 +34,8 @@ def test_all_profile_kits_follow_the_native_catalog():
                 assert len(draft.npc_bonds) == (2 if girl == "OLDGEN" else 1)
                 assert len(draft.frame_assets) == 2
                 assert len(draft.girl_assets) == (0 if girl == "BONDED" else 2)
+                for asset in (*draft.girl_assets, *draft.frame_assets):
+                    assert asset.description == DESCRIPTIONS[asset.name]
                 missing = []
                 if girl == "BONDED":
                     missing.append("Pair-owned Girl Asset selection")
@@ -68,7 +75,7 @@ def proposal(state, target):
         "target_revision": option["revision"],
         "prompt": 0,
         "context": "A synthetic shared patrol.",
-    }
+    } | ({"target_plan": option["plan"]} if "plan" in option else {})
 
 
 def test_native_ai_enrollment_and_starting_bonds_survive_restart(tmp_path):
@@ -92,6 +99,8 @@ def test_native_ai_enrollment_and_starting_bonds_survive_restart(tmp_path):
             | (plan["pilot_generator"]["frame_kits"]["JANUS"][1])
         )
         kit["frame_name"] = "ISOLATED KIT EDIT"
+        kit["girl_assets"][0]["description"] = "Issued to this pilot and scuffed from drill."
+        kit["girl_assets"][1]["description"] = "A deliberately edited description."
         request(
             host,
             ZERO + "-plan" + query,
@@ -122,16 +131,43 @@ def test_native_ai_enrollment_and_starting_bonds_survive_restart(tmp_path):
                                 "frame_playbook": "CONSUME",
                             },
                         },
+                        {"callsign": "PLACEHOLDER"},
                     ],
                 },
             },
         )
         plan = request(host, ZERO + query, facilitator)
-        seat, legacy = plan["ai_enrollment"]["pilots"]
+        seat, legacy, placeholder = plan["ai_enrollment"]["pilots"]
         owner = seat["id"]
         route = INTAKE + owner + query
         assert not seat["registered"]
         request(host, route, facilitator, status=HTTPStatus.FORBIDDEN)
+        pending_targets = request(host, SETUP + query, player)["bond_setup"]["targets"]
+        assert {item["callsign"] for item in pending_targets if item.get("enrolling")} == {
+            "WATCH",
+            "RIVET",
+        }
+        assert not placeholder["playbooks_filed"]
+        assert (
+            plan["seats"]["ai_pilots"][0]["creation"]["girl_assets"][0]["description"]
+            == (DESCRIPTIONS[kit["girl_assets"][0]["name"]])
+        )
+        payload = proposal(request(host, SETUP + query, player), owner)
+        request(
+            host,
+            SETUP + "/bond" + query,
+            player,
+            payload | {"target_plan": str(uuid4())},
+            HTTPStatus.CONFLICT,
+        )
+        assert not request(host, ZERO + query, facilitator)["ai_enrollment"]["pilots"][0][
+            "registered"
+        ]
+        bond_key = str(uuid4())
+        bond = request(host, SETUP + "/bond" + query, player, payload, key=bond_key)
+        assert (bond["state"], bond["revision"]) == ("pending", 1)
+        assert request(host, SETUP + "/bond" + query, player, payload, key=bond_key) == bond
+        assert request(host, ZERO + query, facilitator)["ai_enrollment"]["pilots"][0]["registered"]
         request(
             host,
             ZERO + "-plan-vote" + query,
@@ -144,18 +180,42 @@ def test_native_ai_enrollment_and_starting_bonds_survive_restart(tmp_path):
         request(host, route, outsider, status=HTTPStatus.FORBIDDEN)
         record = request(host, route, facilitator)
         assert record["stage"] == "draft" and record["draft"]["frame_name"] == kit["frame_name"]
-        assert record["draft"]["girl_assets"] == kit["girl_assets"]
+        assert (
+            record["draft"]["girl_assets"][0]["description"]
+            == (DESCRIPTIONS[kit["girl_assets"][0]["name"]])
+        )
+        assert record["draft"]["girl_assets"][1] == kit["girl_assets"][1]
         assert record["draft"]["frame_assets"] == kit["frame_assets"]
         assert not record["review"]["ready"]
-        own = request(host, SETUP + query, player)
-        assert any(row["id"] == owner and row["ai_pilot"] for row in own["bond_setup"]["targets"])
-        payload = proposal(own, owner)
-        bond_key = str(uuid4())
-        bond = request(host, SETUP + "/bond" + query, player, payload, key=bond_key)
-        assert (bond["state"], bond["revision"]) == ("accepted", 2)
-        assert "dm_receipt" not in bond
-        assert request(host, SETUP + "/bond" + query, player, payload, key=bond_key) == bond
-        assert request(host, route, facilitator)["bonds"][0]["id"] == bond["id"]
+        ripe = request(host, SETUP + "/bond" + query, player, payload, key=bond_key)
+        dm_receipt = ripe.pop("dm_receipt")
+        assert ripe == bond
+        delivery = "/api/dm-receipts/" + dm_receipt + query
+        assert [row["name"] for row in request(host, delivery, player)["recipients"]] == ["BRIDGE"]
+        request(host, delivery, outsider, status=HTTPStatus.NOT_FOUND)
+        review_row = request(host, SETUP + query, facilitator)["ai_starting_bond_reviews"][0]
+        assert review_row["id"] == bond["id"]
+        assert (review_row["counterpart"], review_row["recipient"]) == ("ECHO", "WATCH")
+        assert request(host, SETUP + query, player)["ai_starting_bond_reviews"] == []
+        decision = {"id": bond["id"], "revision": 1, "decision": "accept"}
+        request(host, SETUP + "/bond-decision" + query, player, decision, HTTPStatus.CONFLICT)
+        request(host, SETUP + "/bond-decision" + query, outsider, decision, HTTPStatus.CONFLICT)
+        request(
+            host,
+            route,
+            facilitator,
+            {"step": "bond-decision", "payload": decision},
+            HTTPStatus.CONFLICT,
+        )
+        decision_key = str(uuid4())
+        accepted = request(
+            host, SETUP + "/bond-decision" + query, facilitator, decision, key=decision_key
+        )
+        assert (accepted["state"], accepted["revision"]) == ("accepted", 2)
+        assert (
+            request(host, SETUP + "/bond-decision" + query, facilitator, decision, key=decision_key)
+            == accepted
+        )
 
         def file(step, payload):
             return request(host, route, facilitator, {"step": step, "payload": payload})
@@ -180,7 +240,7 @@ def test_native_ai_enrollment_and_starting_bonds_survive_restart(tmp_path):
 
         first = request(host, SETUP + query, facilitator)
         second_bond = request(host, SETUP + "/bond" + query, facilitator, proposal(first, owner))
-        assert second_bond["state"] == "accepted"  # AI is already active.
+        assert second_bond["state"] == "pending"  # The proposer cannot review its own Bond.
         assert "dm_receipt" not in second_bond
         legacy_route = INTAKE + legacy["id"] + query
         request(host, legacy_route, facilitator, status=HTTPStatus.FORBIDDEN)
@@ -236,4 +296,8 @@ def test_native_ai_enrollment_and_starting_bonds_survive_restart(tmp_path):
         } == {bond["id"]: "accepted"}
         assert {
             row["id"]: row["state"] for row in request(host, SETUP + query, facilitator)["bonds"]
-        } == {second_bond["id"]: "accepted", pending["id"]: "pending"}
+        } == {second_bond["id"]: "pending", pending["id"]: "pending"}
+        assert (
+            request(host, SETUP + query, facilitator)["ai_starting_bond_reviews"][0]["state"]
+            == "accepted"
+        )

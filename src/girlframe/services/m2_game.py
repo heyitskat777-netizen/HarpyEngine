@@ -35,6 +35,7 @@ from girlframe.engine.m3_plays import JANUS_ROLL_IDS
 from girlframe.engine.m3_plays import ROLL_IDS as M3_ROLL_IDS
 from girlframe.engine.m3_policy import RULESET as M3_RULESET
 from girlframe.engine.rolls import DiceSource, OsDice
+from girlframe.engine.starting_assets import DESCRIPTIONS
 from girlframe.services.creation_review import CreationReviewService
 from girlframe.services.handler_setup import HandlerService
 from girlframe.services.m2_state import load_state, public_sheet
@@ -799,6 +800,7 @@ class GameService:
                     id="frame:intrinsic:" + str(i),
                     family="frame",
                     name=name,
+                    description=DESCRIPTIONS[name],
                     intrinsic="wyvern_enormous"
                     if review.creation.frame_playbook == "WYVERN 0.4" and name == "Enormous"
                     else None,
