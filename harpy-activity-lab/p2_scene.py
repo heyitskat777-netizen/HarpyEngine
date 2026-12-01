@@ -69,7 +69,7 @@ from girlframe.services.activity_session_zero import SessionZeroDesk
 from girlframe.services.activity_shadow import ActivityShadowReview
 from girlframe.services.activity_timing import ActivityTiming, _snowflake
 from girlframe.services.ai_mission_briefings import DraftMissionBriefingService
-from girlframe.services.campaign_difficulty import bound_facilitator, opening
+from girlframe.services.campaign_difficulty import review_facilitator as activity_facilitator
 from girlframe.services.campaign_opening import CampaignOpeningService, OpeningDraft
 from girlframe.services.director_context import DirectorContextService
 from girlframe.services.director_conversation import DirectorConversationService
@@ -263,22 +263,6 @@ REVIEW_WRITES = frozenset(
         "reaction-propose",
     }
 )
-
-
-def activity_facilitator(connection, store, fallback=None):
-    opened = opening(connection, store.campaign_id)
-    if opened is not None and opened.facilitator is not None:
-        return opened.facilitator
-    service = SessionZeroService(store)
-    plan = service._latest(connection)
-    if (
-        plan.plan_approved
-        and plan.facilitator in plan.members
-        and service._active_group(connection, plan)
-    ):
-        return plan.facilitator
-    bound = bound_facilitator(connection, store.campaign_id)
-    return bound if bound is not None else fallback if plan.plan_proposal is None else None
 
 
 def may_file_handler_sheet(connection, store, viewer):

@@ -44,7 +44,13 @@ class ModelTimeout(ModelUnavailable):
 
 
 class ModelBudgetExhausted(ModelUnavailable):
-    """The configured process limit has already been reached."""
+    """A configured provider attempt limit has already been reached."""
+
+    def __init__(
+        self, message: str, *, scope: Literal["campaign", "host", "model"] = "model"
+    ) -> None:
+        super().__init__(message)
+        self.scope = scope
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -109,6 +115,12 @@ class OpenAIResponses:
                 self._input_tokens += usage[0]
                 self._output_tokens += usage[1]
 
+    def _reserve_attempt(self) -> None:
+        with self._lock:
+            if self._attempts >= self.limits.attempts:
+                raise ModelBudgetExhausted("The configured model attempt budget is exhausted.")
+            self._attempts += 1
+
     def generate(
         self,
         instructions: str,
@@ -153,11 +165,8 @@ class OpenAIResponses:
                 "Content-Type": "application/json",
             },
         )
-        with self._lock:
-            if self._attempts >= self.limits.attempts:
-                raise ModelBudgetExhausted("The configured model attempt budget is exhausted.")
-            # A timeout may still count with the provider. Reserve before sending.
-            self._attempts += 1
+        # A timeout may still count with the provider. Reserve before sending.
+        self._reserve_attempt()
         status: CallStatus = "invalid_response"
         usage = None
         try:

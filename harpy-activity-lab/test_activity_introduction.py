@@ -97,8 +97,18 @@ def test_handler_draft_and_day_approval_with_private_scene_and_dm_queue(tmp_path
             },
         )
         state = request(host, ZERO + query, facilitator)
-        assert state["intro_ai_available"]
+        assert not state.get("intro_ai_available")
         draft_input = {"revision": state["revision"]}
+        request(host, ZERO + "-intro-draft" + query, facilitator, draft_input, HTTPStatus.CONFLICT)
+        assert not calls.exists()
+        settings = request(host, "/api/activity/ai-setup" + query, facilitator)
+        request(
+            host,
+            "/api/activity/ai-settings" + query,
+            facilitator,
+            {"revision": settings["policy"]["revision"], "enabled": True},
+        )
+        assert request(host, ZERO + query, facilitator)["intro_ai_available"]
         request(host, ZERO + "-intro-draft" + query, pilot, draft_input, HTTPStatus.CONFLICT)
         key = str(uuid4())
         draft = request(host, ZERO + "-intro-draft" + query, facilitator, draft_input, key=key)

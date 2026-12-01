@@ -39,7 +39,11 @@ DEFEAT_DICE = {"mid": (3, 3), "high": (6, 6), "low": (1, 1), "death": (1, 1)}
 
 def stub_provider():
     """Keep this test host's provider checks entirely in process."""
+    from threading import Barrier
+
     import activity_ai_trial
+
+    concurrent_probes = Barrier(2, timeout=5)
 
     def post(request, _timeout):
         assert request.full_url == "https://api.openai.com/v1/responses"
@@ -47,6 +51,8 @@ def stub_provider():
         body = json.loads(request.data)
         assert body["store"] is False
         assert json.loads(body["input"][1]["content"])["packet"] == {}
+        if body["model"].startswith("offline-parallel-"):
+            concurrent_probes.wait()
         if body["model"] == "offline-denied":
             raise HTTPError(request.full_url, 403, "PRIVATE_PROVIDER_ERROR", {}, None)
         return json.dumps(

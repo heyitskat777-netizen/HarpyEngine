@@ -36,7 +36,7 @@ def test_reviewed_ai_trial_isolated_to_nominated_managed_campaign(tmp_path, monk
     monkeypatch.setenv("OPENAI_API_KEY", "offline-test-token")
     monkeypatch.setenv("GIRLFRAME_ACTIVITY_PILOT_MODEL", "offline-fixture")
     monkeypatch.setenv("GIRLFRAME_ACTIVITY_DIRECTOR_MODEL", "offline-denied")
-    monkeypatch.setenv("GIRLFRAME_ACTIVITY_AI_ATTEMPTS", "1")
+    monkeypatch.setenv("GIRLFRAME_ACTIVITY_AI_ATTEMPTS", "2")
     with offline_activity(tmp_path, *configure) as host:
         config = request(host, "/api/activity/config")
         assert config["reviewed_ai_trial"] and "offline-fixture" not in str(config)
@@ -98,16 +98,19 @@ def test_reviewed_ai_trial_isolated_to_nominated_managed_campaign(tmp_path, monk
             "model": "offline-fixture",
             "connection": "ok",
             "attempts": 1,
-            "attempt_limit": 1,
+            "attempt_limit": 2,
             "input_tokens": 64,
             "output_tokens": 7,
             "reported_usage_calls": 1,
             "last_status": "ok",
         }
-        limited = request(host, provider, handler, {"role": "pilot"})
-        assert limited["result"] == "attempt_limit"
+        assert checked["usage"] == {"attempts": 1, "attempt_limit": 2}
         denied = request(host, provider, handler, {"role": "director"})
         assert denied["result"] == "model_access"
         assert denied["roles"]["director"]["attempts"] == 1
         assert "PRIVATE_PROVIDER_ERROR" not in str(denied)
         assert "offline-test-token" not in str(denied)
+        for role in ("pilot", "director"):
+            limited = request(host, provider, handler, {"role": role})
+            assert limited["result"] == "attempt_limit"
+            assert limited["usage"] == {"attempts": 2, "attempt_limit": 2}

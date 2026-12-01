@@ -65,11 +65,21 @@ def bound_facilitator(c: Connection, campaign: str) -> int | None:
     return record[0] if record is not None else None
 
 
-def review_facilitator(c: Connection, campaign: str, fallback: int | None = None) -> int | None:
-    record = opening(c, campaign)
+def review_facilitator(
+    c: Connection, store: OnboardingStore, fallback: int | None = None
+) -> int | None:
+    """Resolve the same approved facilitator in Session Zero and active scenes."""
+    record = opening(c, store.campaign_id)
     if record is not None and record.facilitator is not None:
         return record.facilitator
-    return bound_facilitator(c, campaign) or fallback
+    from girlframe.services.session_zero import SessionZeroService
+
+    service = SessionZeroService(store)
+    plan = service._latest(c)
+    if plan.plan_approved and plan.facilitator in plan.members and service._active_group(c, plan):
+        return plan.facilitator
+    bound = bound_facilitator(c, store.campaign_id)
+    return bound if bound is not None else fallback if plan.plan_proposal is None else None
 
 
 def difficulty(c: Connection, campaign: str) -> Difficulty:

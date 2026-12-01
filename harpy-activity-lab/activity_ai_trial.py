@@ -1,15 +1,18 @@
-"""Trusted host wiring for one supervised, authenticated Activity campaign."""
+"""Trusted host wiring for authenticated, campaign-scoped Activity AI."""
 
 import json
 import re
+import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from os import environ
+from pathlib import Path
 from threading import Lock
 from typing import Literal
 from uuid import UUID
 
 import sqlalchemy as sa
+from activity_ai_budget import ActivityAIBudget
 from p2_scene import P2Scene
 
 from girlframe.ai.contracts import Contract
@@ -54,18 +57,15 @@ class ConnectionCheck(Contract):
 
 
 class ReviewedResponses(OpenAIResponses):
-    def __init__(self, *, allowed, **options):
+    def __init__(self, *, reserve, **options):
         super().__init__(**options)
-        self._allowed = allowed
+        self._reserve_campaign = reserve
 
-    def generate(self, instructions, packet, result_type):
-        if not self._allowed():
-            raise ModelUnavailable("AI assistance is off for this campaign.")
-        return super().generate(instructions, packet, result_type)
-
-    def generate_setup_draft(self, instructions, packet, result_type):
-        # A facilitator's explicit Session Zero request is separate from live scene AI.
-        return super().generate(instructions, packet, result_type)
+    def _reserve_attempt(self) -> None:
+        # The durable campaign/host cap replaces the per-model process cap here.
+        self._reserve_campaign(self.model, self.limits.output_tokens)
+        with self._lock:
+            self._attempts += 1
 
 
 @dataclass(frozen=True)
@@ -78,14 +78,17 @@ class ActivityAITrial:
     pilot_model: str | None = None
     director_model: str | None = None
     output_tokens: int = 700
-    _clients: dict[str, OpenAIResponses] = field(
+    budget: ActivityAIBudget = field(kw_only=True, repr=False, compare=False)
+    _clients: dict[tuple[str, int], OpenAIResponses] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
     _models: dict[str, str | None] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
-    _checks: dict[str, str] = field(default_factory=dict, init=False, repr=False, compare=False)
-    _check_keys: dict[str, tuple[str, str]] = field(
+    _checks: dict[tuple[str, int], str] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    _check_keys: dict[str, tuple[tuple[str, int], str]] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
     _lock: Lock = field(default_factory=Lock, init=False, repr=False, compare=False)
@@ -93,22 +96,43 @@ class ActivityAITrial:
         default=lambda: False, init=False, repr=False, compare=False
     )
 
-    def __post_init__(self) -> None:
-        self._select_models(self.defaults())
+    _active_limits: dict[str, int] = field(default_factory=dict, init=False, repr=False)
 
-    def _select_models(self, models):
-        limits = ModelLimits(attempts=self.attempts, output_tokens=self.output_tokens)
+    def _reserve(self, model: str, output_tokens: int) -> None:
+        # The Activity serializes policy/settings changes and AI work per campaign.
+        # Recheck here as well before any delayed batch can reach the provider.
+        try:
+            allowed = self._allowed()
+        except sa.exc.SQLAlchemyError:
+            raise ModelUnavailable("The campaign AI policy is unavailable.") from None
+        if not allowed:
+            raise ModelUnavailable("AI assistance is off for this campaign.")
+        with self._lock:
+            if (
+                model not in self._models.values()
+                or output_tokens != self._active_limits["output_tokens"]
+            ):
+                raise ModelUnavailable("Campaign AI settings changed. Review again.")
+            self.budget.reserve(self.campaign, self._active_limits["attempts"])
+
+    def default_limits(self):
+        return {"attempts": self.attempts, "output_tokens": self.output_tokens}
+
+    def _select_models(self, selection):
+        models = selection["models"]
+        limits = ModelLimits(**selection["limits"])
         with self._lock:
             for model in models.values():
-                if model and model not in self._clients:
-                    self._clients[model] = ReviewedResponses(
-                        model=model,
-                        api_key=self.key,
-                        limits=limits,
-                        allowed=lambda: self._allowed(),
+                if model and (model, limits.output_tokens) not in self._clients:
+                    self._clients[model, limits.output_tokens] = ReviewedResponses(
+                        model=model, api_key=self.key, limits=limits, reserve=self._reserve
                     )
             self._models.update(models)
-            return {role: self._clients.get(model) for role, model in models.items()}
+            self._active_limits.update(selection["limits"])
+            return {
+                role: self._clients.get((model, limits.output_tokens))
+                for role, model in models.items()
+            }
 
     def defaults(self) -> dict[str, str | None]:
         return {
@@ -121,44 +145,8 @@ class ActivityAITrial:
         if store.campaign_id != self.campaign:
             raise ModelUnavailable("This campaign has no configured Handler model.")
         with store.engine.connect() as connection:
-            handler = self._select_models(self.model_selection(connection)["models"])["handler"]
-        return handler.generate_setup_draft(instructions, packet, result_type)
-
-    @classmethod
-    def from_environment(cls, env: Mapping[str, str] = environ) -> "ActivityAITrial | None":
-        nominated = env.get("GIRLFRAME_ACTIVITY_AI_CAMPAIGN", "").strip()
-        if not nominated:
-            return None
-        try:
-            legacy_facilitator = env.get("GIRLFRAME_ACTIVITY_AI_FACILITATOR", "").strip()
-            facilitator = int(legacy_facilitator) if legacy_facilitator else None
-            campaign = str(UUID(nominated))
-            attempts = int(env.get("GIRLFRAME_ACTIVITY_AI_ATTEMPTS", "30"))
-            tokens = int(env.get("GIRLFRAME_ACTIVITY_AI_OUTPUT_TOKENS", "700"))
-            ModelLimits(attempts=attempts, output_tokens=tokens)
-        except ValueError:
-            raise ValueError("Invalid Activity AI campaign, facilitator or model limits.") from None
-        models = parse_models(
-            {
-                "handler": env.get("GIRLFRAME_ACTIVITY_HANDLER_MODEL", "").strip()
-                or DEFAULT_HANDLER_MODEL,
-                "pilot": env.get("GIRLFRAME_ACTIVITY_PILOT_MODEL"),
-                "director": env.get("GIRLFRAME_ACTIVITY_DIRECTOR_MODEL"),
-            }
-        )
-        key = env.get("OPENAI_API_KEY", "").strip()
-        if not key or (facilitator is not None and not 0 < facilitator < 2**64):
-            raise ValueError("Supply a server API key and valid legacy facilitator ID, if used.")
-        return cls(
-            campaign,
-            facilitator,
-            models["handler"],
-            key,
-            attempts,
-            models["pilot"],
-            models["director"] or models["handler"],
-            tokens,
-        )
+            handler = self._select_models(self.model_selection(connection))["handler"]
+        return handler.generate(instructions, packet, result_type)
 
     def model_selection(self, connection):
         events = tables.events
@@ -171,10 +159,15 @@ class ActivityAITrial:
             .order_by(events.c.seq.desc())
             .limit(1)
         )
-        return json.loads(saved) if saved else {"revision": 0, "models": self.defaults()}
+        selection = json.loads(saved) if saved else {"revision": 0, "models": self.defaults()}
+        selection.setdefault("limits", self.default_limits())
+        return selection
 
     def save_models(self, adapter, viewer, key, data):
         models = parse_models(data["models"])
+        if adapter.session.store.campaign_id != self.campaign:
+            raise WorkflowError("AI setup is unavailable for this campaign.")
+        limits = parse_limits(data["limits"]) if "limits" in data else None
         revision = data["revision"]
         if type(revision) is not int or revision < 0:
             raise ValueError("Use the saved model settings revision.")
@@ -190,30 +183,43 @@ class ActivityAITrial:
             current = self.model_selection(connection)
             if revision != current["revision"]:
                 raise WorkflowError("Model settings changed. Refresh AI setup and try again.")
-            return {"revision": revision + 1, "models": models}
+            return {
+                "revision": revision + 1,
+                "models": models,
+                "limits": current["limits"] if limits is None else limits,
+            }
 
         game.store._write(
             viewer,
             key,
             MODEL_SELECTION,
-            {"revision": revision, "models": models},
+            {
+                "revision": revision,
+                "models": models,
+                **({"limits": limits} if limits is not None else {}),
+            },
             apply,
             authorize=authorize,
         )
 
     def status(self) -> dict[str, object]:
         with self._lock:
+            output_tokens = self._active_limits["output_tokens"]
             return {
+                "usage": {
+                    "attempts": self.budget.used(self.campaign),
+                    "attempt_limit": self._active_limits["attempts"],
+                },
                 "roles": {
                     role: {
                         "model": model,
-                        "connection": self._checks.get(model, "unchecked"),
-                        **self._clients[model].status(),
+                        "connection": self._checks.get((model, output_tokens), "unchecked"),
+                        **self._clients[model, output_tokens].status(),
                     }
                     if model
                     else None
                     for role, model in self._models.items()
-                }
+                },
             }
 
     def check(self, role: str, key: str) -> str:
@@ -221,17 +227,16 @@ class ActivityAITrial:
             model = self._models.get(role)
             if model is None:
                 raise ValueError("Choose a configured AI role.")
-            client = self._clients[model]
+            identity = (model, self._active_limits["output_tokens"])
+            client = self._clients[identity]
             if prior := self._check_keys.get(key):
-                if prior[0] != model:
-                    raise ValueError("Use a new request for a different model.")
+                if prior[0] != identity:
+                    raise ValueError("Use a new request for a different model or output limit.")
                 return prior[1]
-            if self._checks.get(model) == "checking":
+            if self._checks.get(identity) == "checking":
                 return "checking"
-            if client.status()["attempts"] == self.attempts:
-                return "attempt_limit"
-            self._checks[model] = "checking"
-            self._check_keys[key] = (model, "checking")
+            self._checks[identity] = "checking"
+            self._check_keys[key] = (identity, "checking")
 
         outcome = "unavailable"
         try:
@@ -240,16 +245,16 @@ class ActivityAITrial:
                 {},
                 ConnectionCheck,
             )
-        except ModelBudgetExhausted:
-            outcome = "attempt_limit"
+        except ModelBudgetExhausted as error:
+            outcome = "host_attempt_limit" if error.scope == "host" else "attempt_limit"
         except ModelUnavailable as error:
             outcome = error.status
         else:
             outcome = "ok"
         finally:
             with self._lock:
-                self._checks[model] = outcome
-                self._check_keys[key] = (model, outcome)
+                self._checks[identity] = outcome
+                self._check_keys[key] = (identity, outcome)
         return outcome
 
     def adapter(
@@ -258,7 +263,7 @@ class ActivityAITrial:
         if game.store.campaign_id != self.campaign:
             raise ValueError("The Activity AI trial is configured for a different campaign.")
         with game.store.engine.connect() as connection:
-            clients = self._select_models(self.model_selection(connection)["models"])
+            clients = self._select_models(self.model_selection(connection))
         director = clients["director"]
         adapter = P2Scene.reviewed_activity(
             game,
@@ -275,3 +280,77 @@ class ActivityAITrial:
             adapter.session.context.native_play_projection = ActivityNativePlays(setup, battlefield)
         object.__setattr__(self, "_allowed", adapter.ai_enabled)
         return adapter
+
+
+def parse_limits(values):
+    if not isinstance(values, dict) or values.keys() != {"attempts", "output_tokens"}:
+        raise ValueError("Provide both campaign AI limits.")
+    ModelLimits(**values)
+    return values
+
+
+@dataclass(frozen=True)
+class ActivityAIHost:
+    campaigns: Mapping[str, ActivityAITrial]
+
+    def for_campaign(self, campaign: str) -> ActivityAITrial | None:
+        return self.campaigns.get(str(UUID(campaign)))
+
+    @classmethod
+    def from_environment(
+        cls, usage_path: Path, env: Mapping[str, str] = environ
+    ) -> "ActivityAIHost":
+        """The legacy nomination and defaults belong only to the original campaign."""
+        listed = env.get("GIRLFRAME_ACTIVITY_AI_CAMPAIGNS", "").strip()
+        nominated = env.get("GIRLFRAME_ACTIVITY_AI_CAMPAIGN", "").strip()
+        if not listed and not nominated:
+            return cls({})
+        legacy = str(UUID(nominated)) if nominated else None
+        eligible = {str(UUID(value.strip())) for value in listed.split(",")} if listed else set()
+        if legacy:
+            eligible.add(legacy)
+        legacy_attempts = int(env.get("GIRLFRAME_ACTIVITY_AI_ATTEMPTS", "30"))
+        host_attempts = int(
+            env.get("GIRLFRAME_ACTIVITY_AI_HOST_ATTEMPTS", str(max(30, legacy_attempts)))
+        )
+        tokens = int(env.get("GIRLFRAME_ACTIVITY_AI_OUTPUT_TOKENS", "700"))
+        ModelLimits(attempts=legacy_attempts, output_tokens=tokens)
+        ModelLimits(attempts=host_attempts, output_tokens=700)
+        key = env.get("OPENAI_API_KEY", "").strip()
+        if not key or any(x in key for x in "\r\n"):
+            raise ValueError("Supply a server API key.")
+        facilitator = None
+        models = {}
+        if legacy:
+            raw = env.get("GIRLFRAME_ACTIVITY_AI_FACILITATOR", "").strip()
+            facilitator = int(raw) if raw else None
+            if facilitator is not None and not 0 < facilitator < 2**64:
+                raise ValueError("Use a valid legacy facilitator ID, if required.")
+            models = parse_models(
+                {
+                    "handler": env.get("GIRLFRAME_ACTIVITY_HANDLER_MODEL", "").strip()
+                    or DEFAULT_HANDLER_MODEL,
+                    "pilot": env.get("GIRLFRAME_ACTIVITY_PILOT_MODEL"),
+                    "director": env.get("GIRLFRAME_ACTIVITY_DIRECTOR_MODEL"),
+                }
+            )
+        try:
+            budget = ActivityAIBudget(usage_path, host_attempts)
+        except sqlite3.Error:
+            raise ValueError("The Activity AI usage ledger could not be opened.") from None
+        return cls(
+            {
+                campaign: ActivityAITrial(
+                    campaign,
+                    facilitator if campaign == legacy else None,
+                    models["handler"] if campaign == legacy else DEFAULT_HANDLER_MODEL,
+                    key,
+                    legacy_attempts if campaign == legacy else 30,
+                    models["pilot"] if campaign == legacy else None,
+                    (models["director"] or models["handler"]) if campaign == legacy else None,
+                    tokens if campaign == legacy else 700,
+                    budget=budget,
+                )
+                for campaign in eligible
+            }
+        )

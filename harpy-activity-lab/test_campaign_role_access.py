@@ -235,9 +235,12 @@ if inbox:
 
     campaign_bot.serve_commands = offline_commands
     bot_token = 'synthetic-bot-token'
-trial = None
+from activity_ai_trial import ActivityAIHost, ActivityAITrial
+from activity_ai_budget import ActivityAIBudget
+
+trials = {}
 if introduction_ai:
-    from activity_ai_trial import ActivityAITrial
+    import activity_ai_trial
 
     def opening_model(request, _timeout):
         body = json.loads(request.data)
@@ -257,9 +260,15 @@ if introduction_ai:
             ]}],
         }).encode()
 
-    trial = ActivityAITrial(service.store.campaign_id, None, 'synthetic-handler', 'offline-key')
-    trial._clients['synthetic-handler']._post = opening_model
-mission.ActivityAITrial.from_environment = classmethod(lambda cls: trial)
+    class OfflineReplies(activity_ai_trial.ReviewedResponses):
+        def __init__(self, **options):
+            super().__init__(**options, post=opening_model)
+
+    activity_ai_trial.ReviewedResponses = OfflineReplies
+    trial = ActivityAITrial(service.store.campaign_id, None, 'synthetic-handler', 'offline-key',
+                            budget=ActivityAIBudget(runtime / 'test-ai-usage.sqlite3', 30))
+    trials[trial.campaign] = trial
+mission.ActivityAIHost.from_environment = classmethod(lambda cls, _path: ActivityAIHost(trials))
 mission.serve(service, 0, True, DiscordSessions(config, provider),
               bound_roster=True, campaign_registry=catalog, campaign_roles_only=True,
               campaign_bot_token=bot_token)

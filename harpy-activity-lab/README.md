@@ -197,6 +197,9 @@ above. The owner in each server can run the same `/discord-setup` and
 `/activity-campaign create` commands. Registering the global entry points may
 take time to propagate in Discord. Inviting alone does not create campaigns.
 
+For separate AI settings and shared host limits across campaigns, see
+[AI setup for multiple Discord campaigns](../docs/ACTIVITY_MULTI_CAMPAIGN_AI.md).
+
 Use the **same runtime directory and configured home guild ID** when upgrading an
 existing installation. Keeping the home ID retains the existing Inbox outbox and
 its saved delivery references. New servers don't need launcher changes, and a new
