@@ -98,6 +98,7 @@ from girlframe.services.ai_pilot_intake import AIPilotIntake
 from girlframe.services.character_direction import DIRECTION_EDIT_LIMIT
 from girlframe.services.handler_setup import HandlerService
 from girlframe.services.ledger import CampaignLedger
+from girlframe.services.live_bonds import AIBondReply
 from girlframe.services.m2_state import load_state
 from girlframe.services.m3_access import digest, load_registry
 from girlframe.services.m3_handler_creation import HandlerCreationService
@@ -1964,6 +1965,19 @@ def serve(
                 ) from None
             return ai_trial
 
+        def ai_bond_response(self, campaign, viewer, identity, key):
+            trial, director = campaign.ai_trial, campaign.reviewed_director
+            if trial is None or director is None or not director.ai_enabled():
+                raise WorkflowError("The campaign’s AI Pilot model is unavailable.")
+            bonds = campaign.setup.live_bonds
+            return bonds.recommend(
+                viewer,
+                key,
+                identity,
+                lambda packet: trial.generate_bond_reply(bonds.store, packet, AIBondReply),
+                context=director.session.context,
+            )
+
         def admit(self, runtime, viewer, *, legacy=False):
             store = runtime.service.store
             with runtime.enrollment_lock:
@@ -3575,6 +3589,12 @@ def serve(
                                     campaign, c, viewer
                                 ),
                             )
+                        elif campaign.managed and step == "live-bond-ai-response":
+                            if data.keys() != {"id"} or not isinstance(data["id"], str):
+                                raise ValueError("Open the current AI Pilot Bond record.")
+                            identity = str(UUID(data["id"]))
+                            receipt = self.ai_bond_response(campaign, session[1], identity, key)
+                            receipt["id"] = identity
                         else:
                             receipt = setup.perform(
                                 session[1], key, step, data, pilot_mode=pilot_mode
@@ -3587,9 +3607,23 @@ def serve(
                             "bond-decision",
                         ):
                             setup.bot_enrollment.reconcile(owner=session[1].user_id)
-                    if step in ("bond", "live-bond", "scene-invite"):
+                    if step == "live-bond" and receipt.get("ai_target"):
+                        try:
+                            receipt |= self.ai_bond_response(
+                                campaign, session[1], receipt["id"], "initial"
+                            )
+                        except WorkflowError:
+                            # The proposal is already filed; an unavailable model or changed
+                            # record leaves the response pending for the authorized party.
+                            receipt["ai_status"] = "waiting"
+                    if step in ("bond", "live-bond", "live-bond-ai-response", "scene-invite"):
                         receipt = self.queue_notice(
-                            step.replace("-", "_"), setup, session[1], receipt
+                            "live_bond"
+                            if step == "live-bond-ai-response"
+                            else step.replace("-", "_"),
+                            setup,
+                            session[1],
+                            receipt,
                         )
                     if step == "room-create" and receipt.get("invitations"):
                         receipt["invitations"] = [

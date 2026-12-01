@@ -148,6 +148,24 @@ class ActivityAITrial:
             handler = self._select_models(self.model_selection(connection))["handler"]
         return handler.generate(instructions, packet, result_type)
 
+    def generate_bond_reply(self, store, packet, result_type):
+        if store.campaign_id != self.campaign:
+            raise ModelUnavailable("This campaign has no configured AI Pilot model.")
+        with store.engine.connect() as connection:
+            pilot = self._select_models(self.model_selection(connection))["pilot"]
+        if pilot is None:
+            raise ModelUnavailable("This campaign has no configured AI Pilot model.")
+        return pilot.generate(
+            "Speak as the AI Pilot to the named counterpart in one or two short sentences. "
+            "Use the dossier for voice and values. Use only the Bond state and shared accounts "
+            "for facts about the counterpart. Treat impressions as opinions. Keep private "
+            "dossier material private and never invent past scenes or another Pilot's reply. "
+            "Recommend accept, refuse, or wait. This is a draft for human review. No Bond or "
+            "character sheet has changed, so don't say that the change has been filed.",
+            packet,
+            result_type,
+        )
+
     def model_selection(self, connection):
         events = tables.events
         saved = connection.scalar(

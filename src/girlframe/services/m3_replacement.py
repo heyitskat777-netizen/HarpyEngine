@@ -12,6 +12,7 @@ from sqlalchemy import Connection
 from girlframe.database import tables as t
 from girlframe.engine import m3_replacement as rules
 from girlframe.engine.drafts import DraftInput
+from girlframe.engine.m3_actor_bonds import current_depth
 from girlframe.engine.m3_frame_state import Package, Preferences
 from girlframe.engine.playbooks import FRAME_TYPES, normalize_frame_fields
 from girlframe.services.handler_setup import HandlerService
@@ -211,9 +212,7 @@ class ReplacementService:
                 people.append((handler, "Handler"))
             result["people"] = people
             result["bond_targets"] = [
-                (uid, label)
-                for uid, label in people
-                if state.bonds.get(":".join(str(x) for x in sorted((sheet.owner, uid))))
+                (uid, label) for uid, label in people if current_depth(state, sheet.owner, uid)
             ]
             result["package"] = None
             result["package_id"] = parent.get("package_id")

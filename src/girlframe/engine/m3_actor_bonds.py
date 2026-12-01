@@ -138,6 +138,23 @@ def depth(state: GameState, first: ActorRef, second: ActorRef) -> int:
     return edge.depth if edge is not None else old
 
 
+def current_edge(state: GameState, first: int, second: int) -> BondEdge | None:
+    """Find a character-bound edge for a command whose form still uses numeric owners."""
+    try:
+        left, right = current_ref(state, first), current_ref(state, second)
+    except ValueError:
+        return None
+    return _edge(state, left, right)
+
+
+def current_depth(state: GameState, first: int, second: int) -> int:
+    edge = current_edge(state, first, second)
+    if edge is not None:
+        return depth(state, edge.first, edge.second)
+    key = ":".join(map(str, sorted((first, second))))
+    return state.bonds.get(key, 0)
+
+
 def _remove_legacy(state: GameState, first: ActorRef, second: ActorRef) -> None:
     if not (_legacy_bound(state, first) and _legacy_bound(state, second)):
         return

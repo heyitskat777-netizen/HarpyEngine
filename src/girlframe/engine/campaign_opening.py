@@ -33,6 +33,9 @@ class PlannedAIPilot(Model):
     concept: str = Field(default="", max_length=400)
     portrayal: PilotPortrayal | None = Field(default=None, exclude_if=lambda x: x is None)
     creation: CreationDraft | None = Field(default=None, exclude_if=lambda x: x is None)
+    controller_id: str | None = Field(
+        default=None, pattern=r"^[1-9][0-9]{0,19}$", exclude_if=lambda x: x is None
+    )
 
     @model_validator(mode="after")
     def validate_kit(self) -> "PlannedAIPilot":

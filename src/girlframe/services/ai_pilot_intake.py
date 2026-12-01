@@ -21,6 +21,8 @@ from girlframe.services.read_only_bot import GuildViewer
 if TYPE_CHECKING:
     from girlframe.services.session_zero import SessionZeroService
 
+REGISTERED = "character.ai_pilot_registered"
+
 
 class AIPilotIntake:
     def __init__(self, zero: "SessionZeroService"):
@@ -125,7 +127,7 @@ class AIPilotIntake:
             c,
             viewer.user_id,
             key + ":registration",
-            "character.ai_pilot_registered",
+            REGISTERED,
             {"pilot": str(owner), "character_id": saved["id"]},
         )
         self.store._snapshot_draft(c, owner, event)

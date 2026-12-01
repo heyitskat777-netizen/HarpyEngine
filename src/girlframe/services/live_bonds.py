@@ -1,16 +1,24 @@
 """Countersigned amendments to a campaign's current pilot Bonds."""
 
+import json
+from collections.abc import Callable
 from typing import Any, Literal, cast
 from uuid import uuid4
 
 import sqlalchemy as sa
-from pydantic import Field
+from pydantic import Field, field_validator
 from sqlalchemy import Connection
 
+from girlframe.ai.model_transport import ModelUnavailable
 from girlframe.database import tables as t
+from girlframe.engine.ai_pilot_intake import AI_PILOT_ROLE, is_ai_pilot_id
 from girlframe.engine.m2 import GameState, pair_key
 from girlframe.engine.m3_actor_bonds import depth, set_depth
 from girlframe.engine.m3_actor_state import ActorRef, Model
+from girlframe.services.campaign_difficulty import review_facilitator
+from girlframe.services.confirmed_ai_pilots import ConfirmedAIPilot, confirmed_ai_pilots
+from girlframe.services.director_context import DirectorContextService
+from girlframe.services.live_bond_knowledge import shared_bond_knowledge
 from girlframe.services.m2_game import GameService
 from girlframe.services.m2_state import load_state
 from girlframe.services.onboarding import WorkflowError
@@ -18,6 +26,7 @@ from girlframe.services.read_only_bot import GuildViewer
 
 PROPOSED = "character.live_bond_proposed"
 DECIDED = "character.live_bond_decided"
+AI_RESPONSE = "character.live_bond_ai_response"
 Depth = Literal[0, 1, 2]
 Decision = Literal["accept", "decline", "withdraw"]
 
@@ -31,6 +40,19 @@ class BondRequest(Model):
     after: Depth
     game_revision: int = Field(ge=0)
     edge_event: str | None
+    ai_target: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
+class AIBondReply(Model):
+    stance: Literal["accept", "refuse", "wait"]
+    text: str = Field(min_length=1, max_length=800)
+
+    @field_validator("text")
+    @classmethod
+    def speech(cls, value: str) -> str:
+        if not (line := value.strip()):
+            raise ValueError("A Bond response needs in-character speech.")
+        return line
 
 
 class LiveBondService:
@@ -51,6 +73,32 @@ class LiveBondService:
             if uid in members and sheet.character_id
         }
 
+    def _reviewer(
+        self, c: Connection, request: BondRequest, ai: ConfirmedAIPilot | None
+    ) -> str | None:
+        if not request.ai_target:
+            return request.target.entity
+        if ai is None or ai.controller is None:
+            return None
+        proposer = int(request.source.entity)
+        reviewer: int | None = ai.controller
+        if reviewer == proposer:
+            reviewer = review_facilitator(c, self.store)
+        if (
+            reviewer is None
+            or reviewer in (proposer, self.store.policy.application_id)
+            or is_ai_pilot_id(reviewer)
+        ):
+            return None
+        return c.scalar(
+            sa.select(t.members.c.user_id).where(
+                t.members.c.campaign_id == self.store.campaign_id,
+                t.members.c.user_id == str(reviewer),
+                t.members.c.role != AI_PILOT_ROLE,
+                t.members.c.active.is_(True),
+            )
+        )
+
     @staticmethod
     def _edge(state: GameState, first: ActorRef, second: ActorRef) -> str | None:
         return next(
@@ -63,10 +111,19 @@ class LiveBondService:
         )
 
     def _current(
-        self, c: Connection, state: GameState, pilots: dict[str, ActorRef], request: BondRequest
+        self,
+        c: Connection,
+        state: GameState,
+        pilots: dict[str, ActorRef],
+        request: BondRequest,
+        confirmed: dict[ActorRef, ConfirmedAIPilot],
     ) -> bool:
         first, second = request.source, request.target
         if pilots.get(first.entity) != first or pilots.get(second.entity) != second:
+            return False
+        if request.ai_target != (second in confirmed) or (
+            is_ai_pilot_id(int(second.entity)) and not request.ai_target
+        ):
             return False
         try:
             if depth(state, first, second) != request.before:
@@ -105,6 +162,7 @@ class LiveBondService:
                 proposals.c.id,
                 proposals.c.payload_json,
                 proposals.c.created_utc,
+                decisions.c.actor_id.label("decided_by"),
                 sa.func.json_extract(decisions.c.payload_json, "$.decision").label("decision"),
             )
             .outerjoin(
@@ -121,12 +179,113 @@ class LiveBondService:
                 sa.or_(
                     proposals.c.actor_id == user,
                     sa.func.json_extract(proposals.c.payload_json, "$.target.entity") == user,
+                    sa.func.json_extract(proposals.c.payload_json, "$.ai_target") == 1,
                 ),
             )
         )
         if identity is not None:
             query = query.where(proposals.c.id == identity)
         return [dict(row) for row in c.execute(query.order_by(proposals.c.seq.desc())).mappings()]
+
+    def _reply(self, c: Connection, identity: str, *, command: str | None = None) -> dict[str, Any]:
+        query = sa.select(t.events.c.payload_json).where(
+            t.events.c.campaign_id == self.store.campaign_id,
+            t.events.c.kind == AI_RESPONSE,
+            sa.func.json_extract(t.events.c.payload_json, "$.request") == identity,
+        )
+        if command:
+            query = query.where(t.events.c.command_key == command)
+        raw = c.scalar(query.order_by(t.events.c.seq.desc()).limit(1))
+        return dict(json.loads(raw)) if raw else {}
+
+    def _recommendation_context(
+        self,
+        c: Connection,
+        viewer: GuildViewer,
+        identity: str,
+        context: DirectorContextService | None,
+    ) -> tuple[str, dict[str, object]]:
+        self.game.authorize(c, viewer)
+        self.game.unpaused(c)
+        if context is not None and context.store.campaign_id != self.store.campaign_id:
+            raise WorkflowError("Use this campaign’s authorized AI context.")
+        rows = self._records(c, viewer, identity)
+        if len(rows) != 1 or rows[0]["decision"] is not None:
+            raise WorkflowError("This Bond change is unavailable or already filed.")
+        request = BondRequest.model_validate_json(rows[0]["payload_json"])
+        state = load_state(c, self.store.campaign_id)
+        pilots = self._pilots(c, state)
+        confirmed = confirmed_ai_pilots(c, self.store, state, pilots)
+        ai = confirmed.get(request.target)
+        if (
+            not request.ai_target
+            or ai is None
+            or str(viewer.user_id) not in (request.source.entity, self._reviewer(c, request, ai))
+            or not self._current(c, state, pilots, request, confirmed)
+        ):
+            raise WorkflowError("The current AI Pilot Bond is unavailable for a response.")
+        shared = shared_bond_knowledge(c, context, ai, request.source, request.target)
+        notes = [
+            note.text
+            for note in ai.relationships
+            if note.subject == request.source and not note.knowledge_refs
+        ]
+        return ai.confirmation, {
+            "pilot": request.target_name,
+            "dossier": ai.profile.model_dump(mode="json"),
+            "counterpart": request.source_name,
+            "current_bond": ("None", "Personal", "Intense")[request.before],
+            "proposed_bond": ("None", "Personal", "Intense")[request.after],
+            "shared_accounts": shared,
+            "personal_impression": notes,
+        }
+
+    def recommend(
+        self,
+        viewer: GuildViewer,
+        key: str,
+        identity: str,
+        generate: Callable[[dict[str, object]], AIBondReply],
+        *,
+        context: DirectorContextService | None = None,
+    ) -> dict[str, Any]:
+        """Record one advisory draft outside database locks, with durable retry protection."""
+        command = f"live-bond-response:{identity}:{key}"
+        with self.store.transaction() as c:
+            confirmation, packet = self._recommendation_context(c, viewer, identity, context)
+            prior = self._reply(c, identity)
+            previous_call = self._reply(c, identity, command=command)
+            if previous_call:
+                return {"ai_status": previous_call["status"]}
+            if prior.get("confirmation") == confirmation and (
+                prior["status"] == "ready"
+                or prior["status"] == "drafting"
+                and self.store.clock() - prior["started"] < 120
+            ):
+                return {"ai_status": prior["status"]}
+            claim = {
+                "request": identity,
+                "confirmation": confirmation,
+                "status": "drafting",
+                "started": self.store.clock(),
+                "attempt": command,
+            }
+            self.store._audit(c, viewer.user_id, command, AI_RESPONSE, claim)
+        try:
+            draft = generate(packet)
+            result = {"status": "ready", "reply": draft.model_dump(mode="json")}
+        except ModelUnavailable:
+            result = {"status": "unavailable"}
+        with self.store.transaction() as c:
+            current, fresh_packet = self._recommendation_context(c, viewer, identity, context)
+            if self._reply(c, identity).get("attempt") != command:
+                return {"ai_status": "drafting"}
+            if current != confirmation or fresh_packet != packet:
+                result = {"status": "unavailable"}
+            self.store._audit(
+                c, viewer.user_id, command, AI_RESPONSE, claim | result, event_index=1
+            )
+            return {"ai_status": result["status"]}
 
     def view(
         self,
@@ -139,11 +298,13 @@ class LiveBondService:
     ) -> dict[str, Any]:
         self.game.authorize(c, viewer, game=False)
         pilots = self._pilots(c, state)
+        confirmed = confirmed_ai_pilots(c, self.store, state, pilots)
+        user = str(viewer.user_id)
         own = pilots.get(str(viewer.user_id))
         options = []
         if own and include_options:
             for uid, peer in pilots.items():
-                if peer == own:
+                if peer == own or (is_ai_pilot_id(int(uid)) and peer not in confirmed):
                     continue
                 try:
                     level = depth(state, own, peer)
@@ -155,22 +316,65 @@ class LiveBondService:
                         "token": peer.token,
                         "callsign": state.sheets[uid].callsign,
                         "depth": level,
+                        **({"ai_pilot": True} if peer in confirmed else {}),
                     }
                 )
         records = []
         pending = {}
         for row in self._records(c, viewer, identity):
             request = BondRequest.model_validate_json(row["payload_json"])
-            incoming = request.target.entity == str(viewer.user_id)
+            ai = confirmed.get(request.target)
+            reviewer = self._reviewer(c, request, ai)
+            incoming = reviewer == user
+            if request.ai_target and not (
+                incoming or request.source.entity == user or row["decided_by"] == user
+            ):
+                continue
             status = {"accept": "accepted", "decline": "declined", "withdraw": "withdrawn"}.get(
                 row["decision"]
             )
             if status is None:
-                status = "pending" if self._current(c, state, pilots, request) else "superseded"
+                status = (
+                    "pending"
+                    if self._current(c, state, pilots, request, confirmed)
+                    else "superseded"
+                )
+            metadata: dict[str, Any] = {}
+            if request.ai_target:
+                reply = self._reply(c, row["id"])
+                if row["decision"] is None and (
+                    ai is None or reply.get("confirmation") != ai.confirmation
+                ):
+                    reply = {}
+                if (
+                    reply.get("status") == "drafting"
+                    and self.store.clock() - reply["started"] >= 120
+                ):
+                    reply = {"status": "unavailable"}
+                ready = reply.get("status") == "ready"
+                waiting = (
+                    "Awaiting independent reviewer"
+                    if reviewer is None
+                    else "Awaiting countersignature"
+                    if ready
+                    else "Awaiting AI response"
+                )
+                metadata = {
+                    "ai_target": True,
+                    "awaiting": waiting,
+                    "actionable": status == "pending" and incoming and ready,
+                    "ai_status": reply.get("status", "waiting"),
+                }
+                if ready:
+                    metadata["ai_stance"] = reply["reply"]["stance"]
+                    if incoming or row["decided_by"] == user or row["decision"] == "accept":
+                        metadata["ai_reply"] = reply["reply"]
             if status == "pending":
                 peer = request.source if incoming else request.target
                 pending[peer.entity] = (
-                    "Review in Inbox" if incoming else "Awaiting countersignature"
+                    "Review in Inbox"
+                    if incoming
+                    else metadata.get("awaiting", "Awaiting countersignature")
                 )
             records.append(
                 {
@@ -180,9 +384,12 @@ class LiveBondService:
                     "incoming": incoming,
                     "sender": request.source_name,
                     "recipient": request.target_name,
-                    "recipient_id": request.target.entity,
+                    "recipient_id": reviewer
+                    if not request.ai_target or metadata["ai_status"] == "ready"
+                    else None,
                     "before": request.before,
                     "after": request.after,
+                    **metadata,
                 }
             )
         for option in options:
@@ -190,7 +397,7 @@ class LiveBondService:
                 option["status"] = pending[option["pilot"]]
         return {
             "revision": state.revision,
-            "actor": own.token if own else None,
+            "actor": own.token if own and not viewer.ai_pilot else None,
             "options": sorted(options, key=lambda entry: entry["callsign"].casefold()),
             "requests": records,
         }
@@ -201,9 +408,18 @@ class LiveBondService:
         def operation(c: Connection) -> dict[str, Any]:
             state = load_state(c, self.store.campaign_id)
             pilots = self._pilots(c, state)
+            confirmed = confirmed_ai_pilots(c, self.store, state, pilots)
             source = pilots.get(str(viewer.user_id))
             target = next((ref for ref in pilots.values() if ref.token == peer), None)
-            if source is None or source.token != actor or target is None or source == target:
+            if (
+                viewer.ai_pilot
+                or viewer.user_id == self.store.policy.application_id
+                or source is None
+                or source.token != actor
+                or target is None
+                or source == target
+                or (is_ai_pilot_id(int(target.entity)) and target not in confirmed)
+            ):
                 raise WorkflowError("Choose your own active pilot and a current squadmate.")
             if state.revision != revision:
                 raise WorkflowError("STALE_BOND: synchronize the profile before filing again.")
@@ -220,7 +436,7 @@ class LiveBondService:
                     continue
                 pending = BondRequest.model_validate_json(row["payload_json"])
                 if {pending.source, pending.target} == {source, target} and self._current(
-                    c, state, pilots, pending
+                    c, state, pilots, pending, confirmed
                 ):
                     raise WorkflowError("A Bond change between these pilots is already pending.")
             request = BondRequest(
@@ -232,11 +448,12 @@ class LiveBondService:
                 after=after,
                 game_revision=state.revision,
                 edge_event=self._edge(state, source, target),
+                ai_target=target in confirmed,
             )
             identity = self.store._audit(
                 c, viewer.user_id, key, PROPOSED, request.model_dump(mode="json")
             )
-            return {"id": identity}
+            return {"id": identity, **({"ai_target": True} if request.ai_target else {})}
 
         return self.store._write(
             viewer,
@@ -256,12 +473,16 @@ class LiveBondService:
             if len(rows) != 1 or rows[0]["decision"] is not None:
                 raise WorkflowError("This Bond change is unavailable or already filed.")
             request = BondRequest.model_validate_json(rows[0]["payload_json"])
-            owner = request.source if decision == "withdraw" else request.target
-            if owner.entity != str(viewer.user_id):
-                raise WorkflowError("This decision belongs to the other pilot.")
             state = load_state(c, self.store.campaign_id)
             pilots = self._pilots(c, state)
-            if not self._current(c, state, pilots, request):
+            confirmed = confirmed_ai_pilots(c, self.store, state, pilots)
+            ai = confirmed.get(request.target)
+            owner = (
+                request.source.entity if decision == "withdraw" else self._reviewer(c, request, ai)
+            )
+            if owner != str(viewer.user_id):
+                raise WorkflowError("This decision belongs to its assigned reviewer.")
+            if not self._current(c, state, pilots, request, confirmed):
                 raise WorkflowError("STALE_BOND: the original Bond or pilots changed.")
             result = {"request": identity, "decision": decision}
             if decision != "accept":
@@ -269,11 +490,24 @@ class LiveBondService:
                 return result
             self.game.authorize(c, viewer)
             self.game.unpaused(c)
+            if request.ai_target:
+                reply = self._reply(c, identity)
+                if (
+                    ai is None
+                    or reply.get("confirmation") != ai.confirmation
+                    or reply.get("status") != "ready"
+                ):
+                    raise WorkflowError("The current AI recommendation is still pending.")
             event = str(uuid4())
             first, second = request.source, request.target
-            if request.edge_event is None and state.handler not in (
-                int(first.entity),
-                int(second.entity),
+            if (
+                not request.ai_target
+                and request.edge_event is None
+                and state.handler
+                not in (
+                    int(first.entity),
+                    int(second.entity),
+                )
             ):
                 # Preserve numeric authority for existing M2 consumers of ordinary pilot Bonds.
                 pair = pair_key(int(first.entity), int(second.entity))

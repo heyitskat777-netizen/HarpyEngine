@@ -109,7 +109,7 @@ function startingKit(generator, girl, frame, variant) {
     girl_playbook:girl, frame_playbook:frame};
 }
 
-function editAIPilot(panel, generator, draft, editing, registered, onFile) {
+function editAIPilot(panel, generator, controllers, draft, editing, registered, onFile) {
   const dialog = document.getElementById("ai-pilot-enrollment");
   const fields = document.getElementById("ai-pilot-enrollment-fields");
   const feedback = document.getElementById("ai-pilot-enrollment-feedback");
@@ -237,6 +237,10 @@ function editAIPilot(panel, generator, draft, editing, registered, onFile) {
   callsign.required = true;
   edits.vibe = inputRow(callsignPair, "vibe", "Vibe", current.vibe, 60, {singleLine:true, lockable:true});
   dossier.append(callsignPair);
+  const [controllerLabel, controller] = choiceField("AI Pilot controller", controllers, draft.controller_id);
+  controllerLabel.className = "field";
+  controller.options[0].textContent = "Use enrollment controller";
+  dossier.append(controllerLabel, element("p", "The assigned controller reviews this pilot’s Bond changes."));
   const {input:concept} = inputRow(dossier, "concept", "Background", draft.concept, 400);
   const voicePair = element("div");
   voicePair.className = "ai-pilot-pair";
@@ -313,6 +317,7 @@ function editAIPilot(panel, generator, draft, editing, registered, onFile) {
     if (!onFile({callsign:name, concept:concept.value,
       ...(Object.values(traits).some(Boolean) ? {portrayal:traits} : {}),
       ...(creation ? {creation} : {}),
+      ...(controller.value ? {controller_id:controller.value} : {}),
     })) {
       openSection(dossier);
       feedback.textContent = "Choose a callsign that isn’t already in the AI Pilot list.";
@@ -349,13 +354,14 @@ function pickPilotOption(options) {
   return options[Math.floor(Math.random() * options.length)];
 }
 
-function mountAIPilotRoster(panel, state) {
+function mountAIPilotRoster(panel, state, pilotName) {
   const pilots = [...(state.seats?.ai_pilots ?? [])];
   const generator = state.pilot_generator ?? {};
   const girlTypes = generator.girl_types ?? {};
   const frameTypes = generator.frame_types ?? {};
   const registered = new Set((state.ai_enrollment?.pilots ?? [])
     .filter(pilot => pilot.registered).map(pilot => pilot.callsign));
+  const controllers = state.members.map(id => [id, pilotName(id)]);
   const roster = element("section");
   roster.className = "ai-pilot-roster";
   const list = element("ol");
@@ -369,7 +375,7 @@ function mountAIPilotRoster(panel, state) {
     button.setAttribute("aria-haspopup", "dialog");
   }
   function open(index, draft) {
-    editAIPilot(panel, generator, draft, index < pilots.length, registered.has(draft.callsign), record => {
+    editAIPilot(panel, generator, controllers, draft, index < pilots.length, registered.has(draft.callsign), record => {
       if (pilots.some((pilot, i) => i !== index && pilot.callsign.toLowerCase() === record.callsign.toLowerCase())) {
         return false;
       }
@@ -389,6 +395,7 @@ function mountAIPilotRoster(panel, state) {
         portrayal.archetype].filter(Boolean).join(" · ");
       label.append(element("strong", pilot.callsign));
       if (summary) label.append(element("small", summary));
+      if (pilot.controller_id) label.append(element("small", "Controller · " + pilotName(pilot.controller_id)));
       const edit = element("button", "Edit");
       edit.type = "button";
       edit.setAttribute("aria-label", "Edit " + pilot.callsign);
@@ -2495,7 +2502,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
           ? {starting_status:{ace:ace.value,dog:dog.value}} : {};
       }
       const goals = textArea(panel, "Shared short-term goals", state.goals, 800);
-      const plannedPilots = mountAIPilotRoster(panel, state);
+      const plannedPilots = mountAIPilotRoster(panel, state, pilotName);
       sessionZeroSave(panel, "Save campaign plan for approval", "session-zero-plan", () => ({
         revision, difficulty: difficultyId(), goals: goals.value, facilitator: facilitatorId(),
         facilitator_only: only.checked,

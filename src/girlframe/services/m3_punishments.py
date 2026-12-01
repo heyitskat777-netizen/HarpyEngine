@@ -11,6 +11,7 @@ from sqlalchemy import Connection
 
 from girlframe.database import tables as t
 from girlframe.engine import m3_punishments as rules
+from girlframe.engine.m3_actor_bonds import current_depth
 from girlframe.engine.m3_off_duty import Scene
 from girlframe.engine.rules_registry import Registry
 from girlframe.services.handler_setup import HandlerService
@@ -519,10 +520,7 @@ class PunishmentService:
                         "bonds": [
                             (uid, other.callsign)
                             for uid, other in state.sheets.items()
-                            if int(uid) != subject
-                            and state.bonds.get(
-                                ":".join(str(x) for x in sorted((subject, int(uid)))), 0
-                            )
+                            if int(uid) != subject and current_depth(state, subject, int(uid))
                         ],
                         "pilots": [
                             (uid, other.callsign)
@@ -552,9 +550,7 @@ class PunishmentService:
                         from girlframe.services.m3_privileges import choices
 
                         result["choices"]["requisitions"] = choices(c, self.game, state, subject)
-                    if state.handler is not None and state.bonds.get(
-                        ":".join(str(x) for x in sorted((subject, state.handler))), 0
-                    ):
+                    if state.handler is not None and current_depth(state, subject, state.handler):
                         result["choices"]["bonds"].append((str(state.handler), "Handler"))
             return result
 

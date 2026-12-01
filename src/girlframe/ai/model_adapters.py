@@ -257,7 +257,7 @@ class ModelActivityBatch:
             "Leave rule outcomes, assets, rank, Bonds, and the actions of other characters "
             "to HarpyEngine and their controllers. Write possibilities, not past campaign events.",
             {
-                "pilot": pilot.model_dump(mode="json"),
+                "pilot": pilot.model_dump(mode="json", exclude={"creation", "controller_id"}),
                 "playbook_guidance": pilot_lenses(pilot.portrayal).model_dump(mode="json"),
             },
             AIPilotPortrayalDraft,

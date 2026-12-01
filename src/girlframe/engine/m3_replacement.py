@@ -1,7 +1,8 @@
 """Pure compulsory replacement. Girl state and Permissions are never reset/charged."""
 
 from girlframe.engine.frame_setup import HarpyCore
-from girlframe.engine.m2 import AssetState, GameState, IdentityState, TagState, pair_key
+from girlframe.engine.m2 import AssetState, GameState, IdentityState, TagState
+from girlframe.engine.m3_actor_bonds import current_depth
 from girlframe.engine.m3_frame_state import FrameRuntime, Package, Preferences
 from girlframe.engine.playbooks import FRAME_TYPES, canonical_frame
 from girlframe.engine.rules_registry import Registry
@@ -63,7 +64,7 @@ def package(
     if len(set(supplied.psych_strings)) != len(supplied.psych_strings):
         raise ValueError("Choose distinct Psych String targets")
     for target in supplied.psych_strings:
-        if target == owner or not state.bonds.get(pair_key(owner, target)):
+        if target == owner or not current_depth(state, owner, target):
             raise ValueError("Initial Psych Strings must reference actual current Bonds")
 
 

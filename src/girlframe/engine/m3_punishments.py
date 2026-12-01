@@ -386,23 +386,34 @@ def apply(
             ):
                 required.append(Followup(kind="void_threshold_check", owner=subject, source_pdf=19))
     elif kind == "reduced_socialization":
+        from girlframe.engine.m3_actor_bonds import change as change_bond
+        from girlframe.engine.m3_actor_bonds import current_edge
+
         if details.bond_with is None or details.bond_with == subject:
             raise ValueError("Choose a current Bond counterpart")
-        key = pair_key(subject, details.bond_with)
-        if state.bonds.get(key, 0) < 1:
-            raise ValueError("Choose a current Bond")
-        state.bonds[key] -= 1
-        if state.bonds[key] == 0:
-            del state.bonds[key]
+        if edge := current_edge(state, subject, details.bond_with):
+            state = change_bond(state, edge.first, edge.second, -1, source_event or "")
+            sheet = state.sheets[str(subject)]
+        else:
+            key = pair_key(subject, details.bond_with)
+            if state.bonds.get(key, 0) < 1:
+                raise ValueError("Choose a current Bond")
+            state.bonds[key] -= 1
+            if state.bonds[key] == 0:
+                del state.bonds[key]
     elif kind == "quality_time":
-        from girlframe.engine.m3_actor_bonds import current_ref
+        from girlframe.engine.m3_actor_bonds import change as change_bond
+        from girlframe.engine.m3_actor_bonds import current_edge, current_ref
         from girlframe.engine.m3_leviathan_obsession import allowed_gain
 
         if subject == inflictor:
             raise ValueError("A self-Bond is not a legal Quality Time target")
         key = pair_key(subject, inflictor)
         depth = state.bonds.get(key, 0)
-        if depth >= 2:
+        if edge := current_edge(state, subject, inflictor):
+            state = change_bond(state, edge.first, edge.second, 1, source_event or "")
+            sheet = state.sheets[str(subject)]
+        elif depth >= 2:
             other = state.sheets.get(str(inflictor))
             sheet.heat += allowed_gain(
                 state,

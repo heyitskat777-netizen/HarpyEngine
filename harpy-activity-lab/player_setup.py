@@ -33,6 +33,7 @@ from snoop_play import SNOOP, snoop_targets
 from specialist_scene import SpecialistScene
 
 from girlframe.database import tables
+from girlframe.engine.ai_pilot_intake import is_ai_pilot_id
 from girlframe.engine.bonds import (
     BondProposal,
     starting_bond_eligible,
@@ -1221,6 +1222,7 @@ class PlayerSetup:
                     "depth": 1 if starting_kind(bond["girl_playbook"]) == "Personal" else 2,
                     "origin": starters.get(peer, "Starting Bond agreement"),
                     "status": status,
+                    **({"ai_unavailable": True} if is_ai_pilot_id(int(peer)) else {}),
                 }
             )
         result["starting_waiting"] = sorted(waiting, key=lambda row: row["callsign"].casefold())
@@ -1284,6 +1286,7 @@ class PlayerSetup:
                         "callsign": pilot.callsign,
                         "depth": level,
                         "status": "Unavailable for countersignature",
+                        **({"ai_unavailable": True} if is_ai_pilot_id(int(uid)) else {}),
                     }
                 )
         links = (
@@ -1707,7 +1710,9 @@ class PlayerSetup:
         }
         enrollment = None
         reset_pending = False
+        pending_live_bonds = {}
         if self.bound_roster:
+            pending_live_bonds = {"live_bonds": {"requests": self.live_bond_requests(viewer)}}
             if profile:
                 with self.store.engine.connect() as c:
                     reset_pending = bool(
@@ -1730,6 +1735,7 @@ class PlayerSetup:
                 "directory": directory,
                 "scene_invites": scene_invites,
                 "enrollment": enrollment,
+                **pending_live_bonds,
             }
         try:
             progress = self.creation.get(viewer)
@@ -1770,6 +1776,7 @@ class PlayerSetup:
                     "your callsign to resume enrollment. Your notes and profile picture are "
                     "retained."
                 ),
+                **pending_live_bonds,
             }
         review = self.review.get(viewer)
         peer = self.bond_peer(viewer).user_id
@@ -1781,6 +1788,7 @@ class PlayerSetup:
             entry["user_id"] = str(entry["user_id"])
         return {
             "stage": "draft",
+            **pending_live_bonds,
             "directory": directory,
             "scene_invites": scene_invites,
             "callsign": profile["callsign"],

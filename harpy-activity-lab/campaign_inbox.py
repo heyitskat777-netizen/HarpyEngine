@@ -252,7 +252,7 @@ class InboxNotices:
 
     def live_bond(self, setup, sender, receipt):
         for record in setup.live_bond_requests(sender, receipt["id"]):
-            if record["status"] == "pending" and not record["incoming"]:
+            if record["status"] == "pending" and not record["incoming"] and record["recipient_id"]:
                 self.file(
                     setup.store.campaign_id, "live_bond", record["id"], [record["recipient_id"]]
                 )
@@ -344,7 +344,11 @@ def pending_interactions(setup, missions, battlefield, viewer, *, lookup=None):
     if wants("live_bond") and getattr(setup, "bound_roster", False):
         requests = read(lambda: setup.live_bond_requests(viewer, lookup[1] if lookup else None))
         for record in requests or ():
-            if record["incoming"] and record["status"] == "pending":
+            if (
+                record["incoming"]
+                and record["status"] == "pending"
+                and record.get("actionable", True)
+            ):
                 add("live_bond", record["id"])
 
     if wants("handler_relationship") and getattr(setup, "bound_roster", False):

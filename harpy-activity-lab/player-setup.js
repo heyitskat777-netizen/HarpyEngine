@@ -2323,7 +2323,7 @@ const bondNotes = {
   "Awaiting NPC assignment": "NPC link pending",
 };
 
-export function renderLiveBondMail(target, records, respond) {
+export function renderLiveBondMail(target, records, respond, requestAI) {
   for (const record of records) {
     const file = element("article", undefined, "starting-bond-record");
     file.dataset.mailFile = "live-bond:" + record.id;
@@ -2332,31 +2332,49 @@ export function renderLiveBondMail(target, records, respond) {
     const heading = element("header", undefined, "stamped-row");
     heading.append(element("h3", record.sender + " / " + record.recipient), recordStatus(
       liveBondDepth[record.before] + " → " + liveBondDepth[record.after], {
-        stamp: true, detail: liveBondStatus[record.status],
+        stamp: true, detail: record.status === "pending" ? record.awaiting : liveBondStatus[record.status],
       },
     ));
     file.append(heading);
     if (record.status === "superseded") {
       file.append(element("p", "The Bond or its personnel records changed after this proposal was filed."));
     }
+    if (record.ai_stance) {
+      const response = element("section", undefined, "record-card");
+      const stance = {accept:"Accept", refuse:"Refuse", wait:"Needs more time"}[record.ai_stance];
+      response.append(element("h4", "AI recommendation · " + stance));
+      if (record.ai_reply) response.append(element("p", record.ai_reply.text));
+      file.append(response);
+    }
     if (record.status === "pending") {
       const actions = element("div", undefined, "actions");
       const feedback = element("p", undefined, "terminal-feedback");
       feedback.setAttribute("role", "status");
-      for (const decision of record.incoming ? ["accept", "decline"] : ["withdraw"]) {
-        const label = {accept:"Countersign change", decline:"Decline", withdraw:"Withdraw proposal"}[decision];
+      const decisions = record.incoming
+        ? record.actionable === false ? ["decline"] : ["accept", "decline"]
+        : ["withdraw"];
+      const commands = decisions.map(decision => [
+        {accept:"Countersign change", decline:"Decline", withdraw:"Withdraw proposal"}[decision],
+        () => respond({id:record.id, decision}), decision === "accept",
+      ]);
+      if (record.ai_target && ["waiting", "unavailable"].includes(record.ai_status)) {
+        commands.unshift(["Request AI response", () => requestAI(record.id), false]);
+      }
+      if (record.ai_status === "drafting") file.append(element("p", "AI response in progress."));
+      if (record.ai_status === "unavailable") file.append(element("p", "The AI response could not be filed."));
+      for (const [label, run, primary] of commands) {
         const control = action(label, async () => {
           for (const item of actions.children) item.disabled = true;
           feedback.textContent = "Filing response…";
           try {
-            await respond({id:record.id, decision});
+            await run();
           } catch (error) {
             feedback.textContent = error.message;
           } finally {
             for (const item of actions.children) item.disabled = false;
           }
         });
-        if (decision === "accept") control.className = "primary";
+        if (primary) control.className = "primary";
         actions.append(control);
       }
       file.append(actions, feedback);
@@ -2411,7 +2429,8 @@ export function renderPilotBondSetup(target, state, send, synchronize) {
       const row = element("li", undefined, "stamped-row");
       row.append(element("strong", record.incoming ? record.sender : record.recipient), recordStatus(
         liveBondDepth[record.before] + " → " + liveBondDepth[record.after], {
-          stamp:true, detail:record.incoming ? "Review in Inbox" : "Awaiting " + record.recipient,
+          stamp:true, detail:record.incoming && record.actionable !== false ? "Review in Inbox"
+            : record.awaiting ?? "Awaiting " + record.recipient,
         },
       ));
       requests.append(row);
@@ -2420,7 +2439,7 @@ export function renderPilotBondSetup(target, state, send, synchronize) {
   }
   const choices = new Map([
     ...bonds.options,
-    ...waiting,
+    ...waiting.filter(bond => !bond.ai_unavailable),
     ...[...(bonds.npc_bonds ?? []), ...(bonds.other_bonds ?? [])].map(item => ({
       ...item, status:item.status ?? "Bond changes are handled in play",
     })),
@@ -2437,7 +2456,7 @@ export function renderPilotBondSetup(target, state, send, synchronize) {
     });
     const peer = field(editor, "peer", "Character", "", [
       ["", "Select character"], ...[...choices.values()].map(bond => [
-        bond.token, [bond.callsign, liveBondDepth[bond.depth], bondNotes[bond.status] ?? bond.status]
+        bond.token, [bond.callsign, bond.ai_pilot ? "AI Pilot" : "", liveBondDepth[bond.depth], bondNotes[bond.status] ?? bond.status]
           .filter(Boolean).join(" · "),
       ]),
     ]);
@@ -2454,6 +2473,7 @@ export function renderPilotBondSetup(target, state, send, synchronize) {
     const submit = editor.lastElementChild;
     const filter = () => {
       const selected = choices.get(peer.value);
+      submit.textContent = selected?.ai_pilot ? "File Bond proposal" : "Send for countersignature";
       const canChange = Boolean(selected && !selected.status);
       note.textContent = bondNotes[selected?.status] ?? selected?.status ?? "";
       note.hidden = !note.textContent;

@@ -1844,6 +1844,22 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
         }
         if (actions.childElementCount) assets.append(actions);
       }
+      if (!selected.own && !tactical && view.folder === "profile" &&
+          player.live_bonds?.options?.some(pilot => pilot.pilot === selected.id && pilot.ai_pilot)) {
+        const bonds = (selected.relationships ?? []).filter(link => link.depth);
+        const section = element("section");
+        section.append(element("h3", "Pilot Bonds"));
+        if (bonds.length) {
+          const list = element("ul", undefined, "records live-bond-list");
+          for (const bond of bonds) {
+            const row = element("li", undefined, "stamped-row");
+            row.append(element("strong", bond.callsign), recordStatus(bond.depth, {stamp:true}));
+            list.append(row);
+          }
+          section.append(list);
+        } else section.append(element("p", "No Pilot Bonds on file."));
+        file.append(section);
+      }
       if (direction) {
         const details = element("div", undefined, "profile-detail-grid");
         details.append(assets, renderCharacterDirection(direction));

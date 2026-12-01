@@ -698,6 +698,16 @@ class SessionZeroService:
             ):
                 raise WorkflowError("Match the human player count to the Pilot and Handler seats.")
             if seats is not None and self.store.managed_activity:
+                if any(
+                    pilot.controller_id
+                    and (
+                        (controller := int(pilot.controller_id)) not in current.members
+                        or controller == self.store.policy.application_id
+                        or is_ai_pilot_id(controller)
+                    )
+                    for pilot in seats.ai_pilots
+                ):
+                    raise WorkflowError("Choose a human controller from the Session Zero group.")
                 intake = AIPilotIntake(self)
                 filed = intake.registered(c).intersection(intake.seats(current))
                 new = intake.seats(current.model_copy(update={"seats": seats}))
