@@ -48,6 +48,7 @@ def create_from_interaction(
     guild=None,
     channel=None,
     provision=None,
+    facilitator=None,
 ):
     guild = guild if guild is not None else interaction.guild
     if guild is None or interaction.guild_id != guild.id:
@@ -56,6 +57,10 @@ def create_from_interaction(
         raise CampaignBindingError("Only the Discord server owner can create a campaign.")
     if handler is not None and (handler.guild.id != guild.id or handler.bot):
         raise CampaignBindingError("Choose a human Handler in this Discord server.")
+    if facilitator is not None and (
+        facilitator.guild.id != guild.id or facilitator.bot or facilitator.get_role(role.id) is None
+    ):
+        raise CampaignBindingError("Choose a human Facilitator who already has the campaign role.")
     return registry.register(
         application_id=str(interaction.application_id),
         guild_id=str(guild.id),
@@ -69,6 +74,7 @@ def create_from_interaction(
         channel_id=str(channel.id) if channel else None,
         channel_guild_id=str(channel.guild.id) if channel else None,
         provision=provision,
+        facilitator_id=str(facilitator.id) if facilitator else None,
     )
 
 
@@ -105,6 +111,7 @@ def setup_command(registry, provision, *, global_launch=None, activity_work=None
         role="Members with this role can enter",
         channel="Launching the Activity here opens this campaign",
         handler="The campaign Handler, defaults to the server owner",
+        facilitator="Optional human Facilitator who already has the campaign role",
     )
     async def create(
         interaction: discord.Interaction,
@@ -112,6 +119,7 @@ def setup_command(registry, provision, *, global_launch=None, activity_work=None
         role: discord.Role,
         channel: discord.TextChannel | discord.VoiceChannel,
         handler: discord.Member | None = None,
+        facilitator: discord.Member | None = None,
     ):
         if interaction.guild_id is None:
             await interaction.response.send_message(
@@ -126,6 +134,8 @@ def setup_command(registry, provision, *, global_launch=None, activity_work=None
             current_role = guild.get_role(role.id)
             if current_role is None:
                 raise CampaignBindingError("Choose an existing Discord role from this server.")
+            if facilitator is not None:
+                facilitator = await guild.fetch_member(facilitator.id)
             current_channel = await interaction.client.fetch_channel(channel.id)
             if (
                 not isinstance(current_channel, (discord.TextChannel, discord.VoiceChannel))
@@ -145,6 +155,7 @@ def setup_command(registry, provision, *, global_launch=None, activity_work=None
                     guild=guild,
                     channel=current_channel,
                     provision=provision,
+                    facilitator=facilitator,
                 )
         except CampaignBindingError as error:
             await interaction.followup.send(str(error), ephemeral=True)
@@ -170,7 +181,8 @@ def setup_command(registry, provision, *, global_launch=None, activity_work=None
             f"Saved **{discord.utils.escape_markdown(saved.name)}** for role "
             f"**{discord.utils.escape_markdown(role.name)}** "
             f"in **#{discord.utils.escape_markdown(channel.name)}**. "
-            "Assign that role to the Handler and pilots so they can use "
+            + ("Facilitator appointed. " if saved.facilitator_id else "")
+            + "Assign that role to the Handler and pilots so they can use "
             "`/activity-campaign launch` in the bound channel.",
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),

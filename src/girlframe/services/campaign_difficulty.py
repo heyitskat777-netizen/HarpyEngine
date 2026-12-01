@@ -18,23 +18,58 @@ from girlframe.services import campaign_time_history as calendar
 from girlframe.services.onboarding import OnboardingStore, WorkflowError
 
 EVENT = "campaign.opening"
+BOUND_FACILITATOR = "activity.facilitator_bound"
 DEATH_USED = "campaign.narrative_death_used"
 LETHAL_ENDINGS = frozenset({"death", "execution"})
 
 
-def opening(c: Connection, campaign: str) -> Opening | None:
-    raw = c.scalar(
+def opening_record(c: Connection, campaign: str) -> tuple[Opening, str] | None:
+    record = c.execute(
         calendar.query(campaign, EVENT)
-        .with_only_columns(t.events.c.payload_json)
+        .with_only_columns(t.events.c.payload_json, t.events.c.id)
         .order_by(t.events.c.seq.desc())
         .limit(1)
+    ).first()
+    return (Opening.model_validate_json(record.payload_json), record.id) if record else None
+
+
+def opening(c: Connection, campaign: str) -> Opening | None:
+    record = opening_record(c, campaign)
+    return record[0] if record is not None else None
+
+
+def bound_facilitator_record(c: Connection, campaign: str) -> tuple[int, str] | None:
+    record = c.execute(
+        calendar.query(campaign, BOUND_FACILITATOR)
+        .with_only_columns(t.events.c.payload_json, t.events.c.id)
+        .order_by(t.events.c.seq.desc())
+        .limit(1)
+    ).first()
+    if record is None:
+        return None
+    identity = json.loads(record.payload_json).get("facilitator")
+    if type(identity) is not int or identity <= 0:
+        return None
+    member = c.scalar(
+        sa.select(t.members.c.user_id).where(
+            t.members.c.campaign_id == campaign,
+            t.members.c.user_id == str(identity),
+            t.members.c.active.is_(True),
+        )
     )
-    return Opening.model_validate_json(raw) if raw is not None else None
+    return (identity, record.id) if member is not None else None
+
+
+def bound_facilitator(c: Connection, campaign: str) -> int | None:
+    record = bound_facilitator_record(c, campaign)
+    return record[0] if record is not None else None
 
 
 def review_facilitator(c: Connection, campaign: str, fallback: int | None = None) -> int | None:
     record = opening(c, campaign)
-    return record.facilitator if record is not None and record.facilitator is not None else fallback
+    if record is not None and record.facilitator is not None:
+        return record.facilitator
+    return bound_facilitator(c, campaign) or fallback
 
 
 def difficulty(c: Connection, campaign: str) -> Difficulty:

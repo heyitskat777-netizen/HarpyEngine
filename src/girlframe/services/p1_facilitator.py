@@ -34,20 +34,31 @@ def configured(game: GameService, c: Connection) -> rules.Recipient | None:
         .first()
     )
     if body is None:
+        from girlframe.services.campaign_difficulty import bound_facilitator_record, opening_record
         from girlframe.services.session_zero import SessionZeroService
 
         zero = SessionZeroService(game.store)
         plan = zero._latest(c)
         bot = game.store.policy.application_id
+        bound = bound_facilitator_record(c, game.store.campaign_id)
+        if bound is not None:
+            approved = opening_record(c, game.store.campaign_id)
+            if approved is not None and approved[0].facilitator is not None:
+                return rules.Recipient(kind="user", id=approved[0].facilitator, event=approved[1])
         if (
             plan.plan_approved
             and plan.plan_proposal is not None
             and plan.facilitator in plan.members
-            and zero.handler.current(c)[1].handler_id == bot
-            and load_state(c, game.store.campaign_id).handler == bot
+            and (
+                bound is not None
+                or zero.handler.current(c)[1].handler_id == bot
+                and load_state(c, game.store.campaign_id).handler == bot
+            )
             and zero._active_group(c, plan)
         ):
             return rules.Recipient(kind="user", id=plan.facilitator, event=plan.plan_proposal)
+        if bound is not None:
+            return rules.Recipient(kind="user", id=bound[0], event=bound[1])
         return None
     value = json.loads(body["payload_json"])
     return rules.Recipient(kind=value["recipient_kind"], id=value["recipient_id"], event=body["id"])

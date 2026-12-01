@@ -160,7 +160,11 @@ default campaign and can open the first real binding without restarting.
    add more members. A second campaign gets its own role and channel, and shares
    the welcome room. Setup does not take over rooms or roles by name.
 3. Run `/activity-campaign create` with that name, role and campaign channel.
-   Optionally choose a Handler. The Handler defaults to the owner. An administrator
+   Optionally choose a Handler and a Facilitator separately. The Handler defaults
+   to the owner; the Facilitator does not. Pick a human who already has the
+   campaign role. This appoints the initial Facilitator without granting a
+   Discord role, approving Session Zero, or changing an existing campaign.
+   An administrator
    who does not own the server cannot run setup or bind a campaign. Existing servers
    with the right channels and roles can still use `create` directly.
 

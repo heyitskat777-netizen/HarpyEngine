@@ -8,7 +8,9 @@ from unittest.mock import AsyncMock, Mock
 
 import campaign_bot
 import discord
+import mission_lab
 import pytest
+import sqlalchemy as sa
 from campaign_bot import SetupBot, create_from_interaction, dm_command, serve_commands
 from campaign_registry import CampaignBindingError, CampaignRegistry
 from discord_session import DiscordSessions, SignInError
@@ -18,7 +20,13 @@ from discord_test_host import (
     MANAGED_ROLES,
     managed_discord_request,
 )
+from p2_scene import activity_facilitator
 from test_artwork_activity import offline_activity, request
+from test_facilitator_dossiers import approve_facilitator
+
+from girlframe.database import tables
+from girlframe.services.m2_game import GameService
+from girlframe.services.p1_facilitator import configured
 
 
 def test_only_guild_owner_can_persist_a_role_binding(tmp_path):
@@ -97,6 +105,131 @@ def test_activity_help_is_private_and_points_to_campaign_safety(tmp_path):
     )
     assert response.send_message.call_args.kwargs["ephemeral"] is True
     assert response.send_message.call_args.kwargs["allowed_mentions"].everyone is False
+
+
+def test_create_appoints_only_the_selected_campaign_facilitator(tmp_path, monkeypatch):
+    monkeypatch.setattr(mission_lab, "RUNTIME", tmp_path)
+    registry = CampaignRegistry(tmp_path / "campaigns.sqlite3")
+    guild = SimpleNamespace(id=int(CONFIG.guild_id), owner_id=int(CONFIG.handler_user_id))
+    role = SimpleNamespace(id=int(MANAGED_ROLES[0]), guild=guild)
+    interaction = SimpleNamespace(
+        guild=guild,
+        guild_id=guild.id,
+        user=SimpleNamespace(id=guild.owner_id),
+        application_id=int(CONFIG.client_id),
+        id=123456789012345678,
+    )
+    selected = SimpleNamespace(
+        id=int(CONFIG.other_user_id), guild=guild, bot=False, get_role=lambda _: role
+    )
+    bot = SetupBot(interaction.application_id, guild.id, registry)
+    payload = bot.command.to_dict(bot.tree)
+    create = next(item for item in payload["options"] if item["name"] == "create")
+    option = next(item for item in create["options"] if item["name"] == "facilitator")
+    assert option["type"] == discord.AppCommandOptionType.user.value
+    assert not option["required"]
+    for invalid in (
+        SimpleNamespace(**(vars(selected) | {"bot": True})),
+        SimpleNamespace(**(vars(selected) | {"guild": SimpleNamespace(id=guild.id + 1)})),
+        SimpleNamespace(**(vars(selected) | {"get_role": lambda _: None})),
+    ):
+        with pytest.raises(CampaignBindingError, match="human Facilitator"):
+            create_from_interaction(registry, interaction, "North", role, None, facilitator=invalid)
+    assert not registry.path.exists()
+    binding = create_from_interaction(
+        registry,
+        interaction,
+        "North",
+        role,
+        None,
+        facilitator=selected,
+        provision=mission_lab.provision_managed_campaign,
+    )
+    assert binding.handler_id == str(guild.owner_id)
+    assert binding.facilitator_id == str(selected.id)
+    assert registry.bindings(CONFIG.client_id, CONFIG.guild_id) == [binding]
+    assert (
+        create_from_interaction(
+            registry,
+            interaction,
+            "North",
+            role,
+            None,
+            facilitator=selected,
+            provision=lambda binding: pytest.fail("Replayed creation reprovisioned a campaign."),
+        )
+        == binding
+    )
+    with pytest.raises(CampaignBindingError, match="different binding"):
+        create_from_interaction(registry, interaction, "North", role, None)
+
+    store = mission_lab.open_managed_campaign(binding, initialize=False).store
+    try:
+        with store.transaction() as c:
+            assert activity_facilitator(c, store) == selected.id
+            assert configured(GameService(store), c).id == selected.id
+            c.execute(
+                sa.update(tables.members)
+                .where(tables.members.c.user_id == str(selected.id))
+                .values(active=False)
+            )
+            assert activity_facilitator(c, store) is None
+            assert configured(GameService(store), c) is None
+            c.execute(
+                sa.update(tables.members)
+                .where(tables.members.c.user_id == str(selected.id))
+                .values(active=True)
+            )
+        approve_facilitator(store, selected.id, guild.owner_id)
+        with store.engine.connect() as c:
+            assert activity_facilitator(c, store) == guild.owner_id
+            assert configured(GameService(store), c).id == guild.owner_id
+    finally:
+        store.engine.dispose()
+
+
+def test_slash_create_verifies_facilitator_from_live_guild_member(tmp_path, monkeypatch):
+    monkeypatch.setattr(mission_lab, "RUNTIME", tmp_path)
+    registry = CampaignRegistry(tmp_path / "campaigns.sqlite3")
+    guild = SimpleNamespace(id=int(CONFIG.guild_id), owner_id=int(CONFIG.handler_user_id))
+    role = SimpleNamespace(id=int(MANAGED_ROLES[0]), name="Cadre", guild=guild)
+    guild.get_role = Mock(return_value=role)
+    selected = SimpleNamespace(
+        id=int(CONFIG.other_user_id), guild=guild, bot=False, get_role=Mock(return_value=role)
+    )
+    guild.fetch_member = AsyncMock(return_value=selected)
+    channel = Mock(spec=discord.TextChannel, guild=guild, id=int(MANAGED_CHANNELS[0]))
+    channel.name = "campaign"
+    interaction = SimpleNamespace(
+        guild_id=guild.id,
+        user=SimpleNamespace(id=guild.owner_id),
+        application_id=int(CONFIG.client_id),
+        id=123456789012345678,
+        response=SimpleNamespace(defer=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+        client=SimpleNamespace(
+            fetch_guild=AsyncMock(return_value=guild), fetch_channel=AsyncMock(return_value=channel)
+        ),
+    )
+    bot = SetupBot(
+        interaction.application_id,
+        guild.id,
+        registry,
+        provision=mission_lab.provision_managed_campaign,
+    )
+    create = bot.command.get_command("create")
+    # The option alone does not prove current role membership.
+    asyncio.run(
+        create.callback(
+            interaction, "North", role, channel, facilitator=SimpleNamespace(id=selected.id)
+        )
+    )
+    guild.fetch_member.assert_awaited_once_with(selected.id)
+    selected.get_role.assert_called_once_with(role.id)
+    assert registry.bindings(CONFIG.client_id, CONFIG.guild_id)[0].facilitator_id == str(
+        selected.id
+    )
+    assert "Facilitator appointed" in interaction.followup.send.call_args.args[0]
 
 
 @pytest.mark.parametrize(

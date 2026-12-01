@@ -535,7 +535,29 @@ def open_managed_campaign(binding: CampaignBinding, *, initialize=True) -> Missi
 
 
 def provision_managed_campaign(binding):
-    open_managed_campaign(binding).store.engine.dispose()
+    store = open_managed_campaign(binding).store
+    try:
+        from girlframe.services.campaign_difficulty import BOUND_FACILITATOR
+
+        identity = int(binding.facilitator_id) if binding.facilitator_id is not None else None
+        bot = GuildViewer(store.policy.application_id, store.policy.guild_id, True, False)
+
+        def bind(connection):
+            if identity is not None:
+                store._join_member(connection, identity)
+            return {"facilitator": identity}
+
+        # A receipt also pins an omitted choice if registry publication must be retried.
+        store._write(
+            bot,
+            "activity-bind-facilitator",
+            BOUND_FACILITATOR,
+            {"facilitator": identity},
+            bind,
+            auto_audit=identity is not None,
+        )
+    finally:
+        store.engine.dispose()
 
 
 def load_owner_setup_preview(path):
