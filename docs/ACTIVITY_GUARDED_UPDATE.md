@@ -99,3 +99,30 @@ The hosted Windows rehearsal uses disposable Task Scheduler, DPAPI fixture
 settings, two synthetic stores, and offline substitutes for Discord and GitHub
 verification responses. It does not test the installed private launcher on the
 user's desktop or the behavior of a real Discord client.
+
+### Release selection and Windows download
+
+A push to main runs the focused Foundation checks and affected Activity checks before packaging the
+exact commit. To verify a major release, run **Verified Activity release** manually on main with
+`major_release` checked. The resulting major run takes precedence over a minor run for the same
+commit; a failed major run cannot silently fall back to a previously successful minor run.
+
+The Windows stage-only entry point can use the existing Git Credential Manager sign-in under the
+scheduled task's Windows user to fetch the exact verified Actions archive. It does not request a
+new sign-in, persist a token, forward the Authorization header to the archive redirect, or open
+the maintenance gate. A missing credential or ongoing CI is reported without updating the service.
+The download is checked against the Actions digest and the package manifest before staging.
+
+### Guarded auto-apply on the Windows host
+
+The same trusted verifier can enqueue with `--enqueue --control <service-control>` if the host's
+`enable-auto-apply` file exists. A separate, single-instance task runs `--watch` under the same
+Windows user at sign-in. The watcher checks local presence first and rechecks GitHub main only
+when it would otherwise cut over. A newer main or failed lookup cannot trigger a stale restart.
+The existing service task remains responsible for the reserved stop and launch.
+
+An occupied, unknown, or unhealthy Activity stays queued. A lost browser or Discord connection
+is not evidence of departure. Only an acknowledged End Activity or a separately confirmed empty
+window can resolve an unknown view. The controller reserves a quiet window, verifies a fresh
+backup by restoring it offline, and checks the exact replacement process before reopening.
+Remove the enable flag to keep staging but stop new automatic cutovers.

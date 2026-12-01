@@ -880,3 +880,90 @@ def test_failed_rollback_keeps_admission_closed_and_retains_evidence(install, mo
     assert (directory / status["backup"] / "backup.json").is_file()
     with pytest.raises(MaintenanceError, match="maintenance-in-progress"):
         host.apply(NEXT, quiet_seconds=1)
+
+
+@pytest.mark.parametrize("major", (False, True))
+def test_explicit_release_scope_must_have_matching_exact_checks(major):
+    run, _ = evidence()
+    run["event"] = "workflow_dispatch" if major else "push"
+    marker = "Major release selected" if major else "Minor release selected"
+    required = (updater.REQUIRED if major else updater.FOCUSED_REQUIRED) | {
+        "release-target": {"Require main release target", marker}
+    }
+    jobs = [
+        {
+            "name": name,
+            "status": "completed",
+            "conclusion": "success",
+            "steps": [{"name": step, "conclusion": "success"} for step in steps],
+        }
+        for name, steps in required.items()
+    ]
+    verified_run(run, jobs, repository="owner/repo", sha=NEXT)
+    jobs[-1]["steps"].append(
+        {
+            "name": "Minor release selected" if major else "Major release selected",
+            "conclusion": "success",
+        }
+    )
+    with pytest.raises(MaintenanceError, match="conflicting"):
+        verified_run(run, jobs, repository="owner/repo", sha=NEXT)
+    jobs[-1]["steps"].pop()
+    jobs[0]["steps"].pop()
+    with pytest.raises(MaintenanceError, match="Missing"):
+        verified_run(run, jobs, repository="owner/repo", sha=NEXT)
+
+
+def test_watcher_vetoes_unknown_presence_and_stale_main_before_apply(tmp_path, monkeypatch):
+    releases, control, runtime = (tmp_path / name for name in ("releases", "control", "runtime"))
+    for directory in (releases, control, runtime):
+        directory.mkdir()
+    install = releases / NEXT
+    install.mkdir()
+    manifest = install / MANIFEST
+    manifest.write_text("verified-by-stage", encoding="utf8")
+    host = Host(control, {"releases": str(releases), "runtime": str(runtime), "quiet_seconds": 1})
+    (control / "enable-auto-apply").touch()
+    ticket = control / "queued-release.json"
+    write_json(ticket, {"sha": NEXT, "manifest": updater.db_digest(manifest)})
+    state = {"reservation": None, "sha": BASE, "fresh": True}
+    reason = ["presence-unknown"]
+    network = []
+
+    def current_main():
+        network.append(True)
+        return "3" * 40
+
+    monkeypatch.setattr(host.gate, "status", lambda: state)
+    monkeypatch.setattr(host.gate, "waiting_reason", lambda *_: reason[0])
+    monkeypatch.setattr(host, "apply", lambda *_a, **_k: pytest.fail("Unexpected service stop"))
+    assert host.queue_once(current_main=current_main)["reason"] == "presence-unknown"
+    assert not network
+    reason[0] = None
+    assert host.queue_once(current_main=current_main)["reason"] == "main-advanced"
+    assert len(network) == 1
+    assert json.loads(ticket.read_bytes()) == {}
+
+
+def test_queue_uses_verified_downloader_and_respects_disarm(tmp_path, monkeypatch):
+    releases, control, runtime = (tmp_path / name for name in ("releases", "control", "runtime"))
+    for directory in (releases, control, runtime):
+        directory.mkdir()
+    install = releases / NEXT
+    install.mkdir()
+    (install / MANIFEST).write_text("verified-by-stage", encoding="utf8")
+    host = Host(
+        control, {"repository": "owner/repo", "releases": str(releases), "runtime": str(runtime)}
+    )
+    transport = object()
+
+    def stage(repository, target, *, api):
+        assert (repository, target, api) == ("owner/repo", releases, transport)
+        return NEXT, install
+
+    monkeypatch.setattr(updater, "stage_main", stage)
+    assert host.queue_stage(enqueue=True, api=transport)["state"] == "staged-not-applied"
+    assert host.queue_once()["state"] == "apply-disabled"
+    (control / "enable-auto-apply").touch()
+    assert host.queue_stage(enqueue=True, api=transport)["state"] == "staged-queued"
+    assert json.loads((control / "queued-release.json").read_bytes())["sha"] == NEXT
