@@ -26,6 +26,7 @@ class CampaignBinding:
     handler_id: str
     name: str
     channel_id: str | None = None
+    facilitator_id: str | None = None
 
 
 COLUMNS = "id, application_id, guild_id, role_id, handler_id, name"
@@ -67,10 +68,11 @@ class CampaignRegistry:
                 return []
             columns = {row[1] for row in db.execute("PRAGMA table_info(bindings)")}
             channel = "channel_id" if "channel_id" in columns else "NULL"
+            facilitator = "facilitator_id" if "facilitator_id" in columns else "NULL"
             active = " AND replaced_by IS NULL" if "replaced_by" in columns else ""
             guild = " AND guild_id=?" if guild_id is not None else ""
             rows = db.execute(
-                f"SELECT {COLUMNS}, {channel} FROM bindings "
+                f"SELECT {COLUMNS}, {channel}, {facilitator} FROM bindings "
                 f"WHERE application_id=?{guild}{active} ORDER BY name_key, guild_id",
                 (application_id, guild_id) if guild else (application_id,),
             ).fetchall()
@@ -186,6 +188,7 @@ class CampaignRegistry:
         channel_id=None,
         channel_guild_id=None,
         provision=None,
+        facilitator_id=None,
     ):
         # The bot supplies these values from a verified guild interaction.
         if actor_id != owner_id:
@@ -204,6 +207,12 @@ class CampaignRegistry:
             raise CampaignBindingError("Choose a server role and Handler from this Discord server.")
         if role_guild_id != guild_id or role_id == guild_id:
             raise CampaignBindingError("Choose a role from this server other than @everyone.")
+        if facilitator_id is not None and (
+            not isinstance(facilitator_id, str)
+            or not SNOWFLAKE.fullmatch(facilitator_id)
+            or facilitator_id == application_id
+        ):
+            raise CampaignBindingError("Choose a human Facilitator in this Discord server.")
         if channel_id is not None and (
             not isinstance(channel_id, str)
             or not SNOWFLAKE.fullmatch(channel_id)
@@ -215,7 +224,15 @@ class CampaignRegistry:
             raise CampaignBindingError("Enter a campaign name of 1–80 characters on one line.")
 
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        parameters = (application_id, guild_id, role_id, handler_id, name, channel_id)
+        parameters = (
+            application_id,
+            guild_id,
+            role_id,
+            handler_id,
+            name,
+            channel_id,
+            facilitator_id,
+        )
         with closing(sqlite3.connect(self.path, timeout=100)) as db, db:
             db.execute(
                 """CREATE TABLE IF NOT EXISTS bindings (
@@ -228,15 +245,18 @@ class CampaignRegistry:
                 )"""
             )
             db.execute("BEGIN IMMEDIATE")
-            if not any(row[1] == "channel_id" for row in db.execute("PRAGMA table_info(bindings)")):
+            columns = {row[1] for row in db.execute("PRAGMA table_info(bindings)")}
+            if "channel_id" not in columns:
                 db.execute("ALTER TABLE bindings ADD COLUMN channel_id TEXT")
+            if "facilitator_id" not in columns:
+                db.execute("ALTER TABLE bindings ADD COLUMN facilitator_id TEXT")
             db.execute(
                 """CREATE UNIQUE INDEX IF NOT EXISTS bound_campaign_channel
                    ON bindings (application_id, guild_id, channel_id) WHERE channel_id IS
                      NOT NULL"""
             )
             previous = db.execute(
-                f"SELECT {COLUMNS}, channel_id, owner_id FROM bindings "
+                f"SELECT {COLUMNS}, channel_id, facilitator_id, owner_id FROM bindings "
                 "WHERE application_id=? AND interaction_id=?",
                 (application_id, interaction_id),
             ).fetchone()
@@ -252,8 +272,8 @@ class CampaignRegistry:
             try:
                 db.execute(
                     """INSERT INTO bindings (id,application_id,guild_id,role_id,handler_id,
-                              name,channel_id,name_key,owner_id,interaction_id)
-                                VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                              name,channel_id,facilitator_id,name_key,owner_id,interaction_id)
+                                VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                     (identity, *parameters, name.casefold(), owner_id, interaction_id),
                 )
             except sqlite3.IntegrityError:
