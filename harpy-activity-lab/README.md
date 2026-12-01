@@ -163,7 +163,14 @@ default campaign and can open the first real binding without restarting.
    Optionally choose a Handler and a Facilitator separately. The Handler defaults
    to the owner; the Facilitator does not. Pick a human who already has the
    campaign role. This appoints the initial Facilitator without granting a
-   Discord role, approving Session Zero, or changing an existing campaign.
+   Discord role or approving Session Zero.
+   Reuse the same name and bound channel to update the campaign in place. Its ID
+   and history stay the same. Omit Handler or Facilitator to keep that assignment.
+   The role is the access gate; changing it does not change Discord memberships
+   or channel permissions. If the update is interrupted, rerun it with exactly
+   the same options to finish; access stays closed until the binding verifies.
+   After setup or play has begun, use the reviewed
+   in-Activity workflows rather than replacing protected appointments here.
    An administrator
    who does not own the server cannot run setup or bind a campaign. Existing servers
    with the right channels and roles can still use `create` directly.
