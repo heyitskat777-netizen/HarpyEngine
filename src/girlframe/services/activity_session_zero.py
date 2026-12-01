@@ -107,6 +107,8 @@ class SessionZeroDesk:
         self, viewer: GuildViewer, key: str, route: str, data: dict[str, Any]
     ) -> dict[str, Any]:
         fields = WRITES.get(route)
+        if route == "session-zero-handler-vote" and self.service.facilitator_handler_approval:
+            fields = WRITES[route] | {"appointment"}
         if route == "session-zero-briefing-offer" and "enable_ai" in data:
             fields = WRITES[route] | {"enable_ai"}
         if route == "session-zero-plan" and "facilitator" in data:
@@ -129,8 +131,16 @@ class SessionZeroDesk:
         if route.endswith("-vote"):
             if type(data["approve"]) is not bool:
                 raise ValueError("Choose your own approval decision.")
-            vote = service.decide_plan if route == "session-zero-plan-vote" else service.decide
-            return vote(viewer, key, data["proposal"], approve=data["approve"])
+            if route == "session-zero-plan-vote":
+                return service.decide_plan(viewer, key, data["proposal"], approve=data["approve"])
+            appointment = data.get("appointment")
+            if "appointment" in data and (
+                not isinstance(appointment, str) or not 0 < len(appointment) <= 100
+            ):
+                raise ValueError("Use the current Facilitator appointment.")
+            return service.decide(
+                viewer, key, data["proposal"], approve=data["approve"], appointment=appointment
+            )
         if route == "session-zero-post":
             return service.post_intro(viewer, key, data["anchor"], data["text"])
         if route == "session-zero-advance":

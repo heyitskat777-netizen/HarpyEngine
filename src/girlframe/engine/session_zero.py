@@ -78,12 +78,21 @@ class StartingStatus(Model):
     wings: tuple[Snowflake, ...] = Field(default=(), exclude_if=lambda x: not x)
 
 
+class HandlerProposalApproval(Model):
+    proposal: str
+    facilitator: Snowflake
+    appointment: str
+
+
 class SessionZero(Model):
     revision: int = 0
     members: tuple[Snowflake, ...] = ()
     proposal: str | None = None
     handler: HandlerProfile | None = None
     approvals: tuple[Snowflake, ...] = ()
+    handler_approval: HandlerProposalApproval | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     submissions: dict[str, CharacterSubmission] = Field(default_factory=dict)
     goals: str = Field(default="", max_length=800)
     difficulty: Difficulty = DEFAULT_DIFFICULTY

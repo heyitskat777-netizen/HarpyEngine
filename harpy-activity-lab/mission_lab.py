@@ -464,6 +464,7 @@ def open_managed_campaign(binding: CampaignBinding, *, initialize=True) -> Missi
             OnboardingStore(
                 create_database_engine(Settings(database_url=url)),
                 managed_handler_creation_policy(policy),
+                managed_activity=True,
             ),
             registry,
         )
@@ -505,7 +506,9 @@ def open_managed_campaign(binding: CampaignBinding, *, initialize=True) -> Missi
         allow_guild_administrators=True,
         status_audience_approved=True,
     )
-    store = OnboardingStore(create_database_engine(Settings(database_url=url)), policy)
+    store = OnboardingStore(
+        create_database_engine(Settings(database_url=url)), policy, managed_activity=True
+    )
     # Match the existing private Activity's isolated campaign rule approvals.
     from m3_policy_scenario import configure_m3_fixture
 

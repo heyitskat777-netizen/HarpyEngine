@@ -1,12 +1,37 @@
 """Exercise Session Zero ownership with the Activity's simulated Discord sign-in."""
 
 from http import HTTPStatus
+from uuid import UUID, uuid4
 
-from discord_test_host import IDENTITIES, MANAGED_CHANNELS
+import mission_lab
+from campaign_registry import CampaignRegistry
+from discord_test_host import CONFIG, IDENTITIES, MANAGED_CHANNELS
 from test_artwork_activity import offline_activity, request, sign_in
 
+from girlframe.services.m2_game import GameService
+from girlframe.services.p1_facilitator import FacilitatorService
+from girlframe.services.read_only_bot import GuildViewer
 
-def test_session_zero_difficulty_and_cast_use_the_current_private_group(tmp_path):
+
+def file_fixture_appointment(runtime, monkeypatch, campaign, person, *, key="fixture-appoint"):
+    monkeypatch.setattr(mission_lab, "RUNTIME", runtime)
+    registry = CampaignRegistry(next(runtime.rglob("managed-fixture.sqlite3")))
+    binding = next(
+        item
+        for item in registry.bindings(CONFIG.client_id, CONFIG.guild_id)
+        if UUID(item.id) == UUID(campaign)
+    )
+    admin = GuildViewer(int(CONFIG.handler_user_id), int(binding.guild_id), True, True)
+    store = mission_lab.open_managed_campaign(binding, initialize=False).store
+    try:
+        return FacilitatorService(GameService(store)).configure(admin, key, "user", int(person))[
+            "event"
+        ]
+    finally:
+        store.engine.dispose()
+
+
+def test_session_zero_difficulty_and_cast_use_the_current_private_group(tmp_path, monkeypatch):
     with offline_activity(tmp_path, "--bound-roster", "--managed-campaigns") as host:
         handler, pilot, other = (sign_in(host, role) for role in ("handler", "invited", "other"))
         campaigns = request(host, f"/api/campaigns?channel={MANAGED_CHANNELS[0]}", handler)
@@ -41,8 +66,35 @@ def test_session_zero_difficulty_and_cast_use_the_current_private_group(tmp_path
         }
         post("propose", handler, {"revision": get()["revision"], "profile": profile})
         nomination = get()["proposal"]
-        for owner in (handler, pilot):
-            post("handler-vote", owner, {"proposal": nomination, "approve": True})
+        assert get()["handler_review"]["status"] == "unassigned"
+        assert not get()["handler_review"]["can_decide"]
+        rejected = post(
+            "handler-vote",
+            handler,
+            {
+                "proposal": nomination,
+                "approve": True,
+                "appointment": "missing",
+            },
+            HTTPStatus.CONFLICT,
+        )
+        assert "Assign a named Facilitator" in rejected["error"]
+        appointment = file_fixture_appointment(tmp_path, monkeypatch, north, hm)
+        pending = get()
+        assert pending["handler_review"] == {
+            "status": "awaiting",
+            "can_decide": True,
+            "appointment": appointment,
+        }
+        assert "approvals" not in pending and "own_approval" not in pending
+        assert not pending["plan_proposal"]
+        intent = {"proposal": nomination, "approve": True, "appointment": appointment}
+        assert not get(pilot)["handler_review"]["can_decide"]
+        assert get(pilot)["handler_review"]["appointment"] is None
+        post("handler-vote", pilot, intent, HTTPStatus.CONFLICT)
+        post("handler-vote", other, intent, HTTPStatus.CONFLICT)
+        post("handler-vote", handler, intent)
+        assert get(pilot)["handler_review"]["status"] == "approved"
         assert get(pilot)["handler_ready"] == hm
         assert get(pilot)["player_count"] == 1
         assert set(get(pilot)["difficulty_options"]) == {"narrative", "normal", "hard"}
@@ -81,6 +133,9 @@ def test_session_zero_difficulty_and_cast_use_the_current_private_group(tmp_path
         assert get(pilot)["seats"]["ai_pilots"][0]["callsign"] == "Orchard"
         assert get(pilot)["seats"]["ai_pilots"][0]["portrayal"] == mixed
         post("plan-vote", pilot, {"proposal": prior, "approve": True}, HTTPStatus.CONFLICT)
+        post("plan-vote", pilot, {"proposal": get()["plan_proposal"], "approve": True})
+        assert get()["plan_approved"] and get()["handler_review"]["can_decide"]
+        assert not get(pilot)["handler_review"]["can_decide"]
         request(host, route("session-zero"), other, status=HTTPStatus.FORBIDDEN)
         assert get(handler, south)["members"] == []
         post(
@@ -89,3 +144,34 @@ def test_session_zero_difficulty_and_cast_use_the_current_private_group(tmp_path
             {"revision": get()["revision"], "introduction": "Cadre, check in.", "days": 3},
             HTTPStatus.CONFLICT,
         )
+
+    monkeypatch.setenv("GIRLFRAME_ACTIVITY_AI_CAMPAIGNS", str(UUID(north)))
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-test-token")
+    with offline_activity(
+        tmp_path, "--bound-roster", "--managed-campaigns", "--ai-provider-stub"
+    ) as reopened:
+        fresh = sign_in(reopened, "handler")
+        path = f"/api/campaign-opening/session-zero?campaign={north}"
+        request(reopened, path, handler, status=HTTPStatus.UNAUTHORIZED)
+        state = request(reopened, path, fresh)
+        assert state["handler_ready"] == hm and state["handler_review"]["can_decide"]
+        assert state["handler_review"]["status"] == "approved"
+        peer = sign_in(reopened, "invited")
+        scene_vote = f"/api/director/{uuid4()}/session-zero-handler-vote?campaign={north}"
+        # The other server-side adapter cannot fall back to unanimous voting.
+        request(
+            reopened,
+            scene_vote,
+            peer,
+            {"proposal": nomination, "approve": True},
+            HTTPStatus.BAD_REQUEST,
+        )
+        request(reopened, scene_vote, peer, intent, HTTPStatus.CONFLICT)
+        request(
+            reopened,
+            f"/api/campaign-opening/session-zero-handler-vote?campaign={north}",
+            fresh,
+            intent | {"approve": False},
+        )
+        after = request(reopened, path, fresh)
+        assert after["handler_review"]["status"] == "awaiting" and after["plan_approved"]

@@ -42,8 +42,16 @@ class OnboardingStore:
         finally:
             _source_guards.reset(token)
 
-    def __init__(self, engine: Engine, policy: BotPolicy, clock: Callable[[], float] = time.time):
+    def __init__(
+        self,
+        engine: Engine,
+        policy: BotPolicy,
+        clock: Callable[[], float] = time.time,
+        *,
+        managed_activity: bool = False,
+    ):
         self.engine = engine
+        self.managed_activity = managed_activity
         self.policy = policy
         self.campaign_id = str(policy.campaign_id)
         self.clock = clock

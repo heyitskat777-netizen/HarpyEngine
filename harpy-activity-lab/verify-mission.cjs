@@ -24,7 +24,8 @@ const artworkCheck = process.argv.includes("--artwork-check");
 const pilotAssetsCheck = process.argv.includes("--pilot-assets-check");
 const dmDeliveryCheck = process.argv.includes("--dm-delivery-check");
 const inboxFoldersCheck = process.argv.includes("--inbox-folders-check");
-const campaignSetupMobileCheck = process.argv.includes("--campaign-setup-mobile-check");
+const handlerProposalCheck = process.argv.includes("--handler-proposal-check");
+const campaignSetupMobileCheck = handlerProposalCheck || process.argv.includes("--campaign-setup-mobile-check");
 const responsiveHudCheck = process.argv.includes("--responsive-hud-check");
 const playRailCheck = process.argv.includes("--play-rail-check");
 const rosterBattlefieldCheck = process.argv.includes("--private-battlefield-check");
@@ -2755,7 +2756,7 @@ async function mainTest() {
         handler_controller:picker,
       };
       const posts = [];
-      await page.route(/\/api\/campaign-opening\/session-zero(?:-group|-notes|-plan|-plan-vote|-handler-control)?(?:\?.*)?$/, route => {
+      await page.route(/\/api\/campaign-opening\/session-zero(?:-group|-notes|-plan|-plan-vote|-handler-control|-handler-vote)?(?:\?.*)?$/, route => {
         if (route.request().method() === "POST") {
           posts.push(route.request().postDataJSON());
           if (route.request().url().includes("session-zero-group")) state.members = posts.at(-1).members;
@@ -2766,6 +2767,9 @@ async function mainTest() {
           if (new URL(route.request().url()).pathname.endsWith("-plan")) {
             state.facilitator = posts.at(-1).facilitator;
             Object.assign(state, {plan_proposal:randomUUID(), plan_approvals:0, plan_approval_required:1, can_approve_plan:false});
+          }
+          if (route.request().url().includes("session-zero-handler-vote")) {
+            state.handler_review.status = posts.at(-1).approve ? "approved" : "awaiting";
           }
           if (route.request().url().includes("session-zero-plan-vote")) {
             Object.assign(state, {plan_approved:true, plan_approvals:1, own_plan_approval:true});
@@ -2799,6 +2803,38 @@ async function mainTest() {
       await view.getByRole("button", {name:"Campaign Setup", exact:true}).click();
       const pane = view.locator('[data-pane="campaign-setup"]');
       await pane.getByRole("heading", {name:"Session Zero", exact:true}).waitFor();
+      if (handlerProposalCheck) {
+        const proposal = randomUUID();
+        const appointment = randomUUID();
+        Object.assign(state, {
+          opening:null, plan_proposal:null, plan_approved:false, bot_managed:false,
+          in_group:true, is_pilot:true, proposal, appointed:discordUsers.other, handler_ready:null,
+          profile:{member:discordUsers.other, name:"Rowan", archetype:"Advocate", appearance:"Coat", personality:"Steady"},
+          playbooks:["Advocate"],
+          handler_review:{status:"unassigned", can_decide:false},
+        });
+        const handlerSection = pane.locator("#campaign-setup-session-zero");
+        const approveHandler = handlerSection.getByRole("button", {name:"Approve Handler proposal", exact:true});
+        const withdrawHandler = handlerSection.getByRole("button", {name:"Withdraw Handler approval", exact:true});
+        await view.getByRole("button", {name:"Campaign Setup", exact:true}).click();
+        await handlerSection.getByText("No Facilitator is assigned.", {exact:false}).waitFor();
+        await approveHandler.waitFor({state:"hidden"});
+        state.handler_review = {status:"awaiting", can_decide:false};
+        await view.getByRole("button", {name:"Campaign Setup", exact:true}).click();
+        await handlerSection.getByText("Awaiting Facilitator approval", {exact:true}).waitFor();
+        await approveHandler.waitFor({state:"hidden"});
+        state.in_group = false;
+        state.handler_review = {status:"awaiting", can_decide:true, appointment};
+        await view.getByRole("button", {name:"Campaign Setup", exact:true}).click();
+        await approveHandler.click();
+        await handlerSection.getByText("Approved by Facilitator", {exact:true}).waitFor();
+        assert.deepEqual(posts.at(-1), {proposal, appointment, approve:true});
+        await withdrawHandler.click();
+        await handlerSection.getByText("Awaiting Facilitator approval", {exact:true}).waitFor();
+        assert.deepEqual(posts.at(-1), {proposal, appointment, approve:false});
+        console.log("Managed Handler approval verified for no Facilitator, ordinary members, and the assigned Facilitator.");
+        return;
+      }
       const next = pane.getByRole("link", {name:"Waiting on RELAY TWO’s sheet →", exact:true});
       await next.click();
       assert(await pane.getByRole("heading", {name:"Session Zero", exact:true}).evaluate(node => node === document.activeElement));

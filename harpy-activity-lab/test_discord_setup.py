@@ -255,8 +255,10 @@ def test_first_discord_setup_to_activity_plan_approval_without_restart(tmp_path,
         role = guild.get_role(picker.setup.role)
         channel = await guild.fetch_channel(picker.setup.channel)
         binding_request = guild.interaction()
+        facilitator = guild.members[REVIEWER]
+        facilitator.guild = guild
         await bot.command.get_command("create").callback(
-            binding_request, "First Campaign", role, channel
+            binding_request, "First Campaign", role, channel, facilitator=facilitator
         )
         assert "Saved **First Campaign**" in binding_request.followup.send.call_args.args[0]
 
@@ -347,9 +349,17 @@ def test_first_discord_setup_to_activity_plan_approval_without_restart(tmp_path,
                 },
             },
         )
-        handler_offer = {"proposal": session_zero()["proposal"], "approve": True}
-        for token in (owner, pilot, reviewer):
-            write("handler-vote", token, handler_offer)
+        handler_review = session_zero(reviewer)["handler_review"]
+        assert handler_review["can_decide"] and handler_review["status"] == "awaiting"
+        handler_offer = {
+            "proposal": session_zero()["proposal"],
+            "approve": True,
+            "appointment": handler_review["appointment"],
+        }
+        for token in (owner, pilot):
+            write("handler-vote", token, handler_offer, HTTPStatus.CONFLICT)
+        write("handler-vote", reviewer, handler_offer)
+        assert session_zero(owner)["handler_ready"] == str(OWNER)
         write(
             "plan",
             owner,

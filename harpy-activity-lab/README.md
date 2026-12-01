@@ -177,6 +177,14 @@ default campaign and can open the first real binding without restarting.
 
 The bot initializes a separate HarpyEngine store and saves the channel and role binding in `.sites-runtime/harpyengine-mission-lab/activity-campaigns.sqlite3` by default. From the bound channel, a member with that role can type `/activity-campaign launch` to open HarpyEngine. The Activity uses the roles verified at sign-in to preselect the channel's campaign. Users with access to multiple campaigns can use **Switch campaign** in the header. The existing private test campaign remains available under its existing tester settings.
 
+In Campaign Setup, the initial **Handler proposal** is approved or withdrawn
+only by the campaign's named Facilitator, including when that person is the
+proposed Handler. The owner can select a Facilitator by rerunning
+`/activity-campaign create` with the existing campaign name, role, and bound
+channel. A plan nomination or Discord role is not this appointment. Unopened
+campaigns with only old group votes need the named Facilitator to approve
+the current proposal once. An open campaign does not need to repeat it.
+
 To change the Handler without recreating a campaign, use the private
 [pre-opening Handler transfer review](../docs/ACTIVITY_PREZERO_HANDLER_TRANSFER.md).
 

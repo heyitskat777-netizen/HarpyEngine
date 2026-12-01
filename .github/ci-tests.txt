@@ -91,3 +91,6 @@ tests/rules/test_budget_demotion.py
 
 # Owner-reviewed Activity Handler transfer before Session Zero opening.
 tests/test_activity_handler_transfer.py
+
+# Managed Session Zero Handler proposal authority and legacy opening compatibility.
+tests/test_managed_handler_approval.py

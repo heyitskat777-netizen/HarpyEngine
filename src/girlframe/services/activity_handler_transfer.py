@@ -107,7 +107,10 @@ class ActivityHandlerTransfer:
                 (setup.princess_exceptions, "Princess starting Status exceptions"),
                 (draft, "The former Handler's creation draft will not carry over"),
                 (
-                    worksheet.handler is not None or worksheet.proposal or worksheet.approvals,
+                    worksheet.handler is not None
+                    or worksheet.proposal
+                    or worksheet.approvals
+                    or worksheet.handler_approval,
                     "Session Zero Handler profile, proposal and approvals",
                 ),
                 (
@@ -212,6 +215,7 @@ class ActivityHandlerTransfer:
                         "handler": None,
                         "proposal": None,
                         "approvals": (),
+                        "handler_approval": None,
                         "plan_proposal": None,
                         "plan_approvals": (),
                         "starting_status": None,

@@ -28,13 +28,18 @@ from girlframe.engine.session_zero import (
     CharacterNotes,
     CharacterSubmission,
     HandlerProfile,
+    HandlerProposalApproval,
     SessionZero,
     SheetReference,
     StartingStatus,
 )
 from girlframe.services import campaign_time_history as calendar
 from girlframe.services import session_zero_opening as introduction
-from girlframe.services.campaign_difficulty import historical_mission, opening
+from girlframe.services.campaign_difficulty import (
+    bound_facilitator_record,
+    historical_mission,
+    opening,
+)
 from girlframe.services.character_direction import CharacterDirectionService
 from girlframe.services.creation_review import CreationReviewService
 from girlframe.services.handler_setup import HandlerService, princess_needs_ace
@@ -61,6 +66,7 @@ class SessionZeroService:
         self.direction = CharacterDirectionService(store)
         self.group_owner = group_owner
         self.setup_organizer = setup_organizer
+        self.facilitator_handler_approval = store.managed_activity
 
     def _bot_setup(self, c: Connection) -> bool:
         return (
@@ -161,9 +167,12 @@ class SessionZeroService:
         update: Callable[[Connection, SessionZero], SessionZero],
         *,
         manage_group: bool = False,
+        access: Callable[[Connection], None] | None = None,
     ) -> dict[str, Any]:
         def authorize(c: Connection) -> None:
-            if manage_group:
+            if access is not None:
+                access(c)
+            elif manage_group:
                 self.store.guild_member(viewer)
                 if not self._can_manage_group(c, viewer):
                     raise WorkflowError("Only the campaign organizer can set the group.")
@@ -255,6 +264,7 @@ class SessionZeroService:
                     "handler": profile,
                     "proposal": str(uuid4()),
                     "approvals": (),
+                    "handler_approval": None,
                     "plan_proposal": None,
                     "plan_approvals": (),
                     "seats": None,
@@ -280,9 +290,103 @@ class SessionZeroService:
             update,
         )
 
-    def decide(
-        self, viewer: GuildViewer, key: str, proposal: str, *, approve: bool
+    def _handler_facilitator(self, c: Connection) -> tuple[int, str] | None:
+        # A plan is neither required nor a source of authority for this approval.
+        from girlframe.services.p1_facilitator import explicit_facilitator
+
+        explicit = explicit_facilitator(c, self.store.campaign_id)
+        if explicit is not None:
+            if (
+                explicit.kind == "user"
+                and explicit.id != self.store.policy.application_id
+                and self.handler._member(c, explicit.id)
+            ):
+                return explicit.id, explicit.event
+            return None
+        bound = bound_facilitator_record(c, self.store.campaign_id)
+        return bound if bound and bound[0] != self.store.policy.application_id else None
+
+    @staticmethod
+    def _approved_by(
+        current: SessionZero,
+        assigned: tuple[int, str] | None,
+    ) -> bool:
+        approval = current.handler_approval
+        return bool(
+            current.handler
+            and current.proposal
+            and approval
+            and assigned
+            and current.proposal == approval.proposal
+            and assigned == (approval.facilitator, approval.appointment)
+        )
+
+    def _handler_approved(self, c: Connection, current: SessionZero) -> bool:
+        if not self.facilitator_handler_approval:
+            return current.approved
+        record = opening(c, self.store.campaign_id)
+        if record is not None:
+            # Opening froze the original authority. Do not reopen that vote on upgrade.
+            return current.handler is not None and current.handler.member == record.handler
+        return self._approved_by(current, self._handler_facilitator(c))
+
+    def _decide_as_facilitator(
+        self, viewer: GuildViewer, key: str, proposal: str, approve: bool, appointment: str | None
     ) -> dict[str, Any]:
+        def authorize(c: Connection) -> None:
+            self.store._membership(c, viewer)
+            assigned = self._handler_facilitator(c)
+            if assigned is None:
+                raise WorkflowError("Assign a named Facilitator before approving the Handler.")
+            if viewer.user_id != assigned[0]:
+                raise WorkflowError("Only the assigned Facilitator may approve the Handler.")
+            if appointment != assigned[1]:
+                raise WorkflowError("STALE_FACILITATOR: refresh the current Handler proposal.")
+            if opening(c, self.store.campaign_id) is not None:
+                raise WorkflowError("The group's Session Zero is already complete.")
+            current = self._latest(c)
+            if self._bot_setup(c) or current.proposal != proposal or current.handler is None:
+                raise WorkflowError("STALE_PROPOSAL: review the latest Handler proposal.")
+            if not self._active_group(c, current):
+                raise WorkflowError("Update the group after campaign membership changes.")
+
+        def update(c: Connection, current: SessionZero) -> SessionZero:
+            assigned = self._handler_facilitator(c)
+            if assigned is None:
+                raise WorkflowError("Assign a named Facilitator before approving the Handler.")
+            if self._approved_by(current, assigned) == approve:
+                raise WorkflowError("Facilitator approval is already in that state.")
+            return current.model_copy(
+                update={
+                    "handler_approval": HandlerProposalApproval(
+                        proposal=proposal, facilitator=assigned[0], appointment=assigned[1]
+                    )
+                    if approve
+                    else None,
+                }
+            )
+
+        return self._write(
+            viewer,
+            key,
+            "handler_facilitator_decision",
+            {"proposal": proposal, "approve": approve, "appointment": appointment},
+            update,
+            access=authorize,
+        )
+
+    def decide(
+        self,
+        viewer: GuildViewer,
+        key: str,
+        proposal: str,
+        *,
+        approve: bool,
+        appointment: str | None = None,
+    ) -> dict[str, Any]:
+        if self.facilitator_handler_approval:
+            return self._decide_as_facilitator(viewer, key, proposal, approve, appointment)
+
         def update(c: Connection, current: SessionZero) -> SessionZero:
             if opening(c, self.store.campaign_id) is not None:
                 raise WorkflowError("The group's Session Zero is already complete.")
@@ -312,10 +416,14 @@ class SessionZeroService:
                 current.proposal != proposal
                 or current.handler is None
                 or current.handler.member != nominee
-                or not current.approved
+                or not self._handler_approved(c, current)
                 or not self._active_group(c, current)
             ):
-                raise WorkflowError("Confirm the current group-approved Handler proposal first.")
+                raise WorkflowError(
+                    "Confirm the current Facilitator-approved Handler proposal first."
+                    if self.facilitator_handler_approval
+                    else "Confirm the current group-approved Handler proposal first."
+                )
             if self.handler.current(c)[1].handler_id is not None:
                 raise WorkflowError(
                     "Use the existing Handler appointment review for a replacement."
@@ -407,7 +515,7 @@ class SessionZeroService:
                 return self.group_owner
             return None
         if (
-            current.approved
+            self._handler_approved(c, current)
             and current.handler
             and self._active_group(c, current)
             and self.handler.current(c)[1].handler_id == current.handler.member
@@ -902,12 +1010,21 @@ class SessionZeroService:
             group = viewer.user_id in current.members
             manage_group = self._can_manage_group(c, viewer)
             bot_setup = self._bot_setup(c)
-            if group or not manage_group:
+            record = opening(c, self.store.campaign_id)
+            assigned = (
+                self._handler_facilitator(c)
+                if self.facilitator_handler_approval and not bot_setup and record is None
+                else None
+            )
+            can_review = assigned is not None and viewer.user_id == assigned[0]
+            if group or not (manage_group or can_review):
                 self._group_member(c, viewer, current)
+            elif can_review:
+                self.store._membership(c, viewer)
             setup_revision, setup = self.handler.current(c)
             ready = self._ready_handler(c, current)
             proposal = current.handler
-            record = opening(c, self.store.campaign_id)
+            approved = self._handler_approved(c, current)
             result: dict[str, Any] = {
                 "revision": current.revision,
                 "members": current.members,
@@ -916,7 +1033,7 @@ class SessionZeroService:
                 "proposal": current.proposal,
                 "nominee": proposal.member if proposal else None,
                 "approvals": len(current.approvals),
-                "approved": current.approved,
+                "approved": approved,
                 "own_approval": viewer.user_id in current.approvals,
                 "handler_ready": ready,
                 "appointed": setup.handler_id,
@@ -925,10 +1042,27 @@ class SessionZeroService:
                 and record is None
                 and not historical_mission(c, self.store.campaign_id),
                 "can_appoint": admin
-                and current.approved
+                and approved
                 and setup.handler_id is None
                 and self._active_group(c, current),
             }
+            if self.facilitator_handler_approval and not bot_setup:
+                can_decide = (
+                    can_review
+                    and proposal is not None
+                    and current.proposal is not None
+                    and self._active_group(c, current)
+                )
+                result["handler_review"] = {
+                    "status": "approved" if approved else "awaiting" if assigned else "unassigned",
+                    "can_decide": can_decide,
+                    "appointment": assigned[1] if assigned is not None and can_decide else None,
+                }
+                result.pop("approvals")
+                result.pop("own_approval")
+                if can_review and not group and proposal is not None:
+                    # The designated reviewer gets the proposal, never the group worksheet.
+                    result["profile"] = proposal.model_dump()
             if result["can_set_group"]:
                 available = c.scalars(
                     sa.select(t.members.c.user_id).where(
