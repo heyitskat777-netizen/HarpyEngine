@@ -564,6 +564,7 @@ dialog:modal {
 #director-trial-dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 #director-trial-dialog textarea { width: 100%; min-height: 65px; }
 #enrollment-dialog { width: min(620px, calc(100vw - 22px)); }
+#handler-enrollment { width: min(620px, calc(100vw - 22px)); }
 #enrollment-dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
 #enrollment-dialog > .record-heading { flex: none; }
 #enrollment-scroll { min-block-size: 0; overflow-y: auto; overscroll-behavior: contain; }
@@ -606,6 +607,30 @@ dialog:modal {
 .enrollment-steps { display: flex; flex-wrap: wrap; gap: 4px; }
 .enrollment-steps button { font: 600 12px/1.4 var(--ui-font); }
 .enrollment-steps button[aria-current="step"] { background: var(--key); color: var(--key-ink); }
+.handler-sheet-tabs {
+  border-block-end: 1px solid var(--line);
+  padding-block-end: 6px;
+}
+.handler-sheet-tabs button { min-block-size: 44px; }
+.handler-sheet-action { flex: none; }
+.handler-sheet-footer:has(.handler-sheet-action:empty):not(:has(.terminal-feedback:not(:empty))) { display: none; }
+#handler-enrollment .handler-starting-gear {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 12px;
+  padding-block-start: 4px;
+  border-block-start: 1px solid var(--line);
+}
+.handler-starting-gear > h4 { grid-column: 1 / -1; margin-block: 6px 0; }
+#handler-enrollment :is(.campaign-setup-fact, fieldset) { min-inline-size: 0; }
+#handler-enrollment .campaign-setup-fact { display: grid; grid-template-columns: 6rem minmax(0, 1fr); gap: 6px 12px; }
+#handler-enrollment .campaign-setup-fact :is(dt, dd) { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 500px) {
+  #handler-enrollment .handler-starting-gear { grid-template-columns: minmax(0, 1fr); }
+}
+@media (pointer: coarse) {
+  #handler-enrollment :is(input, select, textarea) { font-size: 16px; }
+}
 #ai-pilot-enrollment { width: min(680px, calc(100vw - 24px)); }
 #ai-pilot-enrollment .terminal-form,
 .ai-pilot-fields,

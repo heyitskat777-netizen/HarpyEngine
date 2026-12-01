@@ -8,7 +8,7 @@ const backend = "http://127.0.0.1:8799";
 
 async function open(browser, hidden) {
   const page = await browser.newPage();
-  const views = {ids: new Set(), heartbeats: 0, configs: 0, authenticated: false};
+  const views = {ids: new Set(), heartbeats: 0, departures: 0, configs: 0, authenticated: false};
   await page.route("**/*", async route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -19,6 +19,9 @@ async function open(browser, hidden) {
     if (url.origin !== relay) return route.abort();
     const headers = await request.allHeaders();
     const post = request.method() === "POST";
+    if (post && url.pathname === "/api/activity/presence" && request.postDataJSON().action === "leave") {
+      views.departures++;
+    }
     delete headers.host;
     delete headers["content-length"];
     if (post) headers.origin = relay;
@@ -57,14 +60,6 @@ async function open(browser, hidden) {
   return {page, activity, picker, views};
 }
 
-async function end(view, dialog) {
-  const enrollment = view.activity.locator("#enrollment-dialog[open]");
-  const locator = dialog ? view.activity.locator("#dm-campaign-dialog")
-    : (await enrollment.count()) ? enrollment : view.activity.locator(".campaign-actions");
-  await locator.getByRole("button", {name:"End Activity view"}).click();
-  await view.activity.getByText("HarpyEngine confirmed this view ended.", {exact:false}).waitFor();
-}
-
 (async () => {
   const browser = await chromium.launch({headless:true});
   try {
@@ -89,10 +84,11 @@ async function end(view, dialog) {
     const deadline = Date.now() + 18000;
     while (a.views.heartbeats < 2 && Date.now() < deadline) await a.page.waitForTimeout(200);
     assert(a.views.heartbeats >= 2, "The hidden, mailbox-free DM picker stopped checking in");
-    await end(a, true);
-    await end(b, false);
-    await a.page.context().close();
-    await b.page.context().close();
-    console.log("Chromium: signed-in DM picker without mailbox, hidden heartbeat, separate same-account views, campaign navigation and acknowledged departures passed.");
+    for (const view of [a, b]) {
+      assert.equal(await view.activity.getByRole("button", {name:"End Activity view", includeHidden:true}).count(), 0);
+      await view.page.context().close();
+      assert.equal(view.views.departures, 0, "Closing a browser frame must not acknowledge departure");
+    }
+    console.log("Chromium: signed-in DM picker, hidden heartbeat, separate views, campaign switch and native frame closure passed.");
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

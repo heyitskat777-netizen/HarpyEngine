@@ -1165,7 +1165,7 @@ function startingPilotBonds(parent, setup, playbook) {
   }));
 }
 
-function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile, button, write, refresh, facilitator = false, dialog = false}) {
+function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile, button, write, refresh, facilitator = false, dialog = false, enrollment}) {
   function timeForm(parent, label) {
     const panel = element(scene ? "details" : "section");
     panel.append(element(scene ? "summary" : "h4", label));
@@ -1214,6 +1214,9 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
 
   function renderHandlerNotes(parent, sheet) {
     const notes = timeForm(parent, "Private roleplay notes");
+    if (enrollment) notes.append(element("p", sheet.activated
+      ? "Optional prompts for portraying your Handler."
+      : "Optional. You can file these notes after activation."));
     if (scene) notes.open = sheet.editable;
     const current = sheet.draft.notes ?? {};
     const personalities = sheet.personalities ?? {};
@@ -1278,13 +1281,50 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
   const row = element("section");
   if (!dialog) row.append(element(scene ? "h4" : "h3", "Handler character sheet"));
   body.append(row);
+  let sections;
+  function select(section) {
+    enrollment.section = section;
+    for (const [key, {content, tab}] of Object.entries(sections)) {
+      const active = key === section;
+      content.hidden = !active;
+      if (active) tab.setAttribute("aria-current", "step");
+      else tab.removeAttribute("aria-current");
+    }
+    body.scrollTop = 0;
+  }
+  if (enrollment) {
+    const tabs = element("nav");
+    tabs.className = "enrollment-steps handler-sheet-tabs";
+    tabs.setAttribute("aria-label", "Handler sheet sections");
+    row.append(tabs);
+    const labels = sheet.editable && !sheet.activated
+      ? [["dossier", "Dossier"], ["bonds", "Bonds"], ["review", "Review"], ["roleplay", "Roleplay"]]
+      : [["dossier", "Dossier"], ["roleplay", "Roleplay"]];
+    sections = Object.fromEntries(labels.map(([key, label]) => {
+      const content = element("section");
+      content.id = "handler-sheet-" + key;
+      const tab = element("button", label);
+      tab.type = "button";
+      tab.setAttribute("aria-controls", content.id);
+      tab.addEventListener("click", () => select(key));
+      row.append(content);
+      tabs.append(tab);
+      return [key, {content, tab}];
+    }));
+    select(Object.hasOwn(sections, enrollment.section) ? enrollment.section : "dossier");
+    enrollment.actions.replaceChildren();
+  }
+  const dossier = sections?.dossier.content ?? row;
+  const roleplay = sections?.roleplay.content ?? row;
+  const review = sections?.review?.content ?? row;
   const guidance = element(compactReference ? "details" : "section");
   const rules = element(compactReference ? "details" : "section");
   renderHandlerProfile(guidance, sheet.playbook_profile);
   renderHandlerRules(rules, sheet.rules);
   const decisions = setup.requests.filter(item => !item.stale && !item.incoming && item.kind !== "handler_creation");
   if (sheet.activated || !sheet.editable) {
-    row.append(element(dialog ? "h3" : "p", [sheet.draft.name, sheet.playbook].filter(Boolean).join(" · ")));
+    const title = [sheet.draft.name, sheet.playbook].filter(Boolean).join(" · ");
+    dossier.append(element(dialog ? "h3" : "p", title));
     const notes = sheet.draft.notes ?? {};
     if (!dialog) {
       for (const key of ["voice", "priority", "intervention", "repair", "concern", "promise"]) {
@@ -1292,14 +1332,28 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
         if (notes[key] && field) row.append(element("p", field[1] + " · " + notes[key]));
       }
     }
-    if (!facilitator && sheet.activated && activityFetch) row.append(button("Open Handler portrayal", () =>
+    if (!facilitator && sheet.activated && activityFetch) roleplay.append(button("Open Handler portrayal", () =>
       openSheetPortrayal({activityFetch, scene, kind:"handler"})));
-    renderHandlerNotes(row, sheet);
-    row.append(guidance, rules);
-    for (const value of [sheet.draft.appearance, sheet.draft.outfit, sheet.draft.background]) {
-      if (value) row.append(element("p", value));
+    renderHandlerNotes(roleplay, sheet);
+    if (enrollment) {
+      const facts = [["Appearance", sheet.draft.appearance], ["Outfit", sheet.draft.outfit],
+        ["Background", sheet.draft.background]].filter(([, value]) => value);
+      if (facts.length) dossier.append(campaignFacts(facts));
+      const gear = timeForm(dossier, "Gear");
+      const names = new Map(setup.gear);
+      for (const item of sheet.draft.gear) {
+        gear.append(element("p", (names.get(item.kind) ?? item.kind) + " · " + item.description));
+      }
+      roleplay.append(guidance);
+      dossier.append(rules, button("Synchronize Handler sheet", refresh));
+      for (const label of row.querySelectorAll("label")) label.classList.add("field");
+    } else {
+      row.append(guidance, rules);
+      for (const value of [sheet.draft.appearance, sheet.draft.outfit, sheet.draft.background]) {
+        if (value) row.append(element("p", value));
+      }
+      for (const gear of sheet.draft.gear) row.append(element("p", gear.description));
     }
-    for (const gear of sheet.draft.gear) row.append(element("p", gear.description));
     return;
   }
   const draft = sheet.draft;
@@ -1312,7 +1366,8 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
   if (!draft.playbook && initialPlaybook) {
     renderHandlerProfile(guidance, setup.profiles[initialPlaybook]);
   }
-  row.append(playbookLabel, guidance, rules);
+  dossier.append(playbookLabel);
+  if (!enrollment) row.append(guidance, rules);
   playbook.addEventListener("change", () => {
     renderHandlerProfile(guidance, setup.profiles[playbook.value]);
     rules.hidden = (playbook.value || null) !== sheet.playbook;
@@ -1322,22 +1377,32 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
     ["outfit", "Handler outfit"], ["background", "Handler background"],
   ].map(([key, label]) => {
     if (dialog && key !== "name") {
-      return [key, textArea(row, label, draft[key] || approvedProfile?.[key], 1200, false)];
+      return [key, textArea(dossier, label, draft[key] || approvedProfile?.[key], 1200, false)];
     }
     const [inputLabel, input] = field(label, draft[key] || approvedProfile?.[key]);
     input.maxLength = key === "name" ? 120 : 1200;
-    row.append(inputLabel);
+    dossier.append(inputLabel);
     return [key, input];
   }));
+  const gear = enrollment ? timeForm(dossier, "Starting gear") : row;
+  if (enrollment) gear.className = "handler-starting-gear";
   const gearInputs = [0, 1].map(i => {
     const item = draft.gear[i];
     const [pick, kind] = choiceField(`Gear ${i+1}`, setup.gear, item?.kind);
     const [descriptionLabel, description] = field(`Gear ${i+1} description`, item?.description);
     description.maxLength = 700;
-    row.append(pick, descriptionLabel);
+    if (enrollment) {
+      const slot = element("div");
+      const update = () => { descriptionLabel.hidden = !kind.value; };
+      kind.addEventListener("change", update);
+      update();
+      slot.append(pick, descriptionLabel);
+      gear.append(slot);
+    } else gear.append(pick, descriptionLabel);
     return {kind, description};
   });
-  const notes = renderHandlerNotes(row, sheet);
+  const notes = renderHandlerNotes(roleplay, sheet);
+  if (enrollment) roleplay.append(guidance);
   if (profiles) {
     const [label, preset] = choiceField("Starting profile", [["custom", "Custom · Blank profile"]]);
     for (const book of setup.playbooks) {
@@ -1367,7 +1432,7 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
     preset.addEventListener("change", () => { load.disabled = !preset.value; });
     profiles.append(label, load, element("p", "Edit any loaded field before filing the draft. Loading a profile replaces the dossier, gear and portrayal fields."));
   }
-  const relationships = timeForm(row, "Starting Bonds");
+  const relationships = timeForm(sections?.bonds?.content ?? row, "Starting Bonds");
   if (!sheet.pilots.length) relationships.append(element("p", "Pilots can be selected after they activate their sheets."));
   if (!pilotCountersigns && sheet.pilots.length) {
     relationships.append(element("p", "HarpyEngine files your selections when you activate the Handler."));
@@ -1416,15 +1481,23 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
       notes: notes.values(),
     };
   }
-  row.append(button("Save Handler draft", async key => {
+  const save = button("Save Handler draft", async key => {
     const draft = values();
     const incompleteBond = draft.starting.find(bond => !bond.history.trim());
-    if (incompleteBond) throw new Error("Choose or write a Bond history for the selected " + (incompleteBond.rank === "ace" ? "Ace." : "Dog."));
+    if (incompleteBond) {
+      if (enrollment) select("bonds");
+      throw new Error("Choose or write a Bond history for the selected " + (incompleteBond.rank === "ace" ? "Ace." : "Dog."));
+    }
     await write("persona-save", {
       revision: sheet.revision, generation: sheet.generation, appointment: sheet.appointment, draft,
     }, key);
     await refresh();
-  }, () => JSON.stringify(values())));
+  }, () => JSON.stringify(values()));
+  if (enrollment) {
+    save.classList.add("primary");
+    enrollment.actions.append(save);
+    review.append(element("h4", "Activation review"));
+  } else row.append(save);
   if (facilitator && decisions.length) {
     const status = timeForm(row, "Starting relationship dispatches");
     for (const request of decisions) {
@@ -1436,7 +1509,12 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
     }
   }
   if (sheet.missing.length) {
-    row.append(element("p", "Still needed · " + sheet.missing.join(", ")));
+    if (enrollment) {
+      const pending = element("ul");
+      const labels = {"name":"Handler name", "playbook":"Handler playbook"};
+      for (const item of sheet.missing) pending.append(element("li", labels[item] ?? item[0].toUpperCase() + item.slice(1)));
+      review.append(element("p", "Still required on the filed draft"), pending);
+    } else row.append(element("p", "Still needed · " + sheet.missing.join(", ")));
   } else {
     const reviewed = JSON.stringify(values());
     const requiredCountersigns = (pilotCountersigns ? draft.starting.length : 0)
@@ -1446,8 +1524,8 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
         await write("persona-propose", {revision: sheet.revision, generation: sheet.generation}, key);
         await refresh();
       }) : null;
-    if (propose) row.append(propose);
-    const confirmation = timeForm(row, "Review Handler activation");
+    if (propose) review.append(propose);
+    const confirmation = enrollment ? review : timeForm(row, "Review Handler activation");
     confirmation.append(element("p", "Activation files the Handler and applies the starting Bonds and ranks."));
     const activate = button(requiredCountersigns ? "Activate approved Handler" : "Activate Handler", async key => {
       await write("persona-activate", {revision: sheet.revision, game_revision: sheet.game_revision, confirmed: true}, key);
@@ -1469,10 +1547,41 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
     row.addEventListener("input", update);
     row.addEventListener("change", update);
   }
+  if (enrollment) {
+    const filed = JSON.stringify(values());
+    const reminder = element("p", "Save the draft to review your changes.");
+    reminder.hidden = true;
+    const synchronize = button("Synchronize Handler sheet", refresh);
+    review.prepend(reminder);
+    review.append(rules, synchronize);
+    const sync = () => {
+      synchronize.disabled = JSON.stringify(values()) !== filed;
+      reminder.hidden = !synchronize.disabled;
+    };
+    row.addEventListener("input", sync);
+    row.addEventListener("change", sync);
+    for (const label of row.querySelectorAll("label")) label.classList.add("field");
+  }
 }
 
 export async function mountHandlerSheet(contents, feedback, request, current, changed, {facilitator, approvedProfile, activityFetch}) {
   const root = "/api/campaign-opening/" + (facilitator ? "facilitator-" : "");
+  let enrollment;
+  if (!facilitator) {
+    const dialog = contents.closest("dialog");
+    const footer = element("footer");
+    const messages = element("div");
+    const actions = element("span");
+    dialog.classList.add("dialog-with-actions");
+    contents.classList.add("dialog-action-body");
+    footer.className = "dialog-action-footer handler-sheet-footer";
+    actions.className = "handler-sheet-action";
+    feedback.className = "terminal-feedback";
+    messages.append(feedback);
+    footer.append(messages, actions);
+    dialog.append(footer);
+    enrollment = {section:"dossier", actions};
+  }
   let receipt = "";
   const labels = {
     "persona-save": "Handler draft filed.",
@@ -1499,10 +1608,11 @@ export async function mountHandlerSheet(contents, feedback, request, current, ch
     line.className = "terminal-line";
     const state = element("span", setup.sheet.activated ? "Active" : setup.sheet.id ? "Draft filed" : "Unfiled");
     state.className = "terminal-state";
-    line.append(element("span", "Foundation / Handler registry"), state);
+    line.append(element("span", facilitator ? "Foundation / Handler registry"
+      : setup.sheet.activated ? "Foundation / Personnel records" : "Foundation / Personnel intake"), state);
     contents.replaceChildren(line);
-    renderHandlerSheet(contents, setup, {dialog:true, facilitator, activityFetch, approvedProfile, button, write, refresh});
-    contents.append(button("Synchronize Handler sheet", refresh));
+    renderHandlerSheet(contents, setup, {dialog:true, facilitator, activityFetch, approvedProfile, button, write, refresh, enrollment});
+    if (facilitator) contents.append(button("Synchronize Handler sheet", refresh));
     feedback.textContent = receipt;
     receipt = "";
   }

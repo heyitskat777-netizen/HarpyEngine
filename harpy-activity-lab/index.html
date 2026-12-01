@@ -116,7 +116,6 @@
         <button id="open-handler-desk" class="workbench-action" type="button" hidden>Handler desk</button>
         <div class="campaign-menu">
           <div class="campaign-actions">
-            <button type="button" data-leave-view hidden>End Activity view</button>
             <select id="campaign-switch" aria-label="Switch campaign" hidden></select>
             <button id="open-creation-choices" type="button" aria-haspopup="dialog" hidden>Enrollment assignments</button>
           </div>
@@ -336,7 +335,6 @@
     <div class="terminal-line"><span>Foundation / Personnel intake</span><span id="enrollment-state" class="terminal-state" aria-live="polite"></span></div>
     <div id="enrollment-identity"></div>
     <button data-campaign-safety type="button" aria-haspopup="dialog">Campaign safety</button>
-    <button type="button" data-leave-view hidden>End Activity view</button>
     <button id="enrollment-choices-link" type="button" aria-haspopup="dialog" hidden>Enrollment assignments</button>
     <nav class="enrollment-steps" aria-label="Enrollment steps">
       <button type="button" data-enrollment-tab="callsign">Callsign</button>
@@ -418,8 +416,7 @@
     <div class="terminal-line"><span>Foundation / Access control</span><span id="auth-state" class="terminal-state" aria-live="polite">STANDBY</span></div>
     <dl class="terminal-record"><dt>Channel</dt><dd>Personnel network</dd><dt>Clearance</dt><dd>Assigned duty group</dd></dl>
     <p id="auth-status" class="terminal-feedback" role="status">Awaiting personnel credentials.</p>
-    <div class="actions terminal-actions"><button class="primary" id="sign-in" type="button" autofocus>Present credentials</button>
-      <button type="button" data-leave-view hidden>End Activity view</button></div>
+    <div class="actions terminal-actions"><button class="primary" id="sign-in" type="button" autofocus>Present credentials</button></div>
   </div>
 </dialog>
 <dialog id="dm-campaign-dialog" class="activity-dialog terminal-dialog" aria-labelledby="dm-campaign-title">
@@ -428,9 +425,7 @@
     <div class="terminal-line"><span>Foundation / Campaign access</span><span class="terminal-state">AUTHORIZED</span></div>
     <label for="dm-campaign-select">Campaign</label>
     <select id="dm-campaign-select" required autofocus></select>
-    <div class="actions terminal-actions"><button class="primary" value="open">Open campaign file</button>
-      <button type="button" data-leave-view hidden>End Activity view</button></div>
-    <p data-leave-feedback role="status"></p>
+    <div class="actions terminal-actions"><button class="primary" value="open">Open campaign file</button></div>
   </form>
 </dialog>
 <dialog id="tactical-play-dialog" class="activity-dialog terminal-dialog" aria-labelledby="tactical-play-title">
@@ -676,7 +671,7 @@ safetyChange.addEventListener("click", () => runSafetyAction(async () => {
 }));
 const switchKey = "harpy-activity-campaign-switch";
 let viewId = crypto.randomUUID(), platformInstance, presenceSession;
-let trackInstance = false, heartbeatPending = false, departurePending = false, viewEnded = false;
+let trackInstance = false, heartbeatPending = false;
 let transferredView;
 const validPresenceId = value => typeof value === "string" && /^[a-f0-9-]{36}$/.test(value);
 try {
@@ -695,49 +690,22 @@ try {
   history.replaceState({...history.state, harpyActivityView:viewId}, "");
 } catch { /* A failed transfer cannot clear the old view. */ }
 
-function presenceRequest(action) {
+function refreshInstance() {
+  if (!trackInstance || !presenceSession || heartbeatPending) return;
+  heartbeatPending = true;
   return activityFetch("/api/activity/presence", {
     method:"POST", headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({action}),
-  });
-}
-
-function refreshInstance() {
-  if (!trackInstance || !presenceSession || viewEnded || departurePending || heartbeatPending) return;
-  heartbeatPending = true;
-  return presenceRequest("heartbeat").catch(() => {
+    body:JSON.stringify({action:"heartbeat"}),
+  }).catch(() => {
     // Visibility, timeout, and reconnect are not departures.
   }).finally(() => { heartbeatPending = false; });
 }
 
 function trackAuthenticatedView(handle) {
   presenceSession = handle;
-  if (!trackInstance) return;
-  document.querySelectorAll("[data-leave-view]").forEach(button => { button.hidden = false; });
   refreshInstance();
 }
 
-document.querySelectorAll("[data-leave-view]").forEach(button => {
-  button.addEventListener("click", async () => {
-    if (!presenceSession || departurePending || viewEnded) return;
-    departurePending = true;
-    try {
-      const response = await presenceRequest("leave");
-      if (!response.ok || (await response.json()).active !== false) throw new Error();
-      viewEnded = true;
-      const notice = document.createElement("p");
-      notice.textContent = "HarpyEngine confirmed this view ended. Close the Discord Activity.";
-      document.body.replaceChildren(notice);
-    } catch {
-      const message = "HarpyEngine could not confirm departure. This view still counts.";
-      status.textContent = message;
-      authStatus.textContent = message;
-      document.querySelector("[data-leave-feedback]").textContent = message;
-    } finally {
-      departurePending = false;
-    }
-  });
-});
 setInterval(refreshInstance, 8000);
 window.addEventListener("online", refreshInstance);
 document.addEventListener("visibilitychange", refreshInstance);
@@ -1775,7 +1743,6 @@ let relayCooldownUntil = 0;
 const relayDelay = () => Math.max(0, relayCooldownUntil - Date.now());
 
 async function activityFetch(path, options = {}) {
-  if (viewEnded) throw new Error("This Activity view has ended.");
   const target = new URL(path, location.origin);
   const needsRelay = /^\/api\/(?:discord\/|activity\/(?:ai-|start-fresh)|campaign-opening\/(?:session-zero|facilitator-))/.test(target.pathname);
   const writesWorkspace = options.method === "POST" && target.pathname !== "/api/activity/presence"

@@ -411,6 +411,12 @@ def main():
             wait_for_idle(host)
             host.gate.confirm_empty()
             print(command(["node", str(WINDOWS / "verify-presence.cjs")]).decode(), flush=True)
+            closed = host.gate.status()
+            assert closed["active"] + closed["unknown"] == 2
+            with host.gate.transaction() as database:
+                database.execute("UPDATE views SET heard=? WHERE retired=0", (time() - 31,))
+            assert host.gate.waiting_reason(host.gate.status(), 1) == "presence-unknown"
+            host.gate.confirm_empty()  # The disposable browser contexts have both closed.
             old = verify_views(host, task, inspect, first, campaigns)
             verify_updates(host, inspect, old)
         except Exception:

@@ -29,11 +29,11 @@ the mailbox or visibility. A suspended or disconnected browser becomes unknown
 when the heartbeat ages out. Unknown never means empty. An old authenticated
 client without the view header also blocks automatic apply.
 
-**End Activity view** is explicit and acknowledged. Neither hiding a tab, browser
-close, navigation, nor an unload event removes it from the ledger. Closing via
-Discord without an acknowledged leave can defer an update until a reconnect
-and confirmed exit or an independently confirmed host-empty window. Suppressing
-a stale view without a confirmed external window is not a recovery step.
+Players exit through Discord's **Leave** control. After a view stops checking in,
+the updater marks its presence unknown. Hiding a tab, closing the frame, and
+navigating supply no independent confirmation that the host is empty. An unknown
+view defers apply until an operator confirms an empty window. The authenticated
+departure endpoint still acknowledges leave requests from older Activity builds.
 
 Discord participant queries use the installed application's bot credential and
 known SDK instance identifiers. They retain only occupied/empty/unknown evidence,
