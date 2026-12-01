@@ -13,7 +13,13 @@ from threading import Thread
 
 import discord
 from aiohttp import ClientError
-from campaign_registry import RUNTIME, SNOWFLAKE, CampaignBindingError, CampaignRegistry
+from campaign_registry import (
+    RUNTIME,
+    SNOWFLAKE,
+    CampaignBindingError,
+    CampaignRegistry,
+    HandlerTransferPrompt,
+)
 from discord import app_commands
 from discord_setup import discord_setup_command
 
@@ -50,6 +56,7 @@ def create_from_interaction(
     provision=None,
     facilitator=None,
     update_existing=False,
+    review_handler=False,
 ):
     guild = guild if guild is not None else interaction.guild
     if guild is None or interaction.guild_id != guild.id:
@@ -78,6 +85,7 @@ def create_from_interaction(
         facilitator_id=str(facilitator.id) if facilitator else None,
         update_existing=update_existing,
         handler_selected=handler is not None,
+        review_handler=review_handler,
     )
 
 
@@ -89,6 +97,123 @@ async def launch_activity(interaction, activity_work):
             await interaction.response.send_message(
                 "HarpyEngine is in maintenance. Reopen after it restarts.", ephemeral=True
             )
+
+
+def handler_transfer_text(prompt):
+    review = prompt.review
+    previous = f"<@{review.previous}>" if review.previous is not None else "None"
+    text = (
+        "**Review Handler Transfer**\n"
+        f"Current Handler: {previous} · Proposed Handler: <@{review.nominee}>.\n"
+        "The campaign, player sheets, committed ranks, and Facilitator stay in place. "
+        "Private records and pending decisions do not transfer."
+    )
+    if review.resets:
+        text += "\n**Setup to file again**\n" + "\n".join("- " + item for item in review.resets)
+    else:
+        text += "\nNo saved setup decisions need to be reset."
+    if prompt.blockers or review.blockers:
+        text += "\n**Blocked**\n" + "\n".join(
+            "- " + item for item in (*review.blockers, *prompt.blockers)
+        )
+    if prompt.recovering:
+        text += (
+            "\nAn earlier confirmation was interrupted. Confirm to recover it. "
+            "Cancel does not undo an earlier submitted confirmation."
+        )
+    return text
+
+
+class HandlerTransferView(discord.ui.View):
+    def __init__(self, registry, prompt, owner, activity_work):
+        super().__init__(timeout=600)
+        self.registry, self.prompt = registry, prompt
+        self.owner, self.activity_work = owner, activity_work
+        self.cancelled = False
+        self.submitted = False
+        self.lock = asyncio.Lock()
+        self.confirm.disabled = bool(prompt.blockers or prompt.review.blockers)
+
+    async def interaction_check(self, interaction):
+        binding = self.prompt.binding
+        if (
+            interaction.user.id != self.owner
+            or str(interaction.guild_id) != binding.guild_id
+            or str(interaction.application_id) != binding.application_id
+        ):
+            await interaction.response.send_message(
+                "This transfer belongs to the owner in the original server.", ephemeral=True
+            )
+            return False
+        return True
+
+    @discord.ui.button(label="Confirm", style=discord.ButtonStyle.primary)
+    async def confirm(self, interaction, button):
+        if not await self.interaction_check(interaction):
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        async with self.lock:
+            try:
+                if self.cancelled:
+                    raise CampaignBindingError("This Handler transfer was cancelled.")
+                binding = self.prompt.binding
+                guild = await interaction.client.fetch_guild(interaction.guild_id)
+                if guild.id != int(binding.guild_id) or guild.owner_id != self.owner:
+                    raise CampaignBindingError("Only the current Discord server owner can confirm.")
+                nominee = await guild.fetch_member(self.prompt.review.nominee)
+                if (
+                    nominee.id != self.prompt.review.nominee
+                    or nominee.guild.id != guild.id
+                    or nominee.bot
+                    or getattr(nominee, "pending", False)
+                    or guild.get_role(int(binding.role_id)) is None
+                    or nominee.get_role(int(binding.role_id)) is None
+                ):
+                    raise CampaignBindingError("The nominee needs the current campaign role.")
+                channel = await interaction.client.fetch_channel(int(binding.channel_id))
+                if (
+                    not isinstance(channel, (discord.TextChannel, discord.VoiceChannel))
+                    or channel.id != int(binding.channel_id)
+                    or channel.guild.id != guild.id
+                ):
+                    raise CampaignBindingError("The reviewed campaign channel changed.")
+                with self.activity_work() if self.activity_work else nullcontext(True) as allowed:
+                    if not allowed:
+                        raise CampaignBindingError(
+                            "HarpyEngine is in maintenance. Try again later."
+                        )
+                    self.submitted = True
+                    await asyncio.to_thread(
+                        self.registry.confirm_handler_transfer, self.prompt, self.owner
+                    )
+                message = (
+                    "Handler transfer saved. Reopen the Activity to see the current setup. "
+                    "Only the new Handler receives appointment-based controls."
+                )
+            except CampaignBindingError as error:
+                message = str(error)
+            except discord.HTTPException:
+                message = "Discord could not verify the reviewed campaign and nominee. Try again."
+            except (OSError, RuntimeError, sqlite3.Error, ValueError):
+                message = "Transfer could not be verified. Retry this confirmation."
+            await interaction.followup.send(
+                message, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
+            )
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction, button):
+        if not await self.interaction_check(interaction):
+            return
+        async with self.lock:
+            no_undo = self.submitted or self.prompt.recovering
+            message = (
+                "Closing this prompt does not undo a submitted transfer."
+                if no_undo
+                else "Handler transfer cancelled. No changes were made."
+            )
+            self.cancelled = True
+            await interaction.response.edit_message(content=message, view=None)
+            self.stop()
 
 
 def setup_command(registry, provision, *, global_launch=None, activity_work=None):
@@ -166,6 +291,7 @@ def setup_command(registry, provision, *, global_launch=None, activity_work=None
                     provision=provision,
                     facilitator=facilitator,
                     update_existing=True,
+                    review_handler=True,
                 )
         except CampaignBindingError as error:
             await interaction.followup.send(str(error), ephemeral=True)
@@ -185,6 +311,14 @@ def setup_command(registry, provision, *, global_launch=None, activity_work=None
             await interaction.followup.send(
                 "HarpyEngine could not prepare the campaign store. Try again.",
                 ephemeral=True,
+            )
+            return
+        if isinstance(saved, HandlerTransferPrompt):
+            await interaction.followup.send(
+                handler_transfer_text(saved),
+                view=HandlerTransferView(registry, saved, interaction.user.id, activity_work),
+                ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
             )
             return
         await interaction.followup.send(

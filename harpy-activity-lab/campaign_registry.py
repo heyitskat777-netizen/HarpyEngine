@@ -4,10 +4,14 @@ import json
 import re
 import sqlite3
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from time import time
+from typing import TYPE_CHECKING
 from uuid import NAMESPACE_URL, uuid5
+
+if TYPE_CHECKING:
+    from girlframe.services.activity_handler_transfer import HandlerTransfer
 
 SNOWFLAKE = re.compile(r"[1-9][0-9]{16,19}")
 DEFAULT_CAMPAIGN = "default"
@@ -30,13 +34,23 @@ class CampaignBinding:
     facilitator_id: str | None = None
 
 
+@dataclass(frozen=True)
+class HandlerTransferPrompt:
+    binding: CampaignBinding
+    ticket: str
+    review: "HandlerTransfer"
+    blockers: tuple[str, ...] = ()
+    recovering: bool = False
+
+
 COLUMNS = "id, application_id, guild_id, role_id, handler_id, name"
 
 
 class CampaignRegistry:
-    def __init__(self, path, *, rebind=None):
+    def __init__(self, path, *, rebind=None, review_handler=None):
         self.path = Path(path)
         self.rebind = rebind
+        self.review_handler = review_handler
 
     def owns_bot_managed_campaign(self, campaign_id, application_id, guild_id, owner_id):
         with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
@@ -192,6 +206,26 @@ class CampaignRegistry:
             )
         return next_campaign
 
+    def confirm_handler_transfer(self, prompt, owner):
+        if prompt.blockers or prompt.review.blockers:
+            raise CampaignBindingError("Resolve the blockers and run the command again.")
+        prior = prompt.binding
+        return self.register(
+            application_id=prior.application_id,
+            guild_id=prior.guild_id,
+            owner_id=str(owner),
+            actor_id=str(owner),
+            role_id=prior.role_id,
+            role_guild_id=prior.guild_id,
+            handler_id=str(prompt.review.nominee),
+            interaction_id=prompt.ticket,
+            name=prior.name,
+            channel_id=prior.channel_id,
+            channel_guild_id=prior.guild_id,
+            update_existing=True,
+            transfer=prompt,
+        )
+
     def register(
         self,
         *,
@@ -210,6 +244,8 @@ class CampaignRegistry:
         facilitator_id=None,
         update_existing=False,
         handler_selected=True,
+        review_handler=False,
+        transfer=None,
     ):
         # The bot supplies these values from a verified guild interaction.
         if actor_id != owner_id:
@@ -295,9 +331,13 @@ class CampaignRegistry:
                     interaction_id,
                     columns,
                     handler_selected=handler_selected,
+                    review_handler=review_handler,
+                    transfer=transfer,
                 )
                 if result is not None:
                     return result
+            if transfer is not None:
+                raise CampaignBindingError("The reviewed campaign binding changed.")
             identity = uuid5(
                 NAMESPACE_URL, f"harpyengine:activity:{application_id}:{interaction_id}"
             ).hex
@@ -317,7 +357,18 @@ class CampaignRegistry:
                 provision(binding)
         return binding
 
-    def _update_named(self, db, parameters, owner, interaction, columns, *, handler_selected):
+    def _update_named(
+        self,
+        db,
+        parameters,
+        owner,
+        interaction,
+        columns,
+        *,
+        handler_selected,
+        review_handler=False,
+        transfer=None,
+    ):
         app, guild, role, handler, name, channel, facilitator = parameters
         active = " AND replaced_by IS NULL" if "replaced_by" in columns else ""
         row = db.execute(
@@ -346,6 +397,10 @@ class CampaignRegistry:
             raise CampaignBindingError("Choose this campaign's existing bound channel.")
         if self.rebind is None:
             raise CampaignBindingError("In-place updates are unavailable on this Activity host.")
+        if review_handler and handler_selected and self.review_handler is not None:
+            prompt = self._review_handler(db, prior, owner, interaction, role, handler, facilitator)
+            if prompt is not None:
+                return prompt
         new = CampaignBinding(
             prior.id,
             app,
@@ -356,7 +411,10 @@ class CampaignRegistry:
             channel,
             facilitator or prior.facilitator_id,
         )
-        request = json.dumps([prior.id, role, handler if handler_selected else None, facilitator])
+        intent = [prior.id, role, handler if handler_selected else None, facilitator]
+        if transfer is not None:
+            intent.append(asdict(transfer.review))
+        request = json.dumps(intent, sort_keys=True)
         db.execute(
             """CREATE TABLE IF NOT EXISTS binding_updates (
                  campaign_id TEXT NOT NULL, application_id TEXT NOT NULL,
@@ -381,6 +439,8 @@ class CampaignRegistry:
                 )
             if replay[1]:
                 return CampaignBinding(*json.loads(replay[2]))
+        if transfer is not None and transfer.binding != prior:
+            raise CampaignBindingError("The campaign binding changed. Review the transfer again.")
         pending = db.execute(
             "SELECT interaction_id,request FROM binding_updates "
             "WHERE campaign_id=? AND completed=0",
@@ -407,6 +467,7 @@ class CampaignRegistry:
                 ticket,
                 handler_selected=handler_selected,
                 facilitator_selected=facilitator is not None,
+                **({"transfer": transfer.review} if transfer is not None else {}),
             )
         except CampaignBindingError:
             # Declined transactions have no campaign-side effects.
@@ -445,3 +506,44 @@ class CampaignRegistry:
                 (prior.id, app, interaction, request, outcome),
             )
         return new
+
+    def _review_handler(self, db, prior, owner, ticket, role, nominee, facilitator):
+        pending = (
+            db.execute(
+                "SELECT interaction_id,request FROM binding_updates "
+                "WHERE campaign_id=? AND completed=0",
+                (prior.id,),
+            ).fetchone()
+            if db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='binding_updates'"
+            ).fetchone()
+            else None
+        )
+        if pending:
+            intended = json.loads(pending[1])
+            if len(intended) == 4:
+                # Keep the established recovery path for ordinary binding updates.
+                return None
+            if len(intended) != 5 or intended[:4] != [prior.id, role, nominee, None] or facilitator:
+                raise CampaignBindingError(
+                    "Retry the previous binding update before changing campaign settings."
+                )
+            from girlframe.services.activity_handler_transfer import HandlerTransfer
+
+            fields = intended[4]
+            fields["resets"] = tuple(fields["resets"])
+            fields["blockers"] = tuple(fields["blockers"])
+            return HandlerTransferPrompt(
+                prior, pending[0], HandlerTransfer(**fields), recovering=True
+            )
+        reviewed = self.review_handler(prior, int(owner), int(nominee))
+        if reviewed.previous == int(nominee):
+            return None
+        blockers = ()
+        if role != prior.role_id or (
+            facilitator is not None and facilitator != str(reviewed.facilitator)
+        ):
+            blockers = (
+                "Use the current access role and leave Facilitator unchanged for this transfer.",
+            )
+        return HandlerTransferPrompt(prior, ticket, reviewed, blockers)

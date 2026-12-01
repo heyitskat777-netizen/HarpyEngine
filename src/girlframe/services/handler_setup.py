@@ -259,6 +259,7 @@ class HandlerService:
         member: int | None,
         *,
         apply_check: Callable[[Connection], None] | None = None,
+        reviewed_source: str | None = None,
     ) -> dict[str, Any]:
         def admin(connection: Connection) -> None:
             self.store.administrator(viewer)
@@ -272,8 +273,11 @@ class HandlerService:
                 raise WorkflowError("The nominated Handler must first join the campaign.")
             return HandlerSetup(handler_id=member)
 
+        payload: dict[str, Any] = {"member": member}
+        if reviewed_source is not None:
+            payload["reviewed_source"] = reviewed_source
         return self._save(
-            viewer, key, expected, "campaign.handler_appointed", {"member": member}, admin, change
+            viewer, key, expected, "campaign.handler_appointed", payload, admin, change
         )
 
     def authorize_bond_test(self, connection: Connection, viewer: GuildViewer) -> None:

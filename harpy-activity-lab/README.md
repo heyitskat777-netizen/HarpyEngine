@@ -177,6 +177,9 @@ default campaign and can open the first real binding without restarting.
 
 The bot initializes a separate HarpyEngine store and saves the channel and role binding in `.sites-runtime/harpyengine-mission-lab/activity-campaigns.sqlite3` by default. From the bound channel, a member with that role can type `/activity-campaign launch` to open HarpyEngine. The Activity uses the roles verified at sign-in to preselect the channel's campaign. Users with access to multiple campaigns can use **Switch campaign** in the header. The existing private test campaign remains available under its existing tester settings.
 
+To change the Handler without recreating a campaign, use the private
+[pre-opening Handler transfer review](../docs/ACTIVITY_PREZERO_HANDLER_TRANSFER.md).
+
 The Windows Activity task also enables the DM version of `/activity-campaign launch`. The DM command is available in the bot's own DMs and, with Discord User Install configured and the app installed to the user, in other private chats. After sign-in, HarpyEngine opens the only role-bound campaign the member can access or shows **Choose a campaign** when several are available.
 
 Open **Safety** in the Activity header or **Campaign safety** in the enrollment window. It works before character creation and without joining a scene. It pauses the same campaign as the scene safety controls. Anyone signed into that campaign can pause without a reason, and each person can clear only their own pause. If the Activity cannot confirm a pause, stop play and tell the group out of character.
