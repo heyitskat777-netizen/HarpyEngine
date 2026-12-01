@@ -560,8 +560,22 @@ def provision_managed_campaign(binding):
         store.engine.dispose()
 
 
+def review_managed_handler(previous, owner, nominee):
+    from girlframe.services.activity_handler_transfer import ActivityHandlerTransfer
+
+    store = open_managed_campaign(previous, initialize=False).store
+    try:
+        return ActivityHandlerTransfer(store).preview(
+            GuildViewer(owner, store.policy.guild_id, True, True), nominee
+        )
+    except WorkflowError as error:
+        raise CampaignBindingError(str(error)) from None
+    finally:
+        store.engine.dispose()
+
+
 def rebind_managed_campaign(
-    previous, updated, owner, ticket, *, handler_selected, facilitator_selected
+    previous, updated, owner, ticket, *, handler_selected, facilitator_selected, transfer=None
 ):
     """File setup changes in one ledger transaction before exposing the new binding."""
     from girlframe.services.campaign_difficulty import BOUND_FACILITATOR, opening
@@ -572,6 +586,17 @@ def rebind_managed_campaign(
     zero = SessionZeroService(store)
     viewer = GuildViewer(owner, store.policy.guild_id, True, True)
     key = INITIAL_HANDLER_KEY + "binding:" + ticket
+
+    if transfer is not None:
+        from girlframe.services.activity_handler_transfer import ActivityHandlerTransfer
+
+        try:
+            ActivityHandlerTransfer(store).confirm(viewer, key, transfer)
+        except WorkflowError as error:
+            raise CampaignBindingError(str(error)) from None
+        finally:
+            store.engine.dispose()
+        return
 
     def operation(connection):
         def enroll(chosen):
@@ -1208,6 +1233,7 @@ def serve(
 
     if catalog:
         catalog.rebind = apply_binding_update
+        catalog.review_handler = review_managed_handler
 
     def managed_runtime(binding):
         with runtime_lock:
