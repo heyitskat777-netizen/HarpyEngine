@@ -416,7 +416,7 @@ class PlayerSetup:
                 is not None
             )
 
-    def transcript(self, viewer, target):
+    def transcript(self, viewer, target, *, pilot_mode=False):
         self.check_room(viewer, target)
         transcript = self.records.transcript(viewer, target)
         if transcript.get("archived_at") is not None:
@@ -437,7 +437,9 @@ class PlayerSetup:
         channel = SCENE if target == RELAY["id"] else self.records.play_room(viewer, target)[1]
         return transcript | {
             "cast": self.transcript_cast(viewer, channel) if channel is not None else [],
-            "receipts": self.scene_plays.receipts(viewer, {str(channel): target})
+            "receipts": self.scene_plays.receipts(
+                viewer, {str(channel): target}, pilot_mode=pilot_mode
+            )
             if channel is not None
             else [],
         }
@@ -762,7 +764,7 @@ class PlayerSetup:
             if card.get("decision")
         ]
 
-    def room_plays(self, viewer, target, *, enter=False):
+    def room_plays(self, viewer, target, *, enter=False, pilot_mode=False):
         if not isinstance(target, str):
             raise TypeError
         if target == RELAY["id"]:
@@ -773,7 +775,12 @@ class PlayerSetup:
             ):
                 self.game.join_scene(self.handler, "lab-handler-join-scene", SCENE)
             return self.scene_plays
-        if viewer == self.handler and not self.scene_plays.handler_proxy and not enter:
+        if (
+            viewer == self.handler
+            and not self.scene_plays.handler_proxy
+            and not enter
+            and not pilot_mode
+        ):
             for channel, (room, _) in self.handler_rooms().items():
                 if room == target:
                     return self.scene_plays.for_channel(channel)
@@ -1663,6 +1670,7 @@ class PlayerSetup:
                         and channels.get(room["id"]) is not None
                     },
                     limit=25,
+                    pilot_mode=pilot_mode,
                 )
                 + (self.records.archived_receipts(viewer, archived_rooms) if self.records else []),
                 "profile": {
@@ -1837,7 +1845,7 @@ class PlayerSetup:
             },
         }
 
-    def perform(self, viewer, key, step, data):
+    def perform(self, viewer, key, step, data, *, pilot_mode=False):
         if step == "character-direction":
             return self.direction.save(viewer, key, DirectionEdit.model_validate(data))
         if step == "npc-bond" and self.bound_roster:
@@ -2066,11 +2074,12 @@ class PlayerSetup:
             "scene-safety",
         ):
             target = data.pop("room", RELAY["id"])
-            adapter = self.room_plays(viewer, target)
+            keep_as_pilot = pilot_mode and step in ("keep-start", "keep-choice")
+            adapter = self.room_plays(viewer, target, pilot_mode=keep_as_pilot)
             if not self.game.scene_info(viewer, adapter.channel)["joined"]:
                 raise WorkflowError("Enter the selected scene to use its Plays.")
             if step.startswith("keep-"):
-                return adapter.perform(viewer, key, step, data)
+                return adapter.perform(viewer, key, step, data, pilot_mode=keep_as_pilot)
             if step == "scene-safety":
                 return adapter.safety(viewer, key, data)
             return adapter.perform_scene(viewer, key, step, data)

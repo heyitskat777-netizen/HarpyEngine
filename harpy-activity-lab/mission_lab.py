@@ -1551,6 +1551,14 @@ def serve(
         def may_preview_setup(self, campaign, viewer):
             return bot_setup_organizer(campaign) == viewer.user_id
 
+        def in_pilot_workspace(self, request, setup, viewer):
+            return (
+                setup.bound_roster
+                and viewer == setup.handler
+                and self.handler_operator is None
+                and parse_qs(request.query, keep_blank_values=True).get("perspective") == ["pilot"]
+            )
+
         def activate_handler_desk(self, request, campaign):
             if not campaign.managed or parse_qs(request.query).get("perspective") != ["handler"]:
                 return
@@ -2490,9 +2498,7 @@ def serve(
                     _, viewer = self.session()
                     account = self.handler_operator or viewer
                     query = parse_qs(request.query, keep_blank_values=True)
-                    pilot_mode = (
-                        bound_roster and viewer == handler and query.get("perspective") == ["pilot"]
-                    )
+                    pilot_mode = self.in_pilot_workspace(request, setup, viewer)
                     scene = query.get("scene")
                     if scene is not None and (
                         len(scene) != 1 or not re.fullmatch(r"relay|[0-9a-f]{16}", scene[0])
@@ -2517,6 +2523,11 @@ def serve(
                             state = load_state(connection, setup.store.campaign_id)
                         record["communications"] = setup.communication_view(viewer, state)
                     if campaign.managed:
+                        native_handler = (
+                            viewer == handler
+                            and self.handler_operator is None
+                            and viewer.user_id != setup.store.policy.application_id
+                        )
                         with setup.store.engine.connect() as connection:
                             control = HandlerControl(setup.store)
                             can_operate = control.allows(connection, account)
@@ -2525,12 +2536,7 @@ def serve(
                                 connection, setup.store, account
                             )
                             handler_creation = HandlerCreationService(setup.store)
-                            if (
-                                not self.handler_operator
-                                and viewer == handler
-                                and viewer.user_id != setup.store.policy.application_id
-                                and record["stage"] == "handler"
-                            ):
+                            if native_handler and record["stage"] == "handler":
                                 record["handler_enrollment"] = handler_creation.enrollment(
                                     connection, viewer
                                 )
@@ -2550,8 +2556,9 @@ def serve(
                                 and not plan.plan_approved
                                 and zero._active_group(connection, plan)
                             )
-                            if self.handler_operator:
+                            if self.handler_operator or native_handler:
                                 state = load_state(connection, setup.store.campaign_id)
+                        dual_role = native_handler and str(viewer.user_id) in state.sheets
                         record.update(
                             can_review_dossiers=can_review,
                             can_review_plan=can_review_plan,
@@ -2559,12 +2566,12 @@ def serve(
                             can_file_handler_sheet=can_file,
                             handler_relationships=relationships,
                         )
-                        if self.handler_operator:
+                        if self.handler_operator or (dual_role and not pilot_mode):
                             workspace, channels = setup.handler_workspace(account, state)
                             record.update(workspace)
                             record["communications"] = setup.communication_view(account, state)
                             handler_choices = record.get("handler_choices", ())
-                        elif can_operate:
+                        elif can_operate or dual_role:
                             mapped = setup.handler_rooms()
                             handler_choices = setup.handler_scene_choices(
                                 handler, mapped, references_only=True
@@ -2593,7 +2600,7 @@ def serve(
                                 if card["room"] in joined
                                 and account.user_id in card["participants"]
                             ]
-                        if can_operate:
+                        if can_operate or dual_role:
                             record["scene_decision_counts"] = {
                                 "pilot": setup.scene_plays.pilot_scene_decision_count(
                                     account, channels
@@ -2706,7 +2713,11 @@ def serve(
                             "open": timeline["open"],
                         }
                     else:
-                        transcript = setup.transcript(viewer, match[1])
+                        transcript = setup.transcript(
+                            viewer,
+                            match[1],
+                            pilot_mode=self.in_pilot_workspace(request, setup, viewer),
+                        )
                     self.send_json(HTTPStatus.OK, transcript)
                 except SignInError as error:
                     self.send_json(error.status, {"error": str(error)})
@@ -3299,11 +3310,10 @@ def serve(
                 handler_steps.update(("/api/player-setup/room-post", "/api/player-setup/room-end"))
             battle = BATTLEFIELD_ROUTE.fullmatch(path) if battlefield else None
             native = isinstance(battlefield, PrivateBattlefield)
+            pilot_mode = self.in_pilot_workspace(request_path, setup, session[1])
             if (
                 session[1] == handler
-                and not (
-                    bound_roster and parse_qs(request_path.query).get("perspective") == ["pilot"]
-                )
+                and not pilot_mode
                 and path not in handler_steps
                 and not (native and battle)
             ):
@@ -3380,7 +3390,7 @@ def serve(
                         if (
                             session[1] == handler
                             and step in ("room-post", "room-end")
-                            and parse_qs(request_path.query).get("perspective") != ["pilot"]
+                            and not pilot_mode
                         ):
                             room = data.get("target" if step == "room-post" else "room")
                             if not isinstance(room, str) or not setup.records.introduction_source(
@@ -3425,7 +3435,9 @@ def serve(
                                 ),
                             )
                         else:
-                            receipt = setup.perform(session[1], key, step, data)
+                            receipt = setup.perform(
+                                session[1], key, step, data, pilot_mode=pilot_mode
+                            )
                         if bound_roster and step in (
                             "profile",
                             "build",
