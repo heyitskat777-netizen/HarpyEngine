@@ -558,6 +558,111 @@ def provision_managed_campaign(binding):
         store.engine.dispose()
 
 
+def rebind_managed_campaign(
+    previous, updated, owner, ticket, *, handler_selected, facilitator_selected
+):
+    """File setup changes in one ledger transaction before exposing the new binding."""
+    from girlframe.services.campaign_difficulty import BOUND_FACILITATOR, opening
+    from girlframe.services.m2_game import GameService
+    from girlframe.services.p1_facilitator import pending
+
+    store = open_managed_campaign(previous, initialize=False).store
+    zero = SessionZeroService(store)
+    viewer = GuildViewer(owner, store.policy.guild_id, True, True)
+    key = INITIAL_HANDLER_KEY + "binding:" + ticket
+
+    def operation(connection):
+        def enroll(chosen):
+            active = connection.scalar(
+                sa.select(tables.members.c.active).where(
+                    tables.members.c.campaign_id == store.campaign_id,
+                    tables.members.c.user_id == str(chosen),
+                )
+            )
+            if active is False:
+                raise CampaignBindingError("The nominated member is inactive in this campaign.")
+            if active is None:
+                store._join_member(connection, chosen)
+
+        revision, current = zero.handler.current(connection)
+        change_handler = handler_selected and updated.handler_id != str(current.handler_id)
+        change_facilitator = facilitator_selected and updated.facilitator_id != str(
+            activity_facilitator(connection, store)
+        )
+        if change_handler:
+            chosen = int(updated.handler_id)
+            enroll(chosen)
+            choices = zero._initial_handler_choices(connection, owner)
+            if choices is None or str(chosen) not in choices["options"]:
+                raise CampaignBindingError(
+                    "The Handler requires a reviewed appointment after setup or play has begun."
+                )
+            if chosen != current.handler_id:
+                event = store._audit(
+                    connection,
+                    owner,
+                    key,
+                    "campaign.handler_appointed",
+                    {"revision": revision + 1, "operation": "campaign.handler_appointed"},
+                )
+                connection.execute(
+                    tables.setup_revisions.insert().values(
+                        campaign_id=store.campaign_id,
+                        revision=revision + 1,
+                        event_id=event,
+                        body_json=current.model_copy(
+                            update={"handler_id": chosen}
+                        ).model_dump_json(),
+                    )
+                )
+        if change_facilitator:
+            plan = zero._latest(connection)
+            if (
+                opening(connection, store.campaign_id) is not None
+                or plan.plan_approved
+                or pending(GameService(store), connection)
+                or connection.scalar(
+                    sa.select(tables.events.c.id)
+                    .where(
+                        tables.events.c.campaign_id == store.campaign_id,
+                        tables.events.c.kind == "p1.facilitator_configured",
+                    )
+                    .limit(1)
+                )
+            ):
+                raise CampaignBindingError(
+                    "Use the reviewed Facilitator workflow after an approved "
+                    "appointment or opening."
+                )
+            chosen = int(updated.facilitator_id)
+            enroll(chosen)
+            store._audit(
+                connection,
+                owner,
+                key,
+                BOUND_FACILITATOR,
+                {"facilitator": chosen},
+                event_index=1,
+            )
+        return {"updated": True}
+
+    try:
+        store._write(
+            viewer,
+            key,
+            "activity.binding_update",
+            {
+                "role": updated.role_id,
+                "handler": updated.handler_id,
+                "facilitator": updated.facilitator_id,
+            },
+            operation,
+            auto_audit=False,
+        )
+    finally:
+        store.engine.dispose()
+
+
 def load_owner_setup_preview(path):
     try:
         record = json.loads(path.read_bytes())
@@ -1081,10 +1186,31 @@ def serve(
         discord.managed_bindings = bindings
         discord.campaign_roles_only = campaign_roles_only or campaign_registry is not None
 
+    def apply_binding_update(previous, updated, owner, ticket, **selections):
+        with runtime_lock:
+            campaign = runtimes.get(previous.id)
+        lock = campaign.work_lock if campaign else nullcontext()
+        with lock:
+            rebind_managed_campaign(previous, updated, owner, ticket, **selections)
+            if campaign:
+                with runtime_lock:
+                    campaign.retired = "Campaign access or setup changed. Reopen the Activity."
+                    if campaign.worker:
+                        campaign.worker[0].set()
+                    if runtimes.get(previous.id) is campaign:
+                        del runtimes[previous.id]
+
+    if catalog:
+        catalog.rebind = apply_binding_update
+
     def managed_runtime(binding):
         with runtime_lock:
             if shutting_down:
                 raise SignInError(HTTPStatus.SERVICE_UNAVAILABLE, "The Activity is restarting.")
+            if binding not in bindings():
+                raise SignInError(
+                    HTTPStatus.CONFLICT, "Campaign access changed. Reopen the Activity."
+                )
             if binding.id in runtimes:
                 return runtimes[binding.id]
             try:

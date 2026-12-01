@@ -49,6 +49,7 @@ def create_from_interaction(
     channel=None,
     provision=None,
     facilitator=None,
+    update_existing=False,
 ):
     guild = guild if guild is not None else interaction.guild
     if guild is None or interaction.guild_id != guild.id:
@@ -75,6 +76,8 @@ def create_from_interaction(
         channel_guild_id=str(channel.guild.id) if channel else None,
         provision=provision,
         facilitator_id=str(facilitator.id) if facilitator else None,
+        update_existing=update_existing,
+        handler_selected=handler is not None,
     )
 
 
@@ -105,7 +108,7 @@ def setup_command(registry, provision, *, global_launch=None, activity_work=None
     )
     add_help(group)
 
-    @group.command(name="create", description="Bind a new Activity campaign to a server role")
+    @group.command(name="create", description="Create an Activity campaign or update the same name")
     @app_commands.describe(
         name="Campaign name",
         role="Members with this role can enter",
@@ -136,6 +139,12 @@ def setup_command(registry, provision, *, global_launch=None, activity_work=None
                 raise CampaignBindingError("Choose an existing Discord role from this server.")
             if facilitator is not None:
                 facilitator = await guild.fetch_member(facilitator.id)
+            if handler is not None:
+                handler = await guild.fetch_member(handler.id)
+                if handler.get_role(current_role.id) is None:
+                    raise CampaignBindingError(
+                        "Choose a Handler who already has the campaign role."
+                    )
             current_channel = await interaction.client.fetch_channel(channel.id)
             if (
                 not isinstance(current_channel, (discord.TextChannel, discord.VoiceChannel))
@@ -156,6 +165,7 @@ def setup_command(registry, provision, *, global_launch=None, activity_work=None
                     channel=current_channel,
                     provision=provision,
                     facilitator=facilitator,
+                    update_existing=True,
                 )
         except CampaignBindingError as error:
             await interaction.followup.send(str(error), ephemeral=True)
@@ -181,7 +191,7 @@ def setup_command(registry, provision, *, global_launch=None, activity_work=None
             f"Saved **{discord.utils.escape_markdown(saved.name)}** for role "
             f"**{discord.utils.escape_markdown(role.name)}** "
             f"in **#{discord.utils.escape_markdown(channel.name)}**. "
-            + ("Facilitator appointed. " if saved.facilitator_id else "")
+            + ("Facilitator selected. " if facilitator else "")
             + "Assign that role to the Handler and pilots so they can use "
             "`/activity-campaign launch` in the bound channel.",
             ephemeral=True,

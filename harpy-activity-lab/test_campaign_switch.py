@@ -107,6 +107,44 @@ def test_activity_help_is_private_and_points_to_campaign_safety(tmp_path):
     assert response.send_message.call_args.kwargs["allowed_mentions"].everyone is False
 
 
+def test_interrupted_binding_update_is_fenced_and_resumes_with_same_ticket(tmp_path):
+    attempts = []
+    app, guild, owner = CONFIG.client_id, CONFIG.guild_id, CONFIG.handler_user_id
+    other_role = "999999999999999998"
+
+    def rebind(old, new, actor, ticket, **selections):
+        assert old.id == new.id and actor == int(owner)
+        assert registry.bindings(app, guild) == []
+        attempts.append(ticket)
+        if len(attempts) == 1:
+            raise RuntimeError("Simulated interrupted publication")
+
+    registry = CampaignRegistry(tmp_path / "registry.sqlite3", rebind=rebind)
+    params = dict(
+        application_id=app,
+        guild_id=guild,
+        owner_id=owner,
+        actor_id=owner,
+        role_id=MANAGED_ROLES[0],
+        role_guild_id=guild,
+        handler_id=owner,
+        interaction_id="123456789012345670",
+        name="North",
+        update_existing=True,
+    )
+    first = registry.register(**params)
+    update = params | {"role_id": other_role, "interaction_id": "123456789012345671"}
+    with pytest.raises(RuntimeError, match="interrupted"):
+        registry.register(**update)
+    assert registry.bindings(app, guild) == []
+    with pytest.raises(CampaignBindingError, match="Retry the previous"):
+        registry.register(**(params | {"interaction_id": "123456789012345672"}))
+    retry = registry.register(**(update | {"interaction_id": "123456789012345673"}))
+    assert retry.id == first.id and retry.role_id == other_role
+    assert attempts == [update["interaction_id"]] * 2
+    assert registry.bindings(app, guild) == [retry]
+
+
 def test_create_appoints_only_the_selected_campaign_facilitator(tmp_path, monkeypatch):
     monkeypatch.setattr(mission_lab, "RUNTIME", tmp_path)
     registry = CampaignRegistry(tmp_path / "campaigns.sqlite3")
@@ -229,7 +267,79 @@ def test_slash_create_verifies_facilitator_from_live_guild_member(tmp_path, monk
     assert registry.bindings(CONFIG.client_id, CONFIG.guild_id)[0].facilitator_id == str(
         selected.id
     )
-    assert "Facilitator appointed" in interaction.followup.send.call_args.args[0]
+    assert "Facilitator selected" in interaction.followup.send.call_args.args[0]
+
+
+def test_named_update_preserves_id_and_replays_by_interaction(tmp_path, monkeypatch):
+    monkeypatch.setattr(mission_lab, "RUNTIME", tmp_path)
+    registry = CampaignRegistry(
+        tmp_path / "campaigns.sqlite3", rebind=mission_lab.rebind_managed_campaign
+    )
+    guild = SimpleNamespace(id=int(CONFIG.guild_id), owner_id=int(CONFIG.handler_user_id))
+    role = SimpleNamespace(id=int(MANAGED_ROLES[0]), guild=guild)
+    elevated_role = SimpleNamespace(id=int(MANAGED_ROLES[1]), guild=guild)
+    channel = SimpleNamespace(id=int(MANAGED_CHANNELS[0]), guild=guild)
+    actor = SimpleNamespace(
+        guild=guild,
+        guild_id=guild.id,
+        user=SimpleNamespace(id=guild.owner_id),
+        application_id=int(CONFIG.client_id),
+        id=123456789012345678,
+    )
+    options = dict(
+        channel=channel, provision=mission_lab.provision_managed_campaign, update_existing=True
+    )
+    prior = create_from_interaction(registry, actor, "North", role, None, **options)
+    new_handler = SimpleNamespace(id=int(CONFIG.invited_user_id), guild=guild, bot=False)
+    selected = SimpleNamespace(
+        id=int(CONFIG.other_user_id), guild=guild, bot=False, get_role=lambda _: elevated_role
+    )
+    actor.id += 1
+    updated = create_from_interaction(
+        registry, actor, " NORTH ", elevated_role, new_handler, facilitator=selected, **options
+    )
+    assert (updated.id, updated.name, updated.role_id) == (
+        prior.id,
+        prior.name,
+        str(elevated_role.id),
+    )
+    assert updated.handler_id == str(new_handler.id) and updated.facilitator_id == str(selected.id)
+    assert registry.bindings(CONFIG.client_id, CONFIG.guild_id) == [updated]
+    assert (
+        create_from_interaction(
+            registry, actor, "North", elevated_role, new_handler, facilitator=selected, **options
+        )
+        == updated
+    )
+    store = mission_lab.open_managed_campaign(updated, initialize=False).store
+    try:
+        from girlframe.services.handler_setup import HandlerService
+
+        with store.engine.connect() as c:
+            assert HandlerService(store).current(c)[1].handler_id == new_handler.id
+            assert activity_facilitator(c, store) == selected.id
+        approve_facilitator(store, new_handler.id, selected.id)
+        actor.id += 1
+        with pytest.raises(CampaignBindingError, match="reviewed appointment"):
+            create_from_interaction(
+                registry,
+                actor,
+                "North",
+                role,
+                SimpleNamespace(id=guild.owner_id, guild=guild, bot=False),
+                **options,
+            )
+        assert registry.bindings(CONFIG.client_id, CONFIG.guild_id) == [updated]
+        actor.id += 1
+        # Blank fields are not replacements; routing changes do not reset native ownership.
+        later = create_from_interaction(registry, actor, "North", role, None, **options)
+        assert (later.id, later.handler_id, later.facilitator_id) == (
+            prior.id,
+            updated.handler_id,
+            updated.facilitator_id,
+        )
+    finally:
+        store.engine.dispose()
 
 
 @pytest.mark.parametrize(

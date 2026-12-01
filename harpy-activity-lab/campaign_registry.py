@@ -1,5 +1,6 @@
 """Bot-owned routing metadata. Character sheets and game state remain in HarpyEngine."""
 
+import json
 import re
 import sqlite3
 from contextlib import closing
@@ -33,8 +34,9 @@ COLUMNS = "id, application_id, guild_id, role_id, handler_id, name"
 
 
 class CampaignRegistry:
-    def __init__(self, path):
+    def __init__(self, path, *, rebind=None):
         self.path = Path(path)
+        self.rebind = rebind
 
     def owns_bot_managed_campaign(self, campaign_id, application_id, guild_id, owner_id):
         with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
@@ -70,6 +72,13 @@ class CampaignRegistry:
             channel = "channel_id" if "channel_id" in columns else "NULL"
             facilitator = "facilitator_id" if "facilitator_id" in columns else "NULL"
             active = " AND replaced_by IS NULL" if "replaced_by" in columns else ""
+            if db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='binding_updates'"
+            ).fetchone():
+                active += (
+                    " AND NOT EXISTS (SELECT 1 FROM binding_updates "
+                    "WHERE campaign_id=bindings.id AND completed=0)"
+                )
             guild = " AND guild_id=?" if guild_id is not None else ""
             rows = db.execute(
                 f"SELECT {COLUMNS}, {channel}, {facilitator} FROM bindings "
@@ -119,6 +128,16 @@ class CampaignRegistry:
         ).hex
         with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            if (
+                db.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='binding_updates'"
+                ).fetchone()
+                and db.execute(
+                    "SELECT 1 FROM binding_updates WHERE campaign_id=? AND completed=0",
+                    (campaign_id,),
+                ).fetchone()
+            ):
+                raise CampaignBindingError("Finish the pending campaign binding update first.")
             columns = {row[1] for row in db.execute("PRAGMA table_info(bindings)")}
             if "replaced_by" not in columns:
                 db.execute("ALTER TABLE bindings ADD COLUMN replaced_by TEXT")
@@ -189,6 +208,8 @@ class CampaignRegistry:
         channel_guild_id=None,
         provision=None,
         facilitator_id=None,
+        update_existing=False,
+        handler_selected=True,
     ):
         # The bot supplies these values from a verified guild interaction.
         if actor_id != owner_id:
@@ -266,6 +287,17 @@ class CampaignRegistry:
                         "This Discord interaction already has a different binding."
                     )
                 return CampaignBinding(*previous[:-1])
+            if update_existing:
+                result = self._update_named(
+                    db,
+                    parameters,
+                    owner_id,
+                    interaction_id,
+                    columns,
+                    handler_selected=handler_selected,
+                )
+                if result is not None:
+                    return result
             identity = uuid5(
                 NAMESPACE_URL, f"harpyengine:activity:{application_id}:{interaction_id}"
             ).hex
@@ -284,3 +316,132 @@ class CampaignRegistry:
             if provision:
                 provision(binding)
         return binding
+
+    def _update_named(self, db, parameters, owner, interaction, columns, *, handler_selected):
+        app, guild, role, handler, name, channel, facilitator = parameters
+        active = " AND replaced_by IS NULL" if "replaced_by" in columns else ""
+        row = db.execute(
+            f"SELECT {COLUMNS},channel_id,facilitator_id,owner_id FROM bindings "
+            f"WHERE application_id=? AND guild_id=? AND name_key=?{active}",
+            (app, guild, name.casefold()),
+        ).fetchone()
+        if row is None:
+            if (
+                db.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='binding_updates'"
+                ).fetchone()
+                and db.execute(
+                    "SELECT 1 FROM binding_updates WHERE application_id=? AND interaction_id=?",
+                    (app, interaction),
+                ).fetchone()
+            ):
+                raise CampaignBindingError(
+                    "This Discord interaction already has a different binding."
+                )
+            return None
+        if row[-1] != owner:
+            raise CampaignBindingError("Only the recorded campaign owner can update this binding.")
+        prior = CampaignBinding(*row[:-1])
+        if channel != prior.channel_id:
+            raise CampaignBindingError("Choose this campaign's existing bound channel.")
+        if self.rebind is None:
+            raise CampaignBindingError("In-place updates are unavailable on this Activity host.")
+        new = CampaignBinding(
+            prior.id,
+            app,
+            guild,
+            role,
+            handler if handler_selected else prior.handler_id,
+            prior.name,
+            channel,
+            facilitator or prior.facilitator_id,
+        )
+        request = json.dumps([prior.id, role, handler if handler_selected else None, facilitator])
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS binding_updates (
+                 campaign_id TEXT NOT NULL, application_id TEXT NOT NULL,
+                 interaction_id TEXT NOT NULL,
+                 request TEXT NOT NULL, completed INTEGER NOT NULL, result TEXT,
+                 PRIMARY KEY(application_id, interaction_id)
+               )"""
+        )
+        db.execute(
+            """CREATE UNIQUE INDEX IF NOT EXISTS one_pending_binding_update
+               ON binding_updates(campaign_id) WHERE completed=0"""
+        )
+        replay = db.execute(
+            """SELECT request,completed,result FROM binding_updates
+               WHERE application_id=? AND interaction_id=?""",
+            (app, interaction),
+        ).fetchone()
+        if replay:
+            if replay[0] != request:
+                raise CampaignBindingError(
+                    "This Discord interaction already has a different binding."
+                )
+            if replay[1]:
+                return CampaignBinding(*json.loads(replay[2]))
+        pending = db.execute(
+            "SELECT interaction_id,request FROM binding_updates "
+            "WHERE campaign_id=? AND completed=0",
+            (prior.id,),
+        ).fetchone()
+        if pending is not None:
+            if pending[1] != request:
+                raise CampaignBindingError(
+                    "Retry the previous binding update before making a new one."
+                )
+            ticket = pending[0]
+        else:
+            ticket = interaction
+            db.execute(
+                "INSERT INTO binding_updates VALUES (?,?,?,?,0,NULL)",
+                (prior.id, app, ticket, request),
+            )
+        db.commit()  # Fence the Activity before touching the campaign database.
+        try:
+            self.rebind(
+                prior,
+                new,
+                int(owner),
+                ticket,
+                handler_selected=handler_selected,
+                facilitator_selected=facilitator is not None,
+            )
+        except CampaignBindingError:
+            # Declined transactions have no campaign-side effects.
+            db.execute(
+                "DELETE FROM binding_updates "
+                "WHERE application_id=? AND interaction_id=? AND completed=0",
+                (app, ticket),
+            )
+            db.commit()
+            raise
+        db.execute("BEGIN IMMEDIATE")
+        completed = db.execute(
+            "SELECT completed,result FROM binding_updates "
+            "WHERE application_id=? AND interaction_id=?",
+            (app, ticket),
+        ).fetchone()
+        if completed is None:
+            raise CampaignBindingError("The binding update could not be verified.")
+        if completed[0]:
+            return CampaignBinding(*json.loads(completed[1]))
+        db.execute(
+            "UPDATE bindings SET role_id=?,handler_id=?,facilitator_id=? WHERE id=?",
+            (new.role_id, new.handler_id, new.facilitator_id, new.id),
+        )
+        outcome = json.dumps(
+            [new.id, app, guild, new.role_id, new.handler_id, new.name, channel, new.facilitator_id]
+        )
+        db.execute(
+            "UPDATE binding_updates SET completed=1,result=? "
+            "WHERE application_id=? AND interaction_id=?",
+            (outcome, app, ticket),
+        )
+        if ticket != interaction:
+            db.execute(
+                "INSERT OR IGNORE INTO binding_updates VALUES (?,?,?,?,1,?)",
+                (prior.id, app, interaction, request, outcome),
+            )
+        return new
