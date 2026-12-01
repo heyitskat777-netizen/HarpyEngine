@@ -563,12 +563,12 @@ dialog:modal {
 #director-trial-dialog { width: min(680px, calc(100vw - 22px)); }
 #director-trial-dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 #director-trial-dialog textarea { width: 100%; min-height: 65px; }
-#enrollment-dialog { width: min(620px, calc(100vw - 22px)); }
+:is(#enrollment-dialog,#ai-enrollment-dialog) { width: min(620px, calc(100vw - 22px)); }
 #handler-enrollment { width: min(620px, calc(100vw - 22px)); }
-#enrollment-dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
-#enrollment-dialog > .record-heading { flex: none; }
-#enrollment-scroll { min-block-size: 0; overflow-y: auto; overscroll-behavior: contain; }
-#enrollment-footer {
+:is(#enrollment-dialog,#ai-enrollment-dialog)[open] { display: flex; flex-direction: column; overflow: hidden; }
+:is(#enrollment-dialog,#ai-enrollment-dialog) > .record-heading { flex: none; }
+:is(#enrollment-scroll,#ai-enrollment-scroll) { min-block-size: 0; overflow-y: auto; overscroll-behavior: contain; }
+:is(#enrollment-footer,#ai-enrollment-footer) {
   display: flex;
   flex: none;
   flex-wrap: wrap;
@@ -578,7 +578,7 @@ dialog:modal {
   border-block-start: 1px solid var(--line);
   background: var(--rail) var(--scanlines);
 }
-#enrollment-footer:has(#enrollment-submit:empty):not(:has(.enrollment-footer-status > :not(:empty))) {
+:is(#enrollment-footer,#ai-enrollment-footer):has(:is(#enrollment-submit,#ai-enrollment-submit):empty):not(:has(.enrollment-footer-status > :not(:empty))) {
   display: none;
 }
 .enrollment-footer-status {
@@ -590,11 +590,11 @@ dialog:modal {
 }
 .enrollment-footer-status > * { margin-block: 0; }
 .enrollment-footer-status > :empty { display: none; }
-#enrollment-submit { margin-inline-start: auto; }
-#enrollment-submit:empty { display: none; }
-#enrollment-submit button { background: var(--key); color: var(--key-ink); }
-#enrollment-errors { padding-inline-start: 1rem; }
-#enrollment-errors button {
+:is(#enrollment-submit,#ai-enrollment-submit) { margin-inline-start: auto; }
+:is(#enrollment-submit,#ai-enrollment-submit):empty { display: none; }
+:is(#enrollment-submit,#ai-enrollment-submit) button { background: var(--key); color: var(--key-ink); }
+:is(#enrollment-errors,#ai-enrollment-errors) { padding-inline-start: 1rem; }
+:is(#enrollment-errors,#ai-enrollment-errors) button {
   border: 0;
   min-height: 0;
   padding: 0;
@@ -603,7 +603,7 @@ dialog:modal {
   background: transparent;
   color: inherit;
 }
-#enrollment-record [aria-invalid="true"] { outline: 2px solid var(--key); outline-offset: 2px; }
+:is(#enrollment-record,#ai-enrollment-record) [aria-invalid="true"] { outline: 2px solid var(--key); outline-offset: 2px; }
 .enrollment-steps { display: flex; flex-wrap: wrap; gap: 4px; }
 .enrollment-steps button { font: 600 12px/1.4 var(--ui-font); }
 .enrollment-steps button[aria-current="step"] { background: var(--key); color: var(--key-ink); }
@@ -659,6 +659,9 @@ dialog:modal {
 #ai-pilot-enrollment select, #ai-pilot-enrollment input:not([type="checkbox"]) { min-block-size: 42px; }
 .ai-pilot-profile-status { margin: 0; color: var(--quiet-ink); font-size: 12px; }
 .ai-pilot-profile-status:empty { display: none; }
+.ai-pilot-intake-row .actions { justify-content: flex-end; }
+#ai-pilot-page-starting-kit :is(fieldset, section, .field) { min-inline-size: 0; }
+#ai-pilot-page-starting-kit .field :is(input, select, textarea) { inline-size: 100%; }
 #ai-pilot-enrollment .enrollment-steps { border-block-end: 1px solid var(--line); padding-block-end: 5px; }
 .ai-pilot-roster :is(ol, li) { min-inline-size: 0; }
 .ai-pilot-roster ol { display: grid; gap: 4px; list-style: none; margin: 0; padding: 0; }
@@ -672,13 +675,13 @@ dialog:modal {
   #ai-pilot-enrollment :is(button, select, input:not([type="checkbox"])) { min-block-size: 44px; }
   #ai-pilot-enrollment .field :is(input, select, textarea) { font-size: 16px; }
 }
-#enrollment-feedback { color: var(--quiet-ink); overflow-wrap: anywhere; }
-#enrollment-feedback:empty { display: none; }
-#enrollment-record > article { margin-block: 12px 0; }
-#enrollment-record section { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 6px; }
-#enrollment-record .field :is(input,select) { width: 100%; min-width: 0; }
-#enrollment-record form button[type="submit"] { background: var(--key); color: var(--key-ink); }
-#enrollment-record section:has(.starting-bond-record .primary) form button[type="submit"] { background: var(--control); color: var(--ink); }
+:is(#enrollment-feedback,#ai-enrollment-feedback) { color: var(--quiet-ink); overflow-wrap: anywhere; }
+:is(#enrollment-feedback,#ai-enrollment-feedback):empty { display: none; }
+:is(#enrollment-record,#ai-enrollment-record) > article { margin-block: 12px 0; }
+:is(#enrollment-record,#ai-enrollment-record) section { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 6px; }
+:is(#enrollment-record,#ai-enrollment-record) .field :is(input,select) { width: 100%; min-width: 0; }
+:is(#enrollment-record,#ai-enrollment-record) form button[type="submit"] { background: var(--key); color: var(--key-ink); }
+:is(#enrollment-record,#ai-enrollment-record) section:has(.starting-bond-record .primary) form button[type="submit"] { background: var(--control); color: var(--ink); }
 .starting-bond-records { display: grid; gap: 4px; margin-block: 8px 12px; }
 .starting-bond-record { border: 1px solid var(--line); border-inline-start: 3px solid var(--key); padding: 6px 8px; }
 .starting-bond-record h3 { font: 600 13px/1.4 var(--mono); margin: 0; }
@@ -686,7 +689,7 @@ dialog:modal {
 .starting-bond-record .actions:not(:empty) { margin-top: 5px; }
 .starting-bond-record button { min-height: 32px; }
 .pilot-bond-panel { border-block-start: 1px solid var(--line); margin-block: 10px; padding-block-start: 8px; }
-#enrollment-identity { margin-bottom: 12px; }
+:is(#enrollment-identity,#ai-enrollment-identity) { margin-bottom: 12px; }
 .enrollment-identity { display: flex; align-items: center; gap: 8px 12px; min-width: 0; }
 .enrollment-identity > div { min-width: 0; overflow-wrap: anywhere; }
 .enrollment-identity :is(h2, p) { margin: 0 0 4px; }

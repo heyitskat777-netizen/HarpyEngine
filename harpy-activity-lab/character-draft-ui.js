@@ -250,6 +250,45 @@ export function renderPlaybookFields(target, form, girl, frame, creation, update
   }
 }
 
+export function renderCreationFields(target, form, girl, frame, creation, updateCreation, changes, redraw,
+  {includePair = true} = {}) {
+  const appearance = section(target, "Appearance");
+  for (const [key, title] of [["frame_name", "Frame name"], ["girl_appearance", "Girl appearance"], ["frame_appearance", "Frame appearance"]]) {
+    text(appearance, title, creation[key], value => updateCreation(key, value), key !== "frame_name");
+  }
+  function assetFields(key, title, names) {
+    const items = creation[key] ?? [];
+    collection(target, title, items, () => {
+      const name = names.find(name => !items.some(item => item.name === name));
+      updateCreation(key, [...items, {name:name ?? ""}]);
+    }, index => updateCreation(key, items.filter((_, i) => i !== index)), (row, item) => {
+      picker(row, title + " name", item.name, named(names), value => { item.name = value ?? ""; redraw(); });
+      text(row, title + " description", item.description, value => { item.description = value; changes(); }, true);
+    }, redraw);
+  }
+  if (girl && (girl !== "BONDED" || creation.girl_assets?.length)) assetFields("girl_assets", "Girl Asset", catalog.playbooks[girl]?.assets ?? []);
+  if (frame) assetFields("frame_assets", "Frame Asset", catalog.playbooks[frame]?.assets ?? []);
+  if (includePair && (girl === "BONDED" || creation.pair_asset_descriptions?.length)) {
+    assetFields("pair_asset_descriptions", "Pair Asset description", catalog.playbooks.BONDED.assets);
+  }
+  if (girl === "MOCKINGBIRD" || creation.void_asset != null) {
+    picker(appearance, "Void-altered Girl Asset", creation.void_asset, named((creation.girl_assets ?? []).map(asset => asset.name)), value => updateCreation("void_asset", value));
+  }
+  const npcRoles = npcRoleText(girl);
+  if (girl) {
+    const npcs = creation.npc_bonds ?? [];
+    collection(target, "NPC Bond", npcs, () => {
+      const slot = npcRoles.findIndex((_, slot) => !npcs.some(npc => npc.slot === slot));
+      updateCreation("npc_bonds", [...npcs, {slot:Math.max(0, slot)}]);
+    }, index => updateCreation("npc_bonds", npcs.filter((_, i) => i !== index)), (row, npc) => {
+      picker(row, "NPC Bond role", npc.slot, numbered(npcRoles), value => { npc.slot = value; redraw(); });
+      text(row, "NPC name", npc.name, value => { npc.name = value; changes(); });
+      text(row, "Feelings about the NPC", npc.feelings, value => { npc.feelings = value; changes(); }, true);
+    }, redraw);
+  }
+  renderPlaybookFields(target, form, girl, frame, creation, updateCreation, changes, redraw);
+}
+
 export function renderDraft(target, draft, download) {
   target.replaceChildren();
   const changes = () => {
@@ -279,39 +318,7 @@ export function renderDraft(target, draft, download) {
   if (catalog.playbooks[girl]?.identities.length) {
     form.append(element("p", `Starting Identity references · ${catalog.playbooks[girl].identities.join(", ")}`));
   }
-  const appearance = section(target, "Appearance");
-  for (const [key, title] of [["frame_name", "Frame name"], ["girl_appearance", "Girl appearance"], ["frame_appearance", "Frame appearance"]]) {
-    text(appearance, title, creation[key], value => updateCreation(key, value), key !== "frame_name");
-  }
-  function assetFields(key, title, names) {
-    const items = creation[key] ?? [];
-    collection(target, title, items, () => {
-      const name = names.find(name => !items.some(item => item.name === name));
-      updateCreation(key, [...items, {name:name ?? ""}]);
-    }, index => updateCreation(key, items.filter((_, i) => i !== index)), (row, item) => {
-      picker(row, title + " name", item.name, named(names), value => { item.name = value ?? ""; redraw(); });
-      text(row, title + " description", item.description, value => { item.description = value; changes(); }, true);
-    }, redraw);
-  }
-  if (girl && (girl !== "BONDED" || creation.girl_assets?.length)) assetFields("girl_assets", "Girl Asset", catalog.playbooks[girl]?.assets ?? []);
-  if (frame) assetFields("frame_assets", "Frame Asset", catalog.playbooks[frame]?.assets ?? []);
-  if (girl === "BONDED" || creation.pair_asset_descriptions?.length) assetFields("pair_asset_descriptions", "Pair Asset description", catalog.playbooks.BONDED.assets);
-  if (girl === "MOCKINGBIRD" || creation.void_asset != null) {
-    picker(appearance, "Void-altered Girl Asset", creation.void_asset, named((creation.girl_assets ?? []).map(asset => asset.name)), value => updateCreation("void_asset", value));
-  }
-  const npcRoles = npcRoleText(girl);
-  if (girl) {
-    const npcs = creation.npc_bonds ?? [];
-    collection(target, "NPC Bond", npcs, () => {
-      const slot = npcRoles.findIndex((_, slot) => !npcs.some(npc => npc.slot === slot));
-      updateCreation("npc_bonds", [...npcs, {slot:Math.max(0, slot)}]);
-    }, index => updateCreation("npc_bonds", npcs.filter((_, i) => i !== index)), (row, npc) => {
-      picker(row, "NPC Bond role", npc.slot, numbered(npcRoles), value => { npc.slot = value; redraw(); });
-      text(row, "NPC name", npc.name, value => { npc.name = value; changes(); });
-      text(row, "Feelings about the NPC", npc.feelings, value => { npc.feelings = value; changes(); }, true);
-    }, redraw);
-  }
-  renderPlaybookFields(target, form, girl, frame, creation, updateCreation, changes, redraw);
+  renderCreationFields(target, form, girl, frame, creation, updateCreation, changes, redraw);
   const notes = section(target, "Personal notes");
   const noteMode = typeof profile.notes === "string" ? "replace" : "preserve";
   picker(notes, "Notes on engine import", noteMode, [["preserve", "Preserve existing engine notes"], ["replace", "Replace or clear engine notes"]], mode => {

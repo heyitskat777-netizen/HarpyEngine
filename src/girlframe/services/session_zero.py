@@ -13,6 +13,7 @@ import sqlalchemy as sa
 from sqlalchemy import Connection
 
 from girlframe.database import tables as t
+from girlframe.engine.ai_pilot_intake import AI_PILOT_ROLE, is_ai_pilot_id
 from girlframe.engine.campaign_opening import (
     DIFFICULTY_DESCRIPTIONS,
     CampaignSeats,
@@ -35,6 +36,7 @@ from girlframe.engine.session_zero import (
 )
 from girlframe.services import campaign_time_history as calendar
 from girlframe.services import session_zero_opening as introduction
+from girlframe.services.ai_pilot_intake import AIPilotIntake
 from girlframe.services.campaign_difficulty import (
     bound_facilitator_record,
     historical_mission,
@@ -217,7 +219,10 @@ class SessionZeroService:
             if (
                 not 2 <= len(members) <= MAX_GROUP
                 or len(set(members)) != len(members)
-                or any(type(x) is not int or not self.handler._member(c, x) for x in members)
+                or any(
+                    type(x) is not int or is_ai_pilot_id(x) or not self.handler._member(c, x)
+                    for x in members
+                )
             ):
                 raise WorkflowError(
                     "Choose the distinct Handler and Pilots who joined the campaign."
@@ -233,7 +238,18 @@ class SessionZeroService:
             if members == current.members:
                 raise WorkflowError("This group is already saved.")
             # A different audience requires fresh opt-in before sharing contributions.
-            return SessionZero(members=members)
+            updated = SessionZero(members=members)
+            if self.store.managed_activity:
+                intake = AIPilotIntake(self)
+                registered = intake.registered(c)
+                pilots = tuple(
+                    seat for uid, seat in intake.seats(current).items() if uid in registered
+                )
+                if pilots:
+                    updated.seats = CampaignSeats(
+                        player_count=updated.human_players, ai_pilots=pilots
+                    )
+            return updated
 
         return self._write(
             viewer,
@@ -676,14 +692,37 @@ class SessionZeroService:
                     )
                 current.starting_scenario = starting_scenario
             status_locked = bool(state.order)
+            proposed_seats = seats if seats is not None else current.seats
+            if proposed_seats is not None and (
+                proposed_seats.player_count != current.human_players
+            ):
+                raise WorkflowError("Match the human player count to the Pilot and Handler seats.")
+            if seats is not None and self.store.managed_activity:
+                intake = AIPilotIntake(self)
+                filed = intake.registered(c).intersection(intake.seats(current))
+                new = intake.seats(current.model_copy(update={"seats": seats}))
+                if not filed <= new.keys():
+                    raise WorkflowError("Keep the registered AI Pilots on the campaign plan.")
+                for owner in filed:
+                    old = intake.seats(current)[owner].portrayal
+                    proposed = new[owner].portrayal
+                    if (
+                        old
+                        and proposed
+                        and (old.girl_playbook, old.frame_playbook)
+                        == (proposed.girl_playbook, proposed.frame_playbook)
+                    ):
+                        continue
+                    raise WorkflowError("Keep the registered AI Pilot's filed Girl and Frame.")
+            ranking_group = self._ranked_pilots(c, current)
             if starting_status is not None:
                 if status_locked:
                     raise WorkflowError("Starting Status was filed when the first pilot activated.")
                 current.starting_status = starting_status
             if (status := current.starting_status) is not None and not status_locked:
-                ranked = self._status_recommendation(c, current.pilots)
+                ranked = self._status_recommendation(c, ranking_group)
                 order_hint = dict.fromkeys(
-                    [*(int(item["owner"]) for item in ranked), *current.pilots]
+                    [*(int(item["owner"]) for item in ranked), *ranking_group]
                 )
                 current.starting_status = status.model_copy(
                     update={
@@ -693,10 +732,11 @@ class SessionZeroService:
                     }
                 )
             order = current.starting_order
-            if order and (len(order) != len(set(order)) or set(order) != set(current.pilots)):
-                raise WorkflowError(
-                    "Choose distinct Ace and Dog pilots from the Session Zero group."
-                )
+            if order and (
+                len(order) != len(set(order))
+                or not set(current.pilots) <= set(order) <= set(ranking_group)
+            ):
+                raise WorkflowError("Choose distinct Ace and Dog pilots from the Cadre.")
             if order:
                 roster = self.handler._roster(c)
                 setup = self.handler.current(c)[1]
@@ -707,9 +747,6 @@ class SessionZeroService:
                     raise WorkflowError(
                         "Princess must start as Ace. Resolve competing Princesses first."
                     )
-            proposed_seats = seats if seats is not None else current.seats
-            if proposed_seats is not None and proposed_seats.player_count != current.human_players:
-                raise WorkflowError("Match the human player count to the Pilot and Handler seats.")
             current.goals = goals.strip()
             current.difficulty = difficulty if difficulty is not None else current.difficulty
             current.plan_proposal = str(uuid4()) if current.goals else None
@@ -743,6 +780,21 @@ class SessionZeroService:
             update,
         )
 
+    def _ranked_pilots(self, c: Connection, plan: SessionZero) -> tuple[int, ...]:
+        if not self.store.managed_activity:
+            return plan.pilots
+        intake = AIPilotIntake(self)
+        return (*plan.pilots, *sorted(intake.registered(c).intersection(intake.seats(plan))))
+
+    def _ai_sheets_ready(self, c: Connection, plan: SessionZero, state: GameState) -> bool:
+        if not self.store.managed_activity:
+            return True
+        intake = AIPilotIntake(self)
+        return all(
+            str(owner) in state.sheets
+            for owner in intake.registered(c).intersection(intake.seats(plan))
+        )
+
     def enrollment_order(
         self, c: Connection, roster: dict[int, dict[str, Any]]
     ) -> tuple[Snowflake, ...] | None:
@@ -751,16 +803,20 @@ class SessionZeroService:
         order = current.starting_order
         if not order:
             return None
+        eligible = set(self._ranked_pilots(c, current))
         if (
             not current.plan_approved
             or not self._active_group(c, current)
             or len(order) != len(set(order))
-            or set(order) != set(current.pilots)
+            or not set(current.pilots) <= set(order) <= eligible
             or any(
                 uid not in roster or roster[uid]["callsign"].casefold() == "recruit"
                 for uid in order
             )
         ):
+            return ()
+        order = (*order[:-1], *sorted(eligible - set(order)), order[-1])
+        if any(uid not in roster for uid in order):
             return ()
         setup = self.handler.current(c)[1]
         princesses = [uid for uid in order if princess_needs_ace(setup, uid, roster[uid])]
@@ -794,6 +850,8 @@ class SessionZeroService:
             else:
                 approvals.discard(viewer.user_id)
             current.plan_approvals = tuple(sorted(approvals))
+            if approve and self.store.managed_activity and current.plan_approved:
+                AIPilotIntake(self).register_approved(c, viewer, key, current)
             return current
 
         return self._write(
@@ -816,6 +874,8 @@ class SessionZeroService:
             raise WorkflowError("The current goals and difficulty still need approval.")
         if any(status != "attached" for status in self._submissions(c, current).values()):
             raise WorkflowError("Every Pilot must attach a current character sheet first.")
+        if not self._ai_sheets_ready(c, current, load_state(c, self.store.campaign_id)):
+            raise WorkflowError("Finish the registered AI Pilots' activation reviews first.")
 
     def complete(
         self,
@@ -1068,6 +1128,7 @@ class SessionZeroService:
                     sa.select(t.members.c.user_id).where(
                         t.members.c.campaign_id == self.store.campaign_id,
                         t.members.c.active.is_(True),
+                        t.members.c.role != AI_PILOT_ROLE,
                     )
                 )
                 result["group_options"] = tuple(
@@ -1096,7 +1157,17 @@ class SessionZeroService:
                     if active and active.character_id
                     else None
                 )
-                ranked = self._status_recommendation(c, current.members)
+                ranked = self._status_recommendation(
+                    c,
+                    (
+                        *current.members,
+                        *(
+                            uid
+                            for uid in self._ranked_pilots(c, current)
+                            if uid not in current.members
+                        ),
+                    ),
+                )
                 status_profiles = {item["owner"]: item["callsign"] for item in ranked}
                 result.update(
                     profile=proposal.model_dump() if proposal else None,
@@ -1115,7 +1186,13 @@ class SessionZeroService:
                     facilitator=current.facilitator,
                     facilitator_only=current.facilitator_only,
                     is_pilot=viewer.user_id in current.pilots,
-                    seats=current.seats.model_dump(mode="json") if current.seats else None,
+                    seats=(
+                        current.seats
+                        if result.get("can_edit_plan") or viewer.user_id == ready
+                        else current.seats.without_starting_kits()
+                    ).model_dump(mode="json")
+                    if current.seats
+                    else None,
                     plan_proposal=current.plan_proposal,
                     plan_approvals=len(
                         set(current.plan_approvers).intersection(current.plan_approvals)
@@ -1148,7 +1225,8 @@ class SessionZeroService:
                     and current.plan_approved
                     and viewer.user_id == self._opening_operator(c, current)
                     and bool(submissions)
-                    and all(value == "attached" for value in submissions.values()),
+                    and all(value == "attached" for value in submissions.values())
+                    and self._ai_sheets_ready(c, current, campaign),
                     can_advance_introduction=record is not None
                     and anchor is not None
                     and anchor[1].position.day < record.first_mission_day
@@ -1159,6 +1237,8 @@ class SessionZeroService:
                     can_generate=bool(submissions)
                     and all(x == "attached" for x in submissions.values()),
                 )
+                if self.store.managed_activity and current.seats and current.seats.ai_pilots:
+                    result["ai_enrollment"] = AIPilotIntake(self).view(c, viewer, current)
             return result
 
     def _worksheet_snapshot(

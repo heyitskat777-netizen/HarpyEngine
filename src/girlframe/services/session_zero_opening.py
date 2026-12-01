@@ -153,7 +153,9 @@ def launch(
         location=location,
         first_mission_day=earliest,
         handler_control=session.handler.control if session.handler is not None else None,
-        seats=session.seats or CampaignSeats(player_count=session.human_players),
+        seats=session.seats.without_starting_kits()
+        if session.seats
+        else CampaignSeats(player_count=session.human_players),
         starting_scenario=starting_scenario,
     )
     store._audit(

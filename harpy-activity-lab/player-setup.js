@@ -1723,14 +1723,16 @@ function enrollmentField(form, path) {
   return typeof name === "string" ? form.elements.namedItem(name) : null;
 }
 
-export function createEnrollment(dialog, trigger, artwork, send, refresh) {
-  const body = dialog.querySelector("#enrollment-record");
-  const scroll = dialog.querySelector("#enrollment-scroll");
-  const identity = dialog.querySelector("#enrollment-identity");
-  const feedback = dialog.querySelector("#enrollment-feedback");
-  const errors = dialog.querySelector("#enrollment-errors");
-  const submits = dialog.querySelector("#enrollment-submit");
-  const recordState = dialog.querySelector("#enrollment-state");
+export function createEnrollment(dialog, trigger, artwork, send, refresh, {aiPilot = false} = {}) {
+  const prefix = aiPilot ? "ai-enrollment-" : "enrollment-";
+  const part = name => dialog.querySelector("#" + prefix + name);
+  const body = part("record");
+  const scroll = part("scroll");
+  const identity = part("identity");
+  const feedback = part("feedback");
+  const errors = part("errors");
+  const submits = part("submit");
+  const recordState = part("state");
   const tabs = [...dialog.querySelectorAll("[data-enrollment-tab]")];
   let sections;
   let primary = {};
@@ -1812,7 +1814,7 @@ export function createEnrollment(dialog, trigger, artwork, send, refresh) {
     if (!state.enrollment) {
       if (dialog.open) {
         dialog.close();
-        document.querySelector('[data-folder="profile"]').click();
+        if (!aiPilot) document.querySelector('[data-folder="profile"]').click();
       }
       return false;
     }
@@ -1832,7 +1834,7 @@ export function createEnrollment(dialog, trigger, artwork, send, refresh) {
     const file = element("div", undefined, "enrollment-identity");
     const personnel = element("div");
     personnel.append(element("h2", state.callsign || "Create pilot"));
-    if (state.callsign) {
+    if (state.callsign && artwork) {
       const preview = element("figure", undefined, "enrollment-portrait");
       const choose = action("Select profile picture", () => {
         artwork.open("pilot", state.enrollment.owner_id, state.enrollment.portrait, state.callsign, updatePortrait);
@@ -1865,12 +1867,17 @@ export function createEnrollment(dialog, trigger, artwork, send, refresh) {
     const wizard = {sections};
     renderPlayerSetup(body, state, send, inboxBonds, wizard);
     sections.bond.append(refreshControl);
+    if (aiPilot && state.creation_choices) {
+      const assignments = element("div");
+      renderEnrollmentChoices(assignments, state.creation_choices, send);
+      sections.review.append(assignments);
+    }
     primary = {};
     for (const [name, panel] of Object.entries(sections)) {
       const form = panel.querySelector("form");
       const submit = form?.querySelector(':scope > button[type="submit"]');
       if (submit) {
-        form.id = "enrollment-" + name + "-form";
+        form.id = prefix + name + "-form";
         submit.setAttribute("form", form.id);
         primary[name] = submit;
       }
@@ -1894,6 +1901,82 @@ export function createEnrollment(dialog, trigger, artwork, send, refresh) {
   }
 
   return {update, saved, open, clearErrors, showErrors};
+}
+
+export async function openAIPilotEnrollment(pilot, activityFetch, changed) {
+  const path = "/api/ai-pilot-enrollment/" + pilot.id;
+  const dialog = document.getElementById("enrollment-dialog").cloneNode(true);
+  dialog.removeAttribute("open");
+  dialog.setAttribute("aria-labelledby", "ai-enrollment-title");
+  for (const node of [dialog, ...dialog.querySelectorAll("[id]")]) node.id = "ai-" + node.id;
+  const part = name => dialog.querySelector("#ai-enrollment-" + name);
+  for (const name of ["record", "identity", "errors", "submit", "feedback"]) part(name).replaceChildren();
+  dialog.querySelector("[data-campaign-safety]").remove();
+  part("choices-link").remove();
+  part("title").textContent = "AI Pilot enrollment";
+  dialog.querySelector("header button").setAttribute("aria-label", "Close AI Pilot enrollment");
+  const feedback = part("feedback");
+  let pending = false;
+  let intent;
+
+  async function read() {
+    const response = await activityFetch(path);
+    const state = await response.json();
+    if (!response.ok) throw new Error(state.error || "AI Pilot file is unavailable.");
+    return state;
+  }
+
+  async function refresh() {
+    const state = await read();
+    if (state.stage === "active") {
+      dialog.close();
+      await changed();
+      return;
+    }
+    wizard.update(state, document.createDocumentFragment());
+  }
+
+  async function send(step, payload) {
+    if (pending) return;
+    const body = JSON.stringify({step, payload});
+    if (intent?.body !== body) intent = {body, key:crypto.randomUUID()};
+    pending = true;
+    part("scroll").inert = part("submit").inert = true;
+    feedback.textContent = "Filing personnel record…";
+    try {
+      const response = await activityFetch(path, {method:"POST", body,
+        headers:{"Content-Type":"application/json", "Idempotency-Key":intent.key}});
+      const result = await response.json();
+      if (!response.ok) {
+        part("scroll").inert = false;
+        wizard.showErrors(result.error || "Personnel record could not be filed.", result.fields);
+        return;
+      }
+      intent = undefined;
+      wizard.saved(step);
+      if (dialog.open) {
+        await refresh();
+        feedback.textContent = "Personnel record filed.";
+      } else {
+        await changed();
+      }
+    } catch (error) {
+      feedback.textContent = error.message;
+    } finally {
+      part("scroll").inert = part("submit").inert = false;
+      pending = false;
+    }
+  }
+
+  const state = await read();
+  if (state.stage === "active") {
+    await changed();
+    return;
+  }
+  const wizard = createEnrollment(dialog, element("button"), null, send, refresh, {aiPilot:true});
+  dialog.addEventListener("close", () => dialog.remove(), {once:true});
+  document.body.append(dialog);
+  wizard.update(state, document.createDocumentFragment());
 }
 
 export function renderPlayerSetup(target, state, send, bondTarget = target, wizard) {
@@ -2209,7 +2292,7 @@ function renderBondComposer(target, setup, send, choices) {
     : "House rule · You can file a second Personal Bond with a different pilot."));
   if (!setup.slots) return;
   if (!setup.targets.length) {
-    if (setup.role !== "Mentor") target.append(element("p", "No eligible pilots. A recipient must have a saved callsign, an available slot, and an unfinished enrollment."));
+    if (setup.role !== "Mentor") target.append(element("p", "No eligible pilots. A recipient needs a saved callsign and an available starting Bond slot. AI pilots can receive a proposal after activation."));
     return;
   }
   const outgoing = form(target, "Propose starting Bond", values => {
@@ -2224,7 +2307,7 @@ function renderBondComposer(target, setup, send, choices) {
     });
   });
   field(outgoing, "recipient", "Recipient", "", [
-    ["", "Select a pilot"], ...setup.targets.map(pilot => [pilot.id, pilot.callsign]),
+    ["", "Select a pilot"], ...setup.targets.map(pilot => [pilot.id, pilot.callsign + (pilot.ai_pilot ? " · AI Pilot" : "")]),
   ]).required = true;
   field(outgoing, "prompt", "Starting prompt", "0", setup.prompts.map((prompt, index) => [index,prompt]));
   input(outgoing, "context", "Bond context (optional)", "", 500, false);

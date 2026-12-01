@@ -94,6 +94,7 @@ from girlframe.database.connection import create_database_engine
 from girlframe.discord_adapter.config import BotPolicy
 from girlframe.engine.rules_registry import Registry
 from girlframe.engine.session_zero import CHARACTER_NOTES_LIMIT, CharacterNotes
+from girlframe.services.ai_pilot_intake import AIPilotIntake
 from girlframe.services.character_direction import DIRECTION_EDIT_LIMIT
 from girlframe.services.handler_setup import HandlerService
 from girlframe.services.ledger import CampaignLedger
@@ -115,6 +116,19 @@ COOKIE = "harpy_lab_session"
 PRESENCE_SECONDS = 90
 MISSION_ROUTE = re.compile(r"/api/mission-offers/([0-9a-f-]{36})/response")
 DM_RECEIPT_ROUTE = re.compile(r"/api/dm-receipts/([0-9a-f]{32})")
+AI_PILOT_ENROLLMENT = re.compile(r"/api/ai-pilot-enrollment/(9[0-9]{18})")
+AI_PILOT_STEPS = frozenset(
+    {
+        "build",
+        "bond",
+        "bond-decision",
+        "bot-enrollment",
+        "creation-choice",
+        "select-bond",
+        "review",
+        "activate",
+    }
+)
 DIRECTOR_ROUTE = re.compile(
     r"/api/director/([0-9a-f-]{36})/([a-z-]{1,35})(?:/([A-Za-z0-9:-]{1,100}))?"
 )
@@ -146,6 +160,7 @@ SETUP_WRITE = (
 )
 SETUP_WRITE_LIMITS = {
     "opening-save": 96_000,
+    "session-zero-plan": 256_000,
     "persona-save": 192_000,
     "persona-notes": 48_000,
     "facilitator-persona-save": 192_000,
@@ -1353,6 +1368,10 @@ def serve(
                 discord_log.warning("Could not file an Inbox DM for a saved Activity record.")
             return receipt
 
+        def ai_pilot_intake(self, campaign):
+            adapter, _ = campaign_opening(campaign, "session-zero")
+            return AIPilotIntake(adapter.session_zero.service)
+
         def dm_recipient_names(self, campaign, viewer):
             return {
                 member["id"]: member["name"] for member in campaign.setup.campaign_members(viewer)
@@ -2518,6 +2537,43 @@ def serve(
                         self.send_json(HTTPStatus.NOT_FOUND, {"error": "Artwork unavailable."})
                 except SignInError as error:
                     self.send_json(error.status, {"error": str(error)})
+            elif campaign.managed and (match := AI_PILOT_ENROLLMENT.fullmatch(path)):
+                try:
+                    _, viewer = self.session()
+                    intake = self.ai_pilot_intake(campaign)
+                    with setup.store.engine.connect() as c:
+                        actor = intake.actor(c, viewer, int(match[1]))
+                    profile = setup.store.draft(actor)
+                    if profile and profile.get("canonical"):
+                        outcome = {
+                            "stage": "active",
+                            "callsign": profile["callsign"],
+                            "sheet": setup.game.sheet(actor),
+                        }
+                    else:
+                        record = setup.view(actor)
+                        fields = (
+                            "stage",
+                            "callsign",
+                            "revision",
+                            "character_revision",
+                            "draft",
+                            "options",
+                            "bond_setup",
+                            "select_starting_bond",
+                            "enrollment",
+                            "bonds",
+                            "bond_history",
+                            "creation_choices",
+                            "review",
+                        )
+                        outcome = {key: record[key] for key in fields if key in record}
+                        outcome["bot_enrollment"] = setup.bot_enrollment.view(actor)
+                    self.send_json(HTTPStatus.OK, outcome)
+                except SignInError as error:
+                    self.send_access_error(error)
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
             elif path == "/api/player-setup":
                 try:
                     _, viewer = self.session()
@@ -2844,6 +2900,50 @@ def serve(
                 campaign.battlefield,
             )
             handler = setup.handler
+            if campaign.managed and (match := AI_PILOT_ENROLLMENT.fullmatch(path)):
+                try:
+                    key = self.headers.get("Idempotency-Key", "")
+                    data = self.read_object(32768, {"step", "payload"})
+                    if not KEY.fullmatch(key) or not isinstance(data["payload"], dict):
+                        raise ValueError
+                    intake, owner = self.ai_pilot_intake(campaign), int(match[1])
+                    viewer = session[1]
+                    step = data["step"]
+                    if not isinstance(step, str):
+                        raise ValueError
+                    with campaign.enrollment_lock:
+                        if step == "register" and not data["payload"]:
+                            record = intake.register(viewer, "ai-pilot:" + key, owner)
+                            setup.bot_enrollment.reconcile(owner=owner)
+                        elif step in AI_PILOT_STEPS:
+                            with setup.store.engine.connect() as c:
+                                actor = intake.actor(c, viewer, owner)
+                            with setup.store.source_guard(lambda c: intake.actor(c, viewer, owner)):
+                                if step in ("review", "activate"):
+                                    setup.bot_enrollment.reconcile(owner=owner)
+                                record = setup.perform(
+                                    actor, "ai-pilot:" + key, step, data["payload"]
+                                )
+                            if step == "bond":
+                                record = self.queue_notice("bond", setup, actor, record)
+                        else:
+                            raise ValueError
+                    self.send_json(HTTPStatus.OK, record)
+                except EnrollmentInputError as error:
+                    self.send_json(
+                        HTTPStatus.CONFLICT if error.conflict else HTTPStatus.BAD_REQUEST,
+                        {"error": str(error), "fields": error.fields},
+                    )
+                except SignInError as error:
+                    self.send_access_error(error)
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
+                except (TypeError, ValueError, UnicodeError):
+                    self.send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "Use the current AI Pilot enrollment form."},
+                    )
+                return
             if campaign.managed and path in (HANDLER_CONTROL_PATH, HANDLER_SPEECH_PATH):
                 try:
                     key = self.headers.get("Idempotency-Key", "")
@@ -3170,6 +3270,17 @@ def serve(
                             )
                             if token := notice.get("dm_receipt"):
                                 result["dm_receipt"] = token
+                    elif route == "session-zero-plan-vote":
+                        with campaign.enrollment_lock:
+                            result = adapter.write(viewer, key, scene, route, data)
+                            if data["approve"]:
+                                intake = AIPilotIntake(adapter.session_zero.service)
+                                with setup.store.engine.connect() as c:
+                                    owners = intake.registered(c).intersection(
+                                        intake.seats(intake.zero._latest(c))
+                                    )
+                                for owner in sorted(owners):
+                                    setup.bot_enrollment.reconcile(owner=owner)
                     else:
                         result = adapter.write(viewer, key, scene, route, data)
                     self.send_json(HTTPStatus.OK, result)

@@ -11,6 +11,7 @@ import sqlalchemy as sa
 from sqlalchemy import Connection
 
 from girlframe.database import tables as t
+from girlframe.engine.ai_pilot_intake import AI_PILOT_ROLE, is_ai_pilot_id
 from girlframe.engine.bonds import PROMPTS, BondProposal, starting_role
 from girlframe.engine.m2 import GameState
 from girlframe.services.handler_setup import HandlerService
@@ -178,17 +179,33 @@ class BondService:
     ) -> str | None:
         if mentor and source in state.sheets:
             return "Mentor Bond intake belongs to a Newgirl still in enrollment."
-        if not mentor and target in state.sheets:
+        ai_target = self._ai_target(connection, int(target))
+        if not mentor and target in state.sheets and not ai_target:
             return "Choose a pilot who is still completing enrollment."
         peers = self._counterparts(open_bonds, source)
         if target in peers:
             return "An active starting proposal exists; review or withdraw it first."
         if len(peers) >= 2 or (
-            target not in state.sheets
+            (target not in state.sheets or ai_target)
             and len(self._counterparts(self._open(connection, target), target) - {source}) >= 2
         ):
             return "Both pilots need an available starting Bond slot."
         return None
+
+    def _ai_target(self, connection: Connection, owner: int) -> bool:
+        return (
+            self.enrollment
+            and self.store.managed_activity
+            and is_ai_pilot_id(owner)
+            and connection.scalar(
+                sa.select(t.members.c.role).where(
+                    t.members.c.campaign_id == self.store.campaign_id,
+                    t.members.c.user_id == str(owner),
+                    t.members.c.active.is_(True),
+                )
+            )
+            == AI_PILOT_ROLE
+        )
 
     def enrollment_options(self, viewer: GuildViewer) -> dict[str, Any]:
         with self.store.engine.connect() as connection:
@@ -207,7 +224,12 @@ class BondService:
                 handler.mentor_for(connection, viewer.user_id) if girl == "NEWGIRL" else None
             )
             targets = [
-                {"id": str(uid), "callsign": profile["callsign"], "revision": profile["revision"]}
+                {
+                    "id": str(uid),
+                    "callsign": profile["callsign"],
+                    "revision": profile["revision"],
+                    **({"ai_pilot": True} if self._ai_target(connection, uid) else {}),
+                }
                 for uid, profile in profiles.items()
                 if uid != viewer.user_id
                 and (
@@ -292,21 +314,33 @@ class BondService:
             event = self.store._audit(
                 connection, viewer.user_id, key, "character.bond_proposed", result
             )
-            connection.execute(
-                t.bond_revisions.insert().values(
-                    campaign_id=self.store.campaign_id,
-                    **result,
-                    source_id=source,
-                    target_id=target,
-                    source_revision=source_revision,
-                    target_revision=target_revision,
-                    girl_playbook=girl,
-                    mentor_assignment_id=assignment.assignment_id if assignment else None,
-                    prompt=proposal.prompt,
-                    context=proposal.context,
-                    event_id=event,
-                )
+            fields = dict(
+                campaign_id=self.store.campaign_id,
+                source_id=source,
+                target_id=target,
+                source_revision=source_revision,
+                target_revision=target_revision,
+                girl_playbook=girl,
+                mentor_assignment_id=assignment.assignment_id if assignment else None,
+                prompt=proposal.prompt,
+                context=proposal.context,
             )
+            connection.execute(t.bond_revisions.insert().values(**fields, **result, event_id=event))
+            if self._ai_target(connection, proposal.target_id):
+                # The controlled AI seat countersigns its own proposal side. No human
+                # is impersonated and the sender still selects the accepted Bond.
+                result = result | {"revision": 2, "state": "accepted"}
+                event = self.store._audit(
+                    connection,
+                    proposal.target_id,
+                    key,
+                    "character.bond_decided",
+                    result,
+                    event_index=1,
+                )
+                connection.execute(
+                    t.bond_revisions.insert().values(**fields, **result, event_id=event)
+                )
             return result
 
         return self.store._write(

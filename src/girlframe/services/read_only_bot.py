@@ -17,6 +17,7 @@ class GuildViewer:
     is_administrator: bool
     role_ids: frozenset[int] = frozenset()
     activity_review: bool = False
+    ai_pilot: bool = False
 
 
 class CommandDenied(RuntimeError):

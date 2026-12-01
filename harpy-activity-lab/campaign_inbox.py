@@ -13,6 +13,7 @@ from uuid import UUID
 import discord
 from sqlalchemy.exc import SQLAlchemyError
 
+from girlframe.engine.ai_pilot_intake import is_ai_pilot_id
 from girlframe.services.m3_handler_creation import HandlerCreationService
 from girlframe.services.onboarding import WorkflowError
 
@@ -112,6 +113,7 @@ class InboxNotices:
                         "skipped" if first else None,
                     )
                     for kind, record, recipient in items
+                    if not is_ai_pilot_id(int(recipient))
                 ),
             )
 
@@ -127,6 +129,7 @@ class InboxNotices:
                 (
                     (str(campaign), kind, record, str(recipient), stamp, stamp)
                     for recipient in recipients
+                    if not is_ai_pilot_id(int(recipient))
                 ),
             )
 

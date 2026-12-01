@@ -2,8 +2,9 @@
 
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, Field, field_validator
+from pydantic import AfterValidator, Field, field_validator, model_validator
 
+from girlframe.engine.creation import CreationDraft
 from girlframe.engine.identity import Snowflake
 from girlframe.engine.m2 import Model
 from girlframe.engine.m3_strain import StartingScenario
@@ -31,11 +32,43 @@ class PlannedAIPilot(Model):
     callsign: Annotated[str, Field(max_length=100), AfterValidator(_trim_callsign)]
     concept: str = Field(default="", max_length=400)
     portrayal: PilotPortrayal | None = Field(default=None, exclude_if=lambda x: x is None)
+    creation: CreationDraft | None = Field(default=None, exclude_if=lambda x: x is None)
+
+    @model_validator(mode="after")
+    def validate_kit(self) -> "PlannedAIPilot":
+        draft = self.creation
+        if draft is None:
+            return self
+        if self.portrayal is None or (draft.girl_playbook, draft.frame_playbook) != (
+            self.portrayal.girl_playbook,
+            self.portrayal.frame_playbook,
+        ):
+            raise ValueError("Match the starting kit to the selected Girl and Frame.")
+        if (
+            draft.shared_tokens
+            or draft.pair_source_token is not None
+            or draft.pair_asset_descriptions
+            or draft.prior_missions
+            or draft.cadre_discussed
+            or draft.starting_bond_id is not None
+            or draft.additional_starting_bond_id is not None
+        ):
+            raise ValueError("File shared starting choices through the pilot's enrollment.")
+        return self
 
 
 class CampaignSeats(Model):
     player_count: int = Field(ge=1, le=15)
     ai_pilots: tuple[PlannedAIPilot, ...] = Field(default=(), max_length=15)
+
+    def without_starting_kits(self) -> "CampaignSeats":
+        return self.model_copy(
+            update={
+                "ai_pilots": tuple(
+                    pilot.model_copy(update={"creation": None}) for pilot in self.ai_pilots
+                )
+            }
+        )
 
     @field_validator("ai_pilots")
     @classmethod

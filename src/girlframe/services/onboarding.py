@@ -18,6 +18,7 @@ from sqlalchemy import Connection, Engine
 
 from girlframe.database import tables as t
 from girlframe.discord_adapter.config import BotPolicy
+from girlframe.engine.ai_pilot_intake import AI_PILOT_ROLE, is_ai_pilot_id
 from girlframe.engine.drafts import DraftInput
 from girlframe.engine.playbooks import FRAME_TYPES, GIRL_TYPES, normalize_frame_fields
 from girlframe.services.read_only_bot import GuildViewer
@@ -60,6 +61,10 @@ class OnboardingStore:
 
     def guild_member(self, viewer: GuildViewer) -> None:
         if viewer.guild_id != self.policy.guild_id or not viewer.is_member or viewer.user_id <= 0:
+            raise WorkflowError("This action is unavailable here.")
+        if is_ai_pilot_id(viewer.user_id) != viewer.ai_pilot or (
+            viewer.ai_pilot and not self.managed_activity
+        ):
             raise WorkflowError("This action is unavailable here.")
 
     def administrator(self, viewer: GuildViewer) -> None:
@@ -216,7 +221,9 @@ class OnboardingStore:
 
         return self._write(viewer, key, "campaign.joined", {}, operation)
 
-    def _join_member(self, connection: Connection, owner: int) -> None:
+    def _join_member(self, connection: Connection, owner: int, *, role: str = "player") -> None:
+        if is_ai_pilot_id(owner) != (role == AI_PILOT_ROLE):
+            raise WorkflowError("Register AI Pilots through the approved campaign plan.")
         user = str(owner)
         if not connection.execute(
             sa.select(t.principals).where(t.principals.c.user_id == user)
@@ -227,15 +234,15 @@ class OnboardingStore:
                 )
             )
         found = connection.execute(
-            sa.select(t.members.c.active).where(
+            sa.select(t.members.c.active, t.members.c.role).where(
                 t.members.c.campaign_id == self.campaign_id, t.members.c.user_id == user
             )
         ).first()
         if found is None:
             connection.execute(
-                t.members.insert().values(campaign_id=self.campaign_id, user_id=user, role="player")
+                t.members.insert().values(campaign_id=self.campaign_id, user_id=user, role=role)
             )
-        elif not found.active:
+        elif not found.active or (role == AI_PILOT_ROLE and found.role != role):
             raise WorkflowError("Campaign membership is inactive. Contact the administrator.")
 
     def _membership(self, connection: Connection, viewer: GuildViewer) -> None:
@@ -245,6 +252,7 @@ class OnboardingStore:
                 t.members.c.campaign_id == self.campaign_id,
                 t.members.c.user_id == str(viewer.user_id),
                 t.members.c.active.is_(True),
+                *((t.members.c.role == AI_PILOT_ROLE,) if viewer.ai_pilot else ()),
             )
         ).first():
             raise WorkflowError("Join this campaign before creating or viewing sheets.")
@@ -349,6 +357,8 @@ class OnboardingStore:
     def _enqueue_sync(
         self, connection: Connection, owner: int, revision: int, draft: DraftInput
     ) -> None:
+        if is_ai_pilot_id(owner):
+            return
         where = (
             t.character_sync.c.campaign_id == self.campaign_id,
             t.character_sync.c.user_id == str(owner),

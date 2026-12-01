@@ -5,6 +5,7 @@ from typing import Any, cast
 
 from pydantic import TypeAdapter
 
+from girlframe.engine.ai_pilot_intake import frame_kit, girl_kit
 from girlframe.engine.campaign_opening import DIFFICULTIES, CampaignSeats, Difficulty
 from girlframe.engine.identity import Snowflake
 from girlframe.engine.m3_handler_state import PLAYBOOKS
@@ -100,6 +101,8 @@ class SessionZeroDesk:
                 "portrayals": tuple(item.model_dump(mode="json") for item in PILOT_PORTRAYALS),
                 "girl_types": GIRL_TYPES,
                 "frame_types": FRAME_TYPES,
+                "girl_kits": {key: [girl_kit(key, i) for i in range(3)] for key in GIRL_TYPES},
+                "frame_kits": {key: [frame_kit(key, i) for i in range(3)] for key in FRAME_TYPES},
             }
         return state
 
