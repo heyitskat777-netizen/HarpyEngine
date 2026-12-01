@@ -10,9 +10,12 @@ from activity_campaign_archive import REGISTRY, export_campaign, import_campaign
 from activity_records import ActivityRecords
 from discord_test_host import CONFIG, IDENTITIES, MANAGED_CHANNELS
 from test_artwork_activity import offline_activity, request, sign_in
+from test_managed_session_zero import file_fixture_appointment
 
 
-def test_restore_one_campaign_preserves_session_zero_and_private_activity_history(tmp_path):
+def test_restore_one_campaign_preserves_session_zero_and_private_activity_history(
+    tmp_path, monkeypatch
+):
     original, restored = tmp_path / "original", tmp_path / "restored"
     archive = tmp_path / "campaign.zip"
     with offline_activity(original, "--bound-roster", "--managed-campaigns") as host:
@@ -39,8 +42,12 @@ def test_restore_one_campaign_preserves_session_zero_and_private_activity_histor
             host, base + "-propose" + query, handler, {"revision": revision, "profile": profile}
         )
         proposal = request(host, base + query, handler)["proposal"]
+        appointment = file_fixture_appointment(original, monkeypatch, north, pm)
         request(
-            host, base + "-handler-vote" + query, pilot, {"proposal": proposal, "approve": True}
+            host,
+            base + "-handler-vote" + query,
+            pilot,
+            {"proposal": proposal, "approve": True, "appointment": appointment},
         )
         expected = request(host, base + query, pilot)
         request(host, f"/api/player-setup?campaign={south}", handler)

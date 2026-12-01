@@ -2154,7 +2154,9 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         revision, members: choices.filter(x => x.input.checked).map(x => x.id),
       }));
     }
-    if (!state.in_group) return;
+    if (!open && !state.bot_managed && state.handler_review?.status === "unassigned") {
+      row.append(element("p", "No Facilitator is assigned. Ask the campaign owner to run /activity-campaign create with the existing name, channel and role, and select a human Facilitator."));
+    }
     if (profile && !state.bot_managed) {
       const handler = card(row, "Handler");
       handler.append(
@@ -2164,13 +2166,25 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         element("p", profile.appearance), element("p", profile.personality),
       );
       if (!open) {
-        handler.append(element("p", state.approvals + "/" + state.members.length + " approvals"));
-        vote(handler, "the Handler", "session-zero-handler-vote", state.proposal, state.own_approval);
+        const review = state.handler_review;
+        if (review) {
+          if (review.status !== "unassigned") handler.append(element("p", review.status === "approved"
+            ? "Approved by Facilitator" : "Awaiting Facilitator approval"));
+          if (review.can_decide) sessionZeroSave(handler,
+            review.status === "approved" ? "Withdraw Handler approval" : "Approve Handler proposal",
+            "session-zero-handler-vote", () => ({
+              proposal: state.proposal, appointment: review.appointment, approve: review.status !== "approved",
+            }));
+        } else {
+          handler.append(element("p", state.approvals + "/" + state.members.length + " approvals"));
+          vote(handler, "the Handler", "session-zero-handler-vote", state.proposal, state.own_approval);
+        }
         if (state.can_appoint) sessionZeroSave(handler, "Appoint approved Handler", "session-zero-appoint", () => ({
           setup_revision: state.setup_revision, proposal: state.proposal, nominee: state.nominee,
         }));
       }
     }
+    if (!state.in_group) return;
     if (!open && !state.bot_managed) {
       const panel = timeForm(row, profile ? "Edit Handler proposal" : "Propose the Handler");
       const options = state.appointed ? [state.appointed] : state.members;
@@ -4364,7 +4378,8 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     if (nativeHandler) renderNativeHandler(nativeHandler);
     if (canon) renderCanon(canon, time?.scenes?.find(booking => booking.id === scene));
     renderMissionDrafts(missionDrafts, canon?.[2], time?.handler_controls?.pilots);
-    if (sessionZero && (sessionZero.owner_preview || sessionZero.can_set_group || sessionZero.in_group)) renderSessionZero(sessionZero);
+    if (sessionZero && (sessionZero.owner_preview || sessionZero.can_set_group ||
+        sessionZero.in_group || sessionZero.handler_review?.can_decide)) renderSessionZero(sessionZero);
     if (opening) renderOpening(opening);
     if (brief?.launched) renderBrief(brief);
     if (persona) renderPersona(persona, sessionZero?.handler_ready === sessionZero?.viewer

@@ -140,10 +140,17 @@ def file_setup(binding):
             personality="Patient",
         ),
     )
-    proposal = zero.view(old)["proposal"]
-    for uid in (PILOT, OWNER, REVIEWER):
-        zero.decide(viewer(uid), f"setup-vote-{uid}", proposal, approve=True)
-    zero.goals(old, "setup-plan", 5, "File the inspection.", facilitator=OWNER)
+    view = zero.view(viewer(OWNER))
+    zero.decide(
+        viewer(OWNER),
+        "setup-vote",
+        view["proposal"],
+        approve=True,
+        appointment=view["handler_review"]["appointment"],
+    )
+    zero.goals(
+        old, "setup-plan", zero.view(old)["revision"], "File the inspection.", facilitator=OWNER
+    )
     zero.decide_plan(viewer(OWNER), "approve-plan", zero.view(old)["plan_proposal"], approve=True)
     return store
 
@@ -264,7 +271,10 @@ async def test_cost_of_victory_transfer_preserves_campaign_and_changes_activity_
                     == 1
                 )
             assert store.draft(viewer(REVIEWER))["notes"] == PRIVATE
-            zero = SessionZeroService(store).view(viewer(REVIEWER))
+            zero_service = SessionZeroService(store)
+            with store.engine.connect() as connection:
+                assert zero_service._latest(connection).handler_approval is None
+            zero = zero_service.view(viewer(REVIEWER))
             assert not zero["approved"] and not zero["plan_approved"] and not zero["profile"]
             assert zero["facilitator"] == OWNER and zero["goals"] == "File the inspection."
         finally:

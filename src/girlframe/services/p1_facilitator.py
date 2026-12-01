@@ -19,12 +19,12 @@ from girlframe.services.read_only_bot import GuildViewer
 UNLISTED_ACTION = "activity.unlisted_action"
 
 
-def configured(game: GameService, c: Connection) -> rules.Recipient | None:
+def explicit_facilitator(c: Connection, campaign: str) -> rules.Recipient | None:
     body = (
         c.execute(
             sa.select(t.events.c.id, t.events.c.payload_json)
             .where(
-                t.events.c.campaign_id == game.store.campaign_id,
+                t.events.c.campaign_id == campaign,
                 t.events.c.kind == "p1.facilitator_configured",
             )
             .order_by(t.events.c.seq.desc())
@@ -34,6 +34,13 @@ def configured(game: GameService, c: Connection) -> rules.Recipient | None:
         .first()
     )
     if body is None:
+        return None
+    value = json.loads(body["payload_json"])
+    return rules.Recipient(kind=value["recipient_kind"], id=value["recipient_id"], event=body["id"])
+
+
+def configured(game: GameService, c: Connection) -> rules.Recipient | None:
+    if (explicit := explicit_facilitator(c, game.store.campaign_id)) is None:
         from girlframe.services.campaign_difficulty import bound_facilitator_record, opening_record
         from girlframe.services.session_zero import SessionZeroService
 
@@ -60,8 +67,7 @@ def configured(game: GameService, c: Connection) -> rules.Recipient | None:
         if bound is not None:
             return rules.Recipient(kind="user", id=bound[0], event=bound[1])
         return None
-    value = json.loads(body["payload_json"])
-    return rules.Recipient(kind=value["recipient_kind"], id=value["recipient_id"], event=body["id"])
+    return explicit
 
 
 def recipient_is(viewer: GuildViewer, recipient: rules.Recipient | None) -> bool:
