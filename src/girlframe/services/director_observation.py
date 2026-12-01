@@ -64,7 +64,7 @@ class DirectorObservationService:
         self.facilitator_id = facilitator_id
 
     def facilitator(self, c: Connection) -> int | None:
-        return review_facilitator(c, self.store.campaign_id, self.facilitator_id)
+        return review_facilitator(c, self.store, self.facilitator_id)
 
     def _check_activity_reviewer(self, c: Connection, viewer: GuildViewer) -> None:
         if viewer.activity_review and (
@@ -102,8 +102,12 @@ class DirectorObservationService:
         self.store.administrator(viewer)
         with self.store.engine.connect() as c:
             self.game.authorize(c, viewer, game=False)
-            self._check_activity_reviewer(c, viewer)
+            self._check_activity_settings_owner(c, viewer)
             return self._activity_policy(c)
+
+    def _check_activity_settings_owner(self, c: Connection, viewer: GuildViewer) -> None:
+        if self.reviewed_activity_trial and viewer.user_id != self.facilitator(c):
+            raise WorkflowError("AI settings belong to the approved campaign facilitator.")
 
     def configure_activity(
         self, viewer: GuildViewer, key: str, revision: int, enabled: bool
@@ -115,7 +119,7 @@ class DirectorObservationService:
         def authorize(c: Connection) -> None:
             self.store.administrator(viewer)
             self.game.authorize(c, viewer, game=False)
-            self._check_activity_reviewer(c, viewer)
+            self._check_activity_settings_owner(c, viewer)
 
         def operation(c: Connection) -> dict[str, Any]:
             current = self._activity_policy(c)
@@ -198,7 +202,7 @@ class DirectorObservationService:
                 participant_only
                 or not viewer.activity_review
                 or not self.store.policy.allow_guild_administrators
-                or viewer.user_id != review_facilitator(c, self.store.campaign_id)
+                or viewer.user_id != review_facilitator(c, self.store)
             )
         ):
             raise WorkflowError("SCENE_UNAVAILABLE: join this scene before accessing observations.")

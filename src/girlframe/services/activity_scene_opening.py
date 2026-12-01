@@ -49,7 +49,7 @@ class ActivitySceneOpening:
             self.observer._check_activity_reviewer(c, viewer)
         fallback = self.store.policy.canon_facilitator_id or self.facilitator_id
         assigned = (
-            review_facilitator(c, self.store.campaign_id, fallback)
+            review_facilitator(c, self.store, fallback)
             if self.observer.reviewed_activity_trial
             else fallback
         )

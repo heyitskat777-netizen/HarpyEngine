@@ -4166,7 +4166,8 @@ export function mountActivityAISetup(parent, activityFetch, openReview) {
     incomplete: "The provider returned an incomplete response",
     invalid_response: "The response did not match the expected format",
     unavailable: "The provider request failed",
-    attempt_limit: "The process has reached its attempt limit",
+    attempt_limit: "This campaign has reached its daily attempt limit",
+    host_attempt_limit: "The Activity host has reached its daily attempt limit",
   };
   const providerUrl = "/api/activity/ai-provider";
 
@@ -4181,7 +4182,17 @@ export function mountActivityAISetup(parent, activityFetch, openReview) {
       form.append(label);
       inputs.set(role, input);
     }
-    const save = element("button", "Save model selection");
+    const limits = new Map();
+    for (const [name, text, min, max] of [
+      ["attempts", "Campaign attempts per day (UTC)", 1, 1000],
+      ["output_tokens", "Maximum output tokens per call", 128, 8000],
+    ]) {
+      const [label, input] = field(text, String(selection.limits[name]));
+      Object.assign(input, {type: "number", min, max, required: true});
+      form.append(label);
+      limits.set(name, input);
+    }
+    const save = element("button", "Save model selection and limits");
     save.type = "submit";
     form.append(element("p", "Leave AI Pilots or Director blank to disable that role's model."), save);
     let previous;
@@ -4190,7 +4201,10 @@ export function mountActivityAISetup(parent, activityFetch, openReview) {
       event.preventDefault();
       if (testing) return;
       const models = Object.fromEntries([...inputs].map(([role, input]) => [role, input.value.trim()]));
-      const body = JSON.stringify({revision: selection.revision, models});
+      const body = JSON.stringify({
+        revision: selection.revision, models,
+        limits: Object.fromEntries([...limits].map(([name, input]) => [name, input.valueAsNumber])),
+      });
       if (body !== previous) {
         previous = body;
         key = crypto.randomUUID();
@@ -4203,7 +4217,7 @@ export function mountActivityAISetup(parent, activityFetch, openReview) {
           body,
         });
         renderSetup(result);
-        providerStatus.textContent = "Model selection saved.";
+        providerStatus.textContent = "Model selection and limits saved.";
       } catch (error) {
         providerStatus.textContent = error.message;
       } finally {
@@ -4222,16 +4236,17 @@ export function mountActivityAISetup(parent, activityFetch, openReview) {
       entries.get(config.model).labels.push(roleLabels[role]);
     }
     providerBody.append(element("p", "A connection check sends a synthetic request and uses API credits."));
-    const modelVariables = {handler: "HANDLER", pilot: "PILOT", director: "DIRECTOR"};
+    const {attempts, attempt_limit: limit} = view.usage;
+    const reachedLimit = attempts !== null && attempts >= limit;
+    providerBody.append(element("p", attempts === null
+      ? "Campaign usage is unavailable."
+      : attempts + " of " + limit + " campaign attempts used today (UTC)."));
     for (const [role, config] of Object.entries(view.roles)) {
-      if (!config) providerBody.append(element("p", roleLabels[role] + " · No model configured on the host (" +
-        "GIRLFRAME_ACTIVITY_" + modelVariables[role] + "_MODEL)"));
+      if (!config) providerBody.append(element("p", roleLabels[role] + " · No model selected"));
     }
     for (const {role, config, labels} of entries.values()) {
       const row = element("section");
       row.append(element("h3", labels.join(" · ")), element("p", config.model));
-      const reachedLimit = config.attempts >= config.attempt_limit;
-      row.append(element("p", config.attempts + " of " + config.attempt_limit + " attempts used this run"));
       if (config.reported_usage_calls) {
         row.append(element("p", "Reported tokens · " + config.input_tokens + " input · " + config.output_tokens + " output"));
       }
@@ -4295,15 +4310,12 @@ export function mountActivityAISetup(parent, activityFetch, openReview) {
       setup.append(element("p", "Facilitator setup status · Read only"));
       setup.append(campaignFacts([
         ["Model provider", view.configured ? "Configured" : "Unconfigured"],
-        ...(view.configured ? [["Handler model", view.handler_model], ["AI assistance", view.ai_on ? "On" : "Off"]] : []),
+        ...(view.configured ? [["AI assistance", view.ai_on ? "On" : "Off"]] : []),
       ]));
     } else if (!view.configured) {
       setup.append(element("p", "Model connection needs server setup."),
-        element("pre", [
-          "GIRLFRAME_ACTIVITY_AI_CAMPAIGN=" + view.campaign_id,
-          "GIRLFRAME_ACTIVITY_HANDLER_MODEL=<OpenAI model ID>",
-        ].join("\n")),
-        element("p", "Set these on the Activity host. Add OPENAI_API_KEY to the host’s secrets, then restart the test Activity."));
+        element("pre", "GIRLFRAME_ACTIVITY_AI_CAMPAIGNS=" + view.campaign_id + ",…"),
+        element("p", "Ask the Activity host operator to add this UUID to the existing list. OPENAI_API_KEY stays on the host. AI remains off until approved here."));
     } else if (!view.provider) {
       setup.append(element("p", "Server configured. The facilitator can manage AI after the group approves the Session Zero plan."));
     } else {

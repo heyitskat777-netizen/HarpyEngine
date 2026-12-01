@@ -46,7 +46,7 @@ if Path(girlframe.__file__).resolve().parent != ENGINE / "src" / "girlframe":
     raise RuntimeError("The imported HarpyEngine does not match the selected Activity engine.")
 
 import sqlalchemy as sa
-from activity_ai_trial import ActivityAITrial
+from activity_ai_trial import ActivityAIHost, ActivityAITrial
 from activity_artwork import ARTWORK, CATALOG, artwork_bytes
 from activity_introduction import INTRO_WRITES, ActivityIntroduction
 from activity_maintenance import (
@@ -690,6 +690,7 @@ class ActivityCampaign:
     presence: dict[str, float] = field(default_factory=dict)
     discord_names: dict[str, str] = field(default_factory=dict)
     reviewed_director: P2Scene | None = None
+    ai_trial: ActivityAITrial | None = None
     managed: bool = False
     work_lock: RLock = field(default_factory=RLock)
     worker: tuple | None = None
@@ -966,11 +967,8 @@ def serve(
 
     def paired_ai_ready(campaign):
         store = campaign.setup.game.store
-        if (
-            ai_trial is None
-            or campaign.reviewed_director is None
-            or ai_trial.campaign != store.campaign_id
-        ):
+        ai_trial = campaign.ai_trial
+        if ai_trial is None or campaign.reviewed_director is None:
             return False
         with store.engine.connect() as connection:
             models = ai_trial.model_selection(connection)["models"]
@@ -978,8 +976,9 @@ def serve(
 
     def introduction_flow(campaign, adapter):
         store = campaign.setup.store
+        ai_trial = campaign.ai_trial
         provider = None
-        if ai_trial is not None and ai_trial.campaign == store.campaign_id:
+        if ai_trial is not None and campaign.reviewed_director.ai_enabled():
 
             def provider(instructions, packet, result_type):
                 return ai_trial.generate_introduction(store, instructions, packet, result_type)
@@ -1022,28 +1021,33 @@ def serve(
         # Keep the existing home's outbox if the same Activity is upgraded in place.
         namespace = f"{discord.config.client_id}-{discord.config.guild_id or 'multi-server'}"
         inbox_notices = InboxNotices(RUNTIME / f"activity-inbox-notices-{namespace}.sqlite3")
-    ai_trial = None
+    ai_host = ActivityAIHost({})
     if discord and catalog:
         try:
-            ai_trial = ActivityAITrial.from_environment()
+            ai_host = ActivityAIHost.from_environment(RUNTIME / "activity-ai-usage.sqlite3")
         except ValueError:
             print(
                 "Reviewed AI is disabled. Check the Activity AI environment settings.",
                 file=sys.stderr,
             )
+
+    def bind_ai(campaign):
+        campaign.ai_trial = ai_host.for_campaign(campaign.service.store.campaign_id)
+        if campaign.ai_trial:
+            campaign.reviewed_director = campaign.ai_trial.adapter(
+                campaign.setup.game,
+                opening_channel=SCENE,
+                setup=campaign.setup,
+                battlefield=campaign.battlefield,
+            )
+
     runtime_lock = Lock()
     runtimes = {}
     if campaign_roles_only and catalog and default is not None:
         for binding in catalog.bindings(discord.config.client_id, discord.config.guild_id):
             if str(UUID(binding.id)) == str(service.store.campaign_id):
                 default.managed = True
-                if ai_trial and ai_trial.campaign == service.store.campaign_id:
-                    default.reviewed_director = ai_trial.adapter(
-                        setup.game,
-                        opening_channel=SCENE,
-                        setup=setup,
-                        battlefield=default.battlefield,
-                    )
+                bind_ai(default)
                 runtimes[binding.id] = default
     workers = []
     shutting_down = False
@@ -1230,10 +1234,7 @@ def serve(
                     from director_trial import campaign_training
 
                     runtime.training = campaign_training(managed, gm)
-                if ai_trial and ai_trial.campaign == managed.store.campaign_id:
-                    runtime.reviewed_director = ai_trial.adapter(
-                        players.game, opening_channel=SCENE, setup=players, battlefield=arena
-                    )
+                bind_ai(runtime)
                 runtime.worker = players.scene_plays.start_worker(
                     work_lock=runtime.work_lock, activity_work=guarded_work
                 )
@@ -1476,15 +1477,8 @@ def serve(
                 "scene-alternate-choices",
                 "scene-alternate-battles",
             }
-            trial_access = (
-                ai_trial
-                and selected == UUID(ai_trial.campaign).hex
-                and (
-                    path in ("/api/activity/review-scenes", "/api/activity/ai-provider")
-                    or (
-                        scene_route and (self.command == "POST" or scene_route[2] in private_review)
-                    )
-                )
+            trial_access = path in ("/api/activity/review-scenes", "/api/activity/ai-provider") or (
+                scene_route and (self.command == "POST" or scene_route[2] in private_review)
             )
             session_zero = (
                 path.startswith(SESSION_ZERO_PATH)
@@ -1862,6 +1856,7 @@ def serve(
                 raise SignInError(HTTPStatus.NOT_FOUND, "AI setup requires a managed campaign.")
             game = campaign.setup.game
             campaign_id = game.store.campaign_id
+            ai_trial = campaign.ai_trial
             configured = ai_trial is not None and campaign.reviewed_director is not None
             with game.store.engine.connect() as connection:
                 game.authorize(connection, viewer, game=False)
@@ -1879,8 +1874,7 @@ def serve(
                                 "setup_preview": True,
                                 "configured": configured,
                             }
-                            if model_selection is not None:
-                                preview["handler_model"] = model_selection["models"]["handler"]
+                            if configured:
                                 observer = campaign.reviewed_director.session.observer
                                 preview["ai_on"] = (
                                     facilitator is not None
@@ -1902,6 +1896,7 @@ def serve(
             }
 
         def ai_provider(self, campaign, viewer):
+            ai_trial = campaign.ai_trial
             if ai_trial is None or campaign.reviewed_director is None:
                 raise SignInError(HTTPStatus.NOT_FOUND, "AI provider controls are unavailable.")
             try:
@@ -2129,7 +2124,7 @@ def serve(
                         "bound_roster": bound_roster,
                         "director_scene": director_scene,
                         "activity_shadow": p2_shadow_readiness,
-                        "reviewed_ai_trial": ai_trial is not None,
+                        "reviewed_ai_trial": bool(ai_host.campaigns),
                         "campaign_setup": catalog is not None,
                         "campaign_switcher": catalog is not None,
                         "director_trial": director is not None,
@@ -3149,7 +3144,12 @@ def serve(
                     if not KEY.fullmatch(key):
                         raise ValueError
                     if path == "/api/activity/ai-models":
-                        data = self.read_object(1024, {"models", "revision"})
+                        data = self.read_object(1024)
+                        if data.keys() not in (
+                            {"models", "revision"},
+                            {"models", "revision", "limits"},
+                        ):
+                            raise ValueError
                         provider.save_models(campaign.reviewed_director, session[1], key, data)
                         campaign.reviewed_director = provider.adapter(
                             setup.game,
@@ -3176,7 +3176,7 @@ def serve(
                 except (TypeError, ValueError, UnicodeError):
                     self.send_json(
                         HTTPStatus.BAD_REQUEST,
-                        {"error": "Use the saved revision and valid model IDs."},
+                        {"error": "Use a current revision, valid model IDs and bounded limits."},
                     )
                 return
             if path == "/api/activity/ai-provider":
