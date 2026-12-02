@@ -2136,6 +2136,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         const remaining = state.plan_approval_required - state.plan_approvals;
         next = state.can_approve_plan && !state.own_plan_approval ? "Review the campaign plan"
           : state.facilitator ? "Waiting on " + nameFor(state.facilitator) + " to approve the plan"
+          : state.shared_campaign_setup ? "Assign a facilitator for plan approval"
           : remaining === 1 ? "One plan approval outstanding" : remaining + " plan approvals outstanding";
         destination = "campaign-setup-plan";
       } else if (missing.length) {
@@ -2250,8 +2251,11 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         }));
       }
     }
-    if (!state.in_group) return;
-    if (!open && !state.bot_managed) {
+    if (!state.in_group && !state.shared_campaign_setup) return;
+    if (state.shared_campaign_setup && !state.can_set_group && state.members.length) {
+      row.append(campaignFacts([["Session Zero group", state.members.map(member).join(", ")]]));
+    }
+    if (state.in_group && !open && !state.bot_managed) {
       const panel = timeForm(row, profile ? "Edit Handler proposal" : "Propose the Handler");
       const options = state.appointed ? [state.appointed] : state.members;
       const [controllerLabel, controller] = choiceField("Handler player or AI reviewer",
@@ -2271,7 +2275,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
           archetype: book.value, appearance: appearance.value.trim(), personality: personality.value.trim()},
       }));
     }
-    if (state.handler_ready === null && !state.bot_managed) return;
+    if (state.handler_ready === null && !state.bot_managed && !state.shared_campaign_setup) return;
     const sheets = Object.entries(state.sheets ?? {});
     const filings = Object.entries(state.input_status ?? {});
     if (filings.length) {
@@ -2292,7 +2296,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     }
     if (!open) {
       const separateSheets = sheets.filter(([id]) => !state.can_set_group || !state.group_options.includes(id));
-      const canAttach = state.is_pilot ?? !isHandler;
+      const canAttach = state.in_group && (state.is_pilot ?? !isHandler);
       const panel = separateSheets.length || canAttach ? card(row, "Pilot sheets") : null;
       if (separateSheets.length) {
         panel.append(campaignFacts(separateSheets.map(([id, value]) => [member(id), "Sheet " + value])));
@@ -2335,7 +2339,12 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     }
     const worksheet = setupSection(body, "Group worksheet", "campaign-setup-plan");
     if (state.handler_controller?.options.length) worksheet.append(handlerPicker(state.handler_controller, true));
-    if (state.members.length) mountWorksheet(worksheet, state);
+    if (state.in_group && state.members.length) mountWorksheet(worksheet, state);
+    if (!state.in_group && state.shared_campaign_setup) {
+      worksheet.append(element("p", state.members.length
+        ? "The Session Zero group drafts the plan and shares character answers here."
+        : "The setup organizer files the Session Zero group."));
+    }
     const plan = card(worksheet, "Campaign plan");
     const title = value => value[0].toUpperCase() + value.slice(1);
     const players = state.seats?.player_count ?? state.player_count;
@@ -2358,8 +2367,9 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     if (state.facilitator) plan.append(element("p", (state.bot_managed && !state.plan_approved ? "Proposed facilitator · " : "Facilitator · ") + member(state.facilitator) +
       (state.facilitator === state.handler_ready ? " · Also controls the Handler" :
         state.facilitator_only ? " · Facilitator only" : " · Also plays a Pilot")));
-    const canDraftPlan = (isHandler || state.can_edit_plan) && !open;
-    for (const pilot of canDraftPlan ? [] : (state.seats?.ai_pilots ?? [])) {
+    const canDraftPlan = (state.can_edit_plan ?? isHandler) && !open;
+    const canManagePlanSettings = state.can_manage_plan_settings ?? canDraftPlan;
+    for (const pilot of canManagePlanSettings ? [] : (state.seats?.ai_pilots ?? [])) {
       const portrayal = timeForm(plan, "Planned AI Pilot · " + pilot.callsign);
       if (pilot.concept) portrayal.append(element("p", pilot.concept));
       const labels = {girl_playbook: "Girl playbook", frame_playbook: "Frame",
@@ -2373,7 +2383,9 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     if (state.plan_proposal && !open) {
       plan.append(element("p", state.facilitator
         ? (state.plan_approved ? "Approved by " : "Awaiting approval from ") + member(state.facilitator)
-        : state.plan_approvals + "/" + state.plan_approval_required + " plan approvals"));
+        : state.shared_campaign_setup
+          ? state.plan_approved ? "Approved" : "Awaiting facilitator appointment"
+          : state.plan_approvals + "/" + state.plan_approval_required + " plan approvals"));
       if (state.can_approve_plan) {
         const voting = element("div");
         plan.append(voting);
@@ -2415,10 +2427,11 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     }
     if (canDraftPlan) {
       const panel = timeForm(plan, "Draft campaign plan");
-      const facilitator = setupChoices("setup-facilitator", "Facilitator",
+      const facilitator = canManagePlanSettings ? setupChoices("setup-facilitator", "Facilitator",
         state.members.map(id => [id, member(id) + (id === state.handler_ready ? " · Handler controller" : "")]),
-        state.facilitator ?? state.handler_ready);
-      const facilitatorId = () => facilitator.querySelector("input:checked")?.value ?? "";
+        state.facilitator ?? state.handler_ready) : null;
+      const facilitatorId = () => facilitator?.querySelector("input:checked")?.value
+        ?? state.facilitator ?? "";
       const onlyLabel = element("label", "Facilitator only");
       const only = element("input");
       only.type = "checkbox";
@@ -2440,12 +2453,18 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         const count = seatCount();
         seatNote.textContent = count + " human player " + (count === 1 ? "seat" : "seats") + ".";
       };
-      facilitator.addEventListener("change", updateSeats);
-      only.addEventListener("change", updateSeats);
-      updateSeats();
-      panel.append(facilitator, onlyLabel,
-        element("p", "The facilitator reviews AI drafts and can also play a Pilot or control the Handler."),
-        difficulty, difficultyNote, seatNote);
+      if (facilitator) {
+        facilitator.addEventListener("change", updateSeats);
+        only.addEventListener("change", updateSeats);
+        updateSeats();
+        panel.append(facilitator, onlyLabel,
+          element("p", "The facilitator reviews AI drafts and can also play a Pilot or control the Handler."));
+      }
+      panel.append(difficulty, difficultyNote);
+      if (facilitator) panel.append(seatNote);
+      if (state.shared_campaign_setup) {
+        panel.append(element("p", "Changes need a new sign-off from the facilitator.", "record-caption"));
+      }
       const startingScenario = state.starting_scenario_options
         ? startingScenarioForm(panel, state) : null;
       let startingStatus;
@@ -2505,16 +2524,20 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         } else if (!useRecommended.disabled) useRecommendation();
         showWings();
         for (const control of [ace, dog]) control.addEventListener("change", showWings);
-        for (const control of [facilitator, only]) control.addEventListener("change", refreshOptions);
+        if (facilitator) {
+          for (const control of [facilitator, only]) control.addEventListener("change", refreshOptions);
+        }
         startingStatus = () => ace.value && dog.value
           ? {starting_status:{ace:ace.value,dog:dog.value}} : {};
       }
       const goals = textArea(panel, "Shared short-term goals", state.goals, 800);
-      const plannedPilots = mountAIPilotRoster(panel, state, pilotName);
+      const plannedPilots = canManagePlanSettings ? mountAIPilotRoster(panel, state, pilotName) : null;
       sessionZeroSave(panel, "Save campaign plan for approval", "session-zero-plan", () => ({
-        revision, difficulty: difficultyId(), goals: goals.value, facilitator: facilitatorId(),
-        facilitator_only: only.checked,
-        seats: {player_count: seatCount(), ai_pilots: plannedPilots()},
+        revision, difficulty: difficultyId(), goals: goals.value,
+        ...(facilitator && facilitatorId() ? {
+          facilitator: facilitatorId(), facilitator_only: only.checked,
+        } : {}),
+        ...(plannedPilots ? {seats: {player_count: seatCount(), ai_pilots: plannedPilots()}} : {}),
         ...startingScenario?.(),
         ...startingStatus?.(),
       }));
@@ -4479,7 +4502,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     if (nativeHandler) renderNativeHandler(nativeHandler);
     if (canon) renderCanon(canon, time?.scenes?.find(booking => booking.id === scene));
     renderMissionDrafts(missionDrafts, canon?.[2], time?.handler_controls?.pilots);
-    if (sessionZero && (sessionZero.owner_preview || sessionZero.can_set_group ||
+    if (sessionZero && (sessionZero.shared_campaign_setup || sessionZero.owner_preview || sessionZero.can_set_group ||
         sessionZero.in_group || sessionZero.handler_review?.can_decide)) renderSessionZero(sessionZero);
     if (opening) renderOpening(opening);
     if (brief?.launched) renderBrief(brief);
@@ -4713,7 +4736,7 @@ export function mountActivityAISetup(parent, activityFetch, openReview) {
         element("pre", "GIRLFRAME_ACTIVITY_AI_CAMPAIGNS=" + view.campaign_id + ",…"),
         element("p", "Ask the Activity host operator to add this UUID to the existing list. OPENAI_API_KEY stays on the host. AI remains off until approved here."));
     } else if (!view.provider) {
-      setup.append(element("p", "Server configured. The facilitator can manage AI after the group approves the Session Zero plan."));
+      setup.append(element("p", "Server configured. AI controls open for the facilitator after plan sign-off."));
     } else {
       const enabled = view.policy.enabled;
       setup.append(campaignFacts([["AI assistance", enabled ? "On" : "Off"]]),

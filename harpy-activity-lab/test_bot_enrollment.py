@@ -874,6 +874,11 @@ def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_rest
         outsider = login(host, "other")
         request(host, "/api/player-setup" + query, outsider)
         request(host, worksheet + query, outsider, status=HTTPStatus.FORBIDDEN)
+        public = request(host, zero + query, outsider)
+        assert public["shared_campaign_setup"] and not public["in_group"]
+        assert public["goals"] == "Make contact with the relay."
+        assert "own_notes" not in public and "pilot_generator" not in public
+        assert not public["can_edit_plan"]
         state = request(host, zero + query, organizer)
         vote = {"proposal": state["plan_proposal"], "approve": True}
         assert state["can_approve_plan"] and state["plan_approval_required"] == 1
@@ -881,6 +886,37 @@ def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_rest
         request(host, zero + "-plan-vote" + query, organizer, vote)
         state = request(host, zero + query, organizer)
         assert state["plan_approved"] and state["plan_approvals"] == 1
+        peer = request(host, zero + query, second)
+        assert peer["can_edit_plan"] and not peer["can_manage_plan_settings"]
+        assert "pilot_generator" not in peer
+        proposal = {
+            "revision": peer["revision"],
+            "difficulty": "hard",
+            "goals": "Trace the relay to the source.",
+            "starting_scenario": {"scenario": "disaster_management", "high": ["budget"]},
+        }
+        for unauthorized in (
+            {"facilitator": CONFIG.invited_user_id},
+            {"seats": {"player_count": 2, "ai_pilots": []}},
+        ):
+            request(
+                host, zero + "-plan" + query, second, proposal | unauthorized, HTTPStatus.CONFLICT
+            )
+        request(host, zero + "-plan" + query, outsider, proposal, HTTPStatus.CONFLICT)
+        request(host, zero + "-plan" + query, second, proposal)
+        state = request(host, zero + query, organizer)
+        assert not state["plan_approved"] and state["plan_approval_required"] == 1
+        assert state["goals"] == proposal["goals"] and state["difficulty"] == "hard"
+        assert state["starting_scenario"]["label"] == "Disaster Management"
+        assert state["facilitator"] == CONFIG.handler_user_id
+        assert state["seats"] == peer["seats"]
+        assert state["input_status"] == filed
+        request(host, zero + "-plan-vote" + query, organizer, vote, HTTPStatus.CONFLICT)
+        updated_vote = {"proposal": state["plan_proposal"], "approve": True}
+        request(host, zero + "-plan-vote" + query, second, updated_vote, HTTPStatus.CONFLICT)
+        request(host, zero + "-plan-vote" + query, organizer, updated_vote)
+        state = request(host, zero + query, organizer)
+        assert request(host, zero + query, second)["plan_approved"]
         setup = "/api/player-setup"
         desk = setup + query + "&perspective=handler"
         speech = "/api/activity/handler-speech" + query
@@ -1047,7 +1083,8 @@ def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_rest
             session_zero = request(reopened, zero + query, token)
             assert session_zero["input_status"] == filed
             assert (
-                session_zero["plan_proposal"] == vote["proposal"] and session_zero["plan_approved"]
+                session_zero["plan_proposal"] == updated_vote["proposal"]
+                and session_zero["plan_approved"]
             )
             assert session_zero["handler_controller"]["current"] == CONFIG.client_id
             assert session_zero["revision"] == state["revision"]

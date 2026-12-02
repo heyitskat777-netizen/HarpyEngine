@@ -360,6 +360,20 @@ def test_first_discord_setup_to_activity_plan_approval_without_restart(tmp_path,
             write("handler-vote", token, handler_offer, HTTPStatus.CONFLICT)
         write("handler-vote", reviewer, handler_offer)
         assert session_zero(owner)["handler_ready"] == str(OWNER)
+        editable = session_zero(pilot)
+        assert editable["can_edit_plan"] and not editable["can_manage_plan_settings"]
+        write(
+            "plan",
+            pilot,
+            {
+                "revision": editable["revision"],
+                "goals": "Trace the distress call.",
+                "difficulty": "narrative",
+            },
+        )
+        draft = session_zero()
+        assert draft["goals"] == "Trace the distress call."
+        assert draft["facilitator"] == str(REVIEWER) and not draft["plan_approved"]
         write(
             "plan",
             owner,

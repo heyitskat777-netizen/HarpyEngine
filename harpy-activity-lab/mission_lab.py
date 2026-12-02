@@ -2491,7 +2491,7 @@ def serve(
                         record["handler_controller"] = self.handler_controller(
                             campaign, viewer, names
                         )
-                    if match[1] == "session-zero" and record.get("bot_managed"):
+                    if match[1] == "session-zero" and record.get("shared_campaign_setup"):
                         visible = set(record["members"]) | set(record.get("group_options", ()))
                         people = [
                             person

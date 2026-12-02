@@ -34,7 +34,7 @@ WRITES = {
     "session-zero-appoint": {"setup_revision", "proposal", "nominee"},
     "session-zero-attach": {"revision"},
     "session-zero-notes": {"revision", "notes"},
-    "session-zero-plan": {"revision", "goals", "difficulty", "seats"},
+    "session-zero-plan": {"revision", "goals", "difficulty"},
     "session-zero-plan-vote": {"proposal", "approve"},
     "session-zero-open": {"revision", "introduction", "days"},
     "session-zero-advance": {"anchor"},
@@ -94,9 +94,7 @@ class SessionZeroDesk:
                     "scenarios": {name: choice._asdict() for name, choice in SCENARIOS.items()},
                     "tracks": {name: name.title() + " Strain" for name in TRACKS},
                 }
-        if state.get("opening") is None and (
-            state["handler_ready"] == state["viewer"] or state.get("can_edit_plan")
-        ):
+        if state.get("opening") is None and state.get("can_manage_plan_settings"):
             for seat in (state.get("seats") or {}).get("ai_pilots", ()):
                 if seat.get("creation"):
                     seat["creation"] = refresh_kit_descriptions(
@@ -120,14 +118,11 @@ class SessionZeroDesk:
             fields = WRITES[route] | {"appointment"}
         if route == "session-zero-briefing-offer" and "enable_ai" in data:
             fields = WRITES[route] | {"enable_ai"}
-        if route == "session-zero-plan" and "facilitator" in data:
-            fields = WRITES[route] | {"facilitator"}
-            if "facilitator_only" in data:
+        if route == "session-zero-plan":
+            optional = {"facilitator", "seats", "starting_status", "starting_scenario"}
+            fields = WRITES[route] | (optional & data.keys())
+            if "facilitator" in data and "facilitator_only" in data:
                 fields |= {"facilitator_only"}
-        if route == "session-zero-plan" and "starting_status" in data:
-            fields = (fields or set()) | {"starting_status"}
-        if route == "session-zero-plan" and "starting_scenario" in data:
-            fields = (fields or set()) | {"starting_scenario"}
         if fields != data.keys():
             raise ValueError("Use the current Session Zero form.")
         service = self.service
@@ -199,7 +194,11 @@ class SessionZeroDesk:
             if data["difficulty"] not in DIFFICULTIES:
                 raise ValueError("Choose Narrative, Normal or Hard difficulty.")
             mode = cast(Difficulty, data["difficulty"])
-            seats = CampaignSeats.model_validate_json(json.dumps(data["seats"]))
+            seats = (
+                CampaignSeats.model_validate_json(json.dumps(data["seats"]))
+                if "seats" in data
+                else None
+            )
             facilitator = _member(data["facilitator"]) if "facilitator" in data else None
             facilitator_only = data.get("facilitator_only", False)
             if type(facilitator_only) is not bool:

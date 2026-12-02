@@ -585,6 +585,32 @@ class SessionZeroService:
         if self._ready_handler(c, current) is None or viewer.user_id not in current.pilots:
             raise WorkflowError("Approve and appoint the Handler before attaching Pilot sheets.")
 
+    def _plan_permissions(
+        self,
+        c: Connection,
+        viewer: GuildViewer,
+        current: SessionZero,
+        *,
+        bot_setup: bool,
+        ready: int | None,
+    ) -> tuple[bool, bool]:
+        if viewer.user_id not in current.members or not self._active_group(c, current):
+            return False, False
+        manage_settings = (
+            self._organizes_bot_setup(c, viewer, current) if bot_setup else ready == viewer.user_id
+        )
+        draft = manage_settings or (
+            self.store.managed_activity
+            and (bot_setup or ready is not None)
+            and not historical_mission(c, self.store.campaign_id)
+        )
+        return draft, manage_settings
+
+    def _plan_approvers(self, current: SessionZero) -> tuple[Snowflake, ...]:
+        if self.store.managed_activity and current.facilitator is None:
+            return ()
+        return current.plan_approvers
+
     def attach(self, viewer: GuildViewer, key: str, expected: int) -> dict[str, Any]:
         def update(c: Connection, current: SessionZero) -> SessionZero:
             self._expect(current, expected)
@@ -660,28 +686,37 @@ class SessionZeroService:
             if opening(c, self.store.campaign_id) is not None:
                 raise WorkflowError("The group's Session Zero is already complete.")
             bot_setup = self._bot_setup(c)
-            if bot_setup:
-                if not self._organizes_bot_setup(c, viewer, current) or not self._active_group(
-                    c, current
-                ):
-                    raise WorkflowError(
-                        "The campaign setup organizer drafts the plan for the active group."
-                    )
-                if facilitator is None:
-                    raise WorkflowError("Nominate a facilitator from the group.")
-            elif self._ready_handler(c, current) != viewer.user_id:
-                raise WorkflowError("The approved, appointed Handler drafts the campaign goals.")
+            ready = None if bot_setup else self._ready_handler(c, current)
+            can_draft, manage_settings = self._plan_permissions(
+                c, viewer, current, bot_setup=bot_setup, ready=ready
+            )
+            if not can_draft:
+                raise WorkflowError("Campaign planning needs the active group and a ready Handler.")
+            if not manage_settings and (facilitator is not None or seats is not None):
+                raise WorkflowError(
+                    "The setup organizer or Handler files facilitator and AI Pilot assignments."
+                )
+            if bot_setup and not self.store.managed_activity and facilitator is None:
+                raise WorkflowError("Nominate a facilitator from the group.")
             if facilitator is not None:
                 if (
                     type(facilitator) is not int
                     or facilitator not in current.members
                     or not self.handler._member(c, facilitator)
+                    or (
+                        self.store.managed_activity
+                        and facilitator == self.store.policy.application_id
+                    )
                 ):
                     raise WorkflowError("Choose an active member of this Session Zero group.")
-                if facilitator_only and facilitator == viewer.user_id and not bot_setup:
+                if facilitator_only and facilitator == ready and not bot_setup:
                     raise WorkflowError("Choose a separate member for a facilitator-only seat.")
                 current.facilitator = facilitator
                 current.facilitator_only = facilitator_only
+            elif self.store.managed_activity and current.facilitator is None:
+                assigned = self._handler_facilitator(c)
+                if assigned and assigned[0] in current.members:
+                    current.facilitator = assigned[0]
             if not current.pilots:
                 raise WorkflowError("Keep at least one Pilot in the group.")
             state = load_state(c, self.store.campaign_id)
@@ -835,6 +870,14 @@ class SessionZeroService:
     def decide_plan(
         self, viewer: GuildViewer, key: str, proposal: str, *, approve: bool
     ) -> dict[str, Any]:
+        def authorize(c: Connection) -> None:
+            current = self._latest(c)
+            self._group_member(c, viewer, current)
+            if viewer.user_id not in self._plan_approvers(current):
+                raise WorkflowError(
+                    "Only the nominated facilitator may approve this campaign plan."
+                )
+
         def update(c: Connection, current: SessionZero) -> SessionZero:
             if opening(c, self.store.campaign_id) is not None:
                 raise WorkflowError("The group's Session Zero is already complete.")
@@ -848,10 +891,6 @@ class SessionZeroService:
                 )
             ):
                 raise WorkflowError("STALE_PLAN: review the group's current goals and difficulty.")
-            if viewer.user_id not in current.plan_approvers:
-                raise WorkflowError(
-                    "Only the nominated facilitator may approve this campaign plan."
-                )
             approvals = set(current.plan_approvals)
             if (viewer.user_id in approvals) == approve:
                 raise WorkflowError("Your plan approval is already in that state.")
@@ -870,6 +909,7 @@ class SessionZeroService:
             "plan_decision",
             {"proposal": proposal, "approve": approve},
             update,
+            access=authorize,
         )
 
     def require_introduction_ready(
@@ -1087,9 +1127,9 @@ class SessionZeroService:
                 else None
             )
             can_review = assigned is not None and viewer.user_id == assigned[0]
-            if group or not (manage_group or can_review):
+            if group or not (manage_group or can_review or self.store.managed_activity):
                 self._group_member(c, viewer, current)
-            elif can_review:
+            elif can_review or self.store.managed_activity:
                 self.store._membership(c, viewer)
             setup_revision, setup = self.handler.current(c)
             ready = self._ready_handler(c, current)
@@ -1148,13 +1188,31 @@ class SessionZeroService:
                         if not bot_setup or int(user) != self.group_owner
                     )
                 )
+            if self.store.managed_activity:
+                result["shared_campaign_setup"] = True
+            can_edit_plan, manage_settings = (
+                self._plan_permissions(c, viewer, current, bot_setup=bot_setup, ready=ready)
+                if record is None
+                else (False, False)
+            )
+            result.update(can_edit_plan=can_edit_plan, can_manage_plan_settings=manage_settings)
             if bot_setup:
                 result.update(
                     bot_managed=True,
                     required_group_member=str(self.setup_organizer),
-                    can_edit_plan=group
-                    and record is None
-                    and self._organizes_bot_setup(c, viewer, current),
+                )
+            if self.store.managed_activity and not group:
+                campaign = load_state(c, self.store.campaign_id)
+                result.update(
+                    goals=current.goals,
+                    difficulty=current.difficulty,
+                    difficulty_options=DIFFICULTY_DESCRIPTIONS,
+                    player_count=current.human_players,
+                    facilitator=current.facilitator,
+                    facilitator_only=current.facilitator_only,
+                    plan_proposal=current.plan_proposal,
+                    plan_approved=current.plan_approved,
+                    starting_scenario=self._starting_scenario_view(c, current, record, campaign),
                 )
             if group:
                 submissions = self._submissions(c, current) if ready is not None else {}
@@ -1179,6 +1237,7 @@ class SessionZeroService:
                     ),
                 )
                 status_profiles = {item["owner"]: item["callsign"] for item in ranked}
+                approvers = self._plan_approvers(current)
                 result.update(
                     profile=proposal.model_dump() if proposal else None,
                     sheets=submissions,
@@ -1198,19 +1257,19 @@ class SessionZeroService:
                     is_pilot=viewer.user_id in current.pilots,
                     seats=(
                         current.seats
-                        if result.get("can_edit_plan") or viewer.user_id == ready
+                        if manage_settings or viewer.user_id == ready
                         else current.seats.without_starting_kits()
                     ).model_dump(mode="json")
                     if current.seats
                     else None,
                     plan_proposal=current.plan_proposal,
-                    plan_approvals=len(
-                        set(current.plan_approvers).intersection(current.plan_approvals)
-                    ),
-                    plan_approval_required=len(current.plan_approvers),
+                    plan_approvals=len(set(approvers).intersection(current.plan_approvals)),
+                    plan_approval_required=1 if self.store.managed_activity else len(approvers),
                     can_approve_plan=record is None
                     and current.plan_proposal is not None
-                    and viewer.user_id in current.plan_approvers,
+                    and (bot_setup or ready is not None)
+                    and self._active_group(c, current)
+                    and viewer.user_id in approvers,
                     plan_approved=current.plan_approved,
                     starting_status=(
                         {
