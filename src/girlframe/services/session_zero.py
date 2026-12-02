@@ -1111,9 +1111,12 @@ class SessionZeroService:
                 statuses[owner] = "filed"
         return statuses
 
-    def view(self, viewer: GuildViewer) -> dict[str, Any]:
+    def view(
+        self, viewer: GuildViewer, *, include_campaign_summary: bool = False
+    ) -> dict[str, Any]:
         self.store.guild_member(viewer)
         admin = viewer.is_administrator and self.store.policy.allow_guild_administrators
+        shared_summary = self.store.managed_activity and include_campaign_summary
         with self.store.engine.connect() as c:
             c.exec_driver_sql("BEGIN")
             current = self._latest(c)
@@ -1127,9 +1130,9 @@ class SessionZeroService:
                 else None
             )
             can_review = assigned is not None and viewer.user_id == assigned[0]
-            if group or not (manage_group or can_review or self.store.managed_activity):
+            if group or not (manage_group or can_review or shared_summary):
                 self._group_member(c, viewer, current)
-            elif can_review or self.store.managed_activity:
+            elif can_review or shared_summary:
                 self.store._membership(c, viewer)
             setup_revision, setup = self.handler.current(c)
             ready = self._ready_handler(c, current)
@@ -1201,10 +1204,10 @@ class SessionZeroService:
                     bot_managed=True,
                     required_group_member=str(self.setup_organizer),
                 )
-            if self.store.managed_activity and not group:
+            if shared_summary and not group:
                 campaign = load_state(c, self.store.campaign_id)
                 result.update(
-                    goals=current.goals,
+                    goals=current.goals if current.plan_proposal else "",
                     difficulty=current.difficulty,
                     difficulty_options=DIFFICULTY_DESCRIPTIONS,
                     player_count=current.human_players,

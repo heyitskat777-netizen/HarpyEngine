@@ -62,7 +62,7 @@ class SessionZeroDesk:
         self.first_briefing = FirstMissionBriefing(service.store)
 
     def read(self, viewer: GuildViewer, route: str) -> dict[str, Any]:
-        state = self.service.view(viewer)
+        state = self.service.view(viewer, include_campaign_summary=route == "session-zero")
         if route == "session-zero-worksheet":
             return self.service.activity_worksheet(viewer, state["revision"])
         if (
