@@ -242,6 +242,7 @@
             <button id="facilitator-ai-review" type="button" hidden>Review Handler and Director Plays</button>
             <button id="facilitator-handler-setup" type="button" aria-haspopup="dialog" hidden>Handler character sheet</button>
             <button id="facilitator-speech" type="button" aria-haspopup="dialog" aria-describedby="facilitator-speech-status">Speak as Handler</button>
+            <button data-scene-work type="button" aria-haspopup="dialog">Scene briefs and Handler replies</button>
             <button id="facilitator-dossiers-link" type="button">Campaign dossiers</button>
           </div>
           <p id="facilitator-speech-status" class="record-caption" hidden>Join a scene or open a review shared with you to speak as Handler.</p>
@@ -265,6 +266,7 @@
       <div id="handler-specialist-forms" class="actions"></div>
       <div id="replacement-status"></div>
       <button id="handler-speech" type="button" aria-haspopup="dialog" hidden>Speak as Handler</button>
+      <button data-scene-work type="button" aria-haspopup="dialog" hidden>Scene briefs and Handler replies</button>
       <button id="open-handler-plays" type="button" aria-haspopup="dialog" hidden>Open Handler Plays</button>
     </section>
     <button id="open-punishment-work" type="button" aria-haspopup="dialog" hidden>Punishment assignments</button>
@@ -802,6 +804,8 @@ const ui = foundationUI(sendRecord, readTranscript, open => {
   opener => intake.openCore(null, opener), openHandlerSpeech, {
     review:switchWorkspaceRole,
     transmitHandler:(room, text, key) => sendHandlerTransmission({room,text}, key, true),
+    openSceneWork,
+    askHandler,
   });
 const inbox = document.getElementById("inbox");
 const activityHeader = inbox.closest(".activity-header");
@@ -1039,6 +1043,209 @@ function reviewTerminalLine(label, state) {
   badge.className = "terminal-state";
   line.append(reviewElement("span", "Foundation / " + label), badge);
   return line;
+}
+
+const sceneWorkRoute = "/api/activity/scene-work";
+const sceneCues = {question:"Question", report:"Report", orders:"Orders update", check_in:"Check-in"};
+const briefingVoices = {gm:"GM framing", handler:"Handler transmission"};
+for (const opener of document.querySelectorAll("[data-scene-work]")) {
+  opener.addEventListener("click", () => openSceneWork(opener));
+}
+
+async function sceneWorkWrite(operation, payload, key) {
+  return responseData(await activityFetch(sceneWorkRoute + "/" + operation, {
+    method:"POST",
+    headers:{"Content-Type":"application/json","Idempotency-Key":key},
+    body:JSON.stringify(payload),
+  }));
+}
+
+function askHandler(room, sources, opener) {
+  const {dialog, contents, feedback} = reviewDialog("Ask Handler", opener);
+  contents.className = "terminal-panel facilitator-review-panel";
+  const scope = currentPlayer.mailbox;
+  const form = reviewElement("form");
+  const label = reviewElement("label", "Request type");
+  label.className = "field";
+  const cue = reviewElement("select");
+  cue.append(...Object.entries(sceneCues).map(([key, name]) => new Option(name, key)));
+  label.append(cue);
+  const link = reviewElement("label", "My transmission");
+  link.className = "field";
+  const source = reviewElement("select");
+  source.append(new Option("Write a new request", ""), ...sources.map(entry =>
+    new Option(entry.body.trim().slice(0, 90), entry.id)));
+  link.hidden = !sources.length;
+  link.append(source);
+  const question = reviewElement("label", "Message to the Handler");
+  question.className = "field";
+  const text = reviewElement("textarea");
+  text.rows = 4;
+  text.maxLength = 1200;
+  text.required = true;
+  question.append(text);
+  source.addEventListener("change", () => { text.required = !source.value; });
+  const send = reviewElement("button", "Send to Handler");
+  send.className = "primary";
+  send.type = "submit";
+  form.append(label, link, question, send);
+  contents.append(reviewTerminalLine("Scene communications", "HANDLER"), form);
+  feedback.textContent = "";
+  let intent;
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (send.disabled || currentPlayer.mailbox !== scope) return;
+    const payload = {room, cue:cue.value, source:source.value ? Number(source.value) : null, text:text.value};
+    const signature = JSON.stringify(payload);
+    if (intent?.signature !== signature) intent = {signature,key:crypto.randomUUID()};
+    send.disabled = true;
+    try {
+      const saved = await sceneWorkWrite("ask", payload, intent.key);
+      if (!dialog.open || currentPlayer.mailbox !== scope) return;
+      dialog.close();
+      openSceneWork(opener, saved.work);
+    } catch (error) {
+      feedback.textContent = error.message;
+    } finally {
+      send.disabled = false;
+    }
+  });
+}
+
+async function openSceneWork(opener, selected) {
+  const {dialog, contents, feedback} = reviewDialog("Scene filings", opener);
+  contents.className = "terminal-panel facilitator-review-panel";
+  const scope = currentPlayer.mailbox;
+  const current = () => dialog.open && currentPlayer?.mailbox === scope;
+  const makeButton = (label, action, primary = false) => {
+    const button = reviewElement("button", label);
+    button.type = "button";
+    if (primary) button.className = "primary";
+    button.addEventListener("click", action);
+    return button;
+  };
+  const status = item => item.status === "filed" ? "FILED"
+    : item.status === "scene_closed" ? "SCENE CLOSED"
+    : item.status === "closed" ? "CLOSED"
+    : item.kind === "opening" ? "AWAITING FACILITATOR" : "AWAITING HANDLER";
+  async function load(id) {
+    const {items, facilitator} = await responseData(await activityFetch(sceneWorkRoute));
+    if (!current()) return;
+    feedback.textContent = "";
+    const item = items.find(row => row.id === id);
+    if (!item) {
+      const list = reviewElement("ul");
+      list.className = "records";
+      for (const row of items) {
+        const entry = reviewElement("li");
+        entry.className = "facilitator-entry stamped-row";
+        const label = row.kind === "opening" ? "Opening brief" : sceneCues[row.cue];
+        const badge = reviewElement("span", status(row));
+        badge.className = "file-stamp";
+        entry.append(makeButton(label + " · " + row.title, () => load(row.id).catch(failed)), badge);
+        list.append(entry);
+      }
+      contents.replaceChildren(reviewTerminalLine("Scene filings", "RECORDS"),
+        items.length ? list : reviewElement("p", "No scene filings on record."));
+      return;
+    }
+    const opening = item.kind === "opening";
+    contents.replaceChildren(reviewTerminalLine(opening ? "Opening brief" : sceneCues[item.cue], status(item)),
+      reviewElement("h3", item.title), reviewElement("p", item.callsign),
+      makeButton("All filings", () => load().catch(failed)));
+    if (item.location) contents.append(reviewElement("p", item.location));
+    if (item.notes) contents.append(reviewElement("p", item.notes));
+    if (item.request_ai && item.review) contents.append(reviewElement("p", "AI draft requested."));
+    if (item.source) contents.append(reviewElement("blockquote", item.source.body));
+    if (item.text) contents.append(reviewElement("p", item.text));
+
+    const form = reviewElement("form");
+    const controls = [];
+    const fields = {};
+    let pending;
+    const send = async (operation, payload, action) => {
+      if (pending || !current()) return;
+      const signature = JSON.stringify([operation,payload]);
+      const intent = intentKey({id:"scene-work:" + item.id, revision:item.revision}, signature);
+      pending = true;
+      controls.forEach(control => { control.disabled = true; });
+      feedback.textContent = operation === "draft" ? "Preparing draft…" : "";
+      try {
+        const result = await sceneWorkWrite(operation, payload, intent);
+        if (current()) await action(result);
+      } catch (error) {
+        failed(error);
+      } finally {
+        pending = false;
+        controls.forEach(control => { control.disabled = false; });
+      }
+    };
+    const resolve = (action, texts, after) => send("resolve",
+      {id:item.id,revision:item.revision,action,texts}, after);
+    if (item.review) {
+      for (const voice of opening ? Object.keys(item.texts) : ["handler"]) {
+        const voiceLabel = opening && voice === "handler" ? "Handler briefing" : briefingVoices[voice];
+        const label = reviewElement("label", voiceLabel);
+        label.className = "field";
+        const field = reviewElement("textarea");
+        field.value = item.draft?.[voice] ?? item.texts?.[voice] ?? "";
+        field.maxLength = 1200;
+        field.rows = 5;
+        field.required = true;
+        fields[voice] = field;
+        label.append(field);
+        form.append(label);
+        if (facilitator && refreshReviewedScenes) {
+          const draft = makeButton("Draft " + voiceLabel, () => send("draft",
+            {id:item.id, revision:item.revision, voice}, filed => {
+              item.revision = filed.revision;
+              if (filed.draft_status === "ready") {
+                field.value = filed.draft?.[voice] ?? field.value;
+                feedback.textContent = "Draft ready for review.";
+              } else feedback.textContent = "No draft is ready. You can write the text here or request a new draft.";
+            }));
+          controls.push(draft);
+          form.append(draft);
+        }
+      }
+      const file = makeButton(opening ? "File brief and open scene" : "File Handler reply", () => {
+        if (!form.reportValidity()) return;
+        resolve("file", Object.fromEntries(Object.entries(fields).map(([voice,field]) => [voice,field.value])),
+          async filed => {
+            await refreshScene();
+            if (!current()) return;
+            if (currentPlayer.directory?.rooms.some(room => room.id === filed.room && room.joined)) {
+              dialog.close();
+              ui.openRecordedScene(filed.room);
+            } else {
+              await load(item.id);
+              if (current()) feedback.textContent = opening ? "Brief filed. The scene is open." : "Handler reply filed.";
+            }
+          });
+      }, true);
+      const closeRequest = makeButton("Close request", () => resolve("close", {}, () => load()));
+      controls.push(file, closeRequest);
+      const actions = reviewElement("div");
+      actions.className = "actions terminal-actions";
+      actions.append(closeRequest, file);
+      form.append(actions);
+      contents.append(form);
+    } else if (item.status === "pending" && item.owner) {
+      const withdraw = makeButton("Withdraw filing", () => resolve("withdraw", {}, () => load(item.id)));
+      controls.push(withdraw);
+      contents.append(withdraw);
+    }
+    if (item.status === "filed" && currentPlayer.directory?.rooms.some(room => room.id === item.room && room.joined)) {
+      contents.append(makeButton("Open scene", () => {
+        dialog.close();
+        ui.openRecordedScene(item.room);
+      }, true));
+    }
+  }
+  function failed(error) {
+    if (current()) feedback.textContent = error.message;
+  }
+  await load(selected).catch(failed);
 }
 
 async function openCampaignPlan(opener) {
@@ -2209,6 +2416,7 @@ async function refreshScene({roleChange = false, room, background = false} = {})
   facilitatorSpeech.disabled = !player.handler_speech_rooms?.length;
   document.getElementById("facilitator-speech-status").hidden = !facilitatorSpeech.disabled;
   handlerSpeech.hidden = player.stage !== "handler" || !player.handler_speech_rooms?.length;
+  document.querySelector("#handler-desk [data-scene-work]").hidden = player.stage !== "handler" || !campaignSwitcher;
   document.getElementById("facilitator-dossiers").hidden = !player.can_review_dossiers;
   if (reviewContextChanged) renderFacilitatorDecisions(undefined);
   specialistWorkButton.hidden = !campaignSwitcher;

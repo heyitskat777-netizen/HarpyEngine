@@ -13,7 +13,7 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import closing, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from hashlib import sha256
 from http import HTTPStatus
@@ -57,6 +57,7 @@ from activity_maintenance import (
     MaintenanceError,
 )
 from activity_participants import discord_occupied
+from activity_scene_work import VOICES, WORK_ID
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
@@ -180,6 +181,7 @@ INITIAL_HANDLER_PATH = SESSION_ZERO_PATH + "-handler-select"
 INITIAL_HANDLER_KEY = "activity-initial-handler:"
 HANDLER_CONTROL_PATH = SESSION_ZERO_PATH + "-handler-control"
 HANDLER_SPEECH_PATH = "/api/activity/handler-speech"
+SCENE_WORK_PATH = "/api/activity/scene-work"
 INTAKE_RULINGS_PATH = "/api/campaign-opening/intake-rulings"
 CORE_SETUP_PATH = "/api/campaign-opening/core-setup"
 CORE_REPLY_PATH = "/api/battlefield/core-reply"
@@ -1551,6 +1553,7 @@ def serve(
                 or path == INITIAL_HANDLER_PATH
                 or path.startswith("/api/campaign-opening/facilitator-")
                 or path in (HANDLER_CONTROL_PATH, HANDLER_SPEECH_PATH)
+                or path in (SCENE_WORK_PATH + "/draft", SCENE_WORK_PATH + "/resolve")
                 or parse_qs(query).get("perspective") == ["handler"]
                 or FACILITATOR_ROUTE.fullmatch(path)
             ):
@@ -2484,6 +2487,14 @@ def serve(
                     self.send_json(
                         HTTPStatus.FORBIDDEN, {"error": "AI provider controls are unavailable."}
                     )
+            elif campaign is not None and campaign.managed and path == SCENE_WORK_PATH:
+                try:
+                    _, viewer = self.session()
+                    self.send_json(HTTPStatus.OK, setup.scene_work.view(viewer))
+                except SignInError as error:
+                    self.send_access_error(error)
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
             elif path == "/api/activity/review-scenes":
                 try:
                     _, viewer = self.session()
@@ -2933,6 +2944,84 @@ def serve(
                 campaign.battlefield,
             )
             handler = setup.handler
+            if campaign.managed and path in (
+                SCENE_WORK_PATH + "/ask",
+                SCENE_WORK_PATH + "/draft",
+                SCENE_WORK_PATH + "/resolve",
+            ):
+                try:
+                    viewer = session[1]
+                    key = self.headers.get("Idempotency-Key", "")
+                    if not KEY.fullmatch(key):
+                        raise ValueError("Use the current scene filing.")
+                    data = self.read_object(16384)
+                    operation = path.rsplit("/", 1)[-1]
+                    if operation == "ask":
+                        result = setup.scene_work.request_reply(viewer, key, data)
+                    else:
+                        identity, revision = data.get("id"), data.get("revision")
+                        if (
+                            not isinstance(identity, str)
+                            or not WORK_ID.fullmatch(identity)
+                            or (type(revision) is not int or revision < 0)
+                        ):
+                            raise ValueError("Choose a current scene filing.")
+                        if operation == "draft":
+                            if (
+                                data.keys() != {"id", "revision", "voice"}
+                                or data["voice"] not in VOICES
+                            ):
+                                raise ValueError("Choose a selected voice.")
+                            trial = self.ai_provider(campaign, viewer)
+                            if not campaign.reviewed_director.ai_enabled():
+                                raise WorkflowError("AI assistance is off for this campaign.")
+
+                            def generate(voice, instructions, packet, result_type):
+                                return trial.generate_scene_text(
+                                    setup.store,
+                                    voice,
+                                    instructions,
+                                    packet,
+                                    result_type,
+                                )
+
+                            result = setup.scene_work.draft(
+                                viewer, key, identity, revision, data["voice"], generate
+                            )
+                        else:
+                            if data.keys() != {"id", "revision", "action", "texts"} or (
+                                data["action"] not in ("file", "close", "withdraw")
+                                or not isinstance(data["texts"], dict)
+                                or (data["action"] != "file" and data["texts"])
+                            ):
+                                raise ValueError("Use the current review form.")
+                            result = setup.scene_work.resolve(
+                                viewer,
+                                key,
+                                identity,
+                                revision,
+                                data["action"],
+                                data["texts"],
+                            )
+                            if issuer := result.pop("issuer", None):
+                                creator = replace(
+                                    viewer, user_id=int(issuer), is_administrator=False
+                                )
+                                if result.get("invitations"):
+                                    result["invitations"] = [
+                                        self.queue_notice(
+                                            "scene_invite", setup, creator, invitation
+                                        )
+                                        for invitation in result["invitations"]
+                                    ]
+                    self.send_json(HTTPStatus.OK, result)
+                except SignInError as error:
+                    self.send_access_error(error)
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
+                except (TypeError, ValueError, UnicodeError):
+                    self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Use the current scene form."})
+                return
             if campaign.managed and (match := AI_PILOT_ENROLLMENT.fullmatch(path)):
                 try:
                     key = self.headers.get("Idempotency-Key", "")

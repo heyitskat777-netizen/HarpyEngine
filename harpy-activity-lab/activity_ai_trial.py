@@ -148,6 +148,16 @@ class ActivityAITrial:
             handler = self._select_models(self.model_selection(connection))["handler"]
         return handler.generate(instructions, packet, result_type)
 
+    def generate_scene_text(self, store, voice, instructions, packet, result_type):
+        if store.campaign_id != self.campaign:
+            raise ModelUnavailable("This campaign has no configured scene models.")
+        role = {"gm": "director", "handler": "handler"}[voice]
+        with store.engine.connect() as connection:
+            client = self._select_models(self.model_selection(connection))[role]
+        if client is None:
+            raise ModelUnavailable("Configure a model for this voice or write the text manually.")
+        return client.generate(instructions, packet, result_type)
+
     def generate_bond_reply(self, store, packet, result_type):
         if store.campaign_id != self.campaign:
             raise ModelUnavailable("This campaign has no configured AI Pilot model.")

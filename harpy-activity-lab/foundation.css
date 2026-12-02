@@ -220,6 +220,12 @@ body {
 .record-row p { margin: 0; font-size: 13px; }
 .scene-row-actions, .scene-room-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .scene-directory-entry { margin-block: 0; }
+.scene-opening-brief {
+  border-inline-start: 2px solid var(--key);
+  padding-inline-start: 10px;
+  margin-block: 0 14px;
+}
+.scene-opening-brief .dialogue-entry { margin-block: 4px; }
 .scene-directory-entry > .scene-row-actions { grid-column: 1 / -1; justify-content: flex-end; }
 .scene-directory-entry > .scene-end-time { grid-column: 2; text-align: end; }
 .archive-search { max-width: 375px; margin-block: 10px; }

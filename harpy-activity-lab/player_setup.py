@@ -7,6 +7,7 @@ from itertools import combinations
 import sqlalchemy as sa
 from activity_artwork import KINDS, frame_subject, validate_selection
 from activity_records import RELAY, ActivityRecords, profile_assets, scene_activity, scene_locations
+from activity_scene_work import ActivitySceneWork
 from am_scene_controls import am_work_channels
 from bot_enrollment import BotEnrollment
 from defeat_play import DEFEAT
@@ -328,6 +329,7 @@ class PlayerSetup:
             self.owner.user_id,
             campaign_codes=not self.bound_roster,
         )
+        self.scene_work = ActivitySceneWork(self)
 
     def check_room(self, viewer, target, *, posting=False):
         if not isinstance(target, str):
@@ -2118,6 +2120,13 @@ class PlayerSetup:
                 include_handler = form.pop("include_handler", False)
                 if type(include_handler) is not bool or (include_handler and not self.bound_roster):
                     raise ValueError("Use the room's Include Handler option.")
+                brief = form.pop("brief", None)
+                if brief is not None:
+                    if not self.bound_roster:
+                        raise WorkflowError("Opening review is unavailable in this campaign.")
+                    return self.scene_work.request_opening(
+                        viewer, key, form, brief, recipients, include_handler
+                    )
                 return self.records.create_room(
                     viewer, key, form, recipients=recipients, include_handler=include_handler
                 )

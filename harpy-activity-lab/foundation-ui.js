@@ -327,6 +327,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
   let transcriptArchived = false;
   let transcriptFetch = 0;
   let transcriptSnapshot;
+  let handlerSources = [];
   let sceneCast = [];
   let transcriptTarget;
   let pickerRevision = 0;
@@ -954,6 +955,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const feedback = element("p", "", "terminal-feedback");
     feedback.setAttribute("role", "status");
     const submit = element("button", label, "primary");
+    submit.type = "submit";
     const actions = element("div", undefined, "actions terminal-actions");
     actions.append(submit);
     const close = dialog.querySelector("header button");
@@ -995,12 +997,45 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const fields = [name.wrapper, location.wrapper, suggestions];
     const includeHandler = element("input");
     includeHandler.type = "checkbox";
+    const briefKind = element("select");
+    const requestAI = element("input");
+    requestAI.type = "checkbox";
+    const notes = element("textarea");
+    notes.maxLength = 1200;
+    const briefFields = element("div", undefined, "terminal-panel");
+    const briefText = {};
+    const briefInputs = {};
+    const briefNotes = element("label", "Shared direction for the draft", "field");
+    briefNotes.append(notes);
+    const aiLabel = element("label");
+    aiLabel.append(requestAI, " Request an AI draft");
+    const voices = () => briefKind.value === "both" ? ["gm", "handler"]
+      : briefKind.value ? [briefKind.value] : [];
     if (player.directory.can_include_handler) {
       const attendance = element("fieldset", undefined, "intel-recipients");
       const label = element("label");
       label.append(includeHandler, " Include Handler");
       attendance.append(element("legend", "Handler attendance"), label);
       fields.push(attendance);
+      const briefLabel = element("label", "Opening brief", "field");
+      for (const [value, label] of [["", "No opening brief"], ["gm", "GM framing"],
+        ["handler", "Handler briefing"], ["both", "GM and Handler"]]) {
+        const option = element("option", label);
+        option.value = value;
+        briefKind.append(option);
+      }
+      briefLabel.append(briefKind);
+      for (const [voice, label] of [["gm", "GM framing"], ["handler", "Handler briefing"]]) {
+        const field = element("label", label, "field");
+        const text = element("textarea");
+        text.rows = 4;
+        text.maxLength = 1200;
+        field.append(text);
+        briefText[voice] = field;
+        briefInputs[voice] = text;
+      }
+      briefFields.append(aiLabel, briefNotes, ...Object.values(briefText));
+      fields.push(briefLabel, briefFields);
     }
     const invitees = (player?.scene_invite_targets ?? []).map(pilot => {
       const label = element("label");
@@ -1016,25 +1051,62 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       fields.push(roster);
     }
     let intent;
+    let filedWork;
+    let includeRequested = false;
+    const opener = document.activeElement;
+    const updateBrief = () => {
+      const chosen = voices();
+      briefFields.hidden = !chosen.length;
+      briefNotes.hidden = !requestAI.checked;
+      includeHandler.disabled = chosen.includes("handler");
+      includeHandler.checked = includeRequested || includeHandler.disabled;
+      for (const voice of Object.keys(briefText)) {
+        briefText[voice].hidden = !chosen.includes(voice);
+        briefInputs[voice].required = chosen.includes(voice) && !requestAI.checked;
+      }
+      form.querySelector('button[type="submit"]').textContent = chosen.length
+        ? player.can_review_dossiers ? "Review opening brief" : "Send brief for review"
+        : "Create room";
+    };
     const form = sceneForm(startScene, fields, "Create room", async () => {
       const recipients = invitees.filter(row => row.box.checked).map(row => row.box.value);
       const payload = {name:name.input.value.trim(), location:location.input.value.trim(),
-        recipients, include_handler:includeHandler.checked};
+        recipients, include_handler:includeHandler.checked || voices().includes("handler")};
+      if (voices().length) payload.brief = {
+        texts:Object.fromEntries(voices().map(voice => [voice,briefInputs[voice].value.trim()])),
+        notes:requestAI.checked ? notes.value.trim() : "", request_ai:requestAI.checked,
+      };
       const signature = JSON.stringify(payload);
       if (signature !== intent?.signature) intent = {signature,key:crypto.randomUUID()};
       name.input.readOnly = location.input.readOnly = true;
-      includeHandler.disabled = true;
+      includeHandler.disabled = briefKind.disabled = requestAI.disabled = true;
+      notes.readOnly = true;
+      for (const input of Object.values(briefInputs)) input.readOnly = true;
       for (const {box} of invitees) box.disabled = true;
       try {
         const result = await send("room-create", payload, intent.key);
+        if (result.work) {
+          filedWork = result.work;
+          return;
+        }
         const room = player?.directory?.rooms.find(item => item.id === result.room);
         return {folder:"scenes",mode:"locations",location:room?.location ?? null,room:result.room,tacticalPilot:null};
       } finally {
         name.input.readOnly = location.input.readOnly = false;
-        includeHandler.disabled = false;
+        briefKind.disabled = requestAI.disabled = false;
+        notes.readOnly = false;
+        for (const input of Object.values(briefInputs)) input.readOnly = false;
         for (const {box} of invitees) box.disabled = false;
+        updateBrief();
       }
     });
+    briefKind.addEventListener("change", updateBrief);
+    requestAI.addEventListener("change", updateBrief);
+    includeHandler.addEventListener("change", () => { includeRequested = includeHandler.checked; });
+    updateBrief();
+    startScene.addEventListener("close", () => {
+      if (filedWork) roleActions.openSceneWork(opener, filedWork);
+    }, {once:true});
     document.getElementById("start-scene-fields").replaceChildren(form);
     startScene.showModal();
     name.input.focus();
@@ -1159,7 +1231,15 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     directoryHeader.replaceChildren(tabs);
     const heading = element("div", undefined, "record-heading");
     heading.append(element("h2", view.mode === "archive" ? "Closed scene files" : view.mode === "mine" ? "Assigned scene files" : "Open scene files"));
-    if (!archived && data.can_create) heading.append(dialogButton("Start Scene", openStartScene, "primary"));
+    if (!archived && data.can_create) {
+      const actions = element("div", undefined, "actions");
+      if (data.can_include_handler) {
+        const filings = dialogButton("Scene filings", () => roleActions.openSceneWork(filings));
+        actions.append(filings);
+      }
+      actions.append(dialogButton("Start Scene", openStartScene, "primary"));
+      heading.append(actions);
+    }
     directoryHeader.append(heading);
     archivePanel.hidden = !archived;
     directoryRooms.hidden = archived;
@@ -1229,6 +1309,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     if (!visible) {
       transcriptRoom = undefined;
       sceneCast = [];
+      handlerSources = [];
       composer.replaceChildren();
       return;
     }
@@ -1239,10 +1320,14 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     transcriptArchived = archived;
     if (isNew) {
       transcriptSnapshot = undefined;
+      handlerSources = [];
       sceneCast = [];
       scenePlayFeedback.hidden = true;
       const history = element("ol", undefined, "records");
       history.id = "dialogue-entries";
+      const opening = element("section", undefined, "scene-opening-brief");
+      opening.id = "scene-opening-brief";
+      opening.hidden = true;
       const form = element("form", undefined, "scene-composer");
       const identity = handler ? (player.callsign === "Handler" ? "Handler" : player.callsign + " · Handler")
         : player.callsign + " · Pilot";
@@ -1273,7 +1358,12 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       const share = dialogButton("Share Intel", () => openShareIntel(selectedRoom()));
       share.id = "compose-share-intel";
       share.hidden = true;
-      actions.append(status, share, submit);
+      actions.append(status, share);
+      if (!handler && room.joined && !archived && (introduction || room.handler_present)) {
+        const ask = dialogButton("Ask Handler", () => roleActions.askHandler(roomId, handlerSources, ask));
+        actions.append(ask);
+      }
+      actions.append(submit);
       form.append(element("p", "Acting as " + identity, "eyebrow"), label, mode, actions);
       submit.disabled = draft.pending;
       form.addEventListener("submit", async event => {
@@ -1318,7 +1408,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
         }
       });
       composer.replaceChildren(...(archived || (handler || introduction) && !room.can_post ? [] : [form]));
-      panel.replaceChildren(element("h3", "Scene transcript"), history);
+      panel.replaceChildren(opening, element("h3", "Scene transcript"), history);
     }
     refreshTranscript(roomId, isNew).catch(() => {
       if (transcriptRoom !== roomId) return;
@@ -1332,12 +1422,12 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
   function focusTranscriptReceipt(room, history) {
     if (transcriptTarget?.room !== room) return;
     const {entry, receipt} = transcriptTarget;
-    const target = history.querySelector(entry != null
+    const target = history.parentElement.querySelector(entry != null
       ? `[data-dialogue-entry="${CSS.escape(String(entry))}"]`
       : `[data-scene-receipt="${CSS.escape(receipt)}"]`);
     transcriptTarget = undefined;
     if (target) {
-      history.querySelector(".transcript-target")?.classList.remove("transcript-target");
+      history.parentElement.querySelector(".transcript-target")?.classList.remove("transcript-target");
       target.classList.add("transcript-target");
       if (!document.querySelector("dialog[open]")) target.focus({preventScroll:true});
       target.scrollIntoView({block:"nearest"});
@@ -1346,7 +1436,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
 
   async function refreshTranscript(roomId, followLatest = false) {
     const request = ++transcriptFetch;
-    const {entries, receipts = [], cast = [], director} = await readTranscript(roomId);
+    const {entries, receipts = [], cast = [], director, brief = [], reply_sources = []} = await readTranscript(roomId);
     if (request !== transcriptFetch || transcriptRoom !== roomId || view.folder !== "scenes") return;
     if (!transcriptArchived && selectedRoom()?.joined) handover.markRead(roomId, entries, receipts);
     const history = document.getElementById("dialogue-entries");
@@ -1361,7 +1451,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const handler = player.stage === "handler";
     const handlerChoices = (player.handler_choices ?? []).filter(card => card.room === roomId);
     const reviewLinks = (player.handler_review_links ?? []).filter(link => link.room === roomId);
-    const snapshot = JSON.stringify([entries, receipts, cast, director, handlerChoices, reviewLinks]);
+    const snapshot = JSON.stringify([entries, receipts, cast, director, handlerChoices, reviewLinks, brief, reply_sources]);
     if (snapshot === transcriptSnapshot) {
       focusTranscriptReceipt(roomId, history);
       return;
@@ -1370,7 +1460,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     sceneCast = cast;
     renderScenePersonnel(selectedRoom());
     const scrollTop = history.scrollTop;
-    const rows = entries.map(entry => {
+    const entryRow = entry => {
       const row = element("li", undefined, "dialogue-entry");
       row.dataset.dialogueEntry = entry.id;
       row.tabIndex = -1;
@@ -1389,7 +1479,15 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       row.append(author, content);
       if (entry.action) row.append(element("p", entry.action));
       return {date:entry.created * 1000, id:entry.id, row};
-    });
+    };
+    const pinnedIds = new Set(brief.map(entry => entry.id));
+    const opening = document.getElementById("scene-opening-brief");
+    opening.hidden = !brief.length;
+    const pinned = element("ol", undefined, "records");
+    pinned.append(...brief.map(entry => entryRow(entry).row));
+    opening.replaceChildren(...(brief.length ? [element("h3", "Opening brief"), pinned] : []));
+    handlerSources = entries.filter(entry => reply_sources.includes(entry.id)).reverse();
+    const rows = entries.filter(entry => !pinnedIds.has(entry.id)).map(entryRow);
     for (const receipt of receipts) {
       const date = Date.parse(receipt.created);
       const choices = handler

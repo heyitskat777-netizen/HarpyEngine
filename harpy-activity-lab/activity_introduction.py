@@ -40,6 +40,23 @@ def handler_name(state, owner, application):
     return "HarpyEngine" if owner == application else "Handler"
 
 
+def handler_portrayal(store, c, state):
+    persona = state.handler_persona
+    if not persona or persona.owner != state.handler:
+        raise WorkflowError("File HarpyEngine's Handler sheet before requesting a draft.")
+    draft = persona.draft
+    actor = active_handler(state)
+    notes = HandlerCreationService(store).active_notes(c, state, actor) if actor else None
+    return {
+        "name": draft.name,
+        "playbook": persona.playbook,
+        "appearance": draft.appearance,
+        "outfit": draft.outfit,
+        "background": draft.background,
+        "portrayal": notes.model_dump(mode="json") if notes else {},
+    }
+
+
 class ActivityIntroduction:
     def __init__(self, session_zero, setup, provider=None):
         self.zero = session_zero.service
@@ -56,24 +73,11 @@ class ActivityIntroduction:
 
     def _handler(self, c, current):
         state = load_state(c, self.store.campaign_id)
-        persona = state.handler_persona
         if self.zero._ready_handler(
             c, current
         ) != self.store.policy.application_id or HandlerControl(self.store).human_control(c):
             raise WorkflowError("Use the player Handler's own briefing.")
-        if not persona or persona.owner != state.handler:
-            raise WorkflowError("File HarpyEngine's Handler sheet before requesting a draft.")
-        draft = persona.draft
-        actor = active_handler(state)
-        notes = HandlerCreationService(self.store).active_notes(c, state, actor) if actor else None
-        return {
-            "name": draft.name,
-            "playbook": persona.playbook,
-            "appearance": draft.appearance,
-            "outfit": draft.outfit,
-            "background": draft.background,
-            "portrayal": notes.model_dump(mode="json") if notes else {},
-        }
+        return handler_portrayal(self.store, c, state)
 
     @staticmethod
     def _cast(record):
@@ -185,8 +189,9 @@ class ActivityIntroduction:
         instructions = (
             "Draft the Handler's opening briefing as in-character speech of at most 1200 "
             "characters. Use the shared Session Zero plan, starting Strain and Handler portrayal. "
-            "Give the cadre a concrete reason to respond. Respect their agency and keep worksheet "
-            "intimacies and Handler-only details private. Invent no established events, mission "
+            "Give each named pilot one pointed question grounded in its shared worksheet or "
+            "sheet, so the Handler has a clear reply to follow up on. Respect their agency. "
+            "Keep worksheet intimacies and Handler-only details private. Invent no events, mission "
             "results, rolls, or mechanical changes."
             if kind == "brief"
             else "As the Handler, recommend the given day in one or two short sentences. "

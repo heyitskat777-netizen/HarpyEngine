@@ -114,6 +114,16 @@ class ActivityRecords:
                 CREATE TABLE IF NOT EXISTS room_handlers (
                     room TEXT PRIMARY KEY, archived_actor INTEGER
                 );
+                CREATE TABLE IF NOT EXISTS scene_work (
+                    id TEXT PRIMARY KEY, request_key TEXT NOT NULL UNIQUE,
+                    owner INTEGER NOT NULL, room TEXT, kind TEXT NOT NULL,
+                    payload TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
+                    draft TEXT, generation_key TEXT, generation_status TEXT, result TEXT
+                );
+                CREATE TABLE IF NOT EXISTS scene_briefs (
+                    room TEXT NOT NULL, voice TEXT NOT NULL, transmission TEXT NOT NULL,
+                    PRIMARY KEY (room, voice)
+                );
                 CREATE TABLE IF NOT EXISTS scene_archives (
                     room TEXT PRIMARY KEY, closed_at INTEGER NOT NULL,
                     dialogue_json TEXT NOT NULL, views_json TEXT NOT NULL,
@@ -361,7 +371,8 @@ class ActivityRecords:
                 (json.dumps(list(audience)),),
             ).fetchone()[0]
 
-    def create_room(self, viewer, key, data, *, recipients=(), include_handler=False):
+    @staticmethod
+    def room_fields(data):
         if data.keys() not in ({"name"}, {"name", "location"}):
             raise ValueError
         name, location = data["name"], data.get("location")
@@ -372,51 +383,66 @@ class ActivityRecords:
         location = " ".join((location or "").split())
         if len(location) > 80:
             raise WorkflowError("Enter a location of at most 80 characters.")
-        normalized = location.casefold()
+        return name.strip(), location
+
+    def create_room(self, viewer, key, data, *, recipients=(), include_handler=False):
+        name, location = self.room_fields(data)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            if normalized in LOCATION_ALIASES:
-                location = LOCATION_ALIASES[normalized]
-            elif location:
-                for (saved,) in db.execute("SELECT location FROM rooms ORDER BY rowid"):
-                    if saved.casefold() == normalized:
-                        location = saved
-                        break
-            prefix = f"room-create:{key}:"
-            row = db.execute(
-                """SELECT r.id, r.name, r.location, r.owner, h.room IS NOT NULL
-                   FROM rooms r LEFT JOIN room_handlers h ON h.room = r.id
-                   WHERE r.request_key = ?""",
-                (key,),
-            ).fetchone()
-            if row:
-                if row[1:] != (name.strip(), location, viewer.user_id, include_handler):
-                    raise WorkflowError("This room request already has a different result.")
-                invites = [
-                    {"id": identity, "recipient": recipient}
-                    for identity, recipient in db.execute(
-                        """SELECT id, recipient FROM scene_invites
-                           WHERE room = ? AND substr(request_key, 1, ?) = ?
-                           ORDER BY recipient""",
-                        (row[0], len(prefix), prefix),
-                    )
-                ]
-                if [item["recipient"] for item in invites] != sorted(recipients):
-                    raise WorkflowError("This room request already has different invitees.")
-                return {"room": row[0]} | ({"invitations": invites} if invites else {})
-            room = secrets.token_hex(8)
-            db.execute(
-                "INSERT INTO rooms VALUES (?, ?, ?, ?, ?)",
-                (room, name.strip(), location, viewer.user_id, key),
+            return self._create_room(
+                db,
+                viewer,
+                key,
+                name,
+                location,
+                recipients=recipients,
+                include_handler=include_handler,
             )
-            db.execute("INSERT INTO participants VALUES (?, ?)", (room, viewer.user_id))
-            if include_handler:
-                db.execute("INSERT INTO room_handlers (room) VALUES (?)", (room,))
+
+    def _create_room(self, db, viewer, key, name, location, *, recipients, include_handler):
+        normalized = location.casefold()
+        if normalized in LOCATION_ALIASES:
+            location = LOCATION_ALIASES[normalized]
+        elif location:
+            for (saved,) in db.execute("SELECT location FROM rooms ORDER BY rowid"):
+                if saved.casefold() == normalized:
+                    location = saved
+                    break
+        prefix = f"room-create:{key}:"
+        row = db.execute(
+            """SELECT r.id, r.name, r.location, r.owner, h.room IS NOT NULL
+               FROM rooms r LEFT JOIN room_handlers h ON h.room = r.id
+               WHERE r.request_key = ?""",
+            (key,),
+        ).fetchone()
+        if row:
+            if tuple(row)[1:] != (name, location, viewer.user_id, include_handler):
+                raise WorkflowError("This room request already has a different result.")
             invites = [
-                self.new_scene_invite(db, viewer, room, recipient, prefix + recipient)
-                for recipient in sorted(recipients)
+                {"id": identity, "recipient": recipient}
+                for identity, recipient in db.execute(
+                    """SELECT id, recipient FROM scene_invites
+                       WHERE room = ? AND substr(request_key, 1, ?) = ?
+                       ORDER BY recipient""",
+                    (row[0], len(prefix), prefix),
+                )
             ]
-            return {"room": room} | ({"invitations": invites} if invites else {})
+            if [item["recipient"] for item in invites] != sorted(recipients):
+                raise WorkflowError("This room request already has different invitees.")
+            return {"room": row[0]} | ({"invitations": invites} if invites else {})
+        room = secrets.token_hex(8)
+        db.execute(
+            "INSERT INTO rooms VALUES (?, ?, ?, ?, ?)",
+            (room, name, location, viewer.user_id, key),
+        )
+        db.execute("INSERT INTO participants VALUES (?, ?)", (room, viewer.user_id))
+        if include_handler:
+            db.execute("INSERT INTO room_handlers (room) VALUES (?)", (room,))
+        invites = [
+            self.new_scene_invite(db, viewer, room, recipient, prefix + recipient)
+            for recipient in sorted(recipients)
+        ]
+        return {"room": room} | ({"invitations": invites} if invites else {})
 
     def room(self, db, target):
         if target in ("campaign", RELAY["id"]):
@@ -492,12 +518,51 @@ class ActivityRecords:
                 (target,),
             ).fetchone()
             if archived:
-                return {
+                result = {
                     "archived_at": archived["closed_at"],
                     "entries": json.loads(archived["dialogue_json"]),
                     **json.loads(archived["views_json"]).get(str(viewer.user_id), {}),
                 }
-            return {"entries": self.dialogue(db, target)}
+            else:
+                result = {"entries": self.dialogue(db, target)}
+                if db.execute(
+                    "SELECT 1 FROM room_handlers WHERE room = ?", (target,)
+                ).fetchone() or (self._is_introduction(db, target)):
+                    result["reply_sources"] = [
+                        row[0]
+                        for row in db.execute(
+                            """SELECT rowid FROM dialogue WHERE room = ? AND actor = ?
+                               ORDER BY rowid DESC LIMIT 75""",
+                            (target, viewer.user_id),
+                        )
+                    ]
+            brief = self.opening_brief(db, target)
+            return result | ({"brief": brief} if brief else {})
+
+    def opening_brief(self, db, target):
+        fields = "d.rowid AS id, d.callsign, d.body, d.created"
+        rows = db.execute(
+            f"""SELECT {fields}, b.voice FROM scene_briefs b
+                JOIN dialogue d ON d.request_key = b.transmission
+                WHERE b.room = ? ORDER BY d.rowid""",
+            (target,),
+        ).fetchall()
+        if not rows and self._is_introduction(db, target):
+            rows = db.execute(
+                f"SELECT {fields}, 'handler' AS voice FROM dialogue d "
+                "WHERE d.room = ? ORDER BY d.rowid LIMIT 1",
+                (target,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    @staticmethod
+    def _append_dialogue(db, actor, key, callsign, room, text, character=None):
+        result = db.execute(
+            """INSERT INTO dialogue (room, actor, callsign, body, request_key,
+              created, author_character) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (room, actor, callsign, text, key, int(time()), character),
+        )
+        return {"entry": result.lastrowid}
 
     def handover_dialogue(self, viewer, room_ids, *, relay_joined=False):
         """Return only the latest active dialogue metadata for the viewer's scenes."""
@@ -645,21 +710,15 @@ class ActivityRecords:
                     raise WorkflowError("This dialogue request already has a different result.")
                 return {"entry": previous[0]}
             self.require_open(db, target)
-            result = db.execute(
-                """INSERT INTO dialogue (room, actor, callsign, body, request_key,
-                  created, author_character)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    target,
-                    viewer.user_id,
-                    callsign,
-                    text.strip(),
-                    key,
-                    int(time()),
-                    character,
-                ),
+            return self._append_dialogue(
+                db,
+                viewer.user_id,
+                key,
+                callsign,
+                target,
+                text.strip(),
+                character,
             )
-            return {"entry": result.lastrowid}
 
     def private_updates(self, participant, aliases=()):
         recipients = tuple(dict.fromkeys((participant, *aliases)))

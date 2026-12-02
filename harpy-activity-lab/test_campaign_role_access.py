@@ -140,6 +140,7 @@ def role_activity(
     session_zero_setup=False,
     introduction_ai=False,
     bond_ai=False,
+    scene_ai=False,
 ):
     candidate = Path(__file__).resolve().parent
     runtime = tmp_path / "role-runtime"
@@ -155,7 +156,7 @@ from pathlib import Path
 candidate, runtime = map(Path, sys.argv[1:3])
 tester = sys.argv[3]
 (bot_mode, decisions, inbox, local, rolls, session_zero_setup,
- introduction_ai, bond_ai) = sys.argv[4:]
+ introduction_ai, bond_ai, scene_ai) = sys.argv[4:]
 sys.argv = [str(candidate / 'mission_lab.py')]
 sys.path.insert(0, str(candidate))
 import mission_lab as mission
@@ -241,13 +242,21 @@ from activity_ai_trial import ActivityAIHost, ActivityAITrial
 from activity_ai_budget import ActivityAIBudget
 
 trials = {}
-if introduction_ai or bond_ai:
+if introduction_ai or bond_ai or scene_ai:
     import activity_ai_trial
 
     def opening_model(request, _timeout):
         body = json.loads(request.data)
         packet = json.loads(body['input'][1]['content'])['packet']
-        if body['model'] == 'synthetic-pilot':
+        if scene_ai and 'scene' in packet:
+            with (runtime / 'scene-model-calls.jsonl').open('a', encoding='utf-8') as calls:
+                print(json.dumps({'model': body['model'], 'packet': packet}), file=calls)
+            draft = {'text': (
+                "The service lamps come on one by one."
+                if body['model'] == 'synthetic-director' else
+                "Sign the duty ledger and report your first concern."
+            )}
+        elif body['model'] == 'synthetic-pilot':
             with (runtime / 'bond-calls.jsonl').open('a', encoding='utf-8') as calls:
                 print(json.dumps(packet), file=calls)
             stances = {'None': 'refuse', 'Personal': 'wait', 'Intense': 'accept'}
@@ -278,6 +287,7 @@ if introduction_ai or bond_ai:
     activity_ai_trial.ReviewedResponses = OfflineReplies
     trial = ActivityAITrial(service.store.campaign_id, None, 'synthetic-handler', 'offline-key',
                             pilot_model='synthetic-pilot' if bond_ai else None,
+                            director_model='synthetic-director' if scene_ai else None,
                             budget=ActivityAIBudget(runtime / 'test-ai-usage.sqlite3', 30))
     trials[trial.campaign] = trial
 mission.ActivityAIHost.from_environment = classmethod(lambda cls, _path: ActivityAIHost(trials))
@@ -302,6 +312,7 @@ mission.serve(service, 0, True, DiscordSessions(config, provider),
             "session-zero" if session_zero_setup else "",
             "introduction-ai" if introduction_ai else "",
             "bond-ai" if bond_ai else "",
+            "scene-ai" if scene_ai else "",
         ],
         cwd=candidate,
         stdin=subprocess.PIPE,
