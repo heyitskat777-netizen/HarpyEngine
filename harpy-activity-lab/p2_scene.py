@@ -277,8 +277,30 @@ def may_file_handler_sheet(connection, store, viewer):
 
 
 class ReviewedActivityObservation(DirectorObservationService):
+    def __init__(self, store, *, facilitator_id, activity_records=None):
+        super().__init__(
+            store, activity_shadow=True, reviewed_activity_trial=True, facilitator_id=facilitator_id
+        )
+        self.activity_records = activity_records
+
     def facilitator(self, c: Connection) -> int | None:
         return activity_facilitator(c, self.store, self.facilitator_id)
+
+    def _attendance_consent(self, c: Connection, scene: dict[str, Any]) -> bool | None:
+        if self.activity_records is None or "channel_id" not in scene:
+            return None
+        audience = self.activity_records.handler_scene_participants(int(scene["channel_id"]))
+        if audience is None:
+            return None
+        native = set(scene["participants"])
+        control = HandlerControl(self.store)
+        return (
+            control.bot in native
+            and control.supported(c)
+            and load_state(c, self.store.campaign_id).handler == control.bot
+            and control.current(c)[1] == control.bot
+            and native - {control.bot} <= audience
+        )
 
 
 class P2Scene:
@@ -333,13 +355,13 @@ class P2Scene:
         pilot_batch: ActivityPilotProvider | None = None,
         planning_provider: DirectorPlanningProvider | None = None,
         review_models: OpenAIResponses | None = None,
+        activity_records=None,
     ) -> "P2Scene":
         """Wire trusted role providers. The authenticated host owns entry and configuration."""
         observer = ReviewedActivityObservation(
             game.store,
-            activity_shadow=True,
-            reviewed_activity_trial=True,
             facilitator_id=facilitator_id,
+            activity_records=activity_records,
         )
         observer.game = game
         context = DirectorContextService(observer)
@@ -442,6 +464,10 @@ class P2Scene:
         observer = self.session.observer
         if not observer.reviewed_activity_trial:
             return {"scenes": []}
+        recorded_rooms = (
+            observer.activity_records if isinstance(observer, ReviewedActivityObservation) else None
+        )
+        rooms = recorded_rooms.bound_rooms() if recorded_rooms else {}
         with self.session.store.engine.connect() as c:
             self.session.game.authorize(c, viewer, game=False)
             reviewer = self._review_viewer(c, viewer)
@@ -462,10 +488,17 @@ class P2Scene:
                     continue
                 speaker = "handler" if viewer.user_id == caster.handler else "pilot"
                 opening = self.scene_opening.current(c, row)
+                recorded = rooms.get(int(row["channel_id"]))
                 available.append(
                     {
                         "id": identity,
-                        "label": opening.location if opening else f"Scene {row['channel_id']}",
+                        "label": (
+                            recorded[1]
+                            if recorded
+                            else opening.location
+                            if opening
+                            else f"Scene {row['channel_id']}"
+                        ),
                         "speaker": speaker if viewer.user_id in row["participants"] else None,
                     }
                 )
@@ -862,7 +895,13 @@ class P2Scene:
                 proposal["relationship"]["controller"] = str(proposal["relationship"]["controller"])
             return record
         if route == "status":
-            return self.session.observer.status(viewer, scene).model_dump(mode="json")
+            observer = self.session.observer
+            status = observer.status(viewer, scene).model_dump(mode="json")
+            if isinstance(observer, ReviewedActivityObservation) and observer.activity_records:
+                with self.session.store.engine.connect() as c:
+                    room = observer._scene(c, scene, viewer)
+                    status["attendance_consent"] = observer._attendance_consent(c, room) is not None
+            return status
         if route == "timeline":
             return self.timeline(viewer, scene)
         if route == "work":

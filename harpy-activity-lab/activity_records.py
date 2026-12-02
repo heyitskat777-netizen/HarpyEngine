@@ -111,6 +111,9 @@ class ActivityRecords:
                 CREATE TABLE IF NOT EXISTS participants (
                     room TEXT NOT NULL, actor INTEGER NOT NULL, PRIMARY KEY (room, actor)
                 );
+                CREATE TABLE IF NOT EXISTS room_handlers (
+                    room TEXT PRIMARY KEY, archived_actor INTEGER
+                );
                 CREATE TABLE IF NOT EXISTS scene_archives (
                     room TEXT PRIMARY KEY, closed_at INTEGER NOT NULL,
                     dialogue_json TEXT NOT NULL, views_json TEXT NOT NULL,
@@ -177,22 +180,26 @@ class ActivityRecords:
             ):
                 db.execute("ALTER TABLE scene_archives ADD COLUMN pilots_json TEXT")
 
-    def directory(self, viewer, pilot_callsigns):
+    def directory(self, viewer, pilot_callsigns, *, handler_id=None):
         with closing(sqlite3.connect(self.path)) as db:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
             rooms = db.execute(
                 """SELECT r.id, r.name, r.location, r.owner, rc.channel, a.closed_at AS archived_at,
-                          i.room IS NOT NULL AS introduction,
+                          i.room IS NOT NULL AS introduction, h.room IS NOT NULL AS handler_present,
+                          (h.room IS NOT NULL AND ? IS NOT NULL AND
+                            (a.room IS NULL OR h.archived_actor = ?)) AS handler_joined,
                           a.pilots_json, p.actor IS NOT NULL AS joined
                    FROM rooms r
                    LEFT JOIN room_channels rc ON rc.room = r.id
                    LEFT JOIN scene_archives a ON a.room = r.id
                    LEFT JOIN introduction_rooms i ON i.room = r.id
+                   LEFT JOIN room_handlers h ON h.room = r.id
                    LEFT JOIN participants p ON p.room = r.id AND p.actor = ?
                    WHERE (a.room IS NULL AND i.room IS NULL) OR p.actor IS NOT NULL
+                      OR handler_joined
                    ORDER BY r.rowid""",
-                (viewer.user_id,),
+                (handler_id, handler_id, viewer.user_id),
             ).fetchall()
             occupants = {}
             for room, actor in db.execute("SELECT room, actor FROM participants ORDER BY actor"):
@@ -216,7 +223,9 @@ class ActivityRecords:
                 "name": row["name"],
                 **location_fields(row["location"]),
                 "kind": "introduction" if row["introduction"] else "lobby",
-                "joined": bool(row["joined"]),
+                "joined": bool(row["joined"] or row["handler_joined"]),
+                "handler_present": bool(row["handler_present"]),
+                "handler_joined": bool(row["handler_joined"]),
                 "can_invite": not row["introduction"]
                 and row["owner"] == viewer.user_id
                 and row["archived_at"] is None,
@@ -232,16 +241,16 @@ class ActivityRecords:
                     else {}
                 ),
                 "pilot_ids": occupants.get(row["id"], []),
-                "_channel": row["channel"] if row["joined"] else None,
+                "_channel": row["channel"] if row["joined"] or row["handler_joined"] else None,
             }
             for row in rooms
         ]
 
-    def play_room(self, viewer, target, *, allocate=False):
+    def play_room(self, viewer, target, *, allocate=False, handler_id=None):
         with closing(sqlite3.connect(self.path)) as db, db:
             if allocate:
                 db.execute("BEGIN IMMEDIATE")
-            self.require_member(db, viewer, target)
+            self.require_member(db, viewer, target, handler_id=handler_id)
             self.require_open(db, target)
             if allocate and self._is_introduction(db, target):
                 raise WorkflowError("This introductory scene is reserved for roleplay.")
@@ -352,7 +361,7 @@ class ActivityRecords:
                 (json.dumps(list(audience)),),
             ).fetchone()[0]
 
-    def create_room(self, viewer, key, data, *, recipients=()):
+    def create_room(self, viewer, key, data, *, recipients=(), include_handler=False):
         if data.keys() not in ({"name"}, {"name", "location"}):
             raise ValueError
         name, location = data["name"], data.get("location")
@@ -375,11 +384,13 @@ class ActivityRecords:
                         break
             prefix = f"room-create:{key}:"
             row = db.execute(
-                "SELECT id, name, location, owner FROM rooms WHERE request_key = ?",
+                """SELECT r.id, r.name, r.location, r.owner, h.room IS NOT NULL
+                   FROM rooms r LEFT JOIN room_handlers h ON h.room = r.id
+                   WHERE r.request_key = ?""",
                 (key,),
             ).fetchone()
             if row:
-                if row[1:] != (name.strip(), location, viewer.user_id):
+                if row[1:] != (name.strip(), location, viewer.user_id, include_handler):
                     raise WorkflowError("This room request already has a different result.")
                 invites = [
                     {"id": identity, "recipient": recipient}
@@ -399,6 +410,8 @@ class ActivityRecords:
                 (room, name.strip(), location, viewer.user_id, key),
             )
             db.execute("INSERT INTO participants VALUES (?, ?)", (room, viewer.user_id))
+            if include_handler:
+                db.execute("INSERT INTO room_handlers (room) VALUES (?)", (room,))
             invites = [
                 self.new_scene_invite(db, viewer, room, recipient, prefix + recipient)
                 for recipient in sorted(recipients)
@@ -413,13 +426,43 @@ class ActivityRecords:
             raise WorkflowError("Room unavailable.")
         return row[0]
 
-    def require_member(self, db, viewer, target):
+    @staticmethod
+    def _handler_access(db, target, handler_id):
+        # Open rooms admit the on-duty role. Closed rooms retain their original Handler.
+        return (
+            handler_id is not None
+            and db.execute(
+                """SELECT 1 FROM room_handlers h LEFT JOIN scene_archives a ON a.room = h.room
+               WHERE h.room = ? AND (a.room IS NULL OR h.archived_actor = ?)""",
+                (target, handler_id),
+            ).fetchone()
+            is not None
+        )
+
+    def handler_access(self, target, handler_id):
+        with closing(sqlite3.connect(self.path)) as db:
+            return self._handler_access(db, target, handler_id)
+
+    def handler_scene_participants(self, channel):
+        with closing(sqlite3.connect(self.path)) as db:
+            rows = db.execute(
+                """SELECT p.actor FROM room_handlers h
+                   JOIN room_channels rc ON rc.room = h.room
+                   JOIN participants p ON p.room = h.room
+                   LEFT JOIN scene_archives a ON a.room = h.room
+                   WHERE rc.channel = ? AND a.room IS NULL""",
+                (channel,),
+            )
+            return {row[0] for row in rows} or None
+
+    def require_member(self, db, viewer, target, *, handler_id=None):
         if (
             target != RELAY["id"]
             and not db.execute(
                 "SELECT 1 FROM participants WHERE room = ? AND actor = ?",
                 (target, viewer.user_id),
             ).fetchone()
+            and not self._handler_access(db, target, handler_id)
         ):
             raise WorkflowError("Enter this room to read its transcript.")
 
@@ -440,10 +483,10 @@ class ActivityRecords:
         ).fetchall()
         return [dict(row) for row in reversed(rows)]
 
-    def transcript(self, viewer, target):
+    def transcript(self, viewer, target, *, handler_id=None):
         with closing(sqlite3.connect(self.path)) as db:
             db.row_factory = sqlite3.Row
-            self.require_member(db, viewer, target)
+            self.require_member(db, viewer, target, handler_id=handler_id)
             archived = db.execute(
                 "SELECT closed_at, dialogue_json, views_json FROM scene_archives WHERE room = ?",
                 (target,),
@@ -511,7 +554,7 @@ class ActivityRecords:
             if receipt["state"] == "complete"
         ]
 
-    def archive(self, viewer, target, freeze):
+    def archive(self, viewer, target, freeze, *, handler_id=None):
         if target in ("campaign", RELAY["id"]):
             raise WorkflowError("Only scenes created with Start Scene can be archived.")
         with closing(sqlite3.connect(self.path)) as db, db:
@@ -534,7 +577,13 @@ class ActivityRecords:
             entries = self.dialogue(db, target, limit=-1)
             for entry in entries:
                 entry.pop("legacy_author")
-            views, pilots = freeze(bound[0] if bound else None, members)
+            handler_only = handler_id not in members and self._handler_access(
+                db, target, handler_id
+            )
+            readers = [*members, handler_id] if handler_only else members
+            views, pilots = freeze(bound[0] if bound else None, readers)
+            if handler_only:
+                pilots.pop(str(handler_id), None)
             for actor, callsign in db.execute(
                 """SELECT d.actor, d.callsign FROM dialogue d
                    JOIN participants p ON p.room = d.room AND p.actor = d.actor
@@ -555,17 +604,30 @@ class ActivityRecords:
                     json.dumps(sorted(set(pilots.values()))),
                 ),
             )
+            db.execute(
+                "UPDATE room_handlers SET archived_actor = ? WHERE room = ?",
+                (handler_id, target),
+            )
             return {"room": target, "archived_at": closed_at}
 
     def post_dialogue(
-        self, viewer, key, callsign, target, text, *, character, reviewed_channel=None
+        self,
+        viewer,
+        key,
+        callsign,
+        target,
+        text,
+        *,
+        character,
+        reviewed_channel=None,
+        handler_id=None,
     ):
         if not isinstance(text, str) or not 1 <= len(text.strip()) <= 1200:
             raise WorkflowError("Enter dialogue or narration of 1 to 1200 characters.")
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if reviewed_channel is None:
-                self.require_member(db, viewer, target)
+                self.require_member(db, viewer, target, handler_id=handler_id)
             elif (
                 target != RELAY["id"]
                 and not db.execute(

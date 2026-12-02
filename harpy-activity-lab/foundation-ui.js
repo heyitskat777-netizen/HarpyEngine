@@ -530,7 +530,9 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     ));
     const actions = element("div", undefined, "actions");
     actions.append(...controls);
-    content.replaceChildren(element("p", record.name),actions,result);
+    const included = player?.directory?.rooms.find(room => room.id === record.room)?.handler_present;
+    content.replaceChildren(element("p", record.name),
+      ...(included ? [recordStatus("Handler present")] : []), actions, result);
     if (!invite.open) invite.showModal();
   }
 
@@ -991,6 +993,15 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       suggestions.append(option);
     }
     const fields = [name.wrapper, location.wrapper, suggestions];
+    const includeHandler = element("input");
+    includeHandler.type = "checkbox";
+    if (player.directory.can_include_handler) {
+      const attendance = element("fieldset", undefined, "intel-recipients");
+      const label = element("label");
+      label.append(includeHandler, " Include Handler");
+      attendance.append(element("legend", "Handler attendance"), label);
+      fields.push(attendance);
+    }
     const invitees = (player?.scene_invite_targets ?? []).map(pilot => {
       const label = element("label");
       const box = element("input");
@@ -1007,10 +1018,12 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     let intent;
     const form = sceneForm(startScene, fields, "Create room", async () => {
       const recipients = invitees.filter(row => row.box.checked).map(row => row.box.value);
-      const payload = {name:name.input.value.trim(), location:location.input.value.trim(), recipients};
+      const payload = {name:name.input.value.trim(), location:location.input.value.trim(),
+        recipients, include_handler:includeHandler.checked};
       const signature = JSON.stringify(payload);
       if (signature !== intent?.signature) intent = {signature,key:crypto.randomUUID()};
       name.input.readOnly = location.input.readOnly = true;
+      includeHandler.disabled = true;
       for (const {box} of invitees) box.disabled = true;
       try {
         const result = await send("room-create", payload, intent.key);
@@ -1018,6 +1031,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
         return {folder:"scenes",mode:"locations",location:room?.location ?? null,room:result.room,tacticalPilot:null};
       } finally {
         name.input.readOnly = location.input.readOnly = false;
+        includeHandler.disabled = false;
         for (const {box} of invitees) box.disabled = false;
       }
     });
@@ -1170,9 +1184,14 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
         : button(archived ? "Read file" : "Open file", () => openDirectoryRoom(room), room.joined ? "primary" : undefined);
       if (!invitation) action.setAttribute("aria-label", "Open " + room.name);
       actions.append(action);
-      row.append(details, archived ? sceneEndTime(room.archived_at) : recordStatus(
+      const status = archived ? sceneEndTime(room.archived_at) : recordStatus(
         sceneDirectoryState(room, invitation), {stamp:true, actionable:Boolean(invitation)},
-      ), actions);
+      );
+      if (room.handler_present && !archived) {
+        const badges = element("div", undefined, "scene-row-actions");
+        badges.append(recordStatus("Handler present"), status);
+        row.append(details, badges, actions);
+      } else row.append(details, status, actions);
       return row;
     };
     if (!archived) {
@@ -1579,6 +1598,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     }
     if (room.kind === "introduction") roomActions.append(recordStatus("Roleplay only"));
     else if (player.stage === "active") roomActions.append(dialogButton("Scene access", openSceneAccess));
+    if (room.handler_present && room.archived_at == null) roomActions.append(recordStatus("Handler present"));
     if (hasComposer && player.handler_speech_rooms?.some(scene => scene.id === room.id)) {
       const speak = dialogButton("Speak as Handler", () => openHandlerSpeech(room.id, speak));
       roomActions.append(speak);

@@ -459,6 +459,151 @@ def test_role_workspace_links_exact_owned_decision_without_opening_other_transcr
         assert filed["result"]["ruling"] == "The line holds." and filed["pending"] == []
 
 
+def test_handler_attends_selected_room_without_separate_invitation(tmp_path):
+    from test_facilitator_handler_sheet import prepare_handler_campaign
+
+    options = {"bot_handler": True, "session_zero_setup": True}
+    setup = "/api/player-setup"
+    with role_activity(tmp_path, **options) as host:
+        controller, pilot = (login(host, code) for code in ("handler", "invited"))
+        campaign = request(host, "/api/campaigns", controller)["campaigns"][0]["id"]
+        query = "?campaign=" + campaign
+        handler_query = query + "&perspective=handler"
+        prepare_handler_campaign(host, controller, pilot, query)
+        zero = "/api/campaign-opening/session-zero"
+        appointment = request(host, zero + query, controller)["handler_controller"]
+        request(
+            host,
+            zero + "-handler-control" + query,
+            controller,
+            {"revision": appointment["revision"], "controller": CONFIG.handler_user_id},
+        )
+        create = setup + "/room-create" + query
+        form = {"name": "Briefing", "include_handler": True}
+        assert request(host, setup + query, pilot)["directory"]["can_include_handler"]
+        opened = request(host, create, pilot, form, key="handler-briefing")
+        assert opened == request(host, create, pilot, form, key="handler-briefing")
+        assert opened.keys() == {"room"}
+        request(
+            host,
+            create,
+            pilot,
+            form | {"include_handler": False},
+            HTTPStatus.CONFLICT,
+            key="handler-briefing",
+        )
+        room = opened["room"]
+        closed_door = request(host, create, pilot, {"name": "Pilot debrief"})["room"]
+        entries = f"/api/rooms/{room}/transcript"
+        private = f"/api/rooms/{closed_door}/transcript"
+
+        rooms = request(host, setup + handler_query, controller)["directory"]["rooms"]
+        assert {row["id"] for row in rooms} == {room}
+        assert rooms[0]["handler_present"] and rooms[0]["can_post"]
+        assert not request(host, entries + handler_query, controller)["entries"]
+        request(host, private + handler_query, controller, status=HTTPStatus.FORBIDDEN)
+        request(host, entries + query, controller, status=HTTPStatus.FORBIDDEN)
+        speech = "/api/activity/handler-speech" + handler_query
+        request(host, speech, controller, {"room": room, "text": "Report in."})
+        request(
+            host,
+            speech,
+            controller,
+            {"room": closed_door, "text": "Report in."},
+            HTTPStatus.CONFLICT,
+        )
+        (line,) = request(host, entries + query, pilot)["entries"]
+        assert line["callsign"] == "Handler" and line["body"] == "Report in."
+
+    with role_activity(tmp_path, **options) as host:
+        controller, pilot = (login(host, code) for code in ("handler", "invited"))
+        assert request(host, entries + handler_query, controller)["entries"] == [line]
+        request(host, setup + "/room-end" + query, pilot, {"room": room})
+        archive = request(host, entries + handler_query, controller)
+        assert archive["archived_at"] and archive["entries"][0]["body"] == "Report in."
+        request(
+            host,
+            speech,
+            controller,
+            {"room": room, "text": "A late transmission."},
+            HTTPStatus.CONFLICT,
+        )
+
+
+def test_ai_handler_review_uses_joined_pilots_without_consent_notices(tmp_path):
+    from test_facilitator_handler_sheet import prepare_handler_campaign
+
+    setup = "/api/player-setup"
+    with role_activity(
+        tmp_path, bot_handler=True, session_zero_setup=True, introduction_ai=True
+    ) as host:
+        facilitator, pilot = (login(host, code) for code in ("handler", "invited"))
+        campaign = request(host, "/api/campaigns", facilitator)["campaigns"][0]["id"]
+        query = "?campaign=" + campaign
+        prepare_handler_campaign(host, facilitator, pilot, query)
+        ai = request(host, "/api/activity/ai-setup" + query, facilitator)
+        request(
+            host,
+            "/api/activity/ai-settings" + query,
+            facilitator,
+            {"enabled": True, "revision": ai["policy"]["revision"]},
+        )
+        created = request(
+            host,
+            setup + "/room-create" + query,
+            pilot,
+            {
+                "name": "Briefing",
+                "include_handler": True,
+                "recipients": [CONFIG.handler_user_id],
+            },
+        )
+        room = created["room"]
+        request(host, setup + "/enter-scene" + query, pilot, {"room": room})
+        scenes = "/api/activity/review-scenes" + query
+        selection = next(
+            row for row in request(host, scenes, pilot)["scenes"] if row["label"] == "Briefing"
+        )
+        director = f"/api/director/{selection['id']}/"
+        state = request(host, director + "status" + query, pilot)
+        assert state["attendance_consent"] and state["mode"] == "off"
+        request(
+            host,
+            director + "configure" + query,
+            facilitator,
+            {"revision": state["policy_revision"]},
+        )
+        state = request(host, director + "status" + query, pilot)
+        assert state["consented"] and state["mode"] == "shadow"
+
+        (invitation,) = created["invitations"]
+        request(
+            host,
+            setup + "/scene-invite-decision" + query,
+            facilitator,
+            {"id": invitation["id"], "decision": "accept"},
+        )
+        request(host, setup + "/enter-scene" + query, facilitator, {"room": room})
+        assert request(host, director + "status" + query, pilot)["consented"]
+        for member in (pilot, facilitator):
+            state = request(host, director + "status" + query, member)
+            assert state["consented"]
+            saved = request(
+                host,
+                director + "input" + query,
+                member,
+                {
+                    "expected_scene_revision": state["scene_revision"],
+                    "speaker": "pilot",
+                    "text": "Reporting for briefing.",
+                    "fictional_channel": "comms",
+                },
+            )
+            assert saved["input"]["status"] == "accepted"
+
+        assert not (tmp_path / "role-runtime" / "introduction-calls.jsonl").exists()
+
+
 def test_retired_frame_draft_normalizes_read_without_losing_notes(tmp_path):
     with role_activity(tmp_path) as host:
         token = login(host, "role-pilot")

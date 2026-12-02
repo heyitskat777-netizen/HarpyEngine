@@ -1679,17 +1679,15 @@ def serve(
             setup = campaign.setup
             with setup.store.engine.connect() as c:
                 setup.game.authorize(c, viewer, game=False)
-                if not (
-                    (not acting and may_review(c, setup.game, viewer))
-                    or HandlerControl(setup.store).allows(c, viewer)
-                    or viewer == setup.handler
-                ):
+                on_duty = viewer == setup.handler or HandlerControl(setup.store).allows(c, viewer)
+                if not (on_duty or (not acting and may_review(c, setup.game, viewer))):
                     raise SignInError(
                         HTTPStatus.FORBIDDEN,
                         "Handler voice is restricted to its controller and facilitator.",
                     )
                 setup.game.unpaused(c)
             reviewed_channel = None
+            handler_id = setup.handler.user_id if on_duty else None
             if review is not None:
                 record = FacilitatorService(setup.game).view(viewer, review)
                 request = record["request"]
@@ -1708,7 +1706,7 @@ def serve(
                     raise WorkflowError("Join the scene to file a Handler transmission.")
                 channel = SCENE
             else:
-                _, channel = setup.records.play_room(viewer, room)
+                _, channel = setup.records.play_room(viewer, room, handler_id=handler_id)
             if director_room(room):
                 raise WorkflowError(
                     "Use the reviewed Handler dialogue controls in this training scene."
@@ -1725,6 +1723,7 @@ def serve(
                 message,
                 character="handler",
                 reviewed_channel=reviewed_channel,
+                handler_id=handler_id,
             )
 
         def initial_handler_picker(self, campaign, viewer, zero, names):
@@ -2817,10 +2816,21 @@ def serve(
                             "open": timeline["open"],
                         }
                     else:
+                        pilot_mode = self.in_pilot_workspace(request, setup, viewer)
+                        acting_handler = viewer == handler and not pilot_mode
+                        if (
+                            campaign.managed
+                            and not acting_handler
+                            and parse_qs(request.query).get("perspective") == ["handler"]
+                            and setup.records.handler_access(match[1], handler.user_id)
+                        ):
+                            with setup.store.engine.connect() as c:
+                                acting_handler = HandlerControl(setup.store).allows(c, viewer)
                         transcript = setup.transcript(
                             viewer,
                             match[1],
-                            pilot_mode=self.in_pilot_workspace(request, setup, viewer),
+                            pilot_mode=pilot_mode,
+                            acting_handler=acting_handler,
                         )
                     self.send_json(HTTPStatus.OK, transcript)
                 except SignInError as error:

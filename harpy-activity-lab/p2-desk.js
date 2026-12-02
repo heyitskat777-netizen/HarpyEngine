@@ -1706,8 +1706,11 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
   function renderShadow(policy, observation, review, signatures) {
     if (!observation) return;
     const row = card(body, liveTrial ? "Private AI review" : "Private shadow review");
-    if (liveTrial) row.append(element("p", "Once every human participant consents, eligible in-character turns can be sent to the configured model for private review. Scene records are stored in this campaign."));
-    row.append(element("p", "Scene observation · " + observation.phase.replaceAll("_", " ")));
+    const attendance = observation.attendance_consent === true;
+    if (liveTrial && !attendance) row.append(element("p", "Once every human participant consents, eligible in-character turns can be sent to the configured model for private review. Scene records are stored in this campaign."));
+    const phase = attendance && observation.phase === "awaiting_consent"
+      ? "on hold" : observation.phase.replaceAll("_", " ");
+    row.append(element("p", "Scene observation · " + phase));
     if (policy && !liveTrial) {
       row.append(button(policy.enabled ? "Disable campaign observation" : "Enable campaign observation", async key => {
         await write("activity-policy-save", {revision: policy.revision, enabled: !policy.enabled}, key);
@@ -1715,12 +1718,12 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       }));
     }
     if (policy) {
-      if (policy.enabled) row.append(button("Refresh scene consent notice", async key => {
+      if (policy.enabled) row.append(button(attendance ? "Enable Handler review" : "Refresh scene consent notice", async key => {
         await write("configure", {revision: observation.policy_revision}, key);
         await refresh();
       }));
     }
-    if (observation.policy_revision && !reviewOnly) {
+    if (observation.policy_revision && !reviewOnly && !attendance) {
       for (const [consent, label] of [[true, "Grant my observation consent"], [false, "Withdraw my observation consent"]]) {
         row.append(button(label, async key => {
           await write("consent", {policy_revision: observation.policy_revision, consent}, key);
@@ -4909,7 +4912,9 @@ export function mountActivityAITrial(parent, activityFetch, openNativePlay) {
       form.hidden = !(state.consented && state.mode === "shadow");
       transcript.replaceChildren();
       if (form.hidden) {
-        note.textContent = "Scene dialogue opens when observation is enabled and every human participant consents.";
+        note.textContent = state.attendance_consent
+          ? "Handler review is on hold."
+          : "Scene dialogue opens when observation is enabled and every human participant consents.";
         return;
       }
       note.textContent = state.phase === "ready" ? "A batch is ready for private review." : "";

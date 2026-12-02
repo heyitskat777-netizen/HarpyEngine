@@ -367,8 +367,13 @@ class PlayerSetup:
         pilot = self.store.draft(viewer)
         return {"callsign": pilot["callsign"] if pilot else "Pilot"}
 
-    def scene_directory_rooms(self, viewer, pilot_callsigns, *, handler=False):
-        rooms = self.records.directory(viewer, pilot_callsigns) if self.records else []
+    def scene_directory_rooms(
+        self, viewer, pilot_callsigns, *, handler=False, acting_handler=False
+    ):
+        if not self.records:
+            return []
+        handler_id = self.handler.user_id if handler or acting_handler else None
+        rooms = self.records.directory(viewer, pilot_callsigns, handler_id=handler_id)
         introductions = [room for room in rooms if room["kind"] == "introduction"]
         if introductions:
             with self.store.engine.connect() as c:
@@ -379,7 +384,14 @@ class PlayerSetup:
                     and room["joined"]
                     and (not record.facilitator_only or record.facilitator != viewer.user_id)
                 )
-        return introductions if handler else rooms
+        for room in rooms:
+            if room["handler_joined"]:
+                room["can_post"] = room["archived_at"] is None
+        return (
+            [room for room in rooms if room["kind"] == "introduction" or room["handler_joined"]]
+            if handler
+            else rooms
+        )
 
     def relay_reserved_for_introduction(self, connection):
         record = opening(connection, self.store.campaign_id)
@@ -417,9 +429,16 @@ class PlayerSetup:
                 is not None
             )
 
-    def transcript(self, viewer, target, *, pilot_mode=False):
-        self.check_room(viewer, target)
-        transcript = self.records.transcript(viewer, target)
+    def transcript(self, viewer, target, *, pilot_mode=False, acting_handler=False):
+        handler_id = None
+        if acting_handler and self.records.handler_access(target, self.handler.user_id):
+            handler_id = self.handler.user_id
+            viewer = self.handler
+            with self.store.engine.connect() as c:
+                self.game.authorize(c, viewer, game=False)
+        else:
+            self.check_room(viewer, target)
+        transcript = self.records.transcript(viewer, target, handler_id=handler_id)
         if transcript.get("archived_at") is not None:
             return transcript
         legacy_entries = [
@@ -435,7 +454,11 @@ class PlayerSetup:
                 sheet = state.sheets.get(str(author))
                 if sheet and sheet.callsign == entry["callsign"]:
                     entry["portrait"] = artwork.get(("pilot", sheet.character_id))
-        channel = SCENE if target == RELAY["id"] else self.records.play_room(viewer, target)[1]
+        channel = (
+            SCENE
+            if target == RELAY["id"]
+            else self.records.play_room(viewer, target, handler_id=handler_id)[1]
+        )
         return transcript | {
             "cast": self.transcript_cast(viewer, channel) if channel is not None else [],
             "receipts": self.scene_plays.receipts(
@@ -507,7 +530,7 @@ class PlayerSetup:
             }
             return views, pilots
 
-        return self.records.archive(viewer, target, freeze)
+        return self.records.archive(viewer, target, freeze, handler_id=self.handler.user_id)
 
     @staticmethod
     def _communication_ids(uid, profile):
@@ -721,8 +744,9 @@ class PlayerSetup:
         active_pilot = str(account.user_id) in pilot_callsigns
         rooms = [
             room
-            for room in self.scene_directory_rooms(account, pilot_callsigns)
-            if room["joined"] and (active_pilot or room["kind"] == "introduction")
+            for room in self.scene_directory_rooms(account, pilot_callsigns, acting_handler=True)
+            if room["joined"]
+            and (active_pilot or room["kind"] == "introduction" or room["handler_joined"])
         ]
         if active_pilot and self.relay_member(account):
             pilots = self.game.scene_info(account, SCENE).get("pilots", ())
@@ -741,20 +765,24 @@ class PlayerSetup:
                 can_post=room.get("can_post", True) and room.get("archived_at") is None,
                 artwork=artwork.get(("scene", room["id"])),
             )
-        visible = {identity for room in rooms for identity in room["pilot_ids"]}
         return {
             "directory": {"rooms": rooms, "locations": scene_locations(rooms)},
-            "scene_pilots": [
-                {
-                    "id": identity,
-                    "callsign": sheet.callsign,
-                    "status": public_sheet(sheet, state).get("rank"),
-                    "artwork": artwork.get(("pilot", sheet.character_id)),
-                }
-                for identity, sheet in state.sheets.items()
-                if identity in visible
-            ],
+            "scene_pilots": self.scene_pilot_labels(state, rooms, artwork),
         }, channels
+
+    @staticmethod
+    def scene_pilot_labels(state, rooms, artwork):
+        visible = {identity for room in rooms for identity in room["pilot_ids"]}
+        return [
+            {
+                "id": identity,
+                "callsign": sheet.callsign,
+                "status": public_sheet(sheet, state).get("rank"),
+                "artwork": artwork.get(("pilot", sheet.character_id)),
+            }
+            for identity, sheet in state.sheets.items()
+            if identity in visible
+        ]
 
     def specialist_assignments(self, viewer, state):
         rooms = self.handler_rooms()
@@ -1402,11 +1430,14 @@ class PlayerSetup:
                 pilot_callsigns = {
                     identity: sheet.callsign for identity, sheet in state.sheets.items()
                 }
-                introductions = self.scene_directory_rooms(viewer, pilot_callsigns, handler=True)
+                handler_scenes = self.scene_directory_rooms(viewer, pilot_callsigns, handler=True)
                 record["directory"] = {
-                    "rooms": introductions,
-                    "locations": scene_locations(introductions),
+                    "rooms": handler_scenes,
+                    "locations": scene_locations(handler_scenes),
                 }
+                record["scene_pilots"] = self.scene_pilot_labels(
+                    state, handler_scenes, self.records.artwork()
+                )
                 try:
                     relay_pilots = [
                         str(uid) for uid in self.game.scene_info(viewer, SCENE).get("pilots", ())
@@ -1558,6 +1589,7 @@ class PlayerSetup:
             "locations": scene_locations(rooms),
             "rooms": rooms,
             "can_create": bool(canonical),
+            "can_include_handler": self.bound_roster and bool(canonical),
             "can_invite_campaign": viewer == self.owner and not self.bound_roster,
         }
         scene_invites = self.records.scene_invites(viewer) if self.records else []
@@ -2083,7 +2115,12 @@ class PlayerSetup:
             if step == "room-create":
                 form = dict(data)
                 recipients = self.validate_scene_invitees(viewer, form.pop("recipients", []))
-                return self.records.create_room(viewer, key, form, recipients=recipients)
+                include_handler = form.pop("include_handler", False)
+                if type(include_handler) is not bool or (include_handler and not self.bound_roster):
+                    raise ValueError("Use the room's Include Handler option.")
+                return self.records.create_room(
+                    viewer, key, form, recipients=recipients, include_handler=include_handler
+                )
             if step == "invite-issue":
                 return self.records.issue(viewer, key, data)
             asset = next(

@@ -291,6 +291,7 @@ class ActivityAITrial:
             pilot_batch=ModelActivityPilot(clients["pilot"]) if clients["pilot"] else None,
             planning_provider=ModelDirectorPlanning(director) if director else None,
             review_models=director,
+            activity_records=setup.records if setup is not None else None,
         )
         if setup is not None:
             from ai_native_plays import ActivityNativePlays

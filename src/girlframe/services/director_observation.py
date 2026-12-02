@@ -232,11 +232,15 @@ class DirectorObservationService:
                 )
             )
 
+    def _attendance_consent(self, c: Connection, scene: dict[str, Any]) -> bool | None:
+        return None
+
     def _consented(
         self, c: Connection, scene: dict[str, Any], state: SceneObservationState
     ) -> bool:
         if self.reviewed_activity_trial and state.policy.scope != "reviewed_activity_trial":
             return False
+        attendance = self._attendance_consent(c, scene)
         if self.activity_shadow or state.activity_epoch is not None:
             current = self._activity_policy(
                 c, reviewed=state.policy.scope == "reviewed_activity_trial"
@@ -244,7 +248,10 @@ class DirectorObservationService:
             if (
                 not current["enabled"]
                 or state.activity_epoch != current["revision"]
-                or state.activity_audience != tuple(sorted(scene["participants"]))
+                or (
+                    attendance is not True
+                    and state.activity_audience != tuple(sorted(scene["participants"]))
+                )
             ):
                 return False
         people = {str(x) for x in scene["participants"]}
@@ -267,12 +274,12 @@ class DirectorObservationService:
                 )
             )
         )
-        return (
-            bool(required)
-            and people == active
-            and all(state.consents.get(uid) == state.policy_revision for uid in required)
-            and state.policy_revision > 0
+        consented = (
+            attendance and all(state.consents.get(uid) != 0 for uid in required)
+            if attendance is not None
+            else all(state.consents.get(uid) == state.policy_revision for uid in required)
         )
+        return bool(required) and people == active and consented and state.policy_revision > 0
 
     def _authorize_input(
         self, c: Connection, viewer: GuildViewer, scene_id: str, speaker: str
@@ -342,24 +349,28 @@ class DirectorObservationService:
             if state.policy_revision != expected_policy_revision:
                 raise WorkflowError("STALE_POLICY: refresh observation settings.")
             activity = {}
+            consents: dict[str, int] = {}
             if self.activity_shadow or state.activity_epoch is not None:
                 campaign_policy = self._activity_policy(c)
                 if not self.activity_shadow or not campaign_policy["enabled"]:
                     raise WorkflowError(
                         "ACTIVITY_OPT_IN_REQUIRED: enable private campaign observation first."
                     )
+                scene = self._scene(c, scene_id)
+                if self._attendance_consent(c, scene) is not None:
+                    consents = {uid: value for uid, value in state.consents.items() if value == 0}
                 activity = dict(
                     activity_epoch=campaign_policy["revision"],
                     capture_floor=state.sequence,
                     native_cursor=self._native_head(c),
                     reviewed_sequence=state.sequence,
-                    activity_audience=tuple(sorted(self._scene(c, scene_id)["participants"])),
+                    activity_audience=tuple(sorted(scene["participants"])),
                 )
             state = state.model_copy(
                 update={
                     "policy": policy,
                     "policy_revision": state.policy_revision + 1,
-                    "consents": {},
+                    "consents": consents,
                     "consent_generation": state.consent_generation + 1,
                     "generation": state.generation + 1,
                     **activity,
@@ -419,16 +430,30 @@ class DirectorObservationService:
             activity = {}
             if self.activity_shadow or state.activity_epoch is not None:
                 campaign_policy = self._activity_policy(c)
+                try:
+                    scene = self._scene(c, scene_id, allow_closed=not consent)
+                except WorkflowError:
+                    if consent:
+                        raise
+                    # Authorization above also recognizes a retained closeout audience.
+                    scene = None
+                attendance = self._attendance_consent(c, scene) if scene else None
                 if consent and (
                     not campaign_policy["enabled"]
                     or state.activity_epoch != campaign_policy["revision"]
-                    or state.activity_audience
-                    != tuple(sorted(self._scene(c, scene_id)["participants"]))
+                    or (
+                        attendance is not True
+                        and scene is not None
+                        and state.activity_audience != tuple(sorted(scene["participants"]))
+                    )
                 ):
                     raise WorkflowError(
                         "ACTIVITY_OPT_IN_REQUIRED: refresh the current scene notice."
                     )
-                acknowledged = state.consents.get(str(viewer.user_id)) == state.policy_revision
+                decision = state.consents.get(str(viewer.user_id))
+                acknowledged = decision == state.policy_revision or (
+                    decision is None and attendance is True
+                )
                 if consent == acknowledged:
                     return {
                         "scene_id": scene_id,
