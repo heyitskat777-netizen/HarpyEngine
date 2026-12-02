@@ -66,7 +66,14 @@ def test_legacy_votes_and_draft_plan_do_not_authorize_a_handler(proposal, ledger
     saved = service.decide(ADMIN, "actual-approval", identity, **decision)
     assert service.decide(ADMIN, "actual-approval", identity, **decision) == saved
     restored = SessionZeroDesk(SessionZeroService(service.store), 900)
-    assert restored.read(PLAYER, "session-zero")["handler_ready"] == str(ADMIN.user_id)
+    player = restored.read(PLAYER, "session-zero")
+    assert player["handler_ready"] == str(ADMIN.user_id)
+    assert player["profile"] == {
+        "member": str(ADMIN.user_id),
+        "control": "player",
+        "source": "handler_sheet",
+        "sheet": {"status": "unfiled"},
+    }
     assert restored.read(OTHER, "session-zero")["handler_review"]["status"] == "approved"
     assert restored.read(ADMIN, "session-zero")["plan_approvals"] == 0
 

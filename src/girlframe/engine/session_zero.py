@@ -40,6 +40,12 @@ class HandlerProfile(Model):
     control: HandlerControl = Field(default="player", exclude_if=lambda x: x == "player")
 
 
+class PlayerHandlerReference(Model):
+    member: Snowflake
+    control: Literal["player"] = "player"
+    source: Literal["handler_sheet"] = "handler_sheet"
+
+
 class CharacterNotes(Model):
     goal: CharacterNote = ""
     hook: CharacterNote = ""
@@ -88,7 +94,7 @@ class SessionZero(Model):
     revision: int = 0
     members: tuple[Snowflake, ...] = ()
     proposal: str | None = None
-    handler: HandlerProfile | None = None
+    handler: HandlerProfile | PlayerHandlerReference | None = None
     approvals: tuple[Snowflake, ...] = ()
     handler_approval: HandlerProposalApproval | None = Field(
         default=None, exclude_if=lambda value: value is None

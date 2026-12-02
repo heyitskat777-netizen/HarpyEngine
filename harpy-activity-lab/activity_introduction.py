@@ -12,6 +12,7 @@ from girlframe.ai.contracts import Contract
 from girlframe.ai.model_transport import ModelUnavailable
 from girlframe.database import tables
 from girlframe.engine.m3_handler_consequences import active_handler
+from girlframe.engine.session_zero import HandlerProfile
 from girlframe.services import campaign_time_history as calendar
 from girlframe.services import session_zero_opening as intro
 from girlframe.services.campaign_difficulty import EVENT, opening
@@ -241,7 +242,11 @@ class ActivityIntroduction:
             event, _ = next(calendar.history(c, campaign, EVENT))
             state = load_state(c, campaign)
             label = handler_name(state, record.handler, self.store.policy.application_id)
-            if current.handler and current.handler.member == record.handler and label == "Handler":
+            if (
+                isinstance(current.handler, HandlerProfile)
+                and current.handler.member == record.handler
+                and label == "Handler"
+            ):
                 label = current.handler.name
             stamp = int(datetime.fromisoformat(event["created_utc"]).timestamp())
             entries = [(record.handler, label, record.introduction, event["id"], stamp, None)]

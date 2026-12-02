@@ -9,6 +9,13 @@ const characterInput = [
   ["relationships", "Relationships with other characters"],
 ];
 
+const handlerSheetStatus = {
+  awaiting_appointment: "Awaiting appointment",
+  unfiled: "Enrollment required",
+  draft: "Enrollment in progress",
+  active: "Active",
+};
+
 function element(tag, text) {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -1682,7 +1689,7 @@ export async function mountHandlerSheet(contents, feedback, request, current, ch
   await refresh();
 }
 
-export function mountDirectorDesk(parent, scene, activityFetch, activityShadow = false, liveTrial = false, reviewOnly = false, openNativePlay, picture, openRecordedScene, openHandlerEnrollment) {
+export function mountDirectorDesk(parent, scene, activityFetch, activityShadow = false, liveTrial = false, reviewOnly = false, openNativePlay, picture, openRecordedScene, handlerEnrollment) {
   const desk = element(scene ? "details" : "div");
   if (scene) desk.append(element("summary", "Director work"));
   const body = element("div");
@@ -1975,6 +1982,8 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       ["Human players", result.human_players],
       ["AI players", result.ai_pilots.length],
       ...startingScenarioFacts(result.starting_scenario),
+      ...(info?.sheet ? [["Handler sheet", [info.sheet.playbook, handlerSheetStatus[info.sheet.status]]
+        .filter(Boolean).join(" · ")]] : []),
     ]));
     const goals = element("div");
     goals.className = "worksheet-line";
@@ -2124,6 +2133,11 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     parent.append(advance);
   }
 
+  function canOpenPlayerHandlerSheet(state) {
+    return state?.profile?.sheet && state.profile.member === state.viewer &&
+      state.appointed === state.viewer && handlerEnrollment?.available();
+  }
+
   function renderSessionZero(state) {
     const nameFor = id => state.member_names?.[id] ?? "Recruit";
     const missing = Object.entries(state.sheets ?? {}).filter(([,status]) => status !== "attached");
@@ -2226,12 +2240,28 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     }
     if (profile && !state.bot_managed) {
       const handler = card(row, "Handler");
-      handler.append(
-        element("p", profile.name + " · " + profile.archetype),
-        element("p", (control === "ai" ? "AI-assisted · Reviewed by " : "Played by ") +
-          (profile.player_name || member(profile.member))),
-        element("p", profile.appearance), element("p", profile.personality),
-      );
+      if (profile.sheet) {
+        const sheet = profile.sheet;
+        handler.append(campaignFacts([
+          ["Played by", member(profile.member)],
+          ...(sheet.name ? [["Handler name", sheet.name]] : []),
+          ...(sheet.playbook ? [["Handler playbook", sheet.playbook]] : []),
+          ["Handler sheet", handlerSheetStatus[sheet.status]],
+        ]));
+        if (canOpenPlayerHandlerSheet(state)) {
+          const link = button(sheet.status === "active" ? "Open Handler sheet" : "Open Handler enrollment",
+            () => handlerEnrollment.open(link));
+          link.setAttribute("aria-haspopup", "dialog");
+          handler.append(link);
+        }
+      } else {
+        handler.append(
+          element("p", profile.name + " · " + profile.archetype),
+          element("p", (control === "ai" ? "AI-assisted · Reviewed by " : "Played by ") +
+            (profile.player_name || member(profile.member))),
+          element("p", profile.appearance), element("p", profile.personality),
+        );
+      }
       if (!open) {
         const review = state.handler_review;
         if (review) {
@@ -2258,7 +2288,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     if (state.in_group && !open && !state.bot_managed) {
       const panel = timeForm(row, profile ? "Edit Handler proposal" : "Propose the Handler");
       const options = state.appointed ? [state.appointed] : state.members;
-      const [controllerLabel, controller] = choiceField("Handler player or AI reviewer",
+      const [controllerLabel, controller] = choiceField("Handler controller",
         options.map(id => [id, member(id)]), profile?.member ?? state.appointed);
       const [modeLabel, mode] = choiceField("Who portrays the Handler?",
         [["player", "Player"], ["ai", "AI with human review"]], control);
@@ -2267,12 +2297,20 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         state.playbooks.map(value => [value, value]), profile?.archetype);
       for (const input of [controller, mode, book]) input.required = true;
       name.maxLength = 100;
-      panel.append(controllerLabel, modeLabel, nameLabel, bookLabel);
-      const appearance = textArea(panel, "Appearance", profile?.appearance, 400);
-      const personality = textArea(panel, "Personality", profile?.personality, 400);
+      const details = element("div");
+      const aiFields = element("section");
+      aiFields.append(nameLabel, bookLabel);
+      const appearance = textArea(aiFields, "Appearance", profile?.appearance, 400);
+      const personality = textArea(aiFields, "Personality", profile?.personality, 400);
+      const playerRecord = element("p", "The selected player’s Handler sheet supplies their character details.");
+      const showDetails = () => details.replaceChildren(mode.value === "ai" ? aiFields : playerRecord);
+      mode.addEventListener("change", showDetails);
+      showDetails();
+      panel.append(controllerLabel, modeLabel, details);
       sessionZeroSave(panel, "Save Handler proposal", "session-zero-propose", () => ({
-        revision, profile: {member: controller.value, control: mode.value, name: name.value.trim(),
-          archetype: book.value, appearance: appearance.value.trim(), personality: personality.value.trim()},
+        revision, profile: {member: controller.value, control: mode.value,
+          ...(mode.value === "ai" ? {name: name.value.trim(), archetype: book.value,
+            appearance: appearance.value.trim(), personality: personality.value.trim()} : {})},
       }));
     }
     if (state.handler_ready === null && !state.bot_managed && !state.shared_campaign_setup) return;
@@ -2988,7 +3026,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     timeSave(row, "Close mission clock", "time-close", revision);
   }
 
-  function renderPersona(setup, approvedProfile) {
+  function renderPersona(setup, approvedProfile, linkedSheet) {
     for (const request of setup.requests.filter(x => x.kind !== "handler_creation" && !x.stale)) {
       const row = card(body, request.label);
       if (!request.actionable) {
@@ -3013,10 +3051,11 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         row.replaceChildren(response);
       }));
     }
-    if (setup.sheet && openHandlerEnrollment) {
+    if (setup.sheet && handlerEnrollment) {
+      if (linkedSheet || !handlerEnrollment.available()) return;
       const row = card(body, "Handler character sheet");
       const link = button(setup.sheet.activated ? "Open Handler sheet" : "Open Handler enrollment",
-        () => openHandlerEnrollment(link, approvedProfile));
+        () => handlerEnrollment.open(link, approvedProfile));
       link.setAttribute("aria-haspopup", "dialog");
       row.append(link);
     } else renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile, button, write, refresh});
@@ -4506,8 +4545,9 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         sessionZero.in_group || sessionZero.handler_review?.can_decide)) renderSessionZero(sessionZero);
     if (opening) renderOpening(opening);
     if (brief?.launched) renderBrief(brief);
-    if (persona) renderPersona(persona, sessionZero?.handler_ready === sessionZero?.viewer
-      ? sessionZero?.profile : null);
+    if (persona) renderPersona(persona, sessionZero?.handler_ready === sessionZero?.viewer &&
+      sessionZero?.profile?.control === "ai" ? sessionZero.profile : null,
+      canOpenPlayerHandlerSheet(sessionZero));
     const inIntro = sessionZero?.opening && sessionZero.opening_day < sessionZero.opening.first_mission_day;
     if (time && !inIntro && (time.mode === "asynchronous" || time.handler_controls)) {
       const row = card(body, "Fictional time");

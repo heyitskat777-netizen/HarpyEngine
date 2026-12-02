@@ -3478,7 +3478,10 @@ async function start() {
           await refreshScene();
           ui.openRecordedScene(room);
           refreshDmDelivery();
-        }, campaignSwitcher ? (opener, approvedProfile) => openHandlerSheet(opener, {approvedProfile}) : undefined);
+        }, campaignSwitcher ? {
+          available: () => Boolean(handlerEnrollmentKey(currentPlayer)),
+          open: (opener, approvedProfile) => openHandlerSheet(opener, {approvedProfile}),
+        } : undefined);
       let review;
       if (campaignSwitcher) {
         const openReview = config.reviewed_ai_trial ? () => review.open() : null;

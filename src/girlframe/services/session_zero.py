@@ -30,6 +30,7 @@ from girlframe.engine.session_zero import (
     CharacterSubmission,
     HandlerProfile,
     HandlerProposalApproval,
+    PlayerHandlerReference,
     SessionZero,
     SheetReference,
     StartingStatus,
@@ -47,6 +48,7 @@ from girlframe.services.creation_review import CreationReviewService
 from girlframe.services.handler_setup import HandlerService, princess_needs_ace
 from girlframe.services.m2_game import GameService
 from girlframe.services.m2_state import load_state
+from girlframe.services.m3_handler_creation import HandlerCreationService
 from girlframe.services.onboarding import OnboardingStore, WorkflowError
 from girlframe.services.read_only_bot import GuildViewer
 
@@ -261,9 +263,13 @@ class SessionZeroService:
         )
 
     def propose(
-        self, viewer: GuildViewer, key: str, expected: int, profile: HandlerProfile
+        self,
+        viewer: GuildViewer,
+        key: str,
+        expected: int,
+        profile: HandlerProfile | PlayerHandlerReference,
     ) -> dict[str, Any]:
-        profile = HandlerProfile.model_validate_json(profile.model_dump_json())
+        profile = type(profile).model_validate_json(profile.model_dump_json())
 
         def update(c: Connection, current: SessionZero) -> SessionZero:
             if opening(c, self.store.campaign_id) is not None:
@@ -273,7 +279,12 @@ class SessionZeroService:
                 raise WorkflowError("Choose an active member of this Session Zero group.")
             if self.group_owner is not None and profile.member != self.group_owner:
                 raise WorkflowError("Use the current campaign-bound Handler controller.")
-            if profile == current.handler:
+            if profile == current.handler or (
+                isinstance(profile, PlayerHandlerReference)
+                and current.handler is not None
+                and current.handler.member == profile.member
+                and current.handler.control == "player"
+            ):
                 raise WorkflowError("This Handler proposal is already open for approval.")
             return current.model_copy(
                 update={
@@ -1034,13 +1045,14 @@ class SessionZeroService:
             member = str(viewer.user_id)
             current = self._latest(c)
             attached = current.submissions.get(member)
-            label = (
-                current.handler.name
-                if record.handler == viewer.user_id and current.handler
-                else attached.sheet.callsign
-                if attached
-                else "Pilot"
-            )
+            if record.handler == viewer.user_id:
+                if isinstance(current.handler, HandlerProfile):
+                    label = current.handler.name
+                else:
+                    sheet = HandlerCreationService(self.store).sheet_reference(c, viewer.user_id)
+                    label = sheet.get("name", "Handler")
+            else:
+                label = attached.sheet.callsign if attached else "Pilot"
             receipt = self.store._audit(
                 c,
                 viewer.user_id,
@@ -1111,6 +1123,24 @@ class SessionZeroService:
                 statuses[owner] = "filed"
         return statuses
 
+    def _profile_view(
+        self,
+        c: Connection,
+        profile: HandlerProfile | PlayerHandlerReference | None,
+        *,
+        use_player_sheet: bool,
+    ) -> dict[str, Any] | None:
+        if profile is None:
+            return None
+        if isinstance(profile, PlayerHandlerReference) or (
+            use_player_sheet and profile.control == "player"
+        ):
+            return {
+                **PlayerHandlerReference(member=profile.member).model_dump(),
+                "sheet": HandlerCreationService(self.store).sheet_reference(c, profile.member),
+            }
+        return profile.model_dump()
+
     def view(
         self, viewer: GuildViewer, *, include_campaign_summary: bool = False
     ) -> dict[str, Any]:
@@ -1175,7 +1205,9 @@ class SessionZeroService:
                 result.pop("own_approval")
                 if can_review and not group and proposal is not None:
                     # The designated reviewer gets the proposal, never the group worksheet.
-                    result["profile"] = proposal.model_dump()
+                    result["profile"] = self._profile_view(
+                        c, proposal, use_player_sheet=include_campaign_summary
+                    )
             if result["can_set_group"]:
                 available = c.scalars(
                     sa.select(t.members.c.user_id).where(
@@ -1242,7 +1274,9 @@ class SessionZeroService:
                 status_profiles = {item["owner"]: item["callsign"] for item in ranked}
                 approvers = self._plan_approvers(current)
                 result.update(
-                    profile=proposal.model_dump() if proposal else None,
+                    profile=self._profile_view(
+                        c, proposal, use_player_sheet=include_campaign_summary
+                    ),
                     sheets=submissions,
                     input_status=self._input_status(c, current, campaign),
                     own_notes=direction.notes.model_dump()
@@ -1315,7 +1349,7 @@ class SessionZeroService:
 
     def _worksheet_snapshot(
         self, viewer: GuildViewer, expected: int
-    ) -> tuple[SessionZero, Opening | None]:
+    ) -> tuple[SessionZero, Opening | None, dict[str, str] | None]:
         with self.store.engine.connect() as c:
             c.exec_driver_sql("BEGIN")
             current = self._latest(c)
@@ -1331,11 +1365,16 @@ class SessionZeroService:
                     direction = self.direction.stored(c, owner, submission.sheet.character)
                     if direction is not None:
                         submission.notes = direction.notes
-            return current, opening(c, self.store.campaign_id)
+            sheet = (
+                HandlerCreationService(self.store).sheet_reference(c, current.handler.member)
+                if isinstance(current.handler, PlayerHandlerReference)
+                else None
+            )
+            return current, opening(c, self.store.campaign_id), sheet
 
     def generate(self, viewer: GuildViewer, expected: int) -> str:
-        current, record = self._worksheet_snapshot(viewer, expected)
-        return _worksheet(current, current.handler, record)
+        current, record, sheet = self._worksheet_snapshot(viewer, expected)
+        return _worksheet(current, current.handler, record, player_sheet=sheet)
 
     def activity_worksheet(self, viewer: GuildViewer, expected: int) -> dict[str, Any]:
         with self.store.engine.connect() as c:
@@ -1395,18 +1434,30 @@ class SessionZeroService:
             current.handler if current.handler and current.handler.member == appointed else None
         )
         is_bot = appointed == self.store.policy.application_id
+        handler_sheet = (
+            HandlerCreationService(self.store).sheet_reference(c, appointed)
+            if appointed and not is_bot and (profile is None or profile.control == "player")
+            else None
+        )
         return {
             "handler": {
                 "id": str(appointed),
-                "name": "HarpyEngine" if is_bot else profile.name if profile else None,
+                "name": "HarpyEngine"
+                if is_bot
+                else handler_sheet.get("name")
+                if handler_sheet
+                else profile.name
+                if isinstance(profile, HandlerProfile)
+                else None,
                 "kind": "bot" if is_bot else "player",
+                **({"sheet": handler_sheet} if handler_sheet else {}),
                 "profile": (
                     {
                         "playbook": profile.archetype,
                         "appearance": profile.appearance,
                         "personality": profile.personality,
                     }
-                    if profile
+                    if isinstance(profile, HandlerProfile) and handler_sheet is None
                     else None
                 ),
             }
@@ -1438,11 +1489,20 @@ def _text(value: str) -> str:
 
 
 def _worksheet(
-    current: SessionZero, profile: HandlerProfile | None, record: Opening | None = None
+    current: SessionZero,
+    profile: HandlerProfile | PlayerHandlerReference | None,
+    record: Opening | None = None,
+    *,
+    player_sheet: dict[str, str] | None = None,
 ) -> str:
     lines = ["# Session Zero", "## Handler"]
     if profile is None:
         lines.append("**HarpyEngine**")
+    elif isinstance(profile, PlayerHandlerReference):
+        handler_record = player_sheet or {}
+        lines.append(f"**{_text(handler_record.get('name', 'Player Handler'))}**")
+        if playbook := handler_record.get("playbook"):
+            lines.append(playbook)
     else:
         lines.extend(
             [

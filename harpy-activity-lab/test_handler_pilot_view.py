@@ -171,6 +171,46 @@ def test_player_handler_enrolls_and_resolves_keep_in_both_workspaces(tmp_path):
         setup = "/api/player-setup"
         opening = "/api/campaign-opening/"
         handler_sheet = opening + "persona-setup" + query
+        zero = opening + "session-zero"
+        request(host, setup + query, peer)
+        setup_view = request(host, zero + query, handler)
+        request(
+            host,
+            zero + "-group" + query,
+            handler,
+            {
+                "revision": setup_view["revision"],
+                "members": [CONFIG.handler_user_id, CONFIG.invited_user_id],
+            },
+        )
+        profile = {"member": CONFIG.handler_user_id, "control": "player"}
+
+        def propose(viewer, details, status=HTTPStatus.OK):
+            state = request(host, zero + query, viewer)
+            return request(
+                host,
+                zero + "-propose" + query,
+                viewer,
+                {"revision": state["revision"], "profile": details},
+                status,
+            )
+
+        propose(peer, profile | {"member": CONFIG.invited_user_id}, HTTPStatus.CONFLICT)
+        propose(peer, profile | {"control": "ai"}, HTTPStatus.BAD_REQUEST)
+        ai = profile | {
+            "control": "ai",
+            "name": "Relay review",
+            "archetype": "Scientist",
+            "appearance": "Grey uniform",
+            "personality": "Methodical",
+        }
+        propose(peer, ai)
+        assert request(host, zero + query, peer)["profile"] == ai | {"player_name": None}
+        propose(peer, profile)
+        expected = profile | {"source": "handler_sheet"}
+        assert request(host, zero + query, peer)["profile"] == expected | {
+            "sheet": {"status": "unfiled"}
+        }
 
         def save_draft(sheet, draft, token, status=HTTPStatus.OK):
             return request(
@@ -209,6 +249,9 @@ def test_player_handler_enrolls_and_resolves_keep_in_both_workspaces(tmp_path):
             request(host, handler_sheet, handler)["sheet"]["draft"]["background"]
             == draft["background"]
         )
+        assert request(host, zero + query, peer)["profile"] == expected | {
+            "sheet": {"status": "draft"}
+        }
 
         enroll_two_discord_pilots(host, handler, peer, query, handler_pilot=True, activate=False)
         pilot = query + "&perspective=pilot"
@@ -288,6 +331,12 @@ def test_player_handler_enrolls_and_resolves_keep_in_both_workspaces(tmp_path):
         at_desk = request(host, setup + query, handler)
         assert at_desk["stage"] == "handler" and at_desk["handler_enrollment"]["status"] == "active"
         assert at_desk["callsign"] == "Relay Warden"
+        summary = {"status": "active", "name": "Relay Warden", "playbook": "Scientist"}
+        peer = login(host, "invited")
+        assert request(host, zero + query, peer)["profile"] == expected | {"sheet": summary}
+        worksheet = request(host, zero + "-worksheet" + query, peer)["handler"]
+        assert worksheet["name"] == "Relay Warden" and worksheet["sheet"] == summary
+        assert worksheet["profile"] is None
 
         created = request(
             host,

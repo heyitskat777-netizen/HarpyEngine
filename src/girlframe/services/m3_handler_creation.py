@@ -432,18 +432,32 @@ class HandlerCreationService:
             appointment = self._appointment(c, viewer, before_pilots=True)
         except WorkflowError:
             return None
-        row = self._draft_row(c, viewer.user_id, appointment)
+        state, status = self._enrollment_record(c, viewer.user_id, appointment)
+        return {"appointment": appointment, "generation": rules.generation(state), "status": status}
+
+    def _enrollment_record(
+        self, c: Connection, owner: int, appointment: str
+    ) -> tuple[GameState, str]:
         state = load_state(c, self.store.campaign_id)
         persona = state.handler_persona
-        return {
-            "appointment": appointment,
-            "generation": rules.generation(state),
-            "status": "active"
-            if persona and persona.appointment == appointment and persona.owner == viewer.user_id
-            else "draft"
-            if row
-            else "unfiled",
-        }
+        if persona and persona.appointment == appointment and persona.owner == owner:
+            return state, "active"
+        return state, "draft" if self._draft_row(c, owner, appointment) else "unfiled"
+
+    def sheet_reference(self, c: Connection, owner: int) -> dict[str, str]:
+        """Project the current appointment's sheet without exposing private draft contents."""
+        try:
+            appointment = self._appointment_source(c, owner, before_pilots=True)
+        except WorkflowError:
+            return {"status": "awaiting_appointment"}
+        state, status = self._enrollment_record(c, owner, appointment)
+        persona = state.handler_persona
+        result = {"status": status}
+        if status == "active" and persona and active_handler(state) is not None:
+            result["name"] = persona.draft.name
+            if persona.playbook:
+                result["playbook"] = persona.playbook
+        return result
 
     def _sheet_rules(
         self, c: Connection, state: GameState, playbook: Playbook | None, active: bool

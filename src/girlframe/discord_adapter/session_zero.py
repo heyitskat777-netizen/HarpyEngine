@@ -95,6 +95,12 @@ def profile_embed(data: dict[str, Any]) -> discord.Embed | None:
     profile = data.get("profile")
     if not profile:
         return None
+    if profile.get("source") == "handler_sheet":
+        sheet = profile["sheet"]
+        return discord.Embed(
+            title=clean(sheet.get("name", "Player Handler")),
+            description=sheet.get("playbook", "Character record · Handler sheet"),
+        )
     embed = discord.Embed(title=f"{clean(profile['name'])} · {profile['archetype']}")
     embed.add_field(name="Appearance", value=clean(profile["appearance"]), inline=False)
     embed.add_field(name="Personality", value=clean(profile["personality"]), inline=False)

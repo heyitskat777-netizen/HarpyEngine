@@ -19,6 +19,7 @@ from girlframe.engine.session_zero import (
     MAX_GROUP,
     CharacterNotes,
     HandlerProfile,
+    PlayerHandlerReference,
     StartingStatus,
 )
 from girlframe.services.first_mission_briefing import FirstMissionBriefing
@@ -183,9 +184,10 @@ class SessionZeroDesk:
             raw = data["profile"]
             if not isinstance(raw, dict) or "member" not in raw:
                 raise ValueError("Choose a Handler portrayal and its controller.")
-            return service.propose(
-                *args, HandlerProfile.model_validate(raw | {"member": _member(raw["member"])})
-            )
+            member = _member(raw["member"])
+            if raw.get("control", "player") == "player":
+                return service.propose(*args, PlayerHandlerReference(member=member))
+            return service.propose(*args, HandlerProfile.model_validate(raw | {"member": member}))
         if route == "session-zero-attach":
             return service.attach(*args)
         if route == "session-zero-notes":
