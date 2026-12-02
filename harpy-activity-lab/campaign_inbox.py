@@ -20,6 +20,8 @@ from girlframe.services.onboarding import WorkflowError
 logger = logging.getLogger("harpy_activity.discord")
 DELIVERY_WINDOW = 120
 CLEANUP_INTERVAL = 30
+SCENE_UPDATE = "scene_update"
+PERSISTENT_NOTICES = ("communication", SCENE_UPDATE)
 NOTICES = {
     "bond": "A pilot filed a starting Bond proposal for your response.",
     "live_bond": "A pilot filed a Bond change for your response.",
@@ -34,6 +36,7 @@ NOTICES = {
     "handler_relationship": "The Handler filed a starting relationship for your response.",
     "off_duty": "An Off-Duty assignment needs your response.",
     "battlefield": "Battlefield is waiting on your turn or review.",
+    SCENE_UPDATE: "Daily scene update.",
 }
 DESTINATIONS = {
     "play": "Open HarpyEngine to review the choice in the scene or on the Battlefield.",
@@ -42,6 +45,7 @@ DESTINATIONS = {
     "mission_review": "Open the Missions tab in HarpyEngine.",
     "communication": "Open Comms in HarpyEngine to read it.",
     "introduction": "Open Scenes in HarpyEngine and select Cadre introduction.",
+    SCENE_UPDATE: "Open Shift Handover in HarpyEngine to catch up.",
 }
 
 
@@ -54,6 +58,12 @@ class SentDM:
 @dataclass(frozen=True)
 class NoticeReady:
     sender: str | None = None
+
+
+@dataclass(frozen=True)
+class SceneUpdateReady:
+    messages: int
+    scenes: int
 
 
 def communication_notice_cutoff():
@@ -120,18 +130,21 @@ class InboxNotices:
     def file(self, campaign, kind, record, recipients):
         if kind not in NOTICES:
             raise ValueError("Unsupported Inbox notice.")
-        stamp = time()
         with closing(sqlite3.connect(self.path)) as db, db:
-            db.executemany(
-                """INSERT OR IGNORE INTO notices
-                   (campaign, kind, record, recipient, created, next_attempt)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (
-                    (str(campaign), kind, record, str(recipient), stamp, stamp)
-                    for recipient in recipients
-                    if not is_ai_pilot_id(int(recipient))
-                ),
-            )
+            self.file_in_transaction(db, campaign, kind, record, recipients)
+
+    def file_in_transaction(self, db, campaign, kind, record, recipients):
+        stamp = time()
+        db.executemany(
+            """INSERT OR IGNORE INTO notices
+               (campaign, kind, record, recipient, created, next_attempt)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (
+                (str(campaign), kind, record, str(recipient), stamp, stamp)
+                for recipient in recipients
+                if not is_ai_pilot_id(int(recipient))
+            ),
+        )
 
     def claim(self):
         stamp = time()
@@ -168,10 +181,10 @@ class InboxNotices:
                 """SELECT campaign, kind, record, recipient, dm_channel, dm_message
                    FROM notices
                    WHERE outcome='sent' AND dm_message IS NOT NULL AND dm_channel IS NOT NULL
-                       AND kind <> 'communication'
+                       AND kind NOT IN (?, ?)
                        AND cleanup_outcome IS NULL AND next_attempt<=?
                    ORDER BY next_attempt, created LIMIT 1""",
-                (stamp,),
+                (*PERSISTENT_NOTICES, stamp),
             ).fetchone()
             if row is None:
                 return None
@@ -496,17 +509,29 @@ async def send_notice(bot, registry, item, pending):
             return None
         if not still_pending:
             return "skipped"
+        # Reading the native assignment can take time. Recheck Discord after that
+        # read, before exposing the campaign and sender in a private reminder.
+        member = await guild.fetch_member(int(recipient))
+        if member.bot or member.pending or member.get_role(int(binding.role_id)) is None:
+            return "unavailable"
         nonce = sha256(":".join(item).encode()).hexdigest()[:25]
         destination = DESTINATIONS.get(kind, "Open HarpyEngine and check your Inbox.")
         reason = NOTICES[kind]
         if kind == "communication" and isinstance(still_pending, NoticeReady):
             if sender := notice_label(still_pending.sender or ""):
                 reason = f"{sender} sent you a communication."
-        # Reading the native assignment can take time. Recheck Discord after that
-        # read, before exposing the campaign and sender in a private reminder.
-        member = await guild.fetch_member(int(recipient))
-        if member.bot or member.pending or member.get_role(int(binding.role_id)) is None:
-            return "unavailable"
+        if kind == SCENE_UPDATE:
+            # A pilot may read or lose access to the scene during the Discord lookup.
+            ready = await asyncio.to_thread(pending, binding, item)
+            if ready is None:
+                return None
+            if not isinstance(ready, SceneUpdateReady) or ready.messages < 1:
+                return "skipped"
+            messages = f"{ready.messages} unread " + (
+                "message" if ready.messages == 1 else "messages"
+            )
+            scenes = f"{ready.scenes} active " + ("scene" if ready.scenes == 1 else "scenes")
+            reason = f"{reason} {messages} across {scenes}."
         message = await member.send(
             f"**{notice_label(binding.name)}** — {reason} {destination}",
             allowed_mentions=discord.AllowedMentions.none(),

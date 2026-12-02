@@ -243,6 +243,7 @@
             <button id="facilitator-handler-setup" type="button" aria-haspopup="dialog" hidden>Handler character sheet</button>
             <button id="facilitator-speech" type="button" aria-haspopup="dialog" aria-describedby="facilitator-speech-status">Speak as Handler</button>
             <button data-scene-work type="button" aria-haspopup="dialog">Scene briefs and Handler replies</button>
+            <button id="facilitator-scene-updates" type="button" aria-haspopup="dialog" hidden>Daily scene updates</button>
             <button id="facilitator-dossiers-link" type="button">Campaign dossiers</button>
           </div>
           <p id="facilitator-speech-status" class="record-caption" hidden>Join a scene or open a review shared with you to speak as Handler.</p>
@@ -806,6 +807,7 @@ const ui = foundationUI(sendRecord, readTranscript, open => {
     transmitHandler:(room, text, key) => sendHandlerTransmission({room,text}, key, true),
     openSceneWork,
     askHandler,
+    saveSceneRead,
   });
 const inbox = document.getElementById("inbox");
 const activityHeader = inbox.closest(".activity-header");
@@ -863,6 +865,7 @@ const facilitatorPlanRecord = document.getElementById("facilitator-plan-record")
 const facilitatorPlan = document.getElementById("facilitator-plan");
 const facilitatorPlanFile = document.getElementById("facilitator-plan-file");
 const facilitatorAIReview = document.getElementById("facilitator-ai-review");
+const facilitatorSceneUpdates = document.getElementById("facilitator-scene-updates");
 const facilitatorHandlerSetup = document.getElementById("facilitator-handler-setup");
 const handlerEnrollmentTrigger = document.getElementById("handler-enrollment-trigger");
 const facilitatorSpeech = document.getElementById("facilitator-speech");
@@ -874,6 +877,7 @@ for (const button of [facilitatorPlan, facilitatorPlanFile]) {
   button.addEventListener("click", () => openCampaignPlan(button));
 }
 facilitatorAIReview.addEventListener("click", () => ui.openSetupSection("campaign-setup-reviewed"));
+facilitatorSceneUpdates.addEventListener("click", () => openSceneUpdates(facilitatorSceneUpdates));
 facilitatorHandlerSetup.addEventListener("click", () => openHandlerSheet(facilitatorHandlerSetup, {facilitator:true}));
 handlerEnrollmentTrigger.addEventListener("click", () => openHandlerSheet(handlerEnrollmentTrigger));
 
@@ -1043,6 +1047,90 @@ function reviewTerminalLine(label, state) {
   badge.className = "terminal-state";
   line.append(reviewElement("span", "Foundation / " + label), badge);
   return line;
+}
+
+const sceneUpdateSettings = "/api/activity/scene-updates";
+
+async function openSceneUpdates(opener) {
+  const {dialog, contents, feedback} = reviewDialog("Daily scene updates", opener);
+  contents.className = "terminal-panel facilitator-review-panel";
+  const scope = currentPlayer.mailbox;
+  const current = () => dialog.open && currentPlayer?.mailbox === scope;
+  try {
+    let policy = await responseData(await activityFetch(sceneUpdateSettings));
+    if (!current()) return;
+    const form = reviewElement("form");
+    form.className = "terminal-form";
+    const enabledLabel = reviewElement("label", "Send daily updates by Discord DM");
+    const enabled = reviewElement("input");
+    enabled.type = "checkbox";
+    enabled.checked = policy.enabled;
+    enabledLabel.prepend(enabled, " ");
+    const minimumLabel = reviewElement("label", "Minimum unread messages");
+    minimumLabel.className = "field";
+    const minimum = reviewElement("input");
+    minimum.type = "number";
+    minimum.min = "1";
+    minimum.max = "2147483647";
+    minimum.required = true;
+    minimum.value = policy.minimum;
+    minimumLabel.append(minimum);
+    const timeLabel = reviewElement("label", "Daily send time (UTC)");
+    timeLabel.className = "field";
+    const time = reviewElement("input");
+    time.type = "time";
+    time.required = true;
+    time.value = policy.send_time;
+    timeLabel.append(time);
+    const preview = reviewElement("p", "", "record-caption");
+    const showLocalTime = () => {
+      if (!time.value) {
+        preview.textContent = "";
+        return;
+      }
+      const now = new Date();
+      const local = new Date(now);
+      const [hour, minute] = time.value.split(":").map(Number);
+      local.setUTCHours(hour, minute, 0, 0);
+      if (local < now) local.setUTCDate(local.getUTCDate() + 1);
+      preview.textContent = "Your local time · " + local.toLocaleTimeString(undefined,
+        {hour:"numeric", minute:"2-digit", timeZoneName:"short"});
+    };
+    time.addEventListener("input", showLocalTime);
+    showLocalTime();
+    const actions = reviewElement("div");
+    actions.className = "actions terminal-actions";
+    const save = reviewElement("button", "Save update schedule");
+    save.type = "submit";
+    save.className = "primary";
+    actions.append(save);
+    form.append(
+      reviewElement("p", "Pilots receive one summary of unread messages in their active scenes when they meet the minimum."),
+      enabledLabel, minimumLabel, timeLabel, preview, actions
+    );
+    contents.append(reviewTerminalLine("Scene dispatch", "DAILY UPDATES"), form);
+    feedback.textContent = "";
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (save.disabled || !current()) return;
+      const data = {revision:policy.revision, enabled:enabled.checked,
+        minimum:minimum.valueAsNumber, send_time:time.value};
+      for (const control of form.elements) control.disabled = true;
+      feedback.textContent = "";
+      try {
+        policy = await responseData(await activityFetch(sceneUpdateSettings, {
+          method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data),
+        }));
+        if (current()) feedback.textContent = policy.enabled ? "Schedule filed." : "Daily updates off.";
+      } catch (error) {
+        if (current()) feedback.textContent = error.message;
+      } finally {
+        for (const control of form.elements) control.disabled = false;
+      }
+    });
+  } catch (error) {
+    if (current()) feedback.textContent = error.message;
+  }
 }
 
 const sceneWorkRoute = "/api/activity/scene-work";
@@ -1953,7 +2041,7 @@ const retryDelay = response => (Number(response.headers.get("Retry-After")) || 1
 
 async function activityFetch(path, {background = false, ...options} = {}) {
   const target = new URL(path, location.origin);
-  const needsRelay = /^\/api\/(?:discord\/|activity\/(?:ai-|start-fresh)|campaign-opening\/(?:session-zero|facilitator-))/.test(target.pathname);
+  const needsRelay = /^\/api\/(?:discord\/|activity\/(?:ai-|start-fresh|scene-updates$)|campaign-opening\/(?:session-zero|facilitator-))/.test(target.pathname);
   const writesWorkspace = options.method === "POST" && target.pathname !== "/api/activity/presence"
     && !target.pathname.startsWith("/api/discord/");
   if (writesWorkspace && switchingRole) {
@@ -2327,6 +2415,13 @@ async function readTranscript(room) {
   return responseData(await activityFetch(`/api/rooms/${encodeURIComponent(room)}/transcript`));
 }
 
+async function saveSceneRead(room, through) {
+  return responseData(await activityFetch(`/api/rooms/${encodeURIComponent(room)}/read`, {
+    method:"POST", headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({through}), keepalive:true,
+  }));
+}
+
 async function refresh() {
   if (switchingRole) return;
   refreshButton.hidden = false;
@@ -2413,6 +2508,7 @@ async function refreshScene({roleChange = false, room, background = false} = {})
   document.getElementById("facilitator-clearance").textContent = player.can_review_dossiers ? "FACILITATOR ACCESS" : "PLAN SIGN-OFF";
   document.getElementById("facilitator-tools").hidden = !player.can_review_dossiers;
   facilitatorAIReview.hidden = !player.can_review_dossiers || !refreshReviewedScenes;
+  facilitatorSceneUpdates.hidden = !player.can_configure_scene_updates;
   facilitatorSpeech.disabled = !player.handler_speech_rooms?.length;
   document.getElementById("facilitator-speech-status").hidden = !facilitatorSpeech.disabled;
   handlerSpeech.hidden = player.stage !== "handler" || !player.handler_speech_rooms?.length;

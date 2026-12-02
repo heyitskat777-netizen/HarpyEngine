@@ -12,8 +12,9 @@ import secrets
 import sqlite3
 import subprocess
 import sys
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from functools import partial
 from hashlib import sha256
 from http import HTTPStatus
@@ -62,6 +63,7 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from battlefield import Battlefield, BattlefieldChanged, seed_battlefield
+from campaign_inbox import SCENE_UPDATE
 from campaign_registry import (
     DEFAULT_CAMPAIGN,
     SNOWFLAKE,
@@ -69,6 +71,7 @@ from campaign_registry import (
     CampaignBindingError,
     CampaignRegistry,
 )
+from daily_scene_updates import DailySceneUpdates
 from facilitator_dossiers import may_review, review_dossiers
 from handler_control import HandlerControl
 from handler_playbook import HANDLER_PLAY_STEPS
@@ -171,6 +174,8 @@ SETUP_WRITE_LIMITS = {
     "session-zero-notes": len(CharacterNotes.model_fields) * CHARACTER_NOTES_LIMIT * 12 + 1024,
 }
 TRANSCRIPT_ROUTE = re.compile(r"/api/rooms/(relay|[0-9a-f]{16})/transcript")
+SCENE_READ_ROUTE = re.compile(r"/api/rooms/(relay|[0-9a-f]{16})/read")
+SCENE_UPDATE_SETTINGS = "/api/activity/scene-updates"
 COMMUNICATION_ROUTE = re.compile(r"/api/communications/((?:pilot|handler)-[0-9a-z-]{1,80})")
 BATTLEFIELD_ROUTE = re.compile(
     r"/api/battlefield/(open|join|place|review-placement|create-enemy|add-enemy|start-turns|end-turn|close-turns|move|engage|check_sensors|keep_your_head|flirt|put_someone_beneath_you|living_battery|disobey_orders|issue-order|choice|fulfill|core-expose|frame-work|(?:assault|core)-(?:declare|review|roll))"
@@ -1068,6 +1073,7 @@ def serve(
         # Keep the existing home's outbox if the same Activity is upgraded in place.
         namespace = f"{discord.config.client_id}-{discord.config.guild_id or 'multi-server'}"
         inbox_notices = InboxNotices(RUNTIME / f"activity-inbox-notices-{namespace}.sqlite3")
+    scene_updates = DailySceneUpdates(inbox_notices) if inbox_notices else None
     ai_host = ActivityAIHost({})
     if discord and catalog:
         try:
@@ -1159,6 +1165,51 @@ def serve(
         return None
 
     scanned = {}
+    last_update_scan = None
+
+    @contextmanager
+    def scene_update_source(binding):
+        with runtime_lock:
+            campaign = runtimes.get(binding.id)
+        if campaign:
+            with campaign.work_lock:
+                yield None if campaign.retired or campaign.resetting else campaign.setup
+            return
+        source = open_managed_campaign(binding, initialize=False)
+        try:
+            handler = native_handler(source, binding)
+            players = PlayerSetup(source.store, handler, handler, handler, bound_roster=True)
+            players.enable_activity_records()
+            yield players
+        finally:
+            source.store.engine.dispose()
+
+    def scan_scene_updates():
+        nonlocal last_update_scan
+        if scene_updates is None:
+            return
+        now = datetime.now(UTC).replace(second=0, microsecond=0)
+        if now == last_update_scan:
+            return
+        last_update_scan = now
+        due = scene_updates.due(now)
+        if not due:
+            return
+        active = {str(UUID(binding.id)): binding for binding in bindings()}
+        for schedule in due:
+            if binding := active.get(schedule["campaign"]):
+                try:
+                    with scene_update_source(binding) as players:
+                        if players:
+                            scene_updates.scan_campaign(players, schedule, now.date().isoformat())
+                except (
+                    WorkflowError,
+                    OSError,
+                    sqlite3.Error,
+                    sa.exc.SQLAlchemyError,
+                    RuntimeError,
+                ):
+                    discord_log.warning("Daily scene updates could not be checked for a campaign.")
 
     def ledger_sequence(store):
         with store.engine.connect() as connection:
@@ -1171,6 +1222,7 @@ def serve(
     def scan_interactions():
         from campaign_inbox import pending_interactions
 
+        scan_scene_updates()
         with runtime_lock:
             active = tuple(campaign for campaign in runtimes.values() if not campaign.retired)
         for campaign in active:
@@ -1197,6 +1249,11 @@ def serve(
         from campaign_inbox import NoticeReady, communication_notice_cutoff, pending_interactions
 
         _, kind, identity, recipient = item
+        if kind == SCENE_UPDATE:
+            if scene_updates is None or binding not in bindings():
+                return False
+            with scene_update_source(binding) as players:
+                return scene_updates.pending(players, item) if players else False
         with runtime_lock:
             active = runtimes.get(binding.id)
         owner = GuildViewer(int(recipient), int(binding.guild_id), True, False)
@@ -1548,6 +1605,7 @@ def serve(
                     CAMPAIGN_SAFETY_PATH,
                     DOSSIER_PATH,
                     SPECIALIST_WORK_PATH,
+                    SCENE_UPDATE_SETTINGS,
                 )
                 or session_zero
                 or path == INITIAL_HANDLER_PATH
@@ -1603,6 +1661,16 @@ def serve(
 
         def may_preview_setup(self, campaign, viewer):
             return bot_setup_organizer(campaign) == viewer.user_id
+
+        def can_manage_scene_updates(self, setup, viewer):
+            if not scene_updates:
+                return False
+            try:
+                with setup.store.engine.connect() as c:
+                    setup.game.authorize(c, viewer, game=False)
+                    return may_review(c, setup.game, viewer)
+            except WorkflowError:
+                return False
 
         def in_pilot_workspace(self, request, setup, viewer):
             return (
@@ -2487,6 +2555,15 @@ def serve(
                     self.send_json(
                         HTTPStatus.FORBIDDEN, {"error": "AI provider controls are unavailable."}
                     )
+            elif campaign.managed and path == SCENE_UPDATE_SETTINGS:
+                _, viewer = self.session()
+                if self.can_manage_scene_updates(setup, viewer):
+                    self.send_json(HTTPStatus.OK, scene_updates.view(setup.store.campaign_id))
+                else:
+                    self.send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"error": "The facilitator can configure daily scene updates."},
+                    )
             elif campaign is not None and campaign.managed and path == SCENE_WORK_PATH:
                 try:
                     _, viewer = self.session()
@@ -2630,6 +2707,10 @@ def serve(
                         record["handover_dialogue"] = setup.records.handover_dialogue(
                             viewer, joined, relay_joined="relay" in joined
                         )
+                        if campaign.managed:
+                            record["scene_read_positions"] = setup.records.scene_read_positions(
+                                viewer
+                            )
                     if bound_roster:
                         record["bot_enrollment"] = setup.bot_enrollment.view(viewer)
                     if bound_roster and "communications" not in record:
@@ -2675,6 +2756,7 @@ def serve(
                         dual_role = native_handler and str(viewer.user_id) in state.sheets
                         record.update(
                             can_review_dossiers=can_review,
+                            can_configure_scene_updates=can_review and scene_updates is not None,
                             can_review_plan=can_review_plan,
                             can_operate_handler=can_operate,
                             can_file_handler_sheet=can_file,
@@ -2944,6 +3026,46 @@ def serve(
                 campaign.battlefield,
             )
             handler = setup.handler
+            if campaign.managed and (match := SCENE_READ_ROUTE.fullmatch(path)):
+                try:
+                    data = self.read_object(128, {"through"})
+                    through = data["through"]
+                    if type(through) is not int or not 0 < through < 2**53:
+                        raise ValueError
+                    viewer = session[1]
+                    setup.check_room(viewer, match[1])
+                    entry = setup.records.mark_scene_read(viewer, match[1], through)
+                    self.send_json(HTTPStatus.OK, {"through": entry})
+                except WorkflowError:
+                    self.send_json(
+                        HTTPStatus.FORBIDDEN, {"error": "This scene entry is unavailable."}
+                    )
+                except (TypeError, ValueError):
+                    self.send_json(
+                        HTTPStatus.BAD_REQUEST, {"error": "Choose a scene entry to read."}
+                    )
+                return
+            if campaign.managed and path == SCENE_UPDATE_SETTINGS:
+                try:
+                    if not self.can_manage_scene_updates(setup, session[1]):
+                        self.send_json(
+                            HTTPStatus.FORBIDDEN,
+                            {"error": "The facilitator can configure daily scene updates."},
+                        )
+                        return
+                    data = self.read_object(256, {"revision", "enabled", "minimum", "send_time"})
+                    result = scene_updates.save(
+                        setup.store.campaign_id, data, setup.records.dialogue_position()
+                    )
+                    self.send_json(HTTPStatus.OK, result)
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
+                except (TypeError, ValueError):
+                    self.send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "Use a minimum of one message and a valid UTC send time."},
+                    )
+                return
             if campaign.managed and path in (
                 SCENE_WORK_PATH + "/ask",
                 SCENE_WORK_PATH + "/draft",

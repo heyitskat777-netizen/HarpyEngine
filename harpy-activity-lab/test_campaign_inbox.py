@@ -9,6 +9,7 @@ import discord
 import pytest
 from campaign_inbox import (
     NOTICES,
+    PERSISTENT_NOTICES,
     InboxNotices,
     SentDM,
     deliver_one,
@@ -307,7 +308,7 @@ def cleanup_bot(campaign, calls, failure=None):
     return bot, registry
 
 
-@pytest.mark.parametrize("kind", [kind for kind in NOTICES if kind != "communication"])
+@pytest.mark.parametrize("kind", [kind for kind in NOTICES if kind not in PERSISTENT_NOTICES])
 def test_cleanup_uses_only_the_exact_sent_reminder_after_reopening(tmp_path, monkeypatch, kind):
     clock = [1000]
     monkeypatch.setattr(campaign_inbox, "time", lambda: clock[0])

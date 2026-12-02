@@ -160,6 +160,10 @@ class ActivityRecords:
                     body TEXT NOT NULL, request_key TEXT NOT NULL UNIQUE, created INTEGER NOT NULL,
                     author_character TEXT
                 );
+                CREATE TABLE IF NOT EXISTS scene_reads (
+                    actor INTEGER NOT NULL, room TEXT NOT NULL, through INTEGER NOT NULL,
+                    PRIMARY KEY (actor, room)
+                );
                 CREATE TABLE IF NOT EXISTS private_messages (
                     id INTEGER PRIMARY KEY, sender TEXT NOT NULL, recipient TEXT NOT NULL,
                     callsign TEXT NOT NULL, body TEXT NOT NULL, created INTEGER NOT NULL,
@@ -598,6 +602,59 @@ class ActivityRecords:
                 {"id": identity, "callsign": callsign, "created": created, "portrait": portrait}
             )
         return scenes
+
+    def scene_read_positions(self, viewer):
+        with closing(sqlite3.connect(self.path)) as db:
+            return dict(
+                db.execute(
+                    "SELECT room, through FROM scene_reads WHERE actor = ?", (viewer.user_id,)
+                )
+            )
+
+    def mark_scene_read(self, viewer, room, entry):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self.require_open(db, room)
+            self.require_member(db, viewer, room)
+            if not db.execute(
+                "SELECT 1 FROM dialogue WHERE room = ? AND rowid = ?", (room, entry)
+            ).fetchone():
+                raise WorkflowError("This entry is outside the current scene.")
+            return db.execute(
+                """INSERT INTO scene_reads (actor, room, through) VALUES (?, ?, ?)
+                   ON CONFLICT (actor, room) DO UPDATE SET through=max(through, excluded.through)
+                   RETURNING through""",
+                (viewer.user_id, room, entry),
+            ).fetchone()[0]
+
+    def dialogue_position(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            return db.execute("SELECT coalesce(max(rowid), 0) FROM dialogue").fetchone()[0]
+
+    def unread_scene_messages(self, viewer, after, through, *, relay, introduction):
+        with closing(sqlite3.connect(self.path)) as db:
+            return db.execute(
+                """SELECT count(*), count(DISTINCT d.room)
+                   FROM dialogue d
+                   LEFT JOIN scene_reads s ON s.actor = ? AND s.room = d.room
+                   LEFT JOIN scene_archives a ON a.room = d.room
+                   LEFT JOIN introduction_rooms i ON i.room = d.room
+                   WHERE d.rowid > ? AND d.rowid <= ? AND d.rowid > coalesce(s.through, 0)
+                     AND d.actor <> ? AND a.room IS NULL
+                     AND (i.room IS NULL OR i.opening = ?)
+                     AND ((d.room = 'relay' AND ?)
+                          OR EXISTS (SELECT 1 FROM participants p
+                                     WHERE p.room = d.room AND p.actor = ?))""",
+                (
+                    viewer.user_id,
+                    after,
+                    through,
+                    viewer.user_id,
+                    introduction,
+                    relay,
+                    viewer.user_id,
+                ),
+            ).fetchone()
 
     def archived_receipts(self, viewer, archived_rooms):
         """Read filed mail from the same private snapshot as the archived transcript."""

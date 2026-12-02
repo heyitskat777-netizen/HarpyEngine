@@ -94,7 +94,7 @@ export function handoverSceneRows(player, markers = new Map()) {
   }).sort((a,b) => (b.latest?.time ?? 0) - (a.latest?.time ?? 0) || a.name.localeCompare(b.name));
 }
 
-export function createShiftHandover(target, {openScene, artwork}) {
+export function createShiftHandover(target, {openScene, artwork, saveRead}) {
   const heading = element("header", undefined, "handover-heading");
   const pilot = element("p", undefined, "eyebrow");
   const title = element("h2", "Shift Handover");
@@ -111,6 +111,8 @@ export function createShiftHandover(target, {openScene, artwork}) {
   target.classList.add("handover");
   let player;
   let mailbox;
+  let serverReads = new Map();
+  let readInFlight = new Set();
   let visible = true;
   let markers = new Map();
   let rendered;
@@ -218,10 +220,17 @@ export function createShiftHandover(target, {openScene, artwork}) {
       if (mailbox !== record.mailbox) {
         mailbox = record.mailbox;
         markers = mailbox ? loadMarkers(markerPrefix + mailbox) : new Map();
+        serverReads = new Map();
+        readInFlight = new Set();
         rendered = undefined;
         sceneList.replaceChildren();
         assignedRows.replaceChildren();
         pilot.textContent = "";
+      }
+      for (const [room, value] of Object.entries(record.scene_read_positions ?? {})) {
+        const through = Math.max(serverReads.get(room) ?? 0, entryId(value));
+        serverReads.set(room, through);
+        markers.set(room, mergeMarkers(markers.get(room), marker(through, [])));
       }
       player = record;
       render();
@@ -237,6 +246,15 @@ export function createShiftHandover(target, {openScene, artwork}) {
     markRead(roomId, entries, receipts = []) {
       if (!player?.directory?.rooms.some(room => room.id === roomId && room.joined && room.archived_at == null)) return;
       const current = marker(Math.max(0,...entries.map(entry => entryId(entry.id))),receipts.map(receiptCursor));
+      if (saveRead && player.scene_read_positions && current.entry > (serverReads.get(roomId) ?? 0)
+        && !readInFlight.has(roomId)) {
+        const reads = serverReads;
+        const inflight = readInFlight;
+        inflight.add(roomId);
+        saveRead(roomId, current.entry).then(result => {
+          reads.set(roomId, Math.max(reads.get(roomId) ?? 0, entryId(result.through)));
+        }).catch(() => {}).finally(() => inflight.delete(roomId));
+      }
       const previous = markers.get(roomId);
       const combined = mergeMarkers(previous,current);
       if (combined.entry === (previous?.entry ?? 0)

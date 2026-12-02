@@ -339,6 +339,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
   let roleFallback = false;
   let restoreScroll;
   const handover = createShiftHandover(document.querySelector('[data-pane="handover"]'), {
+    saveRead: roleActions.saveSceneRead,
     openScene:openHandoverScene, artwork,
   });
 
@@ -1438,7 +1439,9 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const request = ++transcriptFetch;
     const {entries, receipts = [], cast = [], director, brief = [], reply_sources = []} = await readTranscript(roomId);
     if (request !== transcriptFetch || transcriptRoom !== roomId || view.folder !== "scenes") return;
-    if (!transcriptArchived && selectedRoom()?.joined) handover.markRead(roomId, entries, receipts);
+    if (!document.hidden && !transcriptArchived && selectedRoom()?.joined) {
+      handover.markRead(roomId, entries, receipts);
+    }
     const history = document.getElementById("dialogue-entries");
     const mode = document.getElementById("director-fictional-channel");
     if (mode) {
