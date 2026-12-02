@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from http import HTTPStatus
+from uuid import uuid4
 
 from test_campaign_role_access import CONFIG, TESTER, request, role_activity
 from test_handler_scene_choices import wait_for
@@ -209,33 +210,70 @@ def test_player_handler_enrolls_and_resolves_keep_in_both_workspaces(tmp_path):
             == draft["background"]
         )
 
-        enroll_two_discord_pilots(host, handler, peer, query, handler_pilot=True)
+        enroll_two_discord_pilots(host, handler, peer, query, handler_pilot=True, activate=False)
         pilot = query + "&perspective=pilot"
+        for route, viewer in ((pilot, handler), (query, peer)):
+            record = request(host, setup + route, viewer)
+            assert record["stage"] == "draft" and record["review"]["saved"]
+        sheet = request(host, handler_sheet, handler)["sheet"]
+        other = next(
+            row for row in sheet["pilots"] if row["ref"]["entity"] == CONFIG.invited_user_id
+        )
+        assert other["pending"] and other["label"] == "BOT ONE"
+        starting = {
+            "pilot": other["ref"],
+            "rank": "ace",
+            "depth": 1,
+            "history": "We calibrated the relay together.",
+            "prompt": None,
+        }
+        forged = starting | {"pilot": other["ref"] | {"incarnation": str(uuid4())}}
+        save_draft(sheet, draft | {"starting": [forged]}, handler, HTTPStatus.CONFLICT)
+        save_draft(
+            sheet,
+            draft | {"starting": [starting]},
+            handler,
+        )
+        handler = login(host, "handler")
+        saved = request(host, handler_sheet, handler)["sheet"]
+        assert saved["draft"]["starting"] == [starting]
+        assert saved["waiting_for_pilots"] == ["BOT ONE"]
+        own = request(host, setup + pilot, handler)
+        request(
+            host,
+            setup + "/activate" + pilot,
+            handler,
+            {"fingerprint": own["review"]["fingerprint"]},
+        )
+        waiting = request(host, handler_sheet, handler)["sheet"]
+        blocked = request(
+            host,
+            opening + "persona-activate" + query,
+            handler,
+            {
+                "revision": waiting["revision"],
+                "game_revision": waiting["game_revision"],
+                "confirmed": True,
+            },
+            HTTPStatus.CONFLICT,
+        )
+        assert "BOT ONE" in blocked["error"]
+        pending_peer = request(host, setup + query, peer)
+        request(
+            host,
+            setup + "/activate" + query,
+            peer,
+            {"fingerprint": pending_peer["review"]["fingerprint"]},
+        )
         active = request(host, setup + pilot, handler)
         assert active["stage"] == "active" and active["callsign"] == "BOT ZERO"
         assert active["profile"]["status"] in {"Ace", "Wings", "Dog"}
         assert not active.get("handler_enrollment")
         sheet = request(host, handler_sheet, handler)["sheet"]
-        other = next(
-            row for row in sheet["pilots"] if row["ref"]["entity"] == CONFIG.invited_user_id
-        )
-        save_draft(
-            sheet,
-            draft
-            | {
-                "starting": [
-                    {
-                        "pilot": other["ref"],
-                        "rank": "ace",
-                        "depth": 1,
-                        "history": "We calibrated the relay together.",
-                    }
-                ]
-            },
-            handler,
-        )
-        sheet = request(host, handler_sheet, handler)["sheet"]
         assert not sheet["missing"]
+        assert sheet["waiting_for_pilots"] == []
+        assert sheet["draft"]["starting"] == [starting]
+        assert other | {"pending": False} in sheet["pilots"]
         result = request(
             host,
             opening + "persona-activate" + query,

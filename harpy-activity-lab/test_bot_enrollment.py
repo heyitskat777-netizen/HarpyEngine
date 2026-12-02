@@ -693,7 +693,7 @@ def test_frame_court_and_missing_owner_approval_are_not_fabricated(ledger):
         assert not load_state(c, ledger.campaign_id).sheets
 
 
-def enroll_two_discord_pilots(host, first, second, query, *, handler_pilot=False):
+def enroll_two_discord_pilots(host, first, second, query, *, handler_pilot=False, activate=True):
     from player_setup import OWNER_CREATION_FIELDS
     from test_campaign_role_access import CONFIG, request
 
@@ -775,6 +775,8 @@ def enroll_two_discord_pilots(host, first, second, query, *, handler_pilot=False
                 "fingerprint": state["review"]["fingerprint"],
             },
         )
+        if not activate:
+            continue
         state = request(host, "/api/player-setup" + route, token)
         request(
             host,

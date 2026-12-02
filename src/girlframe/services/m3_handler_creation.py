@@ -15,6 +15,7 @@ from girlframe.engine.m2 import GameState
 from girlframe.engine.m3_actor_bonds import depth
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.engine.m3_actors import fingerprint, resolve
+from girlframe.engine.m3_careers import profile_character
 from girlframe.engine.m3_handler_character import (
     ADVANCEMENT_TRIGGERS,
     BOOK_RULES,
@@ -221,20 +222,60 @@ class HandlerCreationService:
             )
         )
 
+    def _enrolling_pilots(self, c: Connection, state: GameState) -> dict[ActorRef, str]:
+        if not self.store.managed_activity:
+            return {}
+        table = t.characters
+        rows = c.execute(
+            sa.select(table.c.user_id, table.c.id, table.c.revision, table.c.public_json)
+            .join(t.members)
+            .where(
+                table.c.campaign_id == self.store.campaign_id,
+                t.members.c.active.is_(True),
+                table.c.user_id.not_in(state.sheets),
+            )
+        )
+        pilots = {}
+        for uid, identity, revision, public in rows:
+            callsign = json.loads(public).get("callsign")
+            if not callsign:
+                continue
+            try:
+                incarnation = profile_character(state, int(uid), identity, revision)
+            except ValueError:
+                # A retired character without a replacement cannot accept a new Bond.
+                continue
+            pilots[ActorRef(kind="pilot", entity=uid, incarnation=incarnation)] = callsign
+        return pilots
+
     def _actual(self, c: Connection, saved: SavedDraft, *, complete: bool = True) -> None:
         state = load_state(c, self.store.campaign_id)
         if saved.generation != rules.generation(state) or any(
             x.actor.incarnation == saved.persona_id for x in state.handler_archives
         ):
             raise WorkflowError("STALE_HANDLER_GENERATION: start a fresh original persona.")
+        enrolling = (
+            self._enrolling_pilots(c, state)
+            if any(choice.pilot.entity not in state.sheets for choice in saved.draft.starting)
+            else {}
+        )
+        active_profiles = None
         for choice in saved.draft.starting:
             uid = int(choice.pilot.entity)
             if not HandlerService(self.store)._member(c, uid):
                 raise WorkflowError("Recover the selected Girl's campaign membership.")
+            if callsign := enrolling.get(choice.pilot):
+                if complete:
+                    raise WorkflowError(
+                        f"Awaiting pilot activation for the starting Bond with {callsign}."
+                    )
+                continue
+            if active_profiles is None:
+                active_profiles = profiles(c, self.store.campaign_id)
             resolve(
                 state,
                 choice.pilot,
-                profiles(c, self.store.campaign_id),
+                active_profiles,
                 require_current_profile=False,
             )
 
@@ -285,7 +326,8 @@ class HandlerCreationService:
         persona = state.handler_persona
         active = persona if persona and saved and persona.id == saved.persona_id else None
         playbook = active.playbook if active else draft.playbook
-        pilots = []
+        pilot_choices = []
+        enrolling = {}
         if appointment is not None:
             for uid in state.order:
                 if str(uid) in state.sheets and HandlerService(self.store)._member(c, uid):
@@ -296,13 +338,12 @@ class HandlerCreationService:
                             c, state, uid, require_current_profile=False
                         ),
                     )
-                    pilots.append(
-                        dict(
-                            ref=ref.model_dump(mode="json"),
-                            token=ref.token,
-                            label=state.sheets[str(uid)].callsign,
-                        )
-                    )
+                    pilot_choices.append((ref, state.sheets[str(uid)].callsign, False))
+            enrolling = self._enrolling_pilots(c, state)
+            pilot_choices.extend(
+                (ref, label, True)
+                for ref, label in sorted(enrolling.items(), key=lambda item: item[1].casefold())
+            )
         npcs: list[dict[str, Any]] = (
             [
                 dict(
@@ -366,7 +407,13 @@ class HandlerCreationService:
                 and not x["legacy"]
                 and x["id"] not in {n.npc.entity for n in draft.npc_starting}
             ],
-            pilots=pilots,
+            pilots=[
+                dict(ref=ref.model_dump(mode="json"), token=ref.token, label=label, pending=pending)
+                for ref, label, pending in pilot_choices
+            ],
+            waiting_for_pilots=[
+                enrolling[choice.pilot] for choice in draft.starting if choice.pilot in enrolling
+            ],
             pilot_countersigns_required=self._needs_countersign(npc=False),
             npc_countersigns_required=self._needs_countersign(npc=True),
             npcs=npcs if appointment is not None else [],

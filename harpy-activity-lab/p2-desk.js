@@ -1155,7 +1155,8 @@ function startingPilotBonds(parent, setup, playbook) {
     const legend = element("legend");
     const actor = pilots.find(x => x.ref.entity === item?.pilot.entity
       && x.ref.incarnation === item?.pilot.incarnation);
-    const [pilotLabel, pilot] = choiceField("Girl", pilots.map(x => [x.token, x.label]), actor?.token);
+    const [pilotLabel, pilot] = choiceField("Girl", pilots.map(x =>
+      [x.token, x.pending ? x.label + " · Enrollment pending" : x.label]), actor?.token);
     const [promptLabel, prompt] = choiceField("Relationship prompt", []);
     group.append(legend, pilotLabel, promptLabel);
     const history = textArea(group, "Bond history", item?.history, 1200, false);
@@ -1492,7 +1493,7 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
     profiles.append(label, load, element("p", "Edit any loaded field before filing the draft. Loading a profile replaces the dossier, gear and portrayal fields."));
   }
   const relationships = timeForm(sections?.bonds?.content ?? row, "Starting Bonds");
-  if (!sheet.pilots.length) relationships.append(element("p", "Pilots can be selected after they activate their sheets."));
+  if (!sheet.pilots.length) relationships.append(element("p", "Pilots appear here after they file a callsign."));
   if (!pilotCountersigns && sheet.pilots.length) {
     relationships.append(element("p", "HarpyEngine files your selections when you activate the Handler."));
   }
@@ -1586,6 +1587,9 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
     if (propose) review.append(propose);
     const confirmation = enrollment ? review : timeForm(row, "Review Handler activation");
     confirmation.append(element("p", "Activation files the Handler and applies the starting Bonds and ranks."));
+    const pendingPilots = sheet.waiting_for_pilots ?? [];
+    const waitingForPilots = pendingPilots.length > 0;
+    if (waitingForPilots) confirmation.append(element("p", "Awaiting pilot activation · " + pendingPilots.join(", ")));
     const activate = button(requiredCountersigns ? "Activate approved Handler" : "Activate Handler", async key => {
       await write("persona-activate", {revision: sheet.revision, game_revision: sheet.game_revision, confirmed: true}, key);
       await refresh();
@@ -1593,16 +1597,16 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
     confirmation.append(activate);
     const waitingForOwners = facilitator && requiredCountersigns > 0
       && decisions.filter(item => item.state === "accepted").length !== requiredCountersigns;
-    activate.disabled = waitingForOwners;
     if (waitingForOwners) confirmation.prepend(element("p", decisions.some(item => item.state === "declined")
       ? "A relationship was declined. Revise that proposal and dispatch it again."
       : pilotCountersigns ? "Waiting for the selected relationship owners to countersign."
       : "Waiting for the selected NPC controllers to answer."));
     const update = () => {
       const changed = JSON.stringify(values()) !== reviewed;
-      if (propose) propose.disabled = changed;
-      activate.disabled = changed || waitingForOwners;
+      if (propose) propose.disabled = changed || waitingForPilots;
+      activate.disabled = changed || waitingForOwners || waitingForPilots;
     };
+    update();
     row.addEventListener("input", update);
     row.addEventListener("change", update);
   }
