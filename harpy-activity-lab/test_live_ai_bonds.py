@@ -1,13 +1,14 @@
-"""Reviewed AI Bond changes in the offline Discord Activity."""
+"""Owned AI Bond choices in the offline Discord Activity."""
 
 import json
 from http import HTTPStatus
 from uuid import uuid4
 
-from test_ai_pilot_intake import INTAKE, SETUP, ZERO, proposal
+from test_ai_pilot_intake import INTAKE, SETUP, ZERO
 from test_campaign_role_access import CONFIG, request, role_activity
 from test_facilitator_handler_sheet import prepare_handler_campaign
 from test_handler_pilot_view import login
+from test_handler_scene_choices import wait_for
 
 
 def test_ai_bond_mail_and_character_bound_acceptance(tmp_path):
@@ -67,56 +68,43 @@ def test_ai_bond_mail_and_character_bound_acceptance(tmp_path):
         assert not any(row.get("ai_pilot") for row in read(SETUP)["live_bonds"]["options"])
         watch, lark, extra = (INTAKE + pilots[name] for name in ("WATCH", "LARK", "EXTRA"))
 
-        def intake(route, step, values):
-            return write(route, {"step": step, "payload": values})
-
-        bond = intake(watch, "bond", proposal(read(watch), pilots["LARK"]))
-        write(
-            SETUP + "/bond-decision",
-            {"id": bond["id"], "revision": bond["revision"], "decision": "accept"},
-        )
-        draft = read(lark)
-        intake(
-            lark,
-            "select-bond",
-            {
-                "id": bond["id"],
-                "revision": draft["revision"],
-                "character_revision": draft["character_revision"],
-            },
-        )
-        bond = intake(extra, "bond", proposal(read(extra), pilots["WATCH"]))
-        write(
-            SETUP + "/bond-decision",
-            {"id": bond["id"], "revision": bond["revision"], "decision": "accept"},
-        )
-        for route in (watch, lark, extra):
-            review = read(route)["review"]
-            assert review["ready"], review["issues"]
-            intake(
-                route,
-                "review",
-                {"revision": review["revision"], "fingerprint": review["fingerprint"]},
+        write("/api/activity/ai-settings", {"enabled": True, "revision": 0})
+        for route in (watch, lark):
+            active = wait_for(
+                lambda route=route: [read(route)], lambda item: item["stage"] == "active"
             )
-            intake(route, "activate", {"fingerprint": review["fingerprint"]})
-        assert read(extra)["stage"] == "active"
+            assert active["sheet"]["review"]["bonds"]
+        assert read(extra)["stage"] == "draft"
         bond_options = read(SETUP)["live_bonds"]["options"]
         assert {row["callsign"] for row in bond_options if row.get("ai_pilot")} == {
             "WATCH",
             "LARK",
         }
         assert not {"EXTRA", "UNFILED"} & {row["callsign"] for row in bond_options}
+        ai_bond = wait_for(
+            lambda: next(row for row in read(SETUP)["cadre"] if row["callsign"] == "WATCH")[
+                "relationships"
+            ],
+            lambda row: row["callsign"] == "LARK" and row["depth"] == "Intense",
+        )
+        assert ai_bond["depth"] == "Intense"
+        assert not any(
+            {row["sender"], row["recipient"]} == {"WATCH", "LARK"}
+            for row in read(SETUP)["live_bonds"]["requests"]
+        )
 
-        def file_change(name, level, viewer=first, *, key=None):
+        def change_fields(name, level, viewer=first):
             state = read(SETUP, viewer)["live_bonds"]
             target = next(row for row in state["options"] if row["callsign"] == name)
-            values = {
+            return {
                 "actor": state["actor"],
                 "peer": target["token"],
                 "revision": state["revision"],
                 "after": level,
             }
-            return write(SETUP + "/live-bond", values, viewer, key=key)
+
+        def file_change(name, level, viewer=first):
+            return write(SETUP + "/live-bond", change_fields(name, level, viewer), viewer)
 
         def mail(identity, viewer):
             return next(
@@ -137,59 +125,65 @@ def test_ai_bond_mail_and_character_bound_acceptance(tmp_path):
                 key=key,
             )
 
-        held = file_change("LARK", 1)["id"]
-        assert mail(held, first)["awaiting"] == "Awaiting independent reviewer"
-        assert mail(held, second) is None
+        initiated = wait_for(
+            lambda: read(SETUP, second)["live_bonds"]["requests"],
+            lambda row: row["sender"] == "LARK" and row["incoming"],
+        )
+        assert initiated["status"] == "pending" and initiated.get("actionable", True)
+        assert "next watch" in initiated["proposal_note"]
+        assert mail(initiated["id"], outsider) is None
+        decide(initiated["id"], "accept", first, HTTPStatus.CONFLICT)
+        decide(initiated["id"], "accept", second)
+        assert mail(initiated["id"], second)["status"] == "accepted"
+
+        calls = tmp_path / "role-runtime" / "bond-calls.jsonl"
+        write("/api/activity/ai-settings", {"enabled": False, "revision": 1})
+        held = file_change("LARK", 2)["id"]
+        assert mail(held, first)["awaiting"] == "Awaiting AI Pilot response"
+        assert mail(held, second) is None  # LARK's controller cannot read or act.
         decide(held, "accept", first, HTTPStatus.CONFLICT)
         decide(held, "accept", second, HTTPStatus.CONFLICT)
-        calls = tmp_path / "role-runtime" / "bond-calls.jsonl"
-        assert not calls.exists()
-
-        write("/api/activity/ai-settings", {"enabled": True, "revision": 0})
+        before = len(calls.read_text().splitlines())
+        assert mail(held, first)["status"] == "pending"
+        assert len(calls.read_text().splitlines()) == before
+        write("/api/activity/ai-settings", {"enabled": True, "revision": 2})
         phone_key = str(uuid4())
-        filed = file_change("WATCH", 2, key=phone_key)
-        assert filed["ai_status"] == "ready"
+        fields = change_fields("WATCH", 2)
+        filed = write(SETUP + "/live-bond", fields, key=phone_key)
+        assert filed["automatic_target"]
         change = filed["id"]
-        assert file_change("WATCH", 2, key=phone_key)["id"] == change
-        assert len(calls.read_text().splitlines()) == 1
-        assert mail(change, first)["awaiting"] == "Awaiting countersignature"
-        assert mail(change, first)["ai_stance"] == "accept"
-        assert "ai_reply" not in mail(change, first)
-        countersign = mail(change, second)
-        assert countersign["actionable"] and countersign["recipient_id"] == CONFIG.invited_user_id
-        assert countersign["ai_reply"]["stance"] == "accept"
-        assert mail(change, outsider) is None
-        assert (
-            next(row for row in read(SETUP)["live_bonds"]["options"] if row["callsign"] == "WATCH")[
-                "depth"
-            ]
-            == 0
+        accepted = wait_for(
+            lambda: read(SETUP)["live_bonds"]["requests"],
+            lambda row: row["id"] == change and row["status"] == "accepted",
         )
-        decide(change, "accept", outsider, HTTPStatus.CONFLICT)
-        decide(change, "accept", first, HTTPStatus.CONFLICT)
-        countersign_key = str(uuid4())
-        accepted = decide(change, "accept", second, key=countersign_key)
-        assert decide(change, "accept", second, key=countersign_key) == accepted
-        assert mail(change, first)["ai_reply"] == countersign["ai_reply"]
-
-        fallback = file_change("WATCH", 1, second)["id"]
-        assert mail(fallback, first)["actionable"]
-        assert mail(fallback, first)["ai_reply"]["stance"] == "wait"
-        decide(fallback, "accept", second, HTTPStatus.CONFLICT)
-        decide(fallback, "decline", first)
+        assert accepted["ai_reply"]["stance"] == "accept"
+        assert accepted["recipient_id"] is None and mail(change, second) is None
+        assert mail(change, outsider) is None
+        assert write(SETUP + "/live-bond", fields, key=phone_key) == filed
 
         refusal = file_change("WATCH", 0)["id"]
-        assert mail(refusal, second)["ai_reply"]["stance"] == "refuse"
-        decide(refusal, "decline", second)
-        assert "ai_reply" not in mail(refusal, first)
-        response = write(SETUP + "/live-bond-ai-response", {"id": held})
-        assert response["ai_status"] == "ready" and mail(held, first)["ai_stance"] == "wait"
-        assert mail(held, first)["recipient_id"] is None
+        refused = wait_for(
+            lambda: read(SETUP)["live_bonds"]["requests"],
+            lambda row: row["id"] == refusal and row["status"] == "declined",
+        )
+        assert refused["ai_reply"]["stance"] == "refuse"
+        fallback = file_change("WATCH", 1, second)["id"]
+        waiting = wait_for(
+            lambda: read(SETUP, second)["live_bonds"]["requests"],
+            lambda row: row["id"] == fallback and row.get("ai_stance") == "wait",
+        )
+        assert waiting["status"] == "pending" and waiting["recipient_id"] is None
+        assert mail(fallback, first) is None
+
         packets = [json.loads(line) for line in calls.read_text().splitlines()]
-        assert len(packets) == 4
-        assert packets[0]["dossier"]["voice"] == portrayal["voice"]
-        assert packets[0]["counterpart"] == "BOT ZERO"
-        assert packets[0]["shared_accounts"] == [] and "controller_id" not in packets[0]
+        handled = [
+            packet
+            for packet in packets
+            if packet.get("pilot") == "WATCH" and packet.get("counterpart") == "BOT ZERO"
+        ]
+        assert [packet["proposed_bond"] for packet in handled] == ["Intense", "None"]
+        assert handled[0]["dossier"]["voice"] == portrayal["voice"]
+        assert handled[0]["shared_accounts"] == [] and "controller_id" not in handled[0]
 
     with role_activity(tmp_path, **options) as host:
         first = login(host, "handler")
@@ -197,8 +191,10 @@ def test_ai_bond_mail_and_character_bound_acceptance(tmp_path):
         state = request(host, SETUP + query, first)
         record = next(row for row in state["live_bonds"]["requests"] if row["id"] == change)
         assert record["status"] == "accepted" and record["ai_reply"]["stance"] == "accept"
-        waiting = next(row for row in state["live_bonds"]["requests"] if row["id"] == held)
-        assert waiting["status"] == "pending" and waiting["recipient_id"] is None
+        persisted = request(host, SETUP + query, second)["live_bonds"]["requests"]
+        waiting = next(row for row in persisted if row["id"] == fallback)
+        assert waiting["status"] == "pending" and waiting["ai_reply"]["stance"] == "wait"
+        assert waiting["recipient_id"] is None
         watcher = next(row for row in state["cadre"] if row["callsign"] == "WATCH")
         owner = next(row for row in state["cadre"] if row["callsign"] == "BOT ZERO")
         assert any(
@@ -209,7 +205,4 @@ def test_ai_bond_mail_and_character_bound_acceptance(tmp_path):
             row["callsign"] == "WATCH" and row["depth"] == "Intense"
             for row in owner["relationships"]
         )
-        assert not any(
-            row["id"] == held
-            for row in request(host, SETUP + query, second)["live_bonds"]["requests"]
-        )
+        assert not any(row["id"] == held for row in persisted)

@@ -44,6 +44,69 @@ def _filed_portrayal(seat: PlannedAIPilot) -> bool:
     )
 
 
+def native_ai_portrayals(
+    c: Connection, store: OnboardingStore, *, enrollment: bool = False
+) -> dict[ActorRef, ConfirmedAIPilot]:
+    """Find current AI-owned characters with an actual filed portrayal and registration."""
+    if not store.managed_activity:
+        return {}
+    campaign = store.campaign_id
+    record = opening(c, campaign)
+    if record is None:
+        current = SessionZeroService(store)._latest(c)
+        if not enrollment and not current.plan_approved:
+            return {}
+        seats, plan = current.seats, current.plan_proposal
+    else:
+        seats, plan = record.seats, record.plan
+    if not seats or not plan:
+        return {}
+    filed = {
+        str(ai_pilot_id(campaign, seat.callsign)): seat
+        for seat in seats.ai_pilots
+        if _filed_portrayal(seat)
+    }
+    if not filed:
+        return {}
+    characters = t.characters
+    registered = t.events
+    rows = c.execute(
+        sa.select(characters.c.user_id, characters.c.id, registered.c.id)
+        .join(
+            t.members,
+            sa.and_(
+                t.members.c.campaign_id == characters.c.campaign_id,
+                t.members.c.user_id == characters.c.user_id,
+            ),
+        )
+        .join(
+            registered,
+            sa.and_(
+                registered.c.campaign_id == characters.c.campaign_id,
+                registered.c.kind == REGISTERED,
+                sa.func.json_extract(registered.c.payload_json, "$.pilot") == characters.c.user_id,
+                sa.func.json_extract(registered.c.payload_json, "$.character_id")
+                == characters.c.id,
+            ),
+        )
+        .where(
+            characters.c.campaign_id == campaign,
+            characters.c.user_id.in_(filed),
+            t.members.c.active.is_(True),
+            t.members.c.role == AI_PILOT_ROLE,
+        )
+        .order_by(registered.c.seq)
+    )
+    return {
+        ActorRef(kind="pilot", entity=owner, incarnation=body): ConfirmedAIPilot(
+            f"{plan}:{source}",
+            int(controller) if (controller := filed[owner].controller_id) else None,
+            DirectorDossierService._pilot_profile(filed[owner]),
+        )
+        for owner, body, source in rows
+    }
+
+
 def confirmed_ai_pilots(
     c: Connection, store: OnboardingStore, state: GameState, pilots: dict[str, ActorRef]
 ) -> dict[ActorRef, ConfirmedAIPilot]:
@@ -55,47 +118,19 @@ def confirmed_ai_pilots(
         current = SessionZeroService(store)._latest(c)
         if not current.plan_approved:
             return {}
-        planned, plan = current.seats, current.plan_proposal
+        planned = current.seats
     else:
-        planned, plan = record.seats, record.plan
+        planned = record.seats
     seats = {seat.callsign: seat for seat in planned.ai_pilots} if planned else {}
     if not seats:
         return {}
-    native_seats = {str(ai_pilot_id(campaign, seat.callsign)): seat for seat in seats.values()}
-    members = {
-        owner: role
-        for owner, role in c.execute(
-            sa.select(t.members.c.user_id, t.members.c.role).where(
-                t.members.c.campaign_id == campaign, t.members.c.active.is_(True)
-            )
-        )
+    confirmed = {
+        actor: ai
+        for actor, ai in native_ai_portrayals(c, store).items()
+        if pilots.get(actor.entity) == actor
     }
-    confirmed = {}
     for owner, actor in pilots.items():
-        if is_ai_pilot_id(int(owner)):
-            seat = native_seats.get(owner)
-            if members.get(owner) != AI_PILOT_ROLE or seat is None or not _filed_portrayal(seat):
-                continue
-            registration = c.execute(
-                sa.select(t.events.c.id).where(
-                    t.events.c.campaign_id == campaign,
-                    t.events.c.kind == REGISTERED,
-                    sa.func.json_extract(t.events.c.payload_json, "$.pilot") == owner,
-                    sa.func.json_extract(t.events.c.payload_json, "$.character_id")
-                    == actor.incarnation,
-                )
-            ).first()
-            if registration is not None:
-                # The approved plan filed the portrayal. Activation confirmed this exact
-                # registered body, so a later replacement cannot recover the same source.
-                controller = int(seat.controller_id) if seat.controller_id else None
-                confirmed[actor] = ConfirmedAIPilot(
-                    f"{plan}:{registration.id}",
-                    controller,
-                    DirectorDossierService._pilot_profile(seat),
-                )
-            continue
-        if record is None or int(owner) not in record.audience:
+        if is_ai_pilot_id(int(owner)) or record is None or int(owner) not in record.audience:
             continue
         history = DirectorDossierService._records(state, actor)
         if not history:

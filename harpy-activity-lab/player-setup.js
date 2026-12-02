@@ -1871,7 +1871,7 @@ export function createEnrollment(dialog, trigger, artwork, send, refresh, {aiPil
         refreshControl.disabled = false;
       }
     });
-    const wizard = {sections};
+    const wizard = {sections, aiPilot};
     renderPlayerSetup(body, state, send, inboxBonds, wizard);
     sections.bond.append(refreshControl);
     if (aiPilot && state.creation_choices) {
@@ -1989,11 +1989,7 @@ export async function openAIPilotEnrollment(pilot, activityFetch, changed) {
 export function renderPlayerSetup(target, state, send, bondTarget = target, wizard) {
   target.replaceChildren();
   if (bondTarget !== target) bondTarget.replaceChildren();
-  const reviews = state.ai_starting_bond_reviews ?? [];
-  if (state.stage === "handler") {
-    renderStartingBonds(bondTarget, {...state, bonds:reviews}, send);
-    return;
-  }
+  if (state.stage === "handler") return;
   const sheet = element("article");
   target.append(sheet);
   if (state.stage === "active") {
@@ -2163,8 +2159,10 @@ export function renderPlayerSetup(target, state, send, bondTarget = target, wiza
         }
       }
 
-      if (wizard) renderStartingBonds(bondPanel, state, send, true);
-      if (state.bond_setup) {
+      if (wizard) renderStartingBonds(bondPanel, state, send, true, !wizard.aiPilot);
+      if (wizard?.aiPilot) {
+        bondPanel.append(element("p", "This pilot files its own Bond choices when AI is enabled."));
+      } else if (state.bond_setup) {
         renderBondComposer(bondPanel, state.bond_setup, send, review.starting_bonds);
       } else if (state.bond_target && !state.bonds.some(bond => !bond.incoming)) {
         const bond = form(bondPanel, "Propose starting Bond", values => send("bond", {
@@ -2219,20 +2217,20 @@ export function renderPlayerSetup(target, state, send, bondTarget = target, wiza
     }
   }
   renderStartingBonds(bondTarget, {
-    ...state, bonds:[...state.bonds, ...(state.bond_history ?? []), ...reviews],
-  }, send);
+    ...state, bonds:[...state.bonds, ...(state.bond_history ?? [])],
+  }, send, false, !wizard?.aiPilot);
 }
 
 export function startingBondStatus(bond, active) {
   if (bond.state === "accepted") return "Countersigned";
   if (bond.state === "declined") return "Declined";
   if (bond.state === "withdrawn") return "Withdrawn";
-  if (bond.awaiting_review) return bond.awaiting_review;
+  if (bond.awaiting_reply) return bond.awaiting_reply;
   if (!bond.incoming) return "Awaiting " + (bond.counterpart || "recipient countersignature");
   return active ? "Your response required" : "Your countersignature required";
 }
 
-function renderStartingBonds(bondTarget, state, send, emphasize = false) {
+function renderStartingBonds(bondTarget, state, send, emphasize = false, canRespond = true) {
   if (!state.bonds.length) return;
   const records = element("div", undefined, "starting-bond-records");
   let next;
@@ -2242,50 +2240,49 @@ function renderStartingBonds(bondTarget, state, send, emphasize = false) {
     record.tabIndex = -1;
     const header = element("header", undefined, "stamped-row");
     const controls = element("div", undefined, "actions");
-    const direction = bond.reviewing
-      ? "Starting Bond review" + (bond.recipient ? " · " + bond.recipient : "")
-      : (bond.incoming ? "Incoming " : "Outgoing ")
-        + (bond.role === "Mentor" ? "Mentor Bond" : "starting Bond");
+    const direction = (bond.incoming ? "Incoming " : "Outgoing ")
+      + (bond.role === "Mentor" ? "Mentor Bond" : "starting Bond");
     const identity = element("div");
     identity.append(element("h3", bond.counterpart || direction));
     if (bond.counterpart) identity.append(element("p", direction, "record-caption"));
-    const incoming = bond.incoming && !bond.awaiting_review && bond.state === "pending";
+    const incoming = canRespond && bond.incoming && !bond.awaiting_reply && bond.state === "pending";
     header.append(identity, recordStatus(bond.depth, {
       stamp: true,
       detail: incoming ? "Reply needed" : startingBondStatus(bond, state.stage === "active"),
     }));
     record.append(header);
     record.append(element("p", bond.prompt + (bond.context ? " · " + bond.context : "")));
+    if (bond.ai_reply) record.append(element("p", bond.ai_reply));
     if (incoming) {
-      const decisions = !bond.reviewing && state.bond_setup && state.stage === "active" && bond.role !== "Mentor"
+      const decisions = state.bond_setup && state.stage === "active" && bond.role !== "Mentor"
         ? ["decline"] : ["accept", "decline"];
       for (const decision of decisions) {
-        const control = action(decision === "accept" ? (bond.reviewing ? "Countersign Bond" : "Accept Bond") : "Decline Bond",
+        const control = action(decision === "accept" ? "Accept Bond" : "Decline Bond",
           () => send("bond-decision", {id: bond.id, revision: bond.revision, decision}));
         controls.append(control);
         if (decision === "accept") next ??= control;
       }
     }
-    if (state.bond_setup && !bond.incoming && bond.state === "pending") {
+    if (canRespond && state.bond_setup && !bond.incoming && bond.state === "pending") {
       controls.append(action("Withdraw proposal", () => send("bond-decision", {
         id:bond.id, revision:bond.revision, decision:"withdraw",
       })));
     }
-    if (state.select_starting_bond && !bond.reviewing && bond.state === "accepted") {
+    if (state.select_starting_bond && bond.state === "accepted") {
       const choices = state.review?.starting_bonds;
       const primary = choices ? choices.primary : state.draft.starting_bond_id;
       if (primary === bond.id) {
         record.append(element("p", "Primary Bond on file", "eyebrow"));
       } else if (choices?.second === bond.id) {
         record.append(element("p", "Second starting Bond on file", "eyebrow"));
-      } else if (bond.primary_eligible !== false) {
+      } else if (canRespond && bond.primary_eligible !== false) {
         const use = action("Use as starting Bond", () => send("select-bond", {
           id:bond.id, revision:state.revision, character_revision:state.character_revision,
         }));
         controls.append(use);
         if (bond.incoming && !primary) next ??= use;
       }
-      if (choices?.second !== bond.id && choices?.second_options?.includes(bond.id)) {
+      if (canRespond && choices?.second !== bond.id && choices?.second_options?.includes(bond.id)) {
         controls.append(action("Use as second starting Bond", () => send("select-bond", {
           id:bond.id, revision:state.revision, character_revision:state.character_revision, additional:true,
         })));
@@ -2359,10 +2356,11 @@ export function renderLiveBondMail(target, records, respond, requestAI) {
     if (record.status === "superseded") {
       file.append(element("p", "The Bond or its personnel records changed after this proposal was filed."));
     }
+    if (record.proposal_note) file.append(element("p", record.proposal_note));
     if (record.ai_stance) {
       const response = element("section", undefined, "record-card");
       const stance = {accept:"Accept", refuse:"Refuse", wait:"Needs more time"}[record.ai_stance];
-      response.append(element("h4", "AI recommendation · " + stance));
+      response.append(element("h4", (record.automatic_target ? "AI response · " : "AI recommendation · ") + stance));
       if (record.ai_reply) response.append(element("p", record.ai_reply.text));
       file.append(response);
     }
@@ -2377,7 +2375,7 @@ export function renderLiveBondMail(target, records, respond, requestAI) {
         {accept:"Countersign change", decline:"Decline", withdraw:"Withdraw proposal"}[decision],
         () => respond({id:record.id, decision}), decision === "accept",
       ]);
-      if (record.ai_target && ["waiting", "unavailable"].includes(record.ai_status)) {
+      if (record.ai_target && !record.automatic_target && ["waiting", "unavailable"].includes(record.ai_status)) {
         commands.unshift(["Request AI response", () => requestAI(record.id), false]);
       }
       if (record.ai_status === "drafting") file.append(element("p", "AI response in progress."));

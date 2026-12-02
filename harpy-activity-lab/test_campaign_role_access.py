@@ -260,10 +260,23 @@ if introduction_ai or bond_ai or scene_ai:
             with (runtime / 'bond-calls.jsonl').open('a', encoding='utf-8') as calls:
                 print(json.dumps(packet), file=calls)
             stances = {'None': 'refuse', 'Personal': 'wait', 'Intense': 'accept'}
-            draft = {
-                'stance': stances[packet['proposed_bond']],
-                'text': "I owe you a straight answer, " + packet['counterpart'] + ".",
-            }
+            if 'starting_prompts' in packet:
+                draft = {'option': 0, 'prompt': 0, 'note': 'We could call that a shared patrol.'}
+            elif 'candidates' in packet:
+                counterpart = {'LARK': 'BOT ONE', 'WATCH': 'LARK'}.get(packet['pilot'])
+                target = next((x for x in packet['candidates']
+                               if x['callsign'] == counterpart), None)
+                draft = {
+                    'option': target['option'] if target else None,
+                    'depth': target['available_depths'][0] if target else 1,
+                    'note': "I'd like to take the next watch with you.",
+                }
+            else:
+                draft = {
+                    'stance': 'accept' if 'starting_prompt' in packet
+                              else stances[packet['proposed_bond']],
+                    'text': "I owe you a straight answer, " + packet['counterpart'] + ".",
+                }
         else:
             assert body['model'] == 'synthetic-handler'
             with (runtime / 'introduction-calls.jsonl').open('a', encoding='utf-8') as calls:

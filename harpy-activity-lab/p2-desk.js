@@ -248,7 +248,7 @@ function editAIPilot(panel, generator, controllers, draft, editing, registered, 
   controllerLabel.className = "field";
   controller.options[0].textContent = "Use Facilitator";
   dossier.append(controllerLabel, element("p",
-    "The Facilitator reviews starting Bonds. The assigned controller reviews later Bond changes."));
+    "AI Pilots make their own Bond choices once their portrayal is filed and AI is enabled."));
   const {input:concept} = inputRow(dossier, "concept", "Background", draft.concept, 400);
   const voicePair = element("div");
   voicePair.className = "ai-pilot-pair";

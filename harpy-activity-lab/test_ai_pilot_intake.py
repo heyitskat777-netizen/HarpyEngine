@@ -1,6 +1,8 @@
 """Starting kits and consensual enrollment in a synthetic Discord Activity."""
 
 import json
+import sqlite3
+from contextlib import closing
 from http import HTTPStatus
 from uuid import uuid4
 
@@ -8,6 +10,7 @@ from player_setup import OWNER_CREATION_FIELDS
 from test_campaign_role_access import CONFIG, request, role_activity
 from test_creation import selected
 from test_handler_pilot_view import login
+from test_handler_scene_choices import wait_for
 
 from girlframe.engine.ai_pilot_intake import frame_kit, girl_kit
 from girlframe.engine.creation import CreationDraft
@@ -79,7 +82,8 @@ def proposal(state, target):
 
 
 def test_native_ai_enrollment_and_starting_bonds_survive_restart(tmp_path):
-    with role_activity(tmp_path, bot_handler=True, session_zero_setup=True, inbox=True) as host:
+    options = {"bot_handler": True, "session_zero_setup": True, "inbox": True, "bond_ai": True}
+    with role_activity(tmp_path, **options) as host:
         facilitator = login(host, "handler")
         player = login(host, "invited")
         outsider = login(host, "other")
@@ -129,6 +133,7 @@ def test_native_ai_enrollment_and_starting_bonds_survive_restart(tmp_path):
                             "portrayal": {
                                 "girl_playbook": "OLDGEN",
                                 "frame_playbook": "CONSUME",
+                                "voice": "Speak like a veteran of salvage duty.",
                             },
                         },
                         {"callsign": "PLACEHOLDER"},
@@ -187,61 +192,41 @@ def test_native_ai_enrollment_and_starting_bonds_survive_restart(tmp_path):
         assert record["draft"]["girl_assets"][1] == kit["girl_assets"][1]
         assert record["draft"]["frame_assets"] == kit["frame_assets"]
         assert not record["review"]["ready"]
-        ripe = request(host, SETUP + "/bond" + query, player, payload, key=bond_key)
-        dm_receipt = ripe.pop("dm_receipt")
-        assert ripe == bond
-        delivery = "/api/dm-receipts/" + dm_receipt + query
-        assert [row["name"] for row in request(host, delivery, player)["recipients"]] == ["BRIDGE"]
-        request(host, delivery, outsider, status=HTTPStatus.NOT_FOUND)
-        review_row = request(host, SETUP + query, facilitator)["ai_starting_bond_reviews"][0]
-        assert review_row["id"] == bond["id"]
-        assert (review_row["counterpart"], review_row["recipient"]) == ("ECHO", "WATCH")
-        assert request(host, SETUP + query, player)["ai_starting_bond_reviews"] == []
+        assert request(host, SETUP + "/bond" + query, player, payload, key=bond_key) == bond
+        assert not request(host, SETUP + query, facilitator)["bonds"]
+        assert request(host, SETUP + query, player)["bonds"][0]["awaiting_reply"] == (
+            "Awaiting AI Pilot response"
+        )
         decision = {"id": bond["id"], "revision": 1, "decision": "accept"}
-        request(host, SETUP + "/bond-decision" + query, player, decision, HTTPStatus.CONFLICT)
-        request(host, SETUP + "/bond-decision" + query, outsider, decision, HTTPStatus.CONFLICT)
+        for token in (player, facilitator, outsider):
+            request(host, SETUP + "/bond-decision" + query, token, decision, HTTPStatus.CONFLICT)
         request(
             host,
             route,
             facilitator,
             {"step": "bond-decision", "payload": decision},
-            HTTPStatus.CONFLICT,
+            HTTPStatus.BAD_REQUEST,
         )
-        decision_key = str(uuid4())
-        accepted = request(
-            host, SETUP + "/bond-decision" + query, facilitator, decision, key=decision_key
+        assert not (tmp_path / "role-runtime" / "bond-calls.jsonl").exists()
+        request(
+            host,
+            "/api/activity/ai-settings" + query,
+            facilitator,
+            {"enabled": True, "revision": 0},
         )
-        assert (accepted["state"], accepted["revision"]) == ("accepted", 2)
-        assert (
-            request(host, SETUP + "/bond-decision" + query, facilitator, decision, key=decision_key)
-            == accepted
+        accepted = wait_for(
+            lambda: request(host, SETUP + query, player)["bonds"],
+            lambda row: row["id"] == bond["id"] and row["state"] == "accepted",
         )
+        assert accepted["revision"] == 2 and "ECHO" in accepted["ai_reply"]
 
-        def file(step, payload):
-            return request(host, route, facilitator, {"step": step, "payload": payload})
-
-        record = request(host, route, facilitator)
-        file(
-            "select-bond",
-            {
-                "id": bond["id"],
-                "revision": record["revision"],
-                "character_revision": record["character_revision"],
-            },
+        record = wait_for(
+            lambda: [request(host, route, facilitator)],
+            lambda item: item["stage"] == "active",
         )
-        review = request(host, route, facilitator)["review"]
-        assert review["ready"], review["issues"]
-        file("review", {"revision": review["revision"], "fingerprint": review["fingerprint"]})
-        file("activate", {"fingerprint": review["fingerprint"]})
-        record = request(host, route, facilitator)
-        assert record["stage"] == "active"
         assert record["sheet"]["review"]["creation"]["frame_name"] == kit["frame_name"]
         assert record["sheet"]["identities"]
 
-        first = request(host, SETUP + query, facilitator)
-        second_bond = request(host, SETUP + "/bond" + query, facilitator, proposal(first, owner))
-        assert second_bond["state"] == "pending"  # The proposer cannot review its own Bond.
-        assert "dm_receipt" not in second_bond
         legacy_route = INTAKE + legacy["id"] + query
         request(host, legacy_route, facilitator, status=HTTPStatus.FORBIDDEN)
         registration = {"step": "register", "payload": {}}
@@ -254,13 +239,24 @@ def test_native_ai_enrollment_and_starting_bonds_survive_restart(tmp_path):
         legacy_draft = request(host, legacy_route, facilitator)
         assert len(legacy_draft["draft"]["npc_bonds"]) == 2
         assert legacy_draft["draft"]["girl_details"]["maxims"] == [0, 1]
-        pending = request(
-            host,
-            legacy_route,
-            facilitator,
-            {"step": "bond", "payload": proposal(legacy_draft, CONFIG.handler_user_id)},
+        pending = wait_for(
+            lambda: request(host, SETUP + query, facilitator)["bonds"],
+            lambda row: row["incoming"] and row["counterpart"] == "RIVET",
         )
         assert pending["state"] == "pending"  # The human still owns the reply.
+        notices = tmp_path / "role-runtime"
+        with closing(sqlite3.connect(next(notices.glob("activity-inbox-notices-*.sqlite3")))) as db:
+            recipients = wait_for(
+                lambda: db.execute(
+                    "SELECT recipient FROM notices WHERE kind='bond' AND record=?",
+                    (pending["id"],),
+                ).fetchall(),
+                lambda item: item[0] == CONFIG.handler_user_id,
+            )
+            assert recipients == (CONFIG.handler_user_id,)
+            assert not db.execute(
+                "SELECT 1 FROM notices WHERE kind='bond' AND record=?", (bond["id"],)
+            ).fetchone()
         own = request(host, SETUP + query, player)
         request(
             host,
@@ -284,7 +280,7 @@ def test_native_ai_enrollment_and_starting_bonds_survive_restart(tmp_path):
             host, SETUP + "/activate" + query, player, {"fingerprint": player_review["fingerprint"]}
         )
 
-    with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as host:
+    with role_activity(tmp_path, **options) as host:
         facilitator = login(host, "handler")
         player = login(host, "invited")
         reopened = request(host, route, facilitator)["sheet"]
@@ -296,8 +292,4 @@ def test_native_ai_enrollment_and_starting_bonds_survive_restart(tmp_path):
         } == {bond["id"]: "accepted"}
         assert {
             row["id"]: row["state"] for row in request(host, SETUP + query, facilitator)["bonds"]
-        } == {second_bond["id"]: "pending", pending["id"]: "pending"}
-        assert (
-            request(host, SETUP + query, facilitator)["ai_starting_bond_reviews"][0]["state"]
-            == "accepted"
-        )
+        } == {pending["id"]: "pending"}

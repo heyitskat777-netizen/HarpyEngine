@@ -348,8 +348,6 @@ def pending_interactions(setup, missions, battlefield, viewer, *, lookup=None):
                 add("bond", lookup[1])
         else:
             bonds = read(lambda: setup.bonds.list(viewer)) or []
-            if getattr(setup, "bound_roster", False):
-                bonds += read(lambda: setup.bonds.reviews(viewer)) or []
             for row in bonds:
                 if (
                     row.get("reviewer_id", row["target_id"]) == str(viewer.user_id)

@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable
+from hashlib import sha256
 from typing import Any, Literal, cast
 from uuid import uuid4
 
@@ -41,6 +42,12 @@ class BondRequest(Model):
     game_revision: int = Field(ge=0)
     edge_event: str | None
     ai_target: bool = Field(default=False, exclude_if=lambda value: not value)
+    ai_source: bool = Field(default=False, exclude_if=lambda value: not value)
+    note: str = Field(default="", max_length=800, exclude_if=lambda value: not value)
+
+    @property
+    def automatic_target(self) -> bool:
+        return self.ai_target and is_ai_pilot_id(int(self.target.entity))
 
 
 class AIBondReply(Model):
@@ -80,6 +87,8 @@ class LiveBondService:
             return request.target.entity
         if ai is None:
             return None
+        if request.automatic_target:
+            return request.target.entity
         proposer = int(request.source.entity)
         reviewer: int | None = ai.controller
         if reviewer is None or reviewer == proposer:
@@ -120,6 +129,8 @@ class LiveBondService:
     ) -> bool:
         first, second = request.source, request.target
         if pilots.get(first.entity) != first or pilots.get(second.entity) != second:
+            return False
+        if is_ai_pilot_id(int(first.entity)) and (not request.ai_source or first not in confirmed):
             return False
         if request.ai_target != (second in confirmed) or (
             is_ai_pilot_id(int(second.entity)) and not request.ai_target
@@ -220,6 +231,7 @@ class LiveBondService:
         if (
             not request.ai_target
             or ai is None
+            or request.automatic_target != viewer.ai_pilot
             or str(viewer.user_id) not in (request.source.entity, self._reviewer(c, request, ai))
             or not self._current(c, state, pilots, request, confirmed)
         ):
@@ -230,7 +242,7 @@ class LiveBondService:
             for note in ai.relationships
             if note.subject == request.source and not note.knowledge_refs
         ]
-        return ai.confirmation, {
+        packet: dict[str, object] = {
             "pilot": request.target_name,
             "dossier": ai.profile.model_dump(mode="json"),
             "counterpart": request.source_name,
@@ -239,6 +251,9 @@ class LiveBondService:
             "shared_accounts": shared,
             "personal_impression": notes,
         }
+        if request.note:
+            packet["proposal_note"] = request.note
+        return ai.confirmation, packet
 
     def recommend(
         self,
@@ -248,19 +263,31 @@ class LiveBondService:
         generate: Callable[[dict[str, object]], AIBondReply],
         *,
         context: DirectorContextService | None = None,
+        guard: Callable[[Connection], None] | None = None,
     ) -> dict[str, Any]:
-        """Record one advisory draft outside database locks, with durable retry protection."""
+        """Record an owned AI decision or a legacy controller's advisory draft."""
         command = f"live-bond-response:{identity}:{key}"
         with self.store.transaction() as c:
+            if guard is not None:
+                guard(c)
             confirmation, packet = self._recommendation_context(c, viewer, identity, context)
             prior = self._reply(c, identity)
             previous_call = self._reply(c, identity, command=command)
             if previous_call:
                 return {"ai_status": previous_call["status"]}
-            if prior.get("confirmation") == confirmation and (
-                prior["status"] == "ready"
-                or prior["status"] == "drafting"
-                and self.store.clock() - prior["started"] < 120
+            automatic = viewer.ai_pilot
+            basis = sha256(json.dumps(packet, sort_keys=True).encode()).hexdigest()
+            settled = prior.get("status") == "ready" and (
+                not automatic or prior["reply"]["stance"] != "wait" or prior.get("basis") == basis
+            )
+            if (
+                prior.get("confirmation") == confirmation
+                and prior.get("automatic", False) == automatic
+                and (
+                    settled
+                    or prior.get("status") in ("drafting", "unavailable")
+                    and self.store.clock() - prior["started"] < 120
+                )
             ):
                 return {"ai_status": prior["status"]}
             claim = {
@@ -269,6 +296,8 @@ class LiveBondService:
                 "status": "drafting",
                 "started": self.store.clock(),
                 "attempt": command,
+                "automatic": automatic,
+                "basis": basis,
             }
             self.store._audit(c, viewer.user_id, command, AI_RESPONSE, claim)
         try:
@@ -277,6 +306,8 @@ class LiveBondService:
         except ModelUnavailable:
             result = {"status": "unavailable"}
         with self.store.transaction() as c:
+            if guard is not None:
+                guard(c)
             current, fresh_packet = self._recommendation_context(c, viewer, identity, context)
             if self._reply(c, identity).get("attempt") != command:
                 return {"ai_status": "drafting"}
@@ -343,7 +374,9 @@ class LiveBondService:
             if request.ai_target:
                 reply = self._reply(c, row["id"])
                 if row["decision"] is None and (
-                    ai is None or reply.get("confirmation") != ai.confirmation
+                    ai is None
+                    or reply.get("confirmation") != ai.confirmation
+                    or reply.get("automatic", False) != request.automatic_target
                 ):
                     reply = {}
                 if (
@@ -353,7 +386,11 @@ class LiveBondService:
                     reply = {"status": "unavailable"}
                 ready = reply.get("status") == "ready"
                 waiting = (
-                    "Awaiting independent reviewer"
+                    "AI Pilot needs more time"
+                    if request.automatic_target and ready and reply["reply"]["stance"] == "wait"
+                    else "Awaiting AI Pilot response"
+                    if request.automatic_target
+                    else "Awaiting independent reviewer"
                     if reviewer is None
                     else "Awaiting countersignature"
                     if ready
@@ -361,13 +398,19 @@ class LiveBondService:
                 )
                 metadata = {
                     "ai_target": True,
+                    "automatic_target": request.automatic_target,
                     "awaiting": waiting,
                     "actionable": status == "pending" and incoming and ready,
                     "ai_status": reply.get("status", "waiting"),
                 }
                 if ready:
                     metadata["ai_stance"] = reply["reply"]["stance"]
-                    if incoming or row["decided_by"] == user or row["decision"] == "accept":
+                    if (
+                        incoming
+                        or row["decided_by"] == user
+                        or row["decision"] == "accept"
+                        or (request.automatic_target and request.source.entity == user)
+                    ):
                         metadata["ai_reply"] = reply["reply"]
             if status == "pending":
                 peer = request.source if incoming else request.target
@@ -385,10 +428,12 @@ class LiveBondService:
                     "sender": request.source_name,
                     "recipient": request.target_name,
                     "recipient_id": reviewer
-                    if not request.ai_target or metadata["ai_status"] == "ready"
+                    if not request.automatic_target
+                    and (not request.ai_target or metadata["ai_status"] == "ready")
                     else None,
                     "before": request.before,
                     "after": request.after,
+                    **({"proposal_note": request.note} if request.note else {}),
                     **metadata,
                 }
             )
@@ -403,7 +448,15 @@ class LiveBondService:
         }
 
     def propose(
-        self, viewer: GuildViewer, key: str, actor: str, peer: str, revision: int, after: Depth
+        self,
+        viewer: GuildViewer,
+        key: str,
+        actor: str,
+        peer: str,
+        revision: int,
+        after: Depth,
+        *,
+        note: str = "",
     ) -> dict[str, Any]:
         def operation(c: Connection) -> dict[str, Any]:
             state = load_state(c, self.store.campaign_id)
@@ -412,10 +465,11 @@ class LiveBondService:
             source = pilots.get(str(viewer.user_id))
             target = next((ref for ref in pilots.values() if ref.token == peer), None)
             if (
-                viewer.ai_pilot
-                or viewer.user_id == self.store.policy.application_id
+                viewer.user_id == self.store.policy.application_id
                 or source is None
                 or source.token != actor
+                or (viewer.ai_pilot and source not in confirmed)
+                or (note and not viewer.ai_pilot)
                 or target is None
                 or source == target
                 or (is_ai_pilot_id(int(target.entity)) and target not in confirmed)
@@ -449,17 +503,24 @@ class LiveBondService:
                 game_revision=state.revision,
                 edge_event=self._edge(state, source, target),
                 ai_target=target in confirmed,
+                ai_source=viewer.ai_pilot,
+                note=note,
             )
             identity = self.store._audit(
                 c, viewer.user_id, key, PROPOSED, request.model_dump(mode="json")
             )
-            return {"id": identity, **({"ai_target": True} if request.ai_target else {})}
+            return {
+                "id": identity,
+                **({"ai_target": True} if request.ai_target else {}),
+                **({"automatic_target": True} if request.automatic_target else {}),
+            }
 
         return self.store._write(
             viewer,
             key,
             PROPOSED,
-            {"actor": actor, "peer": peer, "revision": revision, "after": after},
+            {"actor": actor, "peer": peer, "revision": revision, "after": after}
+            | ({"note": note} if note else {}),
             operation,
             auto_audit=False,
             authorize=lambda c: self.game.authorize(c, viewer, game=False),
@@ -481,10 +542,25 @@ class LiveBondService:
                 request.source.entity if decision == "withdraw" else self._reviewer(c, request, ai)
             )
             if owner != str(viewer.user_id):
+                if not request.ai_target and decision != "withdraw":
+                    raise WorkflowError("This decision belongs to the other pilot.")
                 raise WorkflowError("This decision belongs to its assigned reviewer.")
             if not self._current(c, state, pilots, request, confirmed):
                 raise WorkflowError("STALE_BOND: the original Bond or pilots changed.")
             result = {"request": identity, "decision": decision}
+            if request.automatic_target and decision != "withdraw":
+                self.game.unpaused(c)
+                reply = self._reply(c, identity)
+                if (
+                    ai is None
+                    or not viewer.ai_pilot
+                    or reply.get("confirmation") != ai.confirmation
+                    or not reply.get("automatic")
+                    or reply.get("status") != "ready"
+                    or reply["reply"]["stance"]
+                    != {"accept": "accept", "decline": "refuse"}[decision]
+                ):
+                    raise WorkflowError("The AI Pilot's own current Bond decision is required.")
             if decision != "accept":
                 self.store._audit(c, viewer.user_id, key, DECIDED, result)
                 return result
@@ -501,7 +577,7 @@ class LiveBondService:
             event = str(uuid4())
             first, second = request.source, request.target
             if (
-                not request.ai_target
+                not (request.ai_target or request.ai_source)
                 and request.edge_event is None
                 and state.handler
                 not in (

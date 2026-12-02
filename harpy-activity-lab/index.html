@@ -2580,16 +2580,16 @@ async function refreshScene({roleChange = false, room, background = false} = {})
   communications.update(player.communications,player.mailbox);
   pilot.dataset.ready = "";
   spool.replace("bonds", [
-    ...player.bonds, ...(player.bond_history ?? []), ...(player.ai_starting_bond_reviews ?? []),
+    ...player.bonds, ...(player.bond_history ?? []),
   ].map(bond => ({
     id:`bond:${bond.id}:${bond.revision}`, file:"bond:" + bond.id,
     title:bond.role === "Mentor" ? "Mentor Bond" : "Starting Bond", actionLabel:"Review Bond",
     sender:bond.incoming ? bond.counterpart ?? "Personnel intake" : player.callsign || "You",
-    recipient:bond.reviewing ? bond.recipient : bond.incoming ? undefined : bond.counterpart,
+    recipient:bond.incoming ? undefined : bond.counterpart,
     deliveryKey:bond.incoming ? undefined : "bond:" + bond.id,
     status:startingBondStatus(bond, player.stage === "active"),
-    required:bond.incoming && !bond.awaiting_review && bond.state === "pending",
-    waiting:(!bond.incoming || !!bond.awaiting_review) && bond.state === "pending",
+    required:bond.incoming && !bond.awaiting_reply && bond.state === "pending",
+    waiting:(!bond.incoming || !!bond.awaiting_reply) && bond.state === "pending",
   })));
   spool.replace("live-bonds", liveBondMail.map(bond => ({
     id:"live-bond:" + bond.id, file:"live-bond:" + bond.id,

@@ -1377,31 +1377,7 @@ class PlayerSetup:
         result["npc_bonds"].sort(key=lambda row: row["callsign"].casefold())
         return result
 
-    def ai_starting_bond_reviews(self, viewer):
-        return [
-            {
-                "id": row["id"],
-                "revision": row["revision"],
-                "state": row["state"],
-                "role": starting_role(row["girl_playbook"]),
-                "depth": starting_kind(row["girl_playbook"]),
-                "prompt": PROMPTS[row["girl_playbook"]][row["prompt"]],
-                "context": row["context"],
-                "incoming": True,
-                "reviewing": True,
-                "counterpart": (self.store.draft(viewer, int(row["source_id"])) or {}).get(
-                    "callsign"
-                ),
-                "recipient": (self.store.draft(viewer, int(row["target_id"])) or {}).get(
-                    "callsign"
-                ),
-            }
-            for row in self.bonds.reviews(viewer)
-            if not row["stale"]
-        ]
-
     def view(self, viewer, *, pilot_mode=False, scene_id=None):
-        ai_bond_reviews = self.ai_starting_bond_reviews(viewer) if self.bound_roster else []
         if viewer == self.handler and not (self.bound_roster and pilot_mode):
             with self.store.engine.connect() as connection:
                 self.game.authorize(connection, viewer, game=False)
@@ -1425,7 +1401,6 @@ class PlayerSetup:
                 "callsign": name or (self.store.draft(viewer) or {}).get("callsign") or "Handler",
                 "communications": self.communication_view(viewer, state),
                 "bonds": [],
-                "ai_starting_bond_reviews": ai_bond_reviews,
                 "live_bonds": live_bonds,
             }
             if self.records:
@@ -1523,11 +1498,9 @@ class PlayerSetup:
             }
             if self.bound_roster:
                 if item["ai_target"]:
-                    bond["awaiting_review"] = (
-                        "Awaiting starting Bond review"
-                        if item["reviewer_id"]
-                        else "Awaiting independent reviewer"
-                    )
+                    bond["awaiting_reply"] = "Awaiting AI Pilot response"
+                if item.get("ai_reply"):
+                    bond["ai_reply"] = item["ai_reply"]
                 counterpart = int(item["source_id"] if incoming else item["target_id"])
                 if girl:
                     bond["primary_eligible"] = starting_bond_eligible(
@@ -1720,7 +1693,6 @@ class PlayerSetup:
                 else [],
                 "bonds": bonds,
                 "bond_history": bond_history,
-                "ai_starting_bond_reviews": ai_bond_reviews,
                 "creation_choices": creation_choices,
                 "bond_setup": bond_setup,
                 "live_bonds": live_bonds,
@@ -1780,7 +1752,6 @@ class PlayerSetup:
         if self.bound_roster:
             pending_live_bonds = {
                 "live_bonds": {"requests": self.live_bond_requests(viewer)},
-                "ai_starting_bond_reviews": ai_bond_reviews,
             }
             if profile:
                 with self.store.engine.connect() as c:

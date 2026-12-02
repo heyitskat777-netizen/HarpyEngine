@@ -159,13 +159,8 @@ class ActivityAITrial:
         return client.generate(instructions, packet, result_type)
 
     def generate_bond_reply(self, store, packet, result_type):
-        if store.campaign_id != self.campaign:
-            raise ModelUnavailable("This campaign has no configured AI Pilot model.")
-        with store.engine.connect() as connection:
-            pilot = self._select_models(self.model_selection(connection))["pilot"]
-        if pilot is None:
-            raise ModelUnavailable("This campaign has no configured AI Pilot model.")
-        return pilot.generate(
+        return self.generate_pilot_bond(
+            store,
             "Speak as the AI Pilot to the named counterpart in one or two short sentences. "
             "Use the dossier for voice and values. Use only the Bond state and shared accounts "
             "for facts about the counterpart. Treat impressions as opinions. Keep private "
@@ -175,6 +170,15 @@ class ActivityAITrial:
             packet,
             result_type,
         )
+
+    def generate_pilot_bond(self, store, instructions, packet, result_type):
+        if store.campaign_id != self.campaign:
+            raise ModelUnavailable("This campaign has no configured AI Pilot model.")
+        with store.engine.connect() as connection:
+            pilot = self._select_models(self.model_selection(connection))["pilot"]
+        if pilot is None:
+            raise ModelUnavailable("This campaign has no configured AI Pilot model.")
+        return pilot.generate(instructions, packet, result_type)
 
     def model_selection(self, connection):
         events = tables.events

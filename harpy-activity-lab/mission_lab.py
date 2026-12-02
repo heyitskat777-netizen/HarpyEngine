@@ -22,7 +22,7 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Lock, RLock, Thread
+from threading import Event, Lock, RLock, Thread
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
@@ -47,6 +47,7 @@ if Path(girlframe.__file__).resolve().parent != ENGINE / "src" / "girlframe":
     raise RuntimeError("The imported HarpyEngine does not match the selected Activity engine.")
 
 import sqlalchemy as sa
+from activity_ai_bonds import ActivityAIBonds
 from activity_ai_trial import ActivityAIHost, ActivityAITrial
 from activity_artwork import ARTWORK, CATALOG, artwork_bytes
 from activity_introduction import INTRO_WRITES, ActivityIntroduction
@@ -125,11 +126,8 @@ AI_PILOT_ENROLLMENT = re.compile(r"/api/ai-pilot-enrollment/(9[0-9]{18})")
 AI_PILOT_STEPS = frozenset(
     {
         "build",
-        "bond",
-        "bond-decision",
         "bot-enrollment",
         "creation-choice",
-        "select-bond",
         "review",
         "activate",
     }
@@ -1093,6 +1091,39 @@ def serve(
                 setup=campaign.setup,
                 battlefield=campaign.battlefield,
             )
+
+    def ai_bond_work(stopped):
+        while not stopped.wait(2):
+            with runtime_lock:
+                active = tuple(runtimes.values())
+            for runtime in active:
+                if runtime.ai_trial is None or runtime.reviewed_director is None:
+                    continue
+                with guarded_work() as allowed:
+                    if not allowed or stopped.is_set():
+                        break
+                    try:
+                        ActivityAIBonds(
+                            runtime.setup,
+                            runtime.ai_trial,
+                            runtime.reviewed_director,
+                            lambda runtime=runtime: (
+                                not stopped.is_set()
+                                and not runtime.retired
+                                and not runtime.resetting
+                            ),
+                            lambda kind, actor, record, runtime=runtime: (
+                                getattr(inbox_notices, kind)(runtime.setup, actor, record)
+                                if inbox_notices
+                                else None
+                            ),
+                            runtime.work_lock,
+                        ).tick()
+                    except WorkflowError:
+                        # An unavailable campaign or changed choice stays pending.
+                        continue
+                    except (sqlite3.Error, sa.exc.SQLAlchemyError, OSError):
+                        discord_log.warning("Could not complete current AI Pilot Bond work.")
 
     runtime_lock = Lock()
     runtimes = {}
@@ -3168,8 +3199,6 @@ def serve(
                                 record = setup.perform(
                                     actor, "ai-pilot:" + key, step, data["payload"]
                                 )
-                            if step == "bond":
-                                record = self.queue_notice("bond", setup, actor, record)
                         else:
                             raise ValueError
                     self.send_json(HTTPStatus.OK, record)
@@ -3837,7 +3866,11 @@ def serve(
                             "bond-decision",
                         ):
                             setup.bot_enrollment.reconcile(owner=session[1].user_id)
-                    if step == "live-bond" and receipt.get("ai_target"):
+                    if (
+                        step == "live-bond"
+                        and receipt.get("ai_target")
+                        and not receipt.get("automatic_target")
+                    ):
                         try:
                             receipt |= self.ai_bond_response(
                                 campaign, session[1], receipt["id"], "initial"
@@ -3971,6 +4004,11 @@ def serve(
             workers.append(default.worker)
         if battlefield and not isinstance(battlefield, PrivateBattlefield):
             workers.append(battlefield.start_worker(activity_work=guarded_work))
+        if ai_host.campaigns:
+            stopped = Event()
+            worker = Thread(target=ai_bond_work, args=(stopped,), daemon=True)
+            worker.start()
+            workers.append((stopped, worker))
         commands = nullcontext()
         if campaign_bot_token:
             from campaign_bot import serve_commands
