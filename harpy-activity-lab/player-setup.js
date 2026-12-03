@@ -1730,7 +1730,7 @@ function enrollmentField(form, path) {
   return typeof name === "string" ? form.elements.namedItem(name) : null;
 }
 
-export function createEnrollment(dialog, trigger, artwork, send, refresh, {aiPilot = false} = {}) {
+export function createEnrollment(dialog, trigger, artwork, send, refresh, {aiPilot = false, initialStep} = {}) {
   const prefix = aiPilot ? "ai-enrollment-" : "enrollment-";
   const part = name => dialog.querySelector("#" + prefix + name);
   const body = part("record");
@@ -1746,7 +1746,7 @@ export function createEnrollment(dialog, trigger, artwork, send, refresh, {aiPil
   let step;
   let shown = false;
   let stage;
-  let pendingStep;
+  let pendingStep = initialStep;
   const marked = new Set();
 
   function clearErrors() {
@@ -1910,7 +1910,7 @@ export function createEnrollment(dialog, trigger, artwork, send, refresh, {aiPil
   return {update, saved, open, clearErrors, showErrors};
 }
 
-export async function openAIPilotEnrollment(pilot, activityFetch, changed) {
+export async function openAIPilotEnrollment(pilot, activityFetch, changed, {initialStep} = {}) {
   const path = "/api/ai-pilot-enrollment/" + pilot.id;
   const dialog = document.getElementById("enrollment-dialog").cloneNode(true);
   dialog.removeAttribute("open");
@@ -1980,7 +1980,7 @@ export async function openAIPilotEnrollment(pilot, activityFetch, changed) {
     await changed();
     return;
   }
-  const wizard = createEnrollment(dialog, element("button"), null, send, refresh, {aiPilot:true});
+  const wizard = createEnrollment(dialog, element("button"), null, send, refresh, {aiPilot:true, initialStep});
   dialog.addEventListener("close", () => dialog.remove(), {once:true});
   document.body.append(dialog);
   wizard.update(state, document.createDocumentFragment());
@@ -2159,10 +2159,10 @@ export function renderPlayerSetup(target, state, send, bondTarget = target, wiza
         }
       }
 
-      if (wizard) renderStartingBonds(bondPanel, state, send, true, !wizard.aiPilot);
-      if (wizard?.aiPilot) {
-        bondPanel.append(element("p", "This pilot files its own Bond choices when AI is enabled."));
-      } else if (state.bond_setup) {
+      if (wizard?.aiPilot) bondPanel.append(element("p",
+        "File starting choices for this AI Pilot. Human pilots answer their own proposals."));
+      if (wizard) renderStartingBonds(bondPanel, state, send, true);
+      if (state.bond_setup) {
         renderBondComposer(bondPanel, state.bond_setup, send, review.starting_bonds);
       } else if (state.bond_target && !state.bonds.some(bond => !bond.incoming)) {
         const bond = form(bondPanel, "Propose starting Bond", values => send("bond", {

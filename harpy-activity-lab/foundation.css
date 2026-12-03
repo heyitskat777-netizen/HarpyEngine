@@ -665,15 +665,11 @@ dialog:modal {
 #ai-pilot-enrollment select, #ai-pilot-enrollment input:not([type="checkbox"]) { min-block-size: 42px; }
 .ai-pilot-profile-status { margin: 0; color: var(--quiet-ink); font-size: 12px; }
 .ai-pilot-profile-status:empty { display: none; }
-.ai-pilot-intake-row .actions { justify-content: flex-end; }
 #ai-pilot-page-starting-kit :is(fieldset, section, .field) { min-inline-size: 0; }
 #ai-pilot-page-starting-kit .field :is(input, select, textarea) { inline-size: 100%; }
 #ai-pilot-enrollment .enrollment-steps { border-block-end: 1px solid var(--line); padding-block-end: 5px; }
 .ai-pilot-roster :is(ol, li) { min-inline-size: 0; }
 .ai-pilot-roster ol { display: grid; gap: 4px; list-style: none; margin: 0; padding: 0; }
-.ai-pilot-roster li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.ai-pilot-roster li .ai-pilot-summary { flex: 1 1 10rem; overflow-wrap: anywhere; }
-.ai-pilot-summary small { display: block; color: var(--quiet-ink); }
 @media (max-width: 500px) {
   .ai-pilot-pair { grid-template-columns: minmax(0, 1fr); }
 }

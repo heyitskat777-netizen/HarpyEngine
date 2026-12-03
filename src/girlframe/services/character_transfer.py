@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -291,6 +292,8 @@ class CharacterTransferService:
         audience: Literal["owner", "public"] = "owner",
         owner: int | None = None,
         include_private: bool = False,
+        *,
+        connection: Connection | None = None,
     ) -> CharacterSheetDocument:
         target = viewer.user_id if owner is None else owner
         if (
@@ -299,8 +302,12 @@ class CharacterTransferService:
             or (include_private and audience != "owner")
         ):
             raise WorkflowError("Private character exports belong to their actual owner.")
-        with self.store.engine.connect() as c:
-            c.exec_driver_sql("BEGIN")
+        read_transaction = (
+            self.store.engine.connect() if connection is None else nullcontext(connection)
+        )
+        with read_transaction as c:
+            if connection is None:
+                c.exec_driver_sql("BEGIN")
             self._authorize(c, viewer)
             row = self._profile(c, target)
             state = load_state(c, self.store.campaign_id)

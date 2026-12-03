@@ -1,7 +1,8 @@
 /** Private work for the current authenticated Activity scene. */
-import {popupAction, recordStatus} from "/popup-ui.js";
+import {closePopup, popupAction, recordStatus} from "/popup-ui.js";
 import {aiPilotProfiles} from "/ai-pilot-profiles.js";
-import {renderCreationFields} from "/character-draft-ui.js";
+import {catalog, renderCreationFields} from "/character-draft-ui.js";
+import {renderProjection} from "/character-sheet-ui.js";
 import {openAIPilotEnrollment} from "/player-setup.js";
 
 const characterInput = [
@@ -362,7 +363,116 @@ function pickPilotOption(options) {
   return options[Math.floor(Math.random() * options.length)];
 }
 
-function mountAIPilotRoster(panel, state, pilotName) {
+function plannedPilotSheet(pilot) {
+  const {creation, portrayal} = pilot;
+  const girl = portrayal?.girl_playbook;
+  const frame = portrayal?.frame_playbook;
+  const assets = [
+    ...(creation?.girl_assets ?? []).map(asset => ({...asset, family:"girl", void:asset.name === creation.void_asset})),
+    ...(creation?.pair_asset_descriptions ?? []).map(asset => ({...asset, family:"girl"})),
+    ...(creation?.frame_assets ?? []).map(asset => ({...asset, family:"frame"})),
+  ];
+  return renderProjection({audience:creation ? "owner" : "public", sheet:{
+    state:"draft_rules_unverified", callsign:pilot.callsign, girl_playbook:girl, frame_playbook:frame,
+    appearance:creation?.girl_appearance, frame_name:creation?.frame_name,
+    frame_appearance:creation?.frame_appearance, assets, starting_setup:creation,
+    identities:creation ? catalog.playbooks[girl]?.identities : [],
+  }}, false, {embedded:true});
+}
+
+function aiPilotDossierRow(pilot, state, {readSheet, openEnrollment, register, edit, remove}) {
+  const file = state.ai_enrollment?.pilots.find(record => record.callsign === pilot.callsign);
+  const filedPlan = state.seats?.ai_pilots.find(seat => seat === pilot);
+  const stage = file?.active ? "Active sheet" : file?.registered ? "Enrollment pending" : "Planned";
+  const key = "ai-pilot-dossier:" + state.campaign_id + ":" + (file?.id ?? pilot.callsign);
+  const content = element("section");
+  const terminal = element("div");
+  terminal.className = "terminal-line";
+  const stamp = element("span", stage);
+  stamp.className = "terminal-state";
+  terminal.append(element("span", "Foundation / AI Pilot dossier"), stamp);
+  const commands = element("div");
+  commands.className = "actions";
+  const feedback = element("p");
+  feedback.className = "terminal-feedback";
+  feedback.setAttribute("role", "status");
+  const sheet = element("div");
+  if (!file?.registered) sheet.append(plannedPilotSheet(pilot));
+  content.append(terminal, commands, feedback, sheet);
+
+  if (state.ai_enrollment?.can_control && file && !file.active) {
+    if (file.registered) {
+      for (const [label, step] of [["Open enrollment", undefined], ["Set starting Bonds", "bond"]]) {
+        const control = deskButton(feedback, label, async () => {
+          await openEnrollment(file, step);
+          closePopup(key);
+        });
+        control.setAttribute("aria-haspopup", "dialog");
+        commands.append(control);
+      }
+    } else if (file.playbooks_filed && filedPlan) {
+      commands.append(deskButton(feedback, "Register pilot", async command => {
+        await register(file, command);
+        closePopup(key);
+      }));
+    } else content.append(element("p", filedPlan ? "File a Girl and Frame to register this pilot."
+      : "Save the campaign plan before registering this pilot."));
+  } else if (file && !file.registered && !state.plan_approved) {
+    content.append(element("p", "The facilitator can register this pilot after approving the campaign plan."));
+  }
+  if (edit) {
+    const control = deskButton(feedback, "Edit plan draft", () => {
+      closePopup(key);
+      edit();
+    });
+    control.setAttribute("aria-haspopup", "dialog");
+    commands.append(control);
+  }
+  if (remove) commands.append(deskButton(feedback, "Remove from plan draft", () => {
+    closePopup(key);
+    remove();
+  }));
+
+  const portrayal = pilot.portrayal ?? {};
+  const traits = [
+    ["Controller", state.status_names?.[pilot.controller_id] ?? state.member_names?.[pilot.controller_id]],
+    ["Archetype", portrayal.archetype], ["Vibe", portrayal.vibe], ["Voice", portrayal.voice],
+    ["First move", portrayal.approach], ["When they step in", portrayal.initiative],
+    ["Under pressure", portrayal.pressure], ["After a mistake", portrayal.repair],
+    ["Values", portrayal.value], ["Fears", portrayal.fear],
+    ["Contradiction", portrayal.contradiction], ["Personal goal", portrayal.goal],
+  ].filter(([, value]) => value);
+  if (pilot.concept || traits.length) {
+    const profile = element("section");
+    profile.append(element("h3", "Portrayal"));
+    if (pilot.concept) profile.append(element("p", pilot.concept));
+    if (traits.length) profile.append(campaignFacts(traits));
+    content.append(profile);
+  }
+  const trigger = popupAction(pilot.callsign, content, key);
+  if (file?.registered) {
+    let visit = 0;
+    trigger.addEventListener("click", async () => {
+      const request = ++visit;
+      sheet.replaceChildren();
+      feedback.textContent = "Retrieving pilot sheet…";
+      try {
+        const projection = await readSheet(file.id);
+        if (request !== visit || !content.isConnected) return;
+        sheet.append(renderProjection(projection, false, {embedded:true}));
+        feedback.textContent = "";
+      } catch (error) {
+        if (request === visit && content.isConnected) feedback.textContent = error.message;
+      }
+    });
+  }
+  const row = element("li");
+  row.className = "facilitator-entry stamped-row";
+  row.append(trigger, recordStatus(stage, {stamp:true, detail:"AI Pilot"}));
+  return row;
+}
+
+function mountAIPilotRoster(panel, state, pilotName, renderDossier) {
   const pilots = [...(state.seats?.ai_pilots ?? [])];
   const generator = state.pilot_generator ?? {};
   const girlTypes = generator.girl_types ?? {};
@@ -373,7 +483,7 @@ function mountAIPilotRoster(panel, state, pilotName) {
   const roster = element("section");
   roster.className = "ai-pilot-roster";
   const list = element("ol");
-  list.setAttribute("aria-label", "Planned AI Pilots");
+  list.setAttribute("aria-label", "AI Pilot dossiers");
   const actions = element("div");
   actions.className = "actions";
   const add = element("button", "Add AI Pilot");
@@ -394,32 +504,14 @@ function mountAIPilotRoster(panel, state, pilotName) {
   }
   function render() {
     list.replaceChildren(...pilots.map((pilot, i) => {
-      const row = element("li");
-      row.className = "stamped-row";
-      const label = element("div");
-      label.className = "ai-pilot-summary";
-      const portrayal = pilot.portrayal ?? {};
-      const summary = [girlTypes[portrayal.girl_playbook], frameTypes[portrayal.frame_playbook],
-        portrayal.archetype].filter(Boolean).join(" · ");
-      label.append(element("strong", pilot.callsign));
-      if (summary) label.append(element("small", summary));
-      if (pilot.controller_id) label.append(element("small", "Controller · " + pilotName(pilot.controller_id)));
-      const edit = element("button", "Edit");
-      edit.type = "button";
-      edit.setAttribute("aria-label", "Edit " + pilot.callsign);
-      edit.setAttribute("aria-haspopup", "dialog");
-      edit.addEventListener("click", () => open(i, pilot));
-      const remove = element("button", "Remove");
-      remove.type = "button";
-      remove.setAttribute("aria-label", "Remove " + pilot.callsign);
-      remove.addEventListener("click", () => {
-        pilots.splice(i, 1);
-        render();
-        add.focus();
+      return renderDossier(pilot, {
+        edit:() => open(i, pilot),
+        remove:registered.has(pilot.callsign) ? undefined : () => {
+          pilots.splice(i, 1);
+          render();
+          add.focus();
+        },
       });
-      row.append(label, edit);
-      if (!registered.has(pilot.callsign)) row.append(remove);
-      return row;
     }));
     list.hidden = !pilots.length;
     add.disabled = generate.disabled = pilots.length >= state.limit;
@@ -438,7 +530,7 @@ function mountAIPilotRoster(panel, state, pilotName) {
   });
   actions.append(add);
   if (Object.keys(girlTypes).length && Object.keys(frameTypes).length) actions.append(generate);
-  roster.append(element("h4", "AI Pilots"), list, actions);
+  roster.append(element("h4", "AI Pilot dossiers"), list, actions);
   panel.append(roster);
   render();
   return () => pilots;
@@ -2407,17 +2499,6 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         state.facilitator_only ? " · Facilitator only" : " · Also plays a Pilot")));
     const canDraftPlan = (state.can_edit_plan ?? isHandler) && !open;
     const canManagePlanSettings = state.can_manage_plan_settings ?? canDraftPlan;
-    for (const pilot of canManagePlanSettings ? [] : (state.seats?.ai_pilots ?? [])) {
-      const portrayal = timeForm(plan, "Planned AI Pilot · " + pilot.callsign);
-      if (pilot.concept) portrayal.append(element("p", pilot.concept));
-      const labels = {girl_playbook: "Girl playbook", frame_playbook: "Frame",
-        archetype: "Archetype", vibe: "Vibe", voice: "Voice", approach: "First move", initiative: "When they step in",
-        pressure: "Under pressure", repair: "After a mistake", value: "Value", fear: "Fear",
-        contradiction: "Contradiction", goal: "Personal goal"};
-      for (const [key, label] of Object.entries(labels)) {
-        if (pilot.portrayal?.[key]) portrayal.append(element("p", label + " · " + pilot.portrayal[key]));
-      }
-    }
     if (state.plan_proposal && !open) {
       plan.append(element("p", state.facilitator
         ? (state.plan_approved ? "Approved by " : "Awaiting approval from ") + member(state.facilitator)
@@ -2430,38 +2511,32 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         vote(voting, "the campaign plan", "session-zero-plan-vote", state.plan_proposal, state.own_plan_approval);
       }
     }
-    if (state.ai_enrollment?.pilots.length) {
-      const intake = timeForm(plan, "AI Pilot personnel files");
-      if (!state.plan_approved) intake.append(element("p", "Approve the campaign plan to register its AI Pilots."));
-      for (const pilot of state.ai_enrollment.pilots) {
-        const row = element("div");
-        row.className = "stamped-row ai-pilot-intake-row";
-        const commands = element("div");
-        commands.className = "actions";
-        commands.append(recordStatus(pilot.active ? "Active sheet"
-          : pilot.registered ? "Enrollment pending" : "Unregistered", {stamp:true}));
-        row.append(element("strong", pilot.callsign), commands);
-        if (state.ai_enrollment.can_control && !pilot.active) {
-          if (pilot.registered) {
-            const openFile = button("Open enrollment", () => openAIPilotEnrollment(pilot, activityFetch, refresh));
-            openFile.setAttribute("aria-label", "Open " + pilot.callsign + " enrollment");
-            openFile.setAttribute("aria-haspopup", "dialog");
-            commands.append(openFile);
-          } else if (pilot.playbooks_filed) {
-            commands.append(button("Register pilot", async key => {
-              const response = await activityFetch("/api/ai-pilot-enrollment/" + pilot.id, {method:"POST",
-                headers:{"Content-Type":"application/json", "Idempotency-Key":key},
-                body:JSON.stringify({step:"register", payload:{}})});
-              const result = await response.json();
-              if (!response.ok) throw new Error(result.error || "AI Pilot could not be registered.");
-              await refresh();
-            }));
-          } else {
-            commands.append(element("small", "Girl and Frame required"));
-          }
-        }
-        intake.append(row);
-      }
+    const renderDossier = (pilot, edits = {}) => aiPilotDossierRow(pilot, state, {
+      readSheet:async id => {
+        const response = await activityFetch("/api/ai-pilot-dossiers/" + id);
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Pilot sheet could not be retrieved.");
+        return result;
+      },
+      openEnrollment:(pilot, initialStep) => openAIPilotEnrollment(pilot, activityFetch, refresh, {initialStep}),
+      register:async (pilot, key) => {
+        const response = await activityFetch("/api/ai-pilot-enrollment/" + pilot.id, {method:"POST",
+          headers:{"Content-Type":"application/json", "Idempotency-Key":key},
+          body:JSON.stringify({step:"register", payload:{}})});
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "AI Pilot could not be registered.");
+        await refresh();
+      },
+      ...edits,
+    });
+    const plannedPilots = canDraftPlan && canManagePlanSettings
+      ? mountAIPilotRoster(plan, state, pilotName, renderDossier) : null;
+    if (!plannedPilots && state.seats?.ai_pilots.length) {
+      const roster = timeForm(plan, "AI Pilot dossiers");
+      roster.className = "ai-pilot-roster";
+      const list = element("ol");
+      list.append(...state.seats.ai_pilots.map(pilot => renderDossier(pilot)));
+      roster.append(list);
     }
     if (canDraftPlan) {
       const panel = timeForm(plan, "Draft campaign plan");
@@ -2569,7 +2644,6 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
           ? {starting_status:{ace:ace.value,dog:dog.value}} : {};
       }
       const goals = textArea(panel, "Shared short-term goals", state.goals, 800);
-      const plannedPilots = canManagePlanSettings ? mountAIPilotRoster(panel, state, pilotName) : null;
       sessionZeroSave(panel, "Save campaign plan for approval", "session-zero-plan", () => ({
         revision, difficulty: difficultyId(), goals: goals.value,
         ...(facilitator && facilitatorId() ? {

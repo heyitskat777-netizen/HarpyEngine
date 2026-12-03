@@ -19,8 +19,9 @@ from girlframe.engine.creation import CreationDraft
 from girlframe.engine.drafts import DraftInput
 from girlframe.engine.frame_setup import frame_setup
 from girlframe.engine.session_zero import SessionZero
+from girlframe.services.character_transfer import CharacterTransferService
 from girlframe.services.creation import CreationService
-from girlframe.services.m2_state import load_state
+from girlframe.services.m2_state import active, load_state
 from girlframe.services.onboarding import WorkflowError
 from girlframe.services.read_only_bot import GuildViewer
 
@@ -102,7 +103,7 @@ class AIPilotIntake:
                     "id": str(owner),
                     "callsign": pilot.callsign,
                     "registered": owner in registered,
-                    "active": str(owner) in state.sheets,
+                    "active": owner in registered and str(owner) in state.sheets,
                     "playbooks_filed": bool(
                         pilot.portrayal
                         and pilot.portrayal.girl_playbook
@@ -112,6 +113,31 @@ class AIPilotIntake:
                 for owner, pilot in self.seats(plan).items()
             ],
         }
+
+    def dossier(self, viewer: GuildViewer, owner: int) -> dict[str, Any]:
+        with self.store.engine.connect() as c:
+            c.exec_driver_sql("BEGIN")
+            plan = self.zero._latest(c)
+            self.zero._group_member(c, viewer, plan)
+            if owner not in self.seats(plan) or owner not in self.registered(c):
+                raise WorkflowError("Choose a registered AI Pilot from this campaign plan.")
+            controls = self._can_control(c, viewer, plan)
+            roster = self.zero.handler._roster(c) if controls else {}
+            actor = (
+                GuildViewer(owner, viewer.guild_id, True, False, ai_pilot=True)
+                if controls
+                else viewer
+            )
+            snapshot = CharacterTransferService(self.store).snapshot(
+                actor, "owner" if controls else "public", owner, connection=c
+            )
+            result = snapshot.model_dump(mode="json")
+            result["members"] = {
+                member: roster[int(member)]["callsign"]
+                for bond in snapshot.sheet.get("bonds", ())
+                if (member := bond.get("counterpart_id", "")).isdecimal() and int(member) in roster
+            }
+            return result
 
     def _approved(self, c: Connection, viewer: GuildViewer, owner: int) -> PlannedAIPilot:
         self.store.guild_member(viewer)
@@ -124,10 +150,14 @@ class AIPilotIntake:
             raise WorkflowError("Choose an AI Pilot on the current approved campaign plan.")
         return seat
 
-    def actor(self, c: Connection, viewer: GuildViewer, owner: int) -> GuildViewer:
+    def actor(
+        self, c: Connection, viewer: GuildViewer, owner: int, *, enrolling: bool = False
+    ) -> GuildViewer:
         self._approved(c, viewer, owner)
         actor = GuildViewer(owner, viewer.guild_id, True, False, ai_pilot=True)
         self.store._membership(c, actor)
+        if enrolling and active(c, self.store.campaign_id, owner):
+            raise WorkflowError("Starting Bond setup is closed for this active AI Pilot.")
         return actor
 
     def _register(

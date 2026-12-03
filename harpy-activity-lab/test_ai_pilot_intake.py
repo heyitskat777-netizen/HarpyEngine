@@ -21,6 +21,7 @@ from girlframe.engine.starting_assets import DESCRIPTIONS
 ZERO = "/api/campaign-opening/session-zero"
 SETUP = "/api/player-setup"
 INTAKE = "/api/ai-pilot-enrollment/"
+DOSSIER = "/api/ai-pilot-dossiers/"
 
 
 def test_all_profile_kits_follow_the_native_catalog():
@@ -79,6 +80,128 @@ def proposal(state, target):
         "prompt": 0,
         "context": "A synthetic shared patrol.",
     } | ({"target_plan": option["plan"]} if "plan" in option else {})
+
+
+def test_facilitator_sets_starting_bonds_from_the_ai_dossier(tmp_path):
+    options = {"bot_handler": True, "session_zero_setup": True, "inbox": True}
+    with role_activity(tmp_path, **options) as host:
+        facilitator, player, outsider = (
+            login(host, code) for code in ("handler", "invited", "other")
+        )
+        query = "?campaign=" + request(host, "/api/campaigns", facilitator)["campaigns"][0]["id"]
+        file_pilot(host, facilitator, query, "BRIDGE")
+        file_pilot(host, player, query, "ECHO")
+        request(
+            host,
+            ZERO + "-group" + query,
+            facilitator,
+            {"revision": 0, "members": [CONFIG.handler_user_id, CONFIG.invited_user_id]},
+        )
+        plan = request(host, ZERO + query, facilitator)
+        portrayal = {"girl_playbook": "MOCKINGBIRD", "frame_playbook": "JANUS"}
+        draft = {
+            **plan["pilot_generator"]["girl_kits"]["MOCKINGBIRD"][0],
+            **plan["pilot_generator"]["frame_kits"]["JANUS"][0],
+            **portrayal,
+        }
+        request(
+            host,
+            ZERO + "-plan" + query,
+            facilitator,
+            {
+                "revision": plan["revision"],
+                "goals": "Set up the AI Pilot's relationships.",
+                "difficulty": "normal",
+                "facilitator": CONFIG.handler_user_id,
+                "seats": {
+                    "player_count": 2,
+                    "ai_pilots": [
+                        {
+                            "callsign": "WATCH",
+                            "concept": "A quiet synthetic pilot.",
+                            "portrayal": portrayal,
+                            "creation": draft,
+                        }
+                    ],
+                },
+            },
+        )
+        plan = request(host, ZERO + query, facilitator)
+        (seat,) = plan["ai_enrollment"]["pilots"]
+        route = INTAKE + seat["id"] + query
+        dossier = DOSSIER + seat["id"] + query
+        request(host, dossier, facilitator, status=HTTPStatus.FORBIDDEN)
+        request(
+            host,
+            ZERO + "-plan-vote" + query,
+            facilitator,
+            {"proposal": plan["plan_proposal"], "approve": True},
+        )
+        private = request(host, dossier, facilitator)
+        assert private["audience"] == "owner" and private["sheet"]["assets"]
+        public = request(host, dossier, player)
+        assert public["audience"] == "public"
+        assert public["sheet"]["callsign"] == "WATCH"
+        assert {"assets", "bonds", "private_notes"}.isdisjoint(public["sheet"])
+        request(host, dossier, outsider, status=HTTPStatus.FORBIDDEN)
+
+        echo = request(host, SETUP + query, player)
+        first = request(host, SETUP + "/bond" + query, player, proposal(echo, seat["id"]))
+        ai = request(host, route, facilitator)
+        assert [row["id"] for row in ai["bonds"] if row["incoming"]] == [first["id"]]
+        assert "awaiting_reply" not in ai["bonds"][0]
+        countersign = {
+            "step": "bond-decision",
+            "payload": {"id": first["id"], "revision": first["revision"], "decision": "accept"},
+        }
+        request(host, route, player, countersign, HTTPStatus.CONFLICT)
+        accepted = request(host, route, facilitator, countersign)
+        assert accepted["state"] == "accepted"
+        ai = request(host, route, facilitator)
+        primary = {
+            "id": first["id"],
+            "revision": ai["revision"],
+            "character_revision": ai["character_revision"],
+        }
+        request(host, route, facilitator, {"step": "select-bond", "payload": primary})
+        ai = request(host, route, facilitator)
+        form = {"step": "bond", "payload": proposal(ai, CONFIG.handler_user_id)}
+        key = str(uuid4())
+        second = request(host, route, facilitator, form, key=key)
+        assert request(host, route, facilitator, form, key=key)["id"] == second["id"]
+        assert second["state"] == "pending"
+        reply = {"id": second["id"], "revision": second["revision"], "decision": "accept"}
+        request(
+            host,
+            route,
+            facilitator,
+            {"step": "bond-decision", "payload": reply},
+            HTTPStatus.CONFLICT,
+        )
+        assert (
+            request(host, SETUP + "/bond-decision" + query, facilitator, reply)["state"]
+            == "accepted"
+        )
+        ai = request(host, route, facilitator)
+        request(
+            host,
+            route,
+            facilitator,
+            {
+                "step": "select-bond",
+                "payload": primary
+                | {"id": second["id"], "revision": ai["revision"], "additional": True},
+            },
+        )
+        assert not (tmp_path / "role-runtime" / "bond-calls.jsonl").exists()
+
+    with role_activity(tmp_path, **options) as host:
+        facilitator = login(host, "handler")
+        ai = request(host, route, facilitator)
+        assert ai["review"]["starting_bonds"]["primary"] == first["id"]
+        assert ai["review"]["starting_bonds"]["second"] == second["id"]
+        sheet = request(host, dossier, facilitator)
+        assert set(sheet["members"].values()) == {"BRIDGE", "ECHO"}
 
 
 def test_native_ai_enrollment_and_starting_bonds_survive_restart(tmp_path):
@@ -203,9 +326,9 @@ def test_native_ai_enrollment_and_starting_bonds_survive_restart(tmp_path):
         request(
             host,
             route,
-            facilitator,
+            player,
             {"step": "bond-decision", "payload": decision},
-            HTTPStatus.BAD_REQUEST,
+            HTTPStatus.CONFLICT,
         )
         assert not (tmp_path / "role-runtime" / "bond-calls.jsonl").exists()
         request(
@@ -226,6 +349,20 @@ def test_native_ai_enrollment_and_starting_bonds_survive_restart(tmp_path):
         )
         assert record["sheet"]["review"]["creation"]["frame_name"] == kit["frame_name"]
         assert record["sheet"]["identities"]
+        dossier = DOSSIER + owner + query
+        private = request(host, dossier, facilitator)
+        assert private["sheet"]["state"] == "active_m2_subset"
+        assert private["sheet"]["frame_name"] == kit["frame_name"]
+        assert private["sheet"]["heat"] == 0
+        public = request(host, dossier, player)
+        assert public["audience"] == "public" and "heat" not in public["sheet"]
+        request(
+            host,
+            route,
+            facilitator,
+            {"step": "bond-decision", "payload": decision},
+            HTTPStatus.CONFLICT,
+        )
 
         legacy_route = INTAKE + legacy["id"] + query
         request(host, legacy_route, facilitator, status=HTTPStatus.FORBIDDEN)

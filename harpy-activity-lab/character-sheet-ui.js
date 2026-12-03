@@ -96,7 +96,7 @@ function startingReferences(target, setup) {
 }
 
 /** @param {Snapshot} snapshot */
-function renderProjection(snapshot, includeNotes) {
+export function renderProjection(snapshot, includeNotes = false, {embedded = false} = {}) {
   const projection = snapshot.sheet;
   const owner = snapshot.audience === "owner";
   const active = projection.state === "active_m2_subset" || projection.status === "active_m2_subset";
@@ -109,7 +109,7 @@ function renderProjection(snapshot, includeNotes) {
     element("p", draft ? "Draft · Not activated" : active ? "Active character" : "Activation state not supplied"),
     element("p", `${owner ? "Owner" : "Public"} projection · Read-only snapshot`),
     element("p", `Personnel nickname · ${snapshot.display_name || memberName(snapshot.owner_id)}`));
-  sheet.append(header);
+  if (!embedded) sheet.append(header);
   rows(sheet, "Personnel record", facts(projection, [["girl_playbook", "Girl"], ["frame_playbook", "Frame"], ["frame_name", "Frame name"], ["appearance", "Girl appearance"], ["girl_appearance", "Girl appearance"], ["frame_appearance", "Frame appearance"]]));
   if (active && !draft) {
     const attributes = [["rank", "Status"]];
@@ -139,7 +139,7 @@ function renderProjection(snapshot, includeNotes) {
     rows(sheet, "Still needed before activation", array(projection.creation_requirements).map(string));
     if (includeNotes) rows(sheet, "Private notes", [string(projection.private_notes)]);
   }
-  sheet.append(element("footer", `HarpyEngine ${snapshot.engine_version} · Revision ${snapshot.revision} · ${snapshot.rules_status ?? "RULES_SUBSET"}`));
+  if (!embedded) sheet.append(element("footer", `HarpyEngine ${snapshot.engine_version} · Revision ${snapshot.revision} · ${snapshot.rules_status ?? "RULES_SUBSET"}`));
   return sheet;
 }
 

@@ -123,6 +123,8 @@ PRESENCE_SECONDS = 90
 MISSION_ROUTE = re.compile(r"/api/mission-offers/([0-9a-f-]{36})/response")
 DM_RECEIPT_ROUTE = re.compile(r"/api/dm-receipts/([0-9a-f]{32})")
 AI_PILOT_ENROLLMENT = re.compile(r"/api/ai-pilot-enrollment/(9[0-9]{18})")
+AI_PILOT_DOSSIER = re.compile(r"/api/ai-pilot-dossiers/(9[0-9]{18})")
+AI_PILOT_BOND_STEPS = frozenset({"bond", "bond-decision", "select-bond"})
 AI_PILOT_STEPS = frozenset(
     {
         "build",
@@ -2678,6 +2680,15 @@ def serve(
                         self.send_json(HTTPStatus.NOT_FOUND, {"error": "Artwork unavailable."})
                 except SignInError as error:
                     self.send_json(error.status, {"error": str(error)})
+            elif campaign.managed and (match := AI_PILOT_DOSSIER.fullmatch(path)):
+                try:
+                    _, viewer = self.session()
+                    record = self.ai_pilot_intake(campaign).dossier(viewer, int(match[1]))
+                    self.send_json(HTTPStatus.OK, record)
+                except SignInError as error:
+                    self.send_access_error(error)
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
             elif campaign.managed and (match := AI_PILOT_ENROLLMENT.fullmatch(path)):
                 try:
                     _, viewer = self.session()
@@ -3190,15 +3201,20 @@ def serve(
                         if step == "register" and not data["payload"]:
                             record = intake.register(viewer, "ai-pilot:" + key, owner)
                             setup.bot_enrollment.reconcile(owner=owner)
-                        elif step in AI_PILOT_STEPS:
+                        elif step in AI_PILOT_STEPS or step in AI_PILOT_BOND_STEPS:
+                            starting_bond = step in AI_PILOT_BOND_STEPS
                             with setup.store.engine.connect() as c:
-                                actor = intake.actor(c, viewer, owner)
-                            with setup.store.source_guard(lambda c: intake.actor(c, viewer, owner)):
+                                actor = intake.actor(c, viewer, owner, enrolling=starting_bond)
+                            with setup.store.source_guard(
+                                lambda c: intake.actor(c, viewer, owner, enrolling=starting_bond)
+                            ):
                                 if step in ("review", "activate"):
                                     setup.bot_enrollment.reconcile(owner=owner)
                                 record = setup.perform(
                                     actor, "ai-pilot:" + key, step, data["payload"]
                                 )
+                            if step == "bond":
+                                record = self.queue_notice("bond", setup, actor, record)
                         else:
                             raise ValueError
                     self.send_json(HTTPStatus.OK, record)
