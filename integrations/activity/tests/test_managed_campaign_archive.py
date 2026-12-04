@@ -10,7 +10,7 @@ from activity_campaign_archive import REGISTRY, export_campaign, import_campaign
 from activity_records import ActivityRecords
 from discord_test_host import CONFIG, IDENTITIES, MANAGED_CHANNELS
 from test_artwork_activity import offline_activity, request, sign_in
-from test_managed_session_zero import file_fixture_appointment
+from test_managed_session_zero import assert_shared_setup, file_fixture_appointment
 
 
 def test_restore_one_campaign_preserves_session_zero_and_private_activity_history(
@@ -94,7 +94,7 @@ def test_restore_one_campaign_preserves_session_zero_and_private_activity_histor
             == "ARCHIVE-PILOT"
         )
         outsider = sign_in(host, "other")
-        request(host, base + query, outsider, status=HTTPStatus.FORBIDDEN)
+        assert_shared_setup(host, base + query, outsider, can_file_ai_pilot=True)
     recovered = ActivityRecords(
         restored / records.relative_to(original), int(CONFIG.handler_user_id), campaign_codes=False
     )
