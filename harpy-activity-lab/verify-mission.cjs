@@ -1377,8 +1377,15 @@ async function verifyResponsiveHud(browser, server) {
   console.log("Responsive HUD passed in both themes: " + [...checkedViews].sort().join(", "));
 }
 
-async function verifyArtwork({view}) {
+async function verifyArtwork({page, view}) {
   const folder = label => view.getByRole("navigation",{name:"Campaign folders"}).getByRole("button",{name:label,exact:true});
+  const relay = view.getByRole("button",{name:"Open Relay operations",exact:true});
+  const composer = view.getByLabel("Dialogue or narration");
+  async function openRelay() {
+    await folder("Scenes").click();
+    await relay.or(composer).first().waitFor();
+    if (await relay.isVisible()) await relay.click();
+  }
   await view.getByRole("button",{name:"Close inbox",exact:true}).click();
   const dialog = view.locator("#artwork-dialog");
   const theme = view.getByRole("button", {name:"Toggle light and dark mode"});
@@ -1397,11 +1404,47 @@ async function verifyArtwork({view}) {
     await dialog.getByLabel("Artwork selection").selectOption(id);
     assert.equal(await dialog.locator("#artwork-state").textContent(), "READY TO FILE");
     await image(dialog, label);
-    await dialog.getByRole("button",{name:"Save artwork",exact:true}).click();
+    await dialog.getByRole("button",{name:"File artwork",exact:true}).click();
     await dialog.waitFor({state:"hidden"});
     await image(view.locator(".record-artwork--" + kind), label);
   }
-  await view.getByRole("button",{name:"Open Relay operations",exact:true}).click();
+  const fixture = await view.locator("body").evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1280;
+    canvas.height = 480;
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#d42c20";
+    context.fillRect(0, 0, 640, canvas.height);
+    context.fillStyle = "#182ed4";
+    context.fillRect(640, 0, 640, canvas.height);
+    return canvas.toDataURL("image/png").split(",")[1];
+  });
+  async function upload(kind, dimensions) {
+    await view.getByRole("button",{name:"Change " + kind + " artwork",exact:true}).click();
+    await dialog.locator('input[type="file"]').setInputFiles({
+      name:"synthetic.png", mimeType:"image/png", buffer:Buffer.from(fixture,"base64"),
+    });
+    await image(dialog, kind === "frame" ? "Frame artwork preview" : "Portrait preview");
+    assert.equal(await dialog.locator("#artwork-state").textContent(), "READY TO FILE");
+    const small = dialog.locator(".artwork-thumbnail");
+    assert.equal(await small.isVisible(), kind === "pilot");
+    if (kind === "pilot") {
+      await dialog.getByLabel("Horizontal position").evaluate(input => {
+        input.value = "100";
+        input.dispatchEvent(new Event("input", {bubbles:true}));
+      });
+      assert.equal(await small.locator("img").evaluate(photo => photo.style.objectPosition), "100% 50%");
+    } else {
+      assert.equal(await dialog.locator(".artwork-preview img").evaluate(photo => getComputedStyle(photo).objectFit), "contain");
+    }
+    assert(await dialog.evaluate(popup => popup.scrollWidth <= popup.clientWidth + 1));
+    await dialog.getByRole("button",{name:"File artwork",exact:true}).click();
+    await dialog.waitFor({state:"hidden"});
+    const dossier = view.locator(".record-artwork--" + kind);
+    await image(dossier,"Uploaded artwork");
+    assert.deepEqual(await dossier.locator("img").evaluate(photo => [photo.naturalWidth, photo.naturalHeight]), dimensions);
+  }
+  await openRelay();
   await choose("scene", "scene-empty-hangar", "Empty Hangar");
   const priorColor = await panelColor();
   await theme.click();
@@ -1409,29 +1452,32 @@ async function verifyArtwork({view}) {
   await choose("pilot", "pilot-sorrow", "SORROW");
   assert.notEqual(await panelColor(), priorColor);
   await theme.click();
+  await page.setViewportSize({width:1100,height:740});
   await folder("Frame Status").click();
   await choose("frame", "frame-janus", "JANUS");
+  await upload("frame", [640, 240]);
   await view.getByRole("button",{name:"Change frame artwork",exact:true}).click();
   await dialog.getByLabel("Artwork selection").selectOption("");
-  await dialog.getByRole("button",{name:"Save artwork",exact:true}).click();
+  await dialog.getByRole("button",{name:"File artwork",exact:true}).click();
   await dialog.waitFor({state:"hidden"});
   await view.getByRole("button",{name:"Select frame artwork",exact:true}).waitFor();
   assert.equal(await view.locator(".record-artwork--frame img").count(), 0);
-  await folder("Scenes").click();
-  await view.getByRole("button",{name:"Open Relay operations",exact:true}).click();
+  await page.setViewportSize({width:390,height:740});
+  await folder("Pilot Profile").click();
+  await upload("pilot", [384, 480]);
+  await openRelay();
   await image(view.locator(".record-artwork--scene"), "Empty Hangar");
   const line = "Reporting from the relay with portrait on file.";
-  await view.getByLabel("Dialogue or narration").fill(line);
+  await composer.fill(line);
   await view.getByRole("button", {name:"File transmission",exact:true}).click();
   const post = view.locator(".dialogue-entry").filter({hasText:line});
   const portrait = post.locator(".dialogue-portrait img");
   await portrait.waitFor();
   assert.equal(await portrait.getAttribute("alt"), "");
-  assert(await portrait.evaluate(item => item.complete && item.naturalWidth > 0));
+  assert(await portrait.evaluate(item => item.complete && item.naturalWidth === 128));
   await folder("Pilot Profile").click();
-  await image(view.locator(".record-artwork--pilot"), "SORROW");
-  await folder("Scenes").click();
-  if (!(await post.isVisible())) await view.getByRole("button",{name:"Open Relay operations",exact:true}).click();
+  await image(view.locator(".record-artwork--pilot"), "Uploaded artwork");
+  await openRelay();
   await portrait.waitFor();
 }
 
@@ -3365,7 +3411,7 @@ async function mainTest() {
     }
     if (artworkCheck) {
       await verifyArtwork(owner);
-      console.log("Artwork previews, scene and profile persistence, transcript portraits, Frame selection and clearing passed.");
+      console.log("Catalog selection, desktop Frame fit, mobile portrait crop, transcript thumbnails, and artwork removal passed.");
       return;
     }
     const other = dmOffline ? null : await openPilot(browser, server, "other");

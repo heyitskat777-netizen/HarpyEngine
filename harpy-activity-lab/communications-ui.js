@@ -58,7 +58,7 @@ export function communicationsUI(request, onUpdate, artwork, refreshDelivery) {
     target.setAttribute("aria-label",(person.label ?? "Personnel") + " portrait");
     target.setAttribute("role","img");
     target.dataset.portrait=person.portrait ?? "";
-    if (person.portrait && artwork) artwork.picture(target,person.portrait,{decorative:true,fallback:initials});
+    if (person.portrait && artwork) artwork.picture(target,person.portrait,{decorative:true,thumbnail:true,fallback:initials});
     else {
       artwork?.picture(target,null);
       target.textContent=person.bot ? "HE" : initials;

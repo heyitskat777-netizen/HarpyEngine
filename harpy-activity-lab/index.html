@@ -387,8 +387,20 @@
   <header class="record-heading"><h2 id="artwork-title">Artwork</h2><form method="dialog"><button aria-label="Close artwork picker">×</button></form></header>
   <div class="terminal-panel">
     <div class="terminal-line"><span>Foundation / Image archive</span><span id="artwork-state" class="terminal-state" aria-live="polite"></span></div>
-    <label class="field">Artwork selection<select></select></label>
-    <figure class="artwork-preview"></figure>
+    <label class="field" data-artwork-catalog>Artwork selection<select></select></label>
+    <label class="field" data-artwork-upload hidden>
+      Upload image <input type="file" accept="image/jpeg,image/png,image/webp" aria-describedby="artwork-formats">
+      <small id="artwork-formats">JPEG, PNG, or WebP · Up to 8 MB</small>
+    </label>
+    <div class="artwork-previews">
+      <figure class="artwork-preview"></figure>
+      <figure class="artwork-thumbnail" hidden><span></span><figcaption>Small portrait</figcaption></figure>
+    </div>
+    <fieldset class="artwork-crop" hidden>
+      <legend>Portrait crop</legend>
+      <label>Horizontal position <input type="range" min="0" max="100" value="50" data-crop-x></label>
+      <label>Vertical position <input type="range" min="0" max="100" value="50" data-crop-y></label>
+    </fieldset>
     <p class="terminal-feedback" role="status"></p>
     <div class="actions terminal-actions"><button type="button" class="primary" data-save-artwork>File artwork</button></div>
   </div>
@@ -782,11 +794,12 @@ const tactical = tacticalUI(
   renderRoleControls,
   () => ui.restoreViewport("battlefield"),
 );
-const artwork = artworkUI(sendRecord, async id => {
-  const response = await activityFetch("/api/artwork/" + encodeURIComponent(id));
+const artwork = artworkUI(sendRecord, async (id, thumbnail) => {
+  const path = "/api/artwork/" + encodeURIComponent(id) + (thumbnail ? "?size=thumbnail" : "");
+  const response = await activityFetch(path);
   if (!response.ok) await responseData(response);
   return response;
-});
+}, () => JSON.stringify([campaignId, session]));
 const enrollmentDialog = document.getElementById("enrollment-dialog");
 const enrollmentFeedback = document.getElementById("enrollment-feedback");
 const enrollment = createEnrollment(enrollmentDialog, document.getElementById("enrollment-trigger"), artwork, saveSetup, refreshScene);
@@ -833,7 +846,7 @@ const spool = mailSpool(inbox, document.getElementById("mail-entries"),
     const portrait = document.createElement("span");
     portrait.className = "dialogue-portrait";
     portrait.setAttribute("aria-hidden", "true");
-    artwork.picture(portrait, art, {decorative:true, fallback:Array.from(entry.sender ?? "").slice(0,2).join("")});
+    artwork.picture(portrait, art, {decorative:true, thumbnail:true, fallback:Array.from(entry.sender ?? "").slice(0,2).join("")});
     return portrait;
   }, ui.updateHandoverAssignments);
 for (const folder of inbox.querySelectorAll("[data-dispatch-folder]")) {
@@ -907,7 +920,7 @@ async function openHandlerSheet(opener, {facilitator = false, approvedProfile} =
     await mountHandlerSheet(contents, feedback, async (path, options) =>
       responseData(await activityFetch(path, options)), current,
       () => refreshScene().catch(error => { if (current()) feedback.textContent = error.message; }),
-      {facilitator, approvedProfile, activityFetch});
+      {facilitator, approvedProfile, activityFetch, artwork});
   } catch (error) {
     if (current()) feedback.textContent = error.message;
   }

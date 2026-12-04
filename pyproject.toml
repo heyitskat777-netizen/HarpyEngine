@@ -13,6 +13,7 @@ dependencies = [
     "sqlalchemy==2.0.55",
     "alembic==1.20.1",
     "pydantic==2.14.2",
+    "pillow==13.0.0",
 ]
 
 [dependency-groups]

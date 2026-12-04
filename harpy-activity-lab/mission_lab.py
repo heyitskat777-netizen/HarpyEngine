@@ -49,7 +49,16 @@ if Path(girlframe.__file__).resolve().parent != ENGINE / "src" / "girlframe":
 import sqlalchemy as sa
 from activity_ai_bonds import ActivityAIBonds
 from activity_ai_trial import ActivityAIHost, ActivityAITrial
-from activity_artwork import ARTWORK, CATALOG, artwork_bytes
+from activity_artwork import (
+    ARTWORK,
+    CATALOG,
+    UPLOAD_BODY_LIMIT,
+    UPLOAD_ID,
+    ArtworkUploadError,
+    artwork_bytes,
+    current_handler_subject,
+    handler_subject,
+)
 from activity_introduction import INTRO_WRITES, ActivityIntroduction
 from activity_maintenance import (
     DISCORD_HEADER,
@@ -1792,6 +1801,8 @@ def serve(
                         "Handler voice is restricted to its controller and facilitator.",
                     )
                 setup.game.unpaused(c)
+                state = load_state(c, setup.store.campaign_id)
+                portrait_subject = current_handler_subject(state, setup.handler.user_id)
             reviewed_channel = None
             handler_id = setup.handler.user_id if on_duty else None
             if review is not None:
@@ -1827,7 +1838,7 @@ def serve(
                 "Handler",
                 room,
                 message,
-                character="handler",
+                character=portrait_subject or "handler",
                 reviewed_channel=reviewed_channel,
                 handler_id=handler_id,
             )
@@ -2535,6 +2546,15 @@ def serve(
                         record = self.session_zero_preview(campaign, viewer, adapter)
                     if picker:
                         record["handler_picker"] = picker
+                    if (
+                        match[1] in ("persona-setup", "facilitator-handler-sheet")
+                        and setup.records
+                        and (sheet := record.get("sheet"))
+                        and (persona := sheet.get("persona_id"))
+                    ):
+                        subject = handler_subject(persona)
+                        sheet["artwork_subject"] = subject
+                        sheet["artwork"] = setup.records.artwork().get(("handler", subject))
                     if is_zero:
                         record["campaign_id"] = setup.store.campaign_id
                         record["handler_controller"] = self.handler_controller(
@@ -2692,6 +2712,18 @@ def serve(
                         self.send_json(HTTPStatus.OK, CATALOG)
                     elif art_id in ARTWORK:
                         self.send_payload(HTTPStatus.OK, artwork_bytes(art_id), "image/webp")
+                    elif (
+                        UPLOAD_ID.fullmatch(art_id)
+                        and setup.records
+                        and (
+                            image := setup.records.uploaded_artwork(
+                                art_id,
+                                thumbnail=parse_qs(request.query).get("size") == ["thumbnail"],
+                            )
+                        )
+                        is not None
+                    ):
+                        self.send_payload(HTTPStatus.OK, image, "image/webp")
                     else:
                         self.send_json(HTTPStatus.NOT_FOUND, {"error": "Artwork unavailable."})
                 except SignInError as error:
@@ -3733,6 +3765,10 @@ def serve(
                 return
             handler_steps = {"/api/player-setup/off-duty-followup"}
             handler_steps.add("/api/player-setup/scene-cancel")
+            if campaign.managed:
+                handler_steps.update(
+                    ("/api/player-setup/artwork", "/api/player-setup/artwork-upload")
+                )
             if director:
                 handler_steps.update(
                     ("/api/player-setup/keep-choice", "/api/player-setup/scene-choice")
@@ -3800,7 +3836,9 @@ def serve(
                     key = self.desk_command_key(key)
                     step = path.rsplit("/", 1)[1]
                     data = self.read_object(
-                        DIRECTION_EDIT_LIMIT
+                        UPLOAD_BODY_LIMIT
+                        if step == "artwork-upload"
+                        else DIRECTION_EDIT_LIMIT
                         if step == "character-direction"
                         else 32768
                         if step
@@ -3834,6 +3872,8 @@ def serve(
                             "room-end",
                             "scene-invite-decision",
                             "invite-redeem",
+                            "artwork",
+                            "artwork-upload",
                         )
                         else battlefield.commands
                         if native and step == "enter-scene"
@@ -3938,6 +3978,8 @@ def serve(
                         HTTPStatus.CONFLICT if error.conflict else HTTPStatus.BAD_REQUEST,
                         {"error": str(error), "fields": error.fields},
                     )
+                except ArtworkUploadError as error:
+                    self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
                 except (TypeError, ValueError, UnicodeError):
                     self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid setup fields."})
                 except WorkflowError as error:
