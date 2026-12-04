@@ -457,3 +457,165 @@ def test_atomic_last_host_attempt_rollover_and_ledger_failure(tmp_path, monkeypa
     assert reopened.used("south") is None
     with pytest.raises(ModelUnavailable, match="usage ledger is unavailable"):
         reopened.reserve("north", 1)
+
+
+def test_disconnected_facilitator_can_only_turn_off_ai(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    import mission_lab
+    from activity_ai_trial import MODEL_SELECTION
+    from discord_test_host import IDENTITIES
+
+    from girlframe.engine.session_zero import SessionZero
+    from girlframe.services.campaign_difficulty import BOUND_FACILITATOR
+    from girlframe.services.session_zero import EVENT
+
+    monkeypatch.setattr(mission_lab, "RUNTIME", tmp_path)
+    for name in (
+        "OPENAI_API_KEY",
+        "GIRLFRAME_ACTIVITY_AI_CAMPAIGNS",
+        "GIRLFRAME_ACTIVITY_AI_CAMPAIGN",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    registry = CampaignRegistry(tmp_path / "activity-campaigns.sqlite3")
+    policy_kind = "director.reviewed_activity_policy"
+    organizer_id = CONFIG.invited_user_id
+    campaigns = []
+    for name, guild, role, channel, facilitator in (
+        ("North", CONFIG.guild_id, ROLE_A, CHANNEL_A, CONFIG.handler_user_id),
+        ("South", str(GUILD_B), ROLE_B, CHANNEL_B, CONFIG.other_user_id),
+    ):
+        binding = registry.register(
+            application_id=CONFIG.client_id,
+            guild_id=guild,
+            owner_id=organizer_id,
+            actor_id=organizer_id,
+            role_id=role,
+            role_guild_id=guild,
+            handler_id=CONFIG.client_id,
+            facilitator_id=facilitator,
+            interaction_id=guild,
+            name=name,
+            channel_id=channel,
+            channel_guild_id=guild,
+            provision=mission_lab.provision_managed_campaign,
+        )
+        campaigns.append(binding)
+        store = mission_lab.open_managed_campaign(binding, initialize=False).store
+        approver = int(facilitator)
+        plan = SessionZero(
+            revision=1,
+            members=(approver,),
+            facilitator=approver,
+            plan_proposal="synthetic-plan",
+            plan_approvals=(approver,),
+        )
+        assert plan.plan_approved
+        with store.transaction() as connection:
+            store._audit(connection, approver, "fixture-plan", EVENT, plan.model_dump(mode="json"))
+            store._audit(
+                connection,
+                approver,
+                "fixture-approved-ai",
+                policy_kind,
+                {"enabled": True, "revision": 1},
+            )
+            store._audit(
+                connection,
+                approver,
+                "fixture-models",
+                MODEL_SELECTION,
+                {"revision": 1, "models": {"handler": "fixture", "pilot": None, "director": None}},
+            )
+        store.engine.dispose()
+    north, south = campaigns
+    suffix_a, suffix_b = ("?campaign=" + binding.id for binding in campaigns)
+    roster = {
+        guild: {
+            CONFIG.handler_user_id: {"roles": [role]},
+            CONFIG.other_user_id: {"roles": [role]},
+            organizer_id: {"roles": [role]},
+            IDENTITIES["role-pilot"]: {"roles": [] if guild == CONFIG.guild_id else [role]},
+        }
+        for guild, role in ((CONFIG.guild_id, ROLE_A), (str(GUILD_B), ROLE_B))
+    }
+    (tmp_path / "offline-multi-roster.json").write_text(json.dumps(roster), encoding="utf-8")
+    (tmp_path / "activity-owner-setup-preview.json").write_text(
+        json.dumps({"campaign_id": north.id, "owner_id": organizer_id}), encoding="utf-8"
+    )
+
+    def history(binding):
+        folder = tmp_path / "playtest-campaigns" / f"activity-{UUID(binding.id).hex}"
+        uri = (folder / "missions.sqlite3").as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            return db.execute(
+                "SELECT kind, payload_json FROM events WHERE kind IN (?, ?, ?, ?) ORDER BY seq",
+                (EVENT, BOUND_FACILITATOR, MODEL_SELECTION, policy_kind),
+            ).fetchall()
+
+    before_a, before_b = history(north), history(south)
+    options = tuple(value for value in OPTIONS if value != "--ai-provider-stub")
+    with offline_activity(tmp_path, *options) as host:
+        a, b, organizer, wrong_role = (
+            sign_in(host, code) for code in ("handler", "other", "invited", "role-pilot")
+        )
+        initial = request(host, SETUP + suffix_a, a)
+        assert not initial["configured"] and initial["provider"] is None
+        payload = {"enabled": False, "revision": 1}
+        key = "disable-with-provider-disconnected"
+        disabled = request(host, SETTINGS + suffix_a, a, payload, key=key)
+        assert initial["policy"] == {"enabled": True, "revision": 1}
+        assert disabled["policy"] == {"enabled": False, "revision": 2}
+        assert not disabled["configured"] and disabled["provider"] is None
+        assert disabled["model_selection"] is None
+        assert request(host, SETTINGS + suffix_a, a, payload, key=key) == disabled
+        unchanged = request(
+            host,
+            SETTINGS + suffix_a,
+            a,
+            payload | {"revision": 2},
+            HTTPStatus.CONFLICT,
+        )
+        assert "ACTIVITY_POLICY_UNCHANGED" in unchanged["error"]
+        enable = payload | {"revision": 2, "enabled": True}
+        request(host, SETTINGS + suffix_a, a, enable, HTTPStatus.NOT_FOUND)
+        request(host, PROVIDER + suffix_a, a, {"role": "handler"}, HTTPStatus.NOT_FOUND)
+        request(
+            host,
+            MODELS + suffix_a,
+            a,
+            {"revision": 1, "models": {"handler": "fixture", "director": None, "pilot": None}},
+            HTTPStatus.NOT_FOUND,
+        )
+        request(
+            host,
+            "/api/director/00000000-0000-4000-8000-000000000001/activity-policy-save" + suffix_a,
+            a,
+            payload,
+            HTTPStatus.NOT_FOUND,
+        )
+
+        preview = request(host, SETUP + suffix_a, organizer)
+        assert preview["setup_preview"] and "policy" not in preview
+        for viewer in (organizer, b, wrong_role):
+            request(host, SETTINGS + suffix_a, viewer, payload, HTTPStatus.FORBIDDEN, key=key)
+        request(host, SETTINGS + suffix_a, data=payload, status=HTTPStatus.UNAUTHORIZED)
+        request(host, SETTINGS + suffix_b, a, payload, HTTPStatus.FORBIDDEN)
+        stale = request(
+            host,
+            SETTINGS + suffix_b,
+            b,
+            payload | {"revision": 0},
+            HTTPStatus.CONFLICT,
+        )
+        assert "STALE_ACTIVITY_POLICY" in stale["error"]
+        assert request(host, SETUP + suffix_b, b)["policy"] == {"enabled": True, "revision": 1}
+
+    after_a = history(north)
+    assert after_a[:-1] == before_a
+    assert after_a[-1][0] == policy_kind
+    assert json.loads(after_a[-1][1]) == {"enabled": False, "revision": 2}
+    assert history(south) == before_b
+    assert not (tmp_path / "activity-ai-usage.sqlite3").exists()

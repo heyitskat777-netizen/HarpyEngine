@@ -84,7 +84,9 @@ from p2_scene import (
     SESSION_ZERO_READS,
     SESSION_ZERO_WRITES,
     P2Scene,
+    ReviewedActivityObservation,
     activity_facilitator,
+    activity_review_viewer,
     local_fixture_director,
     manual_campaign_setup,
     may_file_handler_sheet,
@@ -2049,18 +2051,32 @@ def serve(
                                 )
                             return preview
                     raise WorkflowError("AI setup is private to the campaign facilitator.")
-            policy = (
-                campaign.reviewed_director.read(viewer, "", "activity-policy")
-                if configured and facilitator is not None
-                else None
-            )
+            policy = None
+            if facilitator is not None:
+                if configured:
+                    policy = campaign.reviewed_director.read(viewer, "", "activity-policy")
+                else:
+                    observer, reviewer = self.unconfigured_ai_policy(campaign, viewer)
+                    policy = observer.activity_policy(reviewer)
             return {
                 "campaign_id": campaign_id,
                 "configured": configured,
                 "policy": policy,
-                "provider": ai_trial.status() if policy is not None else None,
+                "provider": ai_trial.status() if configured and policy is not None else None,
                 "model_selection": model_selection if policy is not None else None,
             }
+
+        def unconfigured_ai_policy(self, campaign, viewer):
+            if not campaign.managed:
+                raise SignInError(HTTPStatus.NOT_FOUND, "AI setup requires a managed campaign.")
+            observer = ReviewedActivityObservation(campaign.setup.store, facilitator_id=None)
+            with observer.store.engine.connect() as connection:
+                reviewer = activity_review_viewer(observer, connection, viewer)
+                if not reviewer.activity_review:
+                    raise SignInError(
+                        HTTPStatus.FORBIDDEN, "AI setup is private to the campaign facilitator."
+                    )
+            return observer, reviewer
 
         def ai_provider(self, campaign, viewer):
             ai_trial = campaign.ai_trial
@@ -3580,11 +3596,11 @@ def serve(
                 return
             if path in ("/api/activity/ai-settings", "/api/activity/ai-models"):
                 try:
-                    provider = self.ai_provider(campaign, session[1])
                     key = self.headers.get("Idempotency-Key", "")
                     if not KEY.fullmatch(key):
                         raise ValueError
                     if path == "/api/activity/ai-models":
+                        provider = self.ai_provider(campaign, session[1])
                         data = self.read_object(1024)
                         if data.keys() not in (
                             {"models", "revision"},
@@ -3606,9 +3622,16 @@ def serve(
                             or data["revision"] < 0
                         ):
                             raise ValueError
-                        campaign.reviewed_director.write(
-                            session[1], key, "", "activity-policy-save", data
-                        )
+                        if not data["enabled"] and (
+                            campaign.ai_trial is None or campaign.reviewed_director is None
+                        ):
+                            observer, reviewer = self.unconfigured_ai_policy(campaign, session[1])
+                            observer.configure_activity(reviewer, key, data["revision"], False)
+                        else:
+                            self.ai_provider(campaign, session[1])
+                            campaign.reviewed_director.write(
+                                session[1], key, "", "activity-policy-save", data
+                            )
                     self.send_json(HTTPStatus.OK, self.ai_setup(campaign, session[1]))
                 except SignInError as error:
                     self.send_access_error(error)

@@ -276,6 +276,14 @@ def may_file_handler_sheet(connection, store, viewer):
     )
 
 
+def activity_review_viewer(
+    observer: DirectorObservationService, connection: Connection, viewer: GuildViewer
+) -> GuildViewer:
+    if observer.reviewed_activity_trial and viewer.user_id == observer.facilitator(connection):
+        return replace(viewer, is_administrator=True, activity_review=True)
+    return viewer
+
+
 class ReviewedActivityObservation(DirectorObservationService):
     def __init__(self, store, *, facilitator_id, activity_records=None):
         super().__init__(
@@ -447,10 +455,7 @@ class P2Scene:
         return timeline
 
     def _review_viewer(self, c: Connection, viewer: GuildViewer) -> GuildViewer:
-        observer = self.session.observer
-        if observer.reviewed_activity_trial and viewer.user_id == observer.facilitator(c):
-            return replace(viewer, is_administrator=True, activity_review=True)
-        return viewer
+        return activity_review_viewer(self.session.observer, c, viewer)
 
     def authorize_provider(self, viewer: GuildViewer) -> None:
         with self.session.store.engine.connect() as c:
