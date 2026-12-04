@@ -31,6 +31,23 @@ def file_fixture_appointment(runtime, monkeypatch, campaign, person, *, key="fix
         store.engine.dispose()
 
 
+def assert_shared_setup(host, path, owner, *, can_file_ai_pilot=False, goals=""):
+    # Campaign members can read the setup summary without entering the private group.
+    shared = request(host, path, owner)
+    assert shared["shared_campaign_setup"] and not shared["in_group"]
+    assert shared["goals"] == goals
+    assert not shared["can_set_group"]
+    assert not shared["can_edit_plan"] and not shared["can_manage_plan_settings"]
+    assert not shared.get("can_approve_plan")
+    assert not shared["handler_review"]["can_decide"]
+    assert shared["handler_review"]["appointment"] is None
+    assert {"own_notes", "sheets", "input_status", "profile", "seats"}.isdisjoint(shared)
+    assert shared["can_file_ai_pilot"] is can_file_ai_pilot
+    assert ("pilot_generator" in shared) is can_file_ai_pilot
+    worksheet = path.replace("/session-zero?", "/session-zero-worksheet?", 1)
+    request(host, worksheet, owner, status=HTTPStatus.FORBIDDEN)
+
+
 def test_session_zero_difficulty_and_cast_use_the_current_private_group(tmp_path, monkeypatch):
     with offline_activity(tmp_path, "--bound-roster", "--managed-campaigns") as host:
         handler, pilot, other = (sign_in(host, role) for role in ("handler", "invited", "other"))
@@ -51,7 +68,7 @@ def test_session_zero_difficulty_and_cast_use_the_current_private_group(tmp_path
 
         for owner in (pilot, other):
             request(host, f"/api/player-setup?campaign={north}", owner)
-            request(host, route("session-zero"), owner, status=HTTPStatus.FORBIDDEN)
+            assert_shared_setup(host, route("session-zero"), owner)
         hm, pm = (IDENTITIES[role] for role in ("handler", "invited"))
         members = {"revision": get()["revision"], "members": [hm, pm]}
         post("group", pilot, members, HTTPStatus.CONFLICT)
@@ -100,7 +117,9 @@ def test_session_zero_difficulty_and_cast_use_the_current_private_group(tmp_path
         assert set(get(pilot)["difficulty_options"]) == {"narrative", "normal", "hard"}
         presets = get()["pilot_generator"]["portrayals"]
         assert len({item["archetype"] for item in presets}) == len(presets) == 12
-        assert "pilot_generator" not in get(pilot)
+        assert get(pilot)["can_file_ai_pilot"]
+        assert not get(pilot)["can_manage_plan_settings"]
+        assert get(pilot)["pilot_generator"]["portrayals"] == presets
         plan = {
             "revision": get()["revision"],
             "difficulty": "narrative",
@@ -110,8 +129,12 @@ def test_session_zero_difficulty_and_cast_use_the_current_private_group(tmp_path
         post("plan", pilot, plan, HTTPStatus.CONFLICT)
         post("plan", handler, plan | {"seats": {"player_count": 2}}, HTTPStatus.CONFLICT)
         post("plan", handler, plan)
-        prior = get()["plan_proposal"]
-        post("plan-vote", pilot, {"proposal": prior, "approve": True})
+        first_plan = get()
+        assert first_plan["facilitator"] == hm and first_plan["can_approve_plan"]
+        assert not get(pilot)["can_approve_plan"]
+        prior = first_plan["plan_proposal"]
+        post("plan-vote", pilot, {"proposal": prior, "approve": True}, HTTPStatus.CONFLICT)
+        post("plan-vote", handler, {"proposal": prior, "approve": True})
         mixed = presets[0] | {"voice": presets[1]["voice"], "vibe": "Quiet and irreverent"}
         post(
             "plan",
@@ -136,7 +159,9 @@ def test_session_zero_difficulty_and_cast_use_the_current_private_group(tmp_path
         post("plan-vote", pilot, {"proposal": get()["plan_proposal"], "approve": True})
         assert get()["plan_approved"] and get()["handler_review"]["can_decide"]
         assert not get(pilot)["handler_review"]["can_decide"]
-        request(host, route("session-zero"), other, status=HTTPStatus.FORBIDDEN)
+        assert_shared_setup(
+            host, route("session-zero"), other, can_file_ai_pilot=True, goals=plan["goals"]
+        )
         assert get(handler, south)["members"] == []
         post(
             "open",
