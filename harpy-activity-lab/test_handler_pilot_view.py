@@ -5,6 +5,7 @@ import sqlite3
 from http import HTTPStatus
 from uuid import uuid4
 
+from test_artwork_activity import upload_image
 from test_campaign_role_access import CONFIG, TESTER, request, role_activity
 from test_handler_scene_choices import wait_for
 
@@ -241,6 +242,18 @@ def test_player_handler_enrolls_and_resolves_keep_in_both_workspaces(tmp_path):
         }
         save_draft(sheet, draft, peer, HTTPStatus.CONFLICT)
         save_draft(sheet, draft, handler)
+        subject = request(host, handler_sheet, handler)["sheet"]["artwork_subject"]
+        artwork_route = setup + "/artwork-upload" + query
+        portrait = {
+            "kind": "handler",
+            "target": subject,
+            "subject": subject,
+            "previous": None,
+            "image": upload_image("WEBP"),
+            "crop": [50, 50],
+        }
+        request(host, artwork_route, peer, portrait, HTTPStatus.CONFLICT)
+        artwork = request(host, artwork_route, handler, portrait)["artwork"]
         handler = login(host, "handler")
         assert request(host, setup + query, handler)["handler_enrollment"] == enrollment | {
             "status": "draft"
@@ -333,6 +346,11 @@ def test_player_handler_enrolls_and_resolves_keep_in_both_workspaces(tmp_path):
         assert at_desk["callsign"] == "Relay Warden"
         summary = {"status": "active", "name": "Relay Warden", "playbook": "Scientist"}
         peer = login(host, "invited")
+        contacts = request(host, setup + query, peer)["communications"]
+        assert (
+            next(contact for contact in contacts if contact["role"] == "Handler")["portrait"]
+            == artwork
+        )
         assert request(host, zero + query, peer)["profile"] == expected | {"sheet": summary}
         worksheet = request(host, zero + "-worksheet" + query, peer)["handler"]
         assert worksheet["name"] == "Relay Warden" and worksheet["sheet"] == summary
@@ -356,13 +374,16 @@ def test_player_handler_enrolls_and_resolves_keep_in_both_workspaces(tmp_path):
             {"id": created["invitations"][0]["id"], "decision": "accept"},
         )
         request(host, setup + "/enter-scene" + query, peer, {"room": room})
+        speech = "/api/activity/handler-speech" + query
+        request(host, speech, handler, {"room": room, "text": "File the relay report."})
+        transcript = f"/api/rooms/{room}/transcript" + query
+        assert request(host, transcript, peer)["entries"][-1]["portrait"] == artwork
         request(
             host,
             setup + "/room-post" + pilot,
             handler,
             {"target": room, "text": "I checked the relay."},
         )
-        transcript = f"/api/rooms/{room}/transcript" + query
         assert request(host, transcript, handler)["entries"][-1]["callsign"] == "BOT ZERO"
         receipt_id, ruling, original_roll = prepare_dual_role_keep(host, query, handler, peer, room)
 
@@ -370,6 +391,7 @@ def test_player_handler_enrolls_and_resolves_keep_in_both_workspaces(tmp_path):
         handler, peer = (login(host, code) for code in ("handler", "invited"))
         sheet = request(host, handler_sheet, handler)["sheet"]
         assert sheet["activated"] and sheet["persona_id"] == result["id"]
+        assert sheet["artwork"] == artwork
         assert sheet["draft"]["name"] == draft["name"]
         assert request(host, setup + pilot, handler)["callsign"] == "BOT ZERO"
         assert request(host, transcript, handler)["entries"][-1]["body"] == "I checked the relay."

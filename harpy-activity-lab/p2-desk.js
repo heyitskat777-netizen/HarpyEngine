@@ -1345,7 +1345,7 @@ function startingPilotBonds(parent, setup, playbook) {
   }));
 }
 
-function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile, button, write, refresh, facilitator = false, dialog = false, enrollment}) {
+function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile, button, write, refresh, facilitator = false, dialog = false, enrollment, artwork, artworkChanged}) {
   function timeForm(parent, label) {
     const panel = element(scene ? "details" : "section");
     panel.append(element(scene ? "summary" : "h4", label));
@@ -1495,6 +1495,35 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
     enrollment.actions.replaceChildren();
   }
   const dossier = sections?.dossier.content ?? row;
+  if (artwork && sheet.artwork_subject && (sheet.editable || sheet.activated)) {
+    const name = sheet.draft.name || "Handler";
+    const initials = Array.from(name).slice(0, 2).join("").toUpperCase();
+    const header = element("div");
+    header.className = "dossier-header handler-sheet-portrait";
+    const art = element("div");
+    art.className = "record-artwork";
+    const figure = element("figure");
+    const choose = element("button");
+    choose.type = "button";
+    choose.className = "link-button";
+    choose.setAttribute("aria-haspopup", "dialog");
+    choose.addEventListener("click", () => {
+      artwork.open("handler", sheet.artwork_subject, sheet.artwork, name, id => {
+        updatePortrait(id);
+        artworkChanged();
+      }, sheet.artwork_subject);
+    });
+    function updatePortrait(id) {
+      sheet.artwork = id;
+      choose.textContent = id ? "Change Handler artwork" : "Select Handler artwork";
+      artwork.picture(figure, id, {fallback:initials});
+      if (!id) figure.textContent = initials;
+    }
+    updatePortrait(sheet.artwork);
+    art.append(figure, choose);
+    header.append(art);
+    dossier.append(header);
+  }
   const roleplay = sections?.roleplay.content ?? row;
   const review = sections?.review?.content ?? row;
   const guidance = element(compactReference ? "details" : "section");
@@ -1747,7 +1776,7 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
   }
 }
 
-export async function mountHandlerSheet(contents, feedback, request, current, changed, {facilitator, approvedProfile, activityFetch}) {
+export async function mountHandlerSheet(contents, feedback, request, current, changed, {facilitator, approvedProfile, activityFetch, artwork}) {
   const root = "/api/campaign-opening/" + (facilitator ? "facilitator-" : "");
   let enrollment;
   if (!facilitator) {
@@ -1794,7 +1823,8 @@ export async function mountHandlerSheet(contents, feedback, request, current, ch
     line.append(element("span", facilitator ? "Foundation / Handler registry"
       : setup.sheet.activated ? "Foundation / Personnel records" : "Foundation / Personnel intake"), state);
     contents.replaceChildren(line);
-    renderHandlerSheet(contents, setup, {dialog:true, facilitator, activityFetch, approvedProfile, button, write, refresh, enrollment});
+    renderHandlerSheet(contents, setup, {dialog:true, facilitator, activityFetch, approvedProfile, button, write, refresh,
+      enrollment, artwork, artworkChanged:changed});
     if (facilitator) contents.append(button("Synchronize Handler sheet", refresh));
     feedback.textContent = receipt;
     receipt = "";

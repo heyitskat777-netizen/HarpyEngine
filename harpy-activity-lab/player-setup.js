@@ -1844,7 +1844,8 @@ export function createEnrollment(dialog, trigger, artwork, send, refresh, {aiPil
     if (state.callsign && artwork) {
       const preview = element("figure", undefined, "enrollment-portrait");
       const choose = action("Select profile picture", () => {
-        artwork.open("pilot", state.enrollment.owner_id, state.enrollment.portrait, state.callsign, updatePortrait);
+        artwork.open("pilot", state.enrollment.owner_id, state.enrollment.portrait, state.callsign,
+          updatePortrait, state.enrollment.artwork_subject);
       });
       choose.className = "link-button";
       choose.setAttribute("aria-haspopup", "dialog");

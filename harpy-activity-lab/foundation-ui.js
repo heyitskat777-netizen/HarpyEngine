@@ -826,7 +826,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const initials = Array.from(pilot.callsign).slice(0, 2).join("");
     const portrait = element("span", initials, "dialogue-portrait presence-portrait");
     portrait.setAttribute("aria-hidden", "true");
-    if (pilot.artwork) artwork.picture(portrait, pilot.artwork, {decorative:true, fallback:initials});
+    if (pilot.artwork) artwork.picture(portrait, pilot.artwork, {decorative:true, thumbnail:true, fallback:initials});
     const details = element("span", undefined, "presence-details");
     const heading = element("span", undefined, "stamped-row");
     const identity = element("span");
@@ -1477,7 +1477,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       const initials = Array.from(entry.callsign.trim()).slice(0, 2).join("");
       const avatar = element("span", initials, "dialogue-portrait");
       avatar.setAttribute("aria-hidden", "true");
-      if (entry.portrait) artwork.picture(avatar, entry.portrait, {decorative:true, fallback:initials});
+      if (entry.portrait) artwork.picture(avatar, entry.portrait, {decorative:true, thumbnail:true, fallback:initials});
       author.append(avatar, transcriptHeading(entry.callsign, entry.created * 1000));
       row.append(author, content);
       if (entry.action) row.append(element("p", entry.action));
@@ -1571,13 +1571,15 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     return row;
   }
 
-  function artworkButton(kind, target, id, label) {
-    const action = button((id ? "Change " : "Select ") + kind + " artwork", () => artwork.open(kind, target, id, label), "link-button");
+  function artworkButton(kind, target, id, label, subject) {
+    const action = button((id ? "Change " : "Select ") + kind + " artwork", () => {
+      artwork.open(kind, target, id, label, undefined, subject);
+    }, "link-button");
     action.setAttribute("aria-haspopup", "dialog");
     return action;
   }
 
-  function recordArtwork(container, kind, target, id, canEdit, label, fallback = "") {
+  function recordArtwork(container, kind, target, id, canEdit, label, fallback = "", subject) {
     if (!id && !canEdit && !fallback) return;
     const key = JSON.stringify([kind,target]);
     let record = recordArtworks.get(key);
@@ -1597,10 +1599,10 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
         record.figure.textContent = fallback;
       }
     }
-    const signature = JSON.stringify([id,canEdit,label]);
+    const signature = JSON.stringify([id,canEdit,label,subject]);
     if (record.signature !== signature) {
       record.control?.remove();
-      record.control = canEdit ? artworkButton(kind,target,id,label) : null;
+      record.control = canEdit ? artworkButton(kind,target,id,label,subject) : null;
       if (record.control) record.panel.append(record.control);
       record.signature = signature;
     }
@@ -1769,7 +1771,8 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     if (!tactical) {
       const image = kind === "pilot" ? pilot.artwork : pilot.frame_artwork;
       const fallback = kind === "pilot" ? Array.from(name).slice(0, 2).join("") : "▣";
-      recordArtwork(header, kind, pilot.id, image, pilot.own, name, fallback);
+      const subject = kind === "pilot" ? pilot.artwork_subject : pilot.frame_artwork_subject;
+      recordArtwork(header, kind, pilot.id, image, pilot.own, name, fallback, subject);
     }
     dossier.append(header);
     readFile(dossier, [["Status", element("span", status, "file-stamp")], ...facts]);

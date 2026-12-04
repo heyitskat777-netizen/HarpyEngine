@@ -7,6 +7,7 @@ import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import replace
 
+from activity_artwork import current_handler_subject
 from activity_introduction import HandlerText, handler_name, handler_portrayal
 from handler_control import HandlerControl
 
@@ -302,6 +303,11 @@ class ActivitySceneWork:
                         else "GM"
                     )
                     transmission = f"scene-work:{identity}:{voice}"
+                    character = voice
+                    if voice == "handler":
+                        character = (
+                            current_handler_subject(state, self.setup.handler.user_id) or voice
+                        )
                     entry = self.records._append_dialogue(
                         db,
                         viewer.user_id,
@@ -309,7 +315,7 @@ class ActivitySceneWork:
                         label,
                         receipt["room"],
                         authored[voice],
-                        voice,
+                        character,
                     )
                     if row["kind"] == "opening":
                         db.execute(
@@ -385,7 +391,9 @@ class ActivitySceneWork:
                         for line in reversed(
                             db.execute(
                                 """SELECT body FROM dialogue WHERE room = ?
-                               AND author_character = 'handler' ORDER BY rowid DESC LIMIT 4""",
+                               AND (author_character = 'handler'
+                                    OR author_character GLOB 'handler:*')
+                               ORDER BY rowid DESC LIMIT 4""",
                                 (row["room"],),
                             ).fetchall()
                         )

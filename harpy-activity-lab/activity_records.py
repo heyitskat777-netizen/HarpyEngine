@@ -8,6 +8,8 @@ from contextlib import closing
 from hashlib import sha256
 from time import time
 
+from activity_artwork import UPLOAD_ID
+
 from girlframe.services.onboarding import WorkflowError
 
 LEGACY_LOCATIONS = {
@@ -154,6 +156,9 @@ class ActivityRecords:
                 CREATE TABLE IF NOT EXISTS artwork (
                     kind TEXT NOT NULL, subject TEXT NOT NULL, art_id TEXT NOT NULL,
                     PRIMARY KEY (kind, subject)
+                );
+                CREATE TABLE IF NOT EXISTS artwork_uploads (
+                    id TEXT PRIMARY KEY, image BLOB NOT NULL, thumbnail BLOB
                 );
                 CREATE TABLE IF NOT EXISTS dialogue (
                     room TEXT NOT NULL, actor INTEGER NOT NULL, callsign TEXT NOT NULL,
@@ -507,7 +512,8 @@ class ActivityRecords:
             """SELECT dialogue.rowid AS id, callsign, body, created, artwork.art_id AS portrait,
                       CASE WHEN author_character IS NULL THEN actor END AS legacy_author
                FROM dialogue
-               LEFT JOIN artwork ON artwork.kind = 'pilot' AND artwork.subject = author_character
+               LEFT JOIN artwork ON artwork.subject = author_character AND artwork.kind =
+                   CASE WHEN author_character GLOB 'handler:*' THEN 'handler' ELSE 'pilot' END
                WHERE room = ? ORDER BY dialogue.rowid DESC LIMIT ?""",
             (target, limit),
         ).fetchall()
@@ -583,8 +589,9 @@ class ActivityRecords:
                        LEFT JOIN rooms r ON r.id = d.room
                        LEFT JOIN participants p ON p.room = r.id AND p.actor = ?
                        LEFT JOIN scene_archives a ON a.room = d.room
-                       LEFT JOIN artwork art ON art.kind = 'pilot' AND art.subject =
-                         d.author_character
+                       LEFT JOIN artwork art ON art.subject = d.author_character AND art.kind =
+                         CASE WHEN d.author_character GLOB 'handler:*'
+                              THEN 'handler' ELSE 'pilot' END
                        WHERE a.room IS NULL AND (p.actor IS NOT NULL OR (d.room = ? AND ?))
                    )
                    SELECT room, id, callsign, created, art_id FROM recent
@@ -1068,7 +1075,16 @@ class ActivityRecords:
                 for kind, subject, art_id in db.execute("SELECT kind, subject, art_id FROM artwork")
             }
 
-    def select_artwork(self, viewer, kind, subject, artwork, previous):
+    def uploaded_artwork(self, art_id, *, thumbnail=False):
+        with closing(sqlite3.connect(self.path)) as db:
+            row = db.execute(
+                """SELECT CASE WHEN ? THEN COALESCE(thumbnail, image) ELSE image END
+                   FROM artwork_uploads WHERE id = ?""",
+                (thumbnail, art_id),
+            ).fetchone()
+        return row[0] if row else None
+
+    def select_artwork(self, viewer, kind, subject, artwork, previous, *, upload=None):
         identity = (kind, subject)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -1082,10 +1098,19 @@ class ActivityRecords:
                 "SELECT art_id FROM artwork WHERE kind = ? AND subject = ?", identity
             ).fetchone()
             current = row[0] if row else None
-            if current == artwork:
+            if upload is None and current == artwork:
                 return {"artwork": current}
+            if upload is not None and current and UPLOAD_ID.fullmatch(current):
+                saved = db.execute(
+                    "SELECT image, thumbnail FROM artwork_uploads WHERE id = ?", (current,)
+                ).fetchone()
+                if saved == upload:
+                    return {"artwork": current}
             if current != previous:
                 raise WorkflowError("Refresh before saving. The artwork has changed.")
+            if upload is not None:
+                artwork = f"upload-{secrets.token_hex(16)}"
+                db.execute("INSERT INTO artwork_uploads VALUES (?, ?, ?)", (artwork, *upload))
             if artwork is None:
                 db.execute("DELETE FROM artwork WHERE kind = ? AND subject = ?", identity)
             else:
@@ -1093,6 +1118,16 @@ class ActivityRecords:
                     "INSERT OR REPLACE INTO artwork VALUES (?, ?, ?)",
                     (*identity, artwork),
                 )
+            if (
+                current
+                and UPLOAD_ID.fullmatch(current)
+                and not db.execute(
+                    """SELECT 1 FROM scene_archives, json_each(dialogue_json) AS entry
+                   WHERE json_extract(entry.value, '$.portrait') = ? LIMIT 1""",
+                    (current,),
+                ).fetchone()
+            ):
+                db.execute("DELETE FROM artwork_uploads WHERE id = ?", (current,))
         return {"artwork": artwork}
 
     def describe_asset(self, viewer, character, asset, data):

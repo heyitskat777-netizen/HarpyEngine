@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from p2_scene import FACILITATOR_HANDLER_READ
+from test_artwork_activity import upload_image
 from test_bot_enrollment import enroll_two_discord_pilots
 from test_campaign_role_access import CONFIG, request, role_activity
 from test_handler_pilot_view import login
@@ -167,7 +168,20 @@ def test_facilitator_activates_bot_sheet_and_starting_pilot_bonds_without_counte
         save_key = str(uuid4())
         receipt = request(host, save_path, first, saved, key=save_key)
         assert request(host, save_path, first, saved, key=save_key) == receipt
-        assert request(host, sheet_path, first)["sheet"]["draft"]["notes"] == draft["notes"]
+        filed = request(host, sheet_path, first)["sheet"]
+        assert filed["draft"]["notes"] == draft["notes"]
+        artwork_path = SETUP + "/artwork-upload" + query
+        subject = filed["artwork_subject"]
+        portrait = {
+            "kind": "handler",
+            "target": subject,
+            "subject": subject,
+            "previous": None,
+            "image": upload_image(),
+            "crop": [50, 50],
+        }
+        request(host, artwork_path, second, portrait, HTTPStatus.CONFLICT)
+        artwork = request(host, artwork_path, first, portrait)["artwork"]
 
         controller = request(host, ZERO + query, first)["handler_controller"]
         changed = request(
@@ -177,6 +191,7 @@ def test_facilitator_activates_bot_sheet_and_starting_pilot_bonds_without_counte
             {"revision": controller["revision"], "controller": CONFIG.invited_user_id},
         )
         request(host, save_path, first, saved, HTTPStatus.CONFLICT, key=save_key)
+        request(host, artwork_path, first, portrait, HTTPStatus.CONFLICT)
         request(
             host,
             ZERO + "-handler-control" + query,
@@ -215,6 +230,7 @@ def test_facilitator_activates_bot_sheet_and_starting_pilot_bonds_without_counte
         assert model["sheet"]["draft"]["name"] == draft["name"]
         assert model["sheet"]["activated"]
         assert model["sheet"]["persona_id"] == result["id"]
+        assert model["sheet"]["artwork"] == artwork
         assert model["sheet"]["draft"]["notes"] == draft["notes"]
         updated_notes = draft["notes"] | {"voice": "Ask the pilot who checked the relay log."}
         request(

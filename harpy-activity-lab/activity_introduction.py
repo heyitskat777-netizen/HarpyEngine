@@ -5,6 +5,7 @@ from datetime import datetime
 from hashlib import sha256
 
 import sqlalchemy as sa
+from activity_artwork import current_handler_subject
 from handler_control import HandlerControl
 from pydantic import Field
 
@@ -249,7 +250,8 @@ class ActivityIntroduction:
             ):
                 label = current.handler.name
             stamp = int(datetime.fromisoformat(event["created_utc"]).timestamp())
-            entries = [(record.handler, label, record.introduction, event["id"], stamp, None)]
+            subject = current_handler_subject(state, record.handler) or "handler"
+            entries = [(record.handler, label, record.introduction, event["id"], stamp, subject)]
             for row, post in calendar.history(c, campaign, INTRO_POST):
                 actor = row["actor_id"]
                 if post["scene"] != record.scene or int(actor) not in self._cast(record):

@@ -5,7 +5,16 @@ from dataclasses import replace
 from itertools import combinations
 
 import sqlalchemy as sa
-from activity_artwork import KINDS, frame_subject, validate_selection
+from activity_artwork import (
+    KINDS,
+    UPLOAD_ID,
+    UPLOAD_KINDS,
+    current_handler_subject,
+    frame_subject,
+    handler_subject,
+    normalize_upload,
+    validate_selection,
+)
 from activity_records import RELAY, ActivityRecords, profile_assets, scene_activity, scene_locations
 from activity_scene_work import ActivitySceneWork
 from am_scene_controls import am_work_channels
@@ -71,6 +80,7 @@ from girlframe.services.m3_access import load_registry
 from girlframe.services.m3_actors import ActorService
 from girlframe.services.m3_careers import CareerService
 from girlframe.services.m3_cast import CastService
+from girlframe.services.m3_handler_creation import HandlerCreationService
 from girlframe.services.m3_janus import prove_core
 from girlframe.services.m3_missions import MissionService
 from girlframe.services.m3_world import WorldService
@@ -361,7 +371,8 @@ class PlayerSetup:
                 return {
                     "callsign": handler_name(
                         state, record.handler, self.store.policy.application_id
-                    )
+                    ),
+                    "character_id": current_handler_subject(state, record.handler) or "handler",
                 }
             sheet = state.sheets.get(str(viewer.user_id))
         if sheet:
@@ -554,12 +565,16 @@ class PlayerSetup:
                     if member["handler"]
                     else (f"pilot-{profile['id']}" if profile else f"pilot-account-{uid}")
                 )
+                portrait = portraits.get(("pilot", profile["id"])) if profile else None
+                if member["handler"]:
+                    subject = current_handler_subject(state, uid)
+                    portrait = portraits.get(("handler", subject), portrait)
                 people[uid] = {
                     "notice_recipient": None if member.get("bot") else str(uid),
                     "id": contact_id,
                     "aliases": [item for item in aliases if item != contact_id],
                     "label": member["name"],
-                    "portrait": portraits.get(("pilot", profile["id"])) if profile else None,
+                    "portrait": portrait,
                     "bot": member.get("bot", False),
                     "role": "Handler"
                     if member["handler"]
@@ -1580,6 +1595,11 @@ class PlayerSetup:
             cadre = []
             for sheet in game_state.sheets.values():
                 public = public_sheet(sheet, game_state)
+                frame = frame_subject(
+                    sheet.character_id,
+                    sheet.frame,
+                    sheet.frame_runtime.id if sheet.frame_runtime else None,
+                )
                 cadre.append(
                     {
                         "id": str(sheet.owner),
@@ -1589,16 +1609,9 @@ class PlayerSetup:
                         "frame_class": FRAME_CLASSES.get(sheet.frame),
                         "frame_name": public.get("frame_name"),
                         "artwork": artwork.get(("pilot", sheet.character_id)),
-                        "frame_artwork": artwork.get(
-                            (
-                                "frame",
-                                frame_subject(
-                                    sheet.character_id,
-                                    sheet.frame,
-                                    sheet.frame_runtime.id if sheet.frame_runtime else None,
-                                ),
-                            )
-                        ),
+                        "frame_artwork": artwork.get(("frame", frame)),
+                        "artwork_subject": sheet.character_id,
+                        "frame_artwork_subject": frame,
                         "girl": public["girl_playbook"],
                         "relationships": relationships.get(str(sheet.owner), []),
                         "plays": character_plays(
@@ -1763,7 +1776,11 @@ class PlayerSetup:
                 if profile and self.records and not reset_pending
                 else None
             )
-            enrollment = {"owner_id": str(viewer.user_id), "portrait": portrait}
+            enrollment = {
+                "owner_id": str(viewer.user_id),
+                "portrait": portrait,
+                "artwork_subject": profile["id"] if profile and not reset_pending else None,
+            }
         if not profile or profile["callsign"] == "RECRUIT" or reset_pending:
             return {
                 "stage": "profile",
@@ -1896,6 +1913,78 @@ class PlayerSetup:
             },
         }
 
+    def handler_artwork_subject(self, viewer, target):
+        # Use the same appointment and facilitator clearance as the Handler sheet.
+        from p2_scene import may_file_handler_sheet
+
+        with self.store.engine.connect() as c:
+            self.game.authorize(c, viewer, game=False)
+            if viewer.user_id != self.handler.user_id:
+                if not may_file_handler_sheet(c, self.store, viewer):
+                    raise WorkflowError(
+                        "Only the current Handler or its facilitator can file artwork."
+                    )
+                viewer = self.handler
+            sheet = HandlerCreationService(self.store)._view(c, viewer)
+            if not (
+                sheet["persona_id"]
+                and (sheet["editable"] or sheet["activated"])
+                and handler_subject(sheet["persona_id"]) == target
+            ):
+                raise WorkflowError("Open the current Handler sheet before filing artwork.")
+        return target
+
+    def file_artwork(self, viewer, data, *, upload):
+        fields = {"kind", "target", "previous"}
+        if upload:
+            if data.keys() != fields | {"subject", "image", "crop"}:
+                raise ValueError("Choose an image for the current record.")
+        elif data.keys() not in (fields | {"artwork"}, fields | {"artwork", "subject"}):
+            raise ValueError("Choose artwork for the current record.")
+        kind, target, previous = data["kind"], data["target"], data["previous"]
+        if not isinstance(kind, str) or not isinstance(target, str):
+            raise ValueError("Choose artwork for the current record.")
+        if kind not in (UPLOAD_KINDS if upload else KINDS | UPLOAD_KINDS):
+            raise ValueError("Choose artwork for the current record.")
+        if not (isinstance(previous, str) and UPLOAD_ID.fullmatch(previous)):
+            validate_selection(kind, previous)
+        if kind == "handler":
+            if not self.bound_roster:
+                raise WorkflowError("Handler artwork needs a campaign Handler sheet.")
+            subject = self.handler_artwork_subject(viewer, target)
+        elif kind == "scene":
+            self.game.sheet(viewer)
+            subject = target
+        else:
+            if target != str(viewer.user_id):
+                raise WorkflowError("Select artwork for your own pilot or assigned Frame.")
+            if kind == "pilot" and self.bound_roster:
+                profile = self.store.draft(viewer)
+                with self.store.engine.connect() as c:
+                    replacement = awaiting_replacement(
+                        load_state(c, self.store.campaign_id), viewer.user_id
+                    )
+                subject = profile["id"] if profile and not replacement else None
+            else:
+                sheet = self.game.sheet(viewer)
+                subject = sheet.get("character_id")
+                if kind == "frame" and subject:
+                    runtime = sheet.get("frame_runtime") or {}
+                    subject = frame_subject(subject, sheet["frame"], runtime.get("id"))
+            if not subject:
+                raise WorkflowError("This pilot needs a saved character before selecting artwork.")
+        if "subject" in data and subject != data["subject"]:
+            raise WorkflowError("Reopen the current sheet before filing artwork.")
+        if upload:
+            images = normalize_upload(kind, data["image"], data["crop"])
+            return self.records.select_artwork(viewer, kind, subject, None, previous, upload=images)
+        selection = data["artwork"]
+        if not (
+            isinstance(selection, str) and selection == previous and UPLOAD_ID.fullmatch(selection)
+        ):
+            validate_selection(kind, selection)
+        return self.records.select_artwork(viewer, kind, subject, selection, previous)
+
     def perform(self, viewer, key, step, data, *, pilot_mode=False):
         if step == "character-direction":
             return self.direction.save(viewer, key, DirectionEdit.model_validate(data))
@@ -2009,36 +2098,8 @@ class PlayerSetup:
             return self.handler_playbook.perform(viewer, key, step, data, scene_channel=channel)
         if step == "off-duty-followup":
             return self.off_duty.perform(viewer, key, data)
-        if self.records and step == "artwork":
-            if data.keys() != {"kind", "target", "artwork", "previous"}:
-                raise ValueError
-            kind, target = data["kind"], data["target"]
-            if not isinstance(kind, str) or kind not in KINDS or not isinstance(target, str):
-                raise ValueError
-            validate_selection(kind, data["artwork"])
-            validate_selection(kind, data["previous"])
-            if kind == "scene":
-                self.game.sheet(viewer)
-                subject = target
-            else:
-                if target != str(viewer.user_id):
-                    raise WorkflowError("Select artwork for your own pilot or assigned Frame.")
-                if kind == "pilot" and self.bound_roster:
-                    profile = self.store.draft(viewer)
-                    subject = profile["id"] if profile else None
-                else:
-                    own_sheet = self.game.sheet(viewer)
-                    subject = own_sheet.get("character_id")
-                if not subject:
-                    raise WorkflowError(
-                        "This pilot needs a saved character before selecting artwork."
-                    )
-                if kind == "frame":
-                    runtime = own_sheet.get("frame_runtime") or {}
-                    subject = frame_subject(subject, own_sheet["frame"], runtime.get("id"))
-            return self.records.select_artwork(
-                viewer, kind, subject, data["artwork"], data["previous"]
-            )
+        if self.records and step in ("artwork", "artwork-upload"):
+            return self.file_artwork(viewer, data, upload=step == "artwork-upload")
         if self.records and step == "room-post" and data.keys() == {"target", "text"}:
             if not isinstance(data["text"], str) or not 1 <= len(data["text"].strip()) <= 1200:
                 raise WorkflowError("Enter dialogue or narration of 1 to 1200 characters.")

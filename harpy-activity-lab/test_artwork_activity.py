@@ -1,18 +1,34 @@
 """Exercise artwork selection through the isolated Activity HTTP adapter."""
 
+import base64
 import json
 import sqlite3
 import subprocess
 import sys
 from contextlib import closing, contextmanager
 from http import HTTPStatus
+from io import BytesIO
 from pathlib import Path
 from threading import Timer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
-from discord_test_host import CONFIG
+from activity_updater import backup, restore
+from discord_test_host import CONFIG, IDENTITIES
+from PIL import Image
+
+
+def upload_image(format="PNG", *, orientation=None):
+    image = Image.new("RGB", (1280, 480), (210, 40, 20))
+    image.paste((20, 40, 210), (640, 0, 1280, 480))
+    exif = Image.Exif()
+    exif[270] = "Synthetic upload fixture"
+    if orientation:
+        exif[274] = orientation
+    output = BytesIO()
+    image.save(output, format=format, exif=exif)
+    return base64.b64encode(output.getvalue()).decode("ascii")
 
 
 @contextmanager
@@ -93,7 +109,7 @@ def sign_in(config, role):
         "/api/discord/session",
         data={"nonce": challenge["nonce"], "code": role, "guild_id": CONFIG.guild_id},
     )
-    assert response["discord_user_id"] == getattr(CONFIG, f"{role}_user_id")
+    assert response["discord_user_id"] == IDENTITIES[role]
     return response["session"]
 
 
@@ -273,6 +289,115 @@ def test_artwork_uses_session_ownership_and_persists(tmp_path):
         select(reopened, "scene", room_id, None, scene_art)
         assert projection(owner)[1]["artwork"] is None
 
+        pilot, _ = projection(owner)
+        frame = {
+            "kind": "frame",
+            "target": owner_id,
+            "subject": pilot["frame_artwork_subject"],
+            "previous": frame_art,
+            "image": upload_image(),
+            "crop": None,
+        }
+        setup_action(config, recruit, "artwork-upload", frame, HTTPStatus.CONFLICT)
+        setup_action(
+            config, owner, "artwork-upload", frame | {"subject": "retired"}, HTTPStatus.CONFLICT
+        )
+        uploaded = setup_action(config, owner, "artwork-upload", frame)["artwork"]
+        assert projection(owner)[0]["frame_artwork"] == uploaded
+        assert setup_action(config, owner, "artwork-upload", frame)["artwork"] == uploaded
+        image_path = f"/api/artwork/{uploaded}"
+        with Image.open(BytesIO(request(config, image_path, recruit))) as fitted:
+            assert fitted.format == "WEBP" and fitted.size == (640, 240)
+            assert fitted.getpixel((5, 5))[0] > 180 and fitted.getpixel((634, 5))[2] > 180
+        turned = setup_action(
+            config,
+            owner,
+            "artwork-upload",
+            frame | {"previous": uploaded, "image": upload_image("JPEG", orientation=6)},
+        )["artwork"]
+        request(config, image_path, owner, status=HTTPStatus.NOT_FOUND)
+        with Image.open(BytesIO(request(config, f"/api/artwork/{turned}", owner))) as fitted:
+            assert fitted.size == (300, 800) and "exif" not in fitted.info
+        select(owner, "frame", owner_id, frame_art, turned)
+
+
+def test_portrait_uploads_are_isolated_and_restore_with_the_campaigns(tmp_path):
+    runtime = tmp_path / "runtime"
+    options = ("--bound-roster", "--managed-campaigns")
+    with offline_activity(runtime, *options) as host:
+        pilot = sign_in(host, "invited")
+        outsider = sign_in(host, "role-pilot")
+        available = request(host, "/api/campaigns", pilot)["campaigns"]
+        names = {item["name"]: item["id"] for item in available}
+        north, south = names["Northern Reach"], names["Southern Signal"]
+        subjects = {}
+        uploads = {}
+        for campaign, crop in ((north, [0, 50]), (south, [100, 50])):
+            query = f"?campaign={campaign}"
+            setup = "/api/player-setup"
+            revision = request(host, setup + query, pilot)["revision"]
+            request(
+                host, setup + "/profile" + query, pilot, {"revision": revision, "callsign": "IRIS"}
+            )
+            enrollment = request(host, setup + query, pilot)["enrollment"]
+            subjects[campaign] = enrollment["artwork_subject"]
+            data = {
+                "kind": "pilot",
+                "target": enrollment["owner_id"],
+                "subject": subjects[campaign],
+                "previous": None,
+                "image": upload_image("JPEG"),
+                "crop": crop,
+            }
+            route = setup + "/artwork-upload" + query
+            result = request(host, route, pilot, data)
+            uploads[campaign] = result["artwork"]
+            request(
+                host,
+                route,
+                pilot,
+                data | {"previous": result["artwork"], "image": "PHN2Zz4="},
+                HTTPStatus.BAD_REQUEST,
+            )
+            assert (
+                request(host, setup + query, pilot)["enrollment"]["portrait"] == result["artwork"]
+            )
+        assert len(set(uploads.values())) == 2
+        request(
+            host,
+            f"/api/artwork/{uploads[north]}?campaign={south}",
+            pilot,
+            status=HTTPStatus.NOT_FOUND,
+        )
+        request(
+            host,
+            f"/api/artwork/{uploads[south]}?campaign={south}",
+            outsider,
+            status=HTTPStatus.FORBIDDEN,
+        )
+
+    destination = tmp_path / "backup"
+    manifest = backup(runtime, destination, previous="1" * 40, candidate="2" * 40)
+    for store in runtime.glob("playtest-campaigns/*/activity-records.sqlite3"):
+        with closing(sqlite3.connect(store)) as db, db:
+            db.execute("DELETE FROM artwork_uploads")
+    # The synthetic policies bind to absolute paths, just as rollback does.
+    restore(runtime, destination, tmp_path / "quarantine", manifest_sha=manifest)
+    with offline_activity(runtime, *options) as host:
+        pilot = sign_in(host, "invited")
+        for campaign, channel in ((north, 0), (south, 2)):
+            query = f"?campaign={campaign}"
+            enrollment = request(host, "/api/player-setup" + query, pilot)["enrollment"]
+            assert enrollment["portrait"] == uploads[campaign]
+            assert enrollment["artwork_subject"] == subjects[campaign]
+            path = f"/api/artwork/{enrollment['portrait']}" + query
+            with Image.open(BytesIO(request(host, path, pilot))) as portrait:
+                assert portrait.format == "WEBP" and portrait.size == (384, 480)
+                assert portrait.getpixel((192, 240))[channel] > 180
+                assert "exif" not in portrait.info
+            with Image.open(BytesIO(request(host, path + "&size=thumbnail", pilot))) as small:
+                assert small.size == (128, 128) and small.getpixel((64, 64))[channel] > 180
+
 
 def test_scene_posts_use_the_authors_own_portrait(tmp_path):
     directory = tmp_path / "playtest-campaigns" / "discord-offline-artwork"
@@ -329,8 +454,8 @@ def test_scene_posts_use_the_authors_own_portrait(tmp_path):
                 ],
             )
 
-        pilot_id = next(
-            item["id"]
+        record = next(
+            item
             for item in request(config, "/api/player-setup", pilot)["cadre"]
             if item["callsign"] == "SYNTH"
         )
@@ -340,7 +465,7 @@ def test_scene_posts_use_the_authors_own_portrait(tmp_path):
             "artwork",
             {
                 "kind": "pilot",
-                "target": pilot_id,
+                "target": record["id"],
                 "artwork": "pilot-sorrow",
                 "previous": None,
             },
@@ -356,3 +481,30 @@ def test_scene_posts_use_the_authors_own_portrait(tmp_path):
         assert all(
             set(entry) == {"id", "callsign", "body", "created", "portrait"} for entry in entries
         )
+        uploaded = setup_action(
+            config,
+            pilot,
+            "artwork-upload",
+            {
+                "kind": "pilot",
+                "target": record["id"],
+                "subject": record["artwork_subject"],
+                "previous": "pilot-sorrow",
+                "image": upload_image(),
+                "crop": [50, 50],
+            },
+        )["artwork"]
+        setup_action(config, pilot, "room-end", {"room": room})
+        setup_action(
+            config,
+            pilot,
+            "artwork",
+            {"kind": "pilot", "target": record["id"], "artwork": None, "previous": uploaded},
+        )
+        archived = request(config, path, reopened)
+        assert archived["archived_at"] is not None
+        assert (
+            next(e for e in archived["entries"] if e["body"] == "New pilot post")["portrait"]
+            == uploaded
+        )
+        assert request(config, f"/api/artwork/{uploaded}?size=thumbnail", reopened)
