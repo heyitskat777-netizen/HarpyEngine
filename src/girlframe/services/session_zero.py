@@ -19,7 +19,9 @@ from girlframe.engine.campaign_opening import (
     CampaignSeats,
     Difficulty,
     Opening,
+    PlannedAIPilot,
 )
+from girlframe.engine.drafts import DraftInput
 from girlframe.engine.handler_setup import HandlerSetup
 from girlframe.engine.identity import Snowflake
 from girlframe.engine.m2 import GameState
@@ -621,6 +623,66 @@ class SessionZeroService:
         if self.store.managed_activity and current.facilitator is None:
             return ()
         return current.plan_approvers
+
+    def _can_file_ai_pilot(self, c: Connection, viewer: GuildViewer, current: SessionZero) -> bool:
+        return (
+            self.store.managed_activity
+            and not viewer.ai_pilot
+            and viewer.user_id != self.store.policy.application_id
+            and bool(current.members)
+            and self._active_group(c, current)
+            and not historical_mission(c, self.store.campaign_id)
+        )
+
+    def file_ai_pilot_draft(
+        self, viewer: GuildViewer, key: str, expected: int, pilot: PlannedAIPilot
+    ) -> dict[str, Any]:
+        def update(c: Connection, current: SessionZero) -> SessionZero:
+            if (
+                not self._can_file_ai_pilot(c, viewer, current)
+                or opening(c, self.store.campaign_id) is not None
+            ):
+                raise WorkflowError(
+                    "AI Pilot drafts require an open Session Zero and a saved group."
+                )
+            self._expect(current, expected)
+            if pilot.controller_id is not None:
+                raise WorkflowError("Assign an AI Pilot controller through the campaign plan.")
+            book = pilot.portrayal
+            if book is None or not book.girl_playbook or not book.frame_playbook:
+                raise WorkflowError("Choose a Girl and Frame for the AI Pilot.")
+            if not 1 <= len(pilot.callsign) <= 32 or pilot.callsign.casefold() == "recruit":
+                raise WorkflowError("Give the AI Pilot a unique callsign of up to 32 characters.")
+            profile = DraftInput(
+                callsign=pilot.callsign,
+                girl_playbook=book.girl_playbook,
+                frame_playbook=book.frame_playbook,
+            )
+            roster = self.handler._roster(c)
+            existing = current.seats.ai_pilots if current.seats else ()
+            names = {seat.callsign.casefold() for seat in existing}
+            names.update(row["callsign"].casefold() for row in roster.values())
+            if profile.callsign.casefold() in names:
+                raise WorkflowError("That callsign is already on file in this campaign.")
+            if len(existing) >= MAX_GROUP:
+                raise WorkflowError(f"The campaign plan can hold up to {MAX_GROUP} AI Pilots.")
+            current.seats = CampaignSeats(
+                player_count=current.seats.player_count if current.seats else current.human_players,
+                ai_pilots=(*existing, pilot),
+            )
+            if current.plan_proposal:
+                current.plan_proposal = str(uuid4())
+                current.plan_approvals = ()
+            return current
+
+        return self._write(
+            viewer,
+            key,
+            "ai_pilot_draft",
+            {"expected": expected, "pilot": pilot.model_dump(mode="json")},
+            update,
+            access=lambda c: self.store._membership(c, viewer),
+        )
 
     def attach(self, viewer: GuildViewer, key: str, expected: int) -> dict[str, Any]:
         def update(c: Connection, current: SessionZero) -> SessionZero:
@@ -1225,6 +1287,9 @@ class SessionZeroService:
                 )
             if self.store.managed_activity:
                 result["shared_campaign_setup"] = True
+                result["can_file_ai_pilot"] = record is None and self._can_file_ai_pilot(
+                    c, viewer, current
+                )
             can_edit_plan, manage_settings = (
                 self._plan_permissions(c, viewer, current, bot_setup=bot_setup, ready=ready)
                 if record is None

@@ -6,7 +6,12 @@ from typing import Any, cast
 from pydantic import TypeAdapter
 
 from girlframe.engine.ai_pilot_intake import frame_kit, girl_kit, refresh_kit_descriptions
-from girlframe.engine.campaign_opening import DIFFICULTIES, CampaignSeats, Difficulty
+from girlframe.engine.campaign_opening import (
+    DIFFICULTIES,
+    CampaignSeats,
+    Difficulty,
+    PlannedAIPilot,
+)
 from girlframe.engine.creation import CreationDraft
 from girlframe.engine.identity import Snowflake
 from girlframe.engine.m3_handler_state import PLAYBOOKS
@@ -36,6 +41,7 @@ WRITES = {
     "session-zero-attach": {"revision"},
     "session-zero-notes": {"revision", "notes"},
     "session-zero-plan": {"revision", "goals", "difficulty"},
+    "session-zero-ai-pilot-draft": {"revision", "pilot"},
     "session-zero-plan-vote": {"proposal", "approve"},
     "session-zero-open": {"revision", "introduction", "days"},
     "session-zero-advance": {"anchor"},
@@ -101,6 +107,9 @@ class SessionZeroDesk:
                     seat["creation"] = refresh_kit_descriptions(
                         CreationDraft.model_validate_json(json.dumps(seat["creation"]))
                     ).model_dump(mode="json")
+        if state.get("opening") is None and (
+            state.get("can_manage_plan_settings") or state.get("can_file_ai_pilot")
+        ):
             state["pilot_generator"] = {
                 "callsigns": PILOT_CALLSIGNS,
                 "portrayals": tuple(item.model_dump(mode="json") for item in PILOT_PORTRAYALS),
@@ -192,6 +201,9 @@ class SessionZeroDesk:
             return service.attach(*args)
         if route == "session-zero-notes":
             return service.notes(*args, CharacterNotes.model_validate(data["notes"]))
+        if route == "session-zero-ai-pilot-draft":
+            pilot = PlannedAIPilot.model_validate_json(json.dumps(data["pilot"]))
+            return service.file_ai_pilot_draft(*args, pilot)
         if route == "session-zero-plan":
             if data["difficulty"] not in DIFFICULTIES:
                 raise ValueError("Choose Narrative, Normal or Hard difficulty.")

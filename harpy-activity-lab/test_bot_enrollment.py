@@ -877,7 +877,8 @@ def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_rest
         public = request(host, zero + query, outsider)
         assert public["shared_campaign_setup"] and not public["in_group"]
         assert public["goals"] == "Make contact with the relay."
-        assert "own_notes" not in public and "pilot_generator" not in public
+        assert "own_notes" not in public and "seats" not in public
+        assert public["can_file_ai_pilot"] and "pilot_generator" in public
         assert not public["can_edit_plan"]
         state = request(host, zero + query, organizer)
         vote = {"proposal": state["plan_proposal"], "approve": True}
@@ -888,7 +889,7 @@ def test_two_discord_pilots_complete_bot_enrollment_and_reopen_after_server_rest
         assert state["plan_approved"] and state["plan_approvals"] == 1
         peer = request(host, zero + query, second)
         assert peer["can_edit_plan"] and not peer["can_manage_plan_settings"]
-        assert "pilot_generator" not in peer
+        assert peer["can_file_ai_pilot"] and "pilot_generator" in peer
         proposal = {
             "revision": peer["revision"],
             "difficulty": "hard",

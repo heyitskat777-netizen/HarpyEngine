@@ -82,6 +82,101 @@ def proposal(state, target):
     } | ({"target_plan": option["plan"]} if "plan" in option else {})
 
 
+def test_campaign_members_file_ai_pilot_drafts_for_facilitator_approval(tmp_path):
+    options = {"bot_handler": True, "session_zero_setup": True}
+    with role_activity(tmp_path, **options) as host:
+        facilitator, peer, member = (login(host, code) for code in ("handler", "invited", "other"))
+        query = "?campaign=" + request(host, "/api/campaigns", facilitator)["campaigns"][0]["id"]
+        route = ZERO + "-ai-pilot-draft" + query
+        file_pilot(host, peer, query, "ECHO")
+        initial = request(host, ZERO + query, facilitator)
+        assert not initial["can_file_ai_pilot"]
+        group = request(
+            host,
+            ZERO + "-group" + query,
+            facilitator,
+            {
+                "revision": initial["revision"],
+                "members": [CONFIG.handler_user_id, CONFIG.invited_user_id],
+            },
+        )
+        portrayal = {"girl_playbook": "MOCKINGBIRD", "frame_playbook": "JANUS"}
+        kit = girl_kit("MOCKINGBIRD", 0) | frame_kit("JANUS", 0) | portrayal
+        watch = {"callsign": "WATCH", "portrayal": portrayal, "creation": kit}
+        request(
+            host,
+            ZERO + "-plan" + query,
+            facilitator,
+            {
+                "revision": group["revision"],
+                "difficulty": "hard",
+                "goals": "Reach the synthetic checkpoint.",
+                "facilitator": CONFIG.handler_user_id,
+                "seats": {"player_count": 2, "ai_pilots": [watch]},
+            },
+        )
+        before = request(host, ZERO + query, facilitator)
+        original_vote = {"proposal": before["plan_proposal"], "approve": True}
+        request(host, ZERO + "-plan-vote" + query, facilitator, original_vote)
+        plan = request(host, ZERO + query, facilitator)
+        assert plan["plan_approved"]
+        assert plan["ai_enrollment"]["pilots"][0]["registered"]
+
+        shared = request(host, ZERO + query, peer)
+        assert shared["can_file_ai_pilot"] and not shared["can_manage_plan_settings"]
+        assert "creation" not in shared["seats"]["ai_pilots"][0]
+        public = request(host, ZERO + query, member)
+        assert public["can_file_ai_pilot"] and not public["in_group"]
+        assert "seats" not in public and "own_notes" not in public
+        request(host, ZERO + "-worksheet" + query, member, status=HTTPStatus.FORBIDDEN)
+
+        draft = {"revision": shared["revision"], "pilot": watch | {"callsign": "RESERVE"}}
+        request(
+            host,
+            route,
+            peer,
+            draft | {"pilot": draft["pilot"] | {"controller_id": CONFIG.handler_user_id}},
+            HTTPStatus.CONFLICT,
+        )
+        duplicate = draft | {"pilot": draft["pilot"] | {"callsign": "echo"}}
+        request(host, route, peer, duplicate, HTTPStatus.CONFLICT)
+        key = str(uuid4())
+        receipt = request(host, route, peer, draft, key=key)
+        assert request(host, route, peer, draft, key=key) == receipt
+        second = draft | {"pilot": draft["pilot"] | {"callsign": "RELAY"}}
+        request(host, route, member, second, HTTPStatus.CONFLICT)
+        request(host, route, member, second | {"revision": receipt["revision"]})
+
+        updated = request(host, ZERO + query, facilitator)
+        assert not updated["plan_approved"] and updated["plan_proposal"] != plan["plan_proposal"]
+        assert updated["seats"]["ai_pilots"][0] == plan["seats"]["ai_pilots"][0]
+        assert {
+            row["callsign"]: row["registered"] for row in updated["ai_enrollment"]["pilots"]
+        } == {
+            "WATCH": True,
+            "RESERVE": False,
+            "RELAY": False,
+        }
+        for field in ("goals", "difficulty", "facilitator", "handler_ready"):
+            assert updated[field] == plan[field]
+        request(host, ZERO + "-plan-vote" + query, facilitator, original_vote, HTTPStatus.CONFLICT)
+        vote = {"proposal": updated["plan_proposal"], "approve": True}
+        request(host, ZERO + "-plan-vote" + query, peer, vote, HTTPStatus.CONFLICT)
+
+    with role_activity(tmp_path, **options) as host:
+        facilitator = login(host, "handler")
+        state = request(host, ZERO + query, facilitator)
+        assert [pilot["callsign"] for pilot in state["seats"]["ai_pilots"]] == [
+            "WATCH",
+            "RESERVE",
+            "RELAY",
+        ]
+        request(host, ZERO + "-plan-vote" + query, facilitator, vote)
+        approved = request(host, ZERO + query, facilitator)
+        assert approved["plan_approved"]
+        assert all(pilot["registered"] for pilot in approved["ai_enrollment"]["pilots"])
+
+
 def test_facilitator_sets_starting_bonds_from_the_ai_dossier(tmp_path):
     options = {"bot_handler": True, "session_zero_setup": True, "inbox": True}
     with role_activity(tmp_path, **options) as host:

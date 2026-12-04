@@ -1,5 +1,5 @@
 /** Private work for the current authenticated Activity scene. */
-import {closePopup, popupAction, recordStatus} from "/popup-ui.js";
+import {captureFields, closePopup, popupAction, recordStatus, restoreFields} from "/popup-ui.js";
 import {aiPilotProfiles} from "/ai-pilot-profiles.js";
 import {catalog, renderCreationFields} from "/character-draft-ui.js";
 import {renderProjection} from "/character-sheet-ui.js";
@@ -117,7 +117,7 @@ function startingKit(generator, girl, frame, variant) {
     girl_playbook:girl, frame_playbook:frame};
 }
 
-function editAIPilot(panel, generator, controllers, draft, editing, registered, onFile) {
+function editAIPilot(panel, generator, controllers, draft, editing, registered, onFile, shared = false) {
   const dialog = document.getElementById("ai-pilot-enrollment");
   const fields = document.getElementById("ai-pilot-enrollment-fields");
   const feedback = document.getElementById("ai-pilot-enrollment-feedback");
@@ -248,8 +248,12 @@ function editAIPilot(panel, generator, controllers, draft, editing, registered, 
   const [controllerLabel, controller] = choiceField("AI Pilot controller", controllers, draft.controller_id);
   controllerLabel.className = "field";
   controller.options[0].textContent = "Use Facilitator";
-  dossier.append(controllerLabel, element("p",
-    "AI Pilots make their own Bond choices once their portrayal is filed and AI is enabled."));
+  if (shared) {
+    dossier.append(element("p", "The facilitator reviews the campaign plan before this pilot can enter play."));
+  } else {
+    dossier.append(controllerLabel, element("p",
+      "AI Pilots make their own Bond choices once their portrayal is filed and AI is enabled."));
+  }
   const {input:concept} = inputRow(dossier, "concept", "Background", draft.concept, 400);
   const voicePair = element("div");
   voicePair.className = "ai-pilot-pair";
@@ -298,11 +302,14 @@ function editAIPilot(panel, generator, controllers, draft, editing, registered, 
     }
     note.textContent = "Unlocked traits rerolled.";
   });
-  const file = element("button", editing ? "Update campaign plan draft" : "Add to campaign plan");
+  const file = element("button", shared ? "File AI Pilot draft"
+    : editing ? "Update campaign plan draft" : "Add to campaign plan");
   file.type = "submit";
   file.className = "primary";
-  form.addEventListener("submit", event => {
+  let intent;
+  form.addEventListener("submit", async event => {
     event.preventDefault();
+    if (file.disabled) return;
     if (!panel.isConnected) {
       feedback.textContent = "Campaign Setup changed. Reopen the pilot draft to continue.";
       return;
@@ -323,17 +330,29 @@ function editAIPilot(panel, generator, controllers, draft, editing, registered, 
       girl_playbook: girl.value, frame_playbook: frame.value,
       ...Object.fromEntries(Object.entries(edits).map(([key, {input}]) => [key, input.value.trim()])),
     };
-    if (!onFile({callsign:name, concept:concept.value,
+    const record = {callsign:name, concept:concept.value,
       ...(Object.values(traits).some(Boolean) ? {portrayal:traits} : {}),
       ...(creation ? {creation} : {}),
-      ...(controller.value ? {controller_id:controller.value} : {}),
-    })) {
-      openSection(dossier);
-      feedback.textContent = "Choose a callsign that isn’t already in the AI Pilot list.";
-      callsign.focus();
-      return;
+      ...(!shared && controller.value ? {controller_id:controller.value} : {}),
+    };
+    const body = JSON.stringify(record);
+    if (intent?.body !== body) intent = {body, key:crypto.randomUUID()};
+    file.disabled = true;
+    try {
+      const filed = await onFile(record, intent.key);
+      if (!dialog.open || form.parentElement !== fields) return;
+      if (!filed) {
+        openSection(dossier);
+        feedback.textContent = "Choose a callsign that isn’t already in the AI Pilot list.";
+        callsign.focus();
+        return;
+      }
+      dialog.close();
+    } catch (error) {
+      if (dialog.open && form.parentElement === fields) feedback.textContent = error.message;
+    } finally {
+      file.disabled = false;
     }
-    dialog.close();
   });
   form.addEventListener("invalid", event => {
     if (event.target === callsign) {
@@ -472,7 +491,7 @@ function aiPilotDossierRow(pilot, state, {readSheet, openEnrollment, register, e
   return row;
 }
 
-function mountAIPilotRoster(panel, state, pilotName, renderDossier) {
+function mountAIPilotRoster(panel, state, pilotName, renderDossier, {manage, fileDraft}) {
   const pilots = [...(state.seats?.ai_pilots ?? [])];
   const generator = state.pilot_generator ?? {};
   const girlTypes = generator.girl_types ?? {};
@@ -493,25 +512,26 @@ function mountAIPilotRoster(panel, state, pilotName, renderDossier) {
     button.setAttribute("aria-haspopup", "dialog");
   }
   function open(index, draft) {
-    editAIPilot(panel, generator, controllers, draft, index < pilots.length, registered.has(draft.callsign), record => {
-      if (pilots.some((pilot, i) => i !== index && pilot.callsign.toLowerCase() === record.callsign.toLowerCase())) {
-        return false;
-      }
-      pilots[index] = record;
-      render();
-      return true;
-    });
+    editAIPilot(panel, generator, controllers, draft, manage && index < pilots.length,
+      registered.has(draft.callsign), fileDraft ?? (record => {
+        if (pilots.some((pilot, i) => i !== index && pilot.callsign.toLowerCase() === record.callsign.toLowerCase())) {
+          return false;
+        }
+        pilots[index] = record;
+        render();
+        return true;
+      }), Boolean(fileDraft));
   }
   function render() {
     list.replaceChildren(...pilots.map((pilot, i) => {
-      return renderDossier(pilot, {
+      return renderDossier(pilot, manage ? {
         edit:() => open(i, pilot),
         remove:registered.has(pilot.callsign) ? undefined : () => {
           pilots.splice(i, 1);
           render();
           add.focus();
         },
-      });
+      } : {});
     }));
     list.hidden = !pilots.length;
     add.disabled = generate.disabled = pilots.length >= state.limit;
@@ -530,7 +550,8 @@ function mountAIPilotRoster(panel, state, pilotName, renderDossier) {
   });
   actions.append(add);
   if (Object.keys(girlTypes).length && Object.keys(frameTypes).length) actions.append(generate);
-  roster.append(element("h4", "AI Pilot dossiers"), list, actions);
+  roster.append(element("h4", "AI Pilot dossiers"), list);
+  if (manage || fileDraft) roster.append(actions);
   panel.append(roster);
   render();
   return () => pilots;
@@ -2529,15 +2550,22 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       },
       ...edits,
     });
-    const plannedPilots = canDraftPlan && canManagePlanSettings
-      ? mountAIPilotRoster(plan, state, pilotName, renderDossier) : null;
-    if (!plannedPilots && state.seats?.ai_pilots.length) {
-      const roster = timeForm(plan, "AI Pilot dossiers");
-      roster.className = "ai-pilot-roster";
-      const list = element("ol");
-      list.append(...state.seats.ai_pilots.map(pilot => renderDossier(pilot)));
-      roster.append(list);
-    }
+    const managePilots = canDraftPlan && canManagePlanSettings;
+    const fileDraft = !managePilots && state.can_file_ai_pilot ? async (pilot, key) => {
+      await write("session-zero-ai-pilot-draft", {revision, pilot}, key);
+      const fields = captureFields(worksheet);
+      await refresh();
+      const reopened = body.querySelector("#campaign-setup-plan");
+      if (reopened) restoreFields(reopened, fields);
+      const receipt = element("p", pilot.callsign + " filed for facilitator review.");
+      receipt.className = "record-caption";
+      receipt.setAttribute("role", "status");
+      (reopened?.querySelector(".ai-pilot-roster") ?? body).append(receipt);
+      return true;
+    } : undefined;
+    const plannedPilots = managePilots || fileDraft || state.seats?.ai_pilots.length
+      ? mountAIPilotRoster(plan, state, pilotName, renderDossier, {manage:managePilots, fileDraft})
+      : null;
     if (canDraftPlan) {
       const panel = timeForm(plan, "Draft campaign plan");
       const facilitator = canManagePlanSettings ? setupChoices("setup-facilitator", "Facilitator",
@@ -2649,7 +2677,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         ...(facilitator && facilitatorId() ? {
           facilitator: facilitatorId(), facilitator_only: only.checked,
         } : {}),
-        ...(plannedPilots ? {seats: {player_count: seatCount(), ai_pilots: plannedPilots()}} : {}),
+        ...(managePilots ? {seats: {player_count: seatCount(), ai_pilots: plannedPilots()}} : {}),
         ...startingScenario?.(),
         ...startingStatus?.(),
       }));
