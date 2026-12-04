@@ -4876,41 +4876,48 @@ export function mountActivityAISetup(parent, activityFetch, openReview) {
     } else if (!view.configured) {
       setup.append(element("p", "Model connection needs server setup."),
         element("pre", "GIRLFRAME_ACTIVITY_AI_CAMPAIGNS=" + view.campaign_id + ",…"),
-        element("p", "Ask the Activity host operator to add this UUID to the existing list. OPENAI_API_KEY stays on the host. AI remains off until approved here."));
+        element("p", "Ask the Activity host operator to add this UUID to the existing list. OPENAI_API_KEY stays on the host."));
     } else if (!view.provider) {
       setup.append(element("p", "Server configured. AI controls open for the facilitator after plan sign-off."));
-    } else {
+    }
+    if (view.policy && !view.setup_preview) {
       const enabled = view.policy.enabled;
-      setup.append(campaignFacts([["AI assistance", enabled ? "On" : "Off"]]),
-        element("p", "Scene consent and facilitator review still apply when AI assistance is on."));
-      const toggle = element("button", enabled ? "Turn AI assistance off" : "Turn AI assistance on");
-      toggle.type = "button";
-      toggle.addEventListener("click", async () => {
-        if (testing) return;
-        testing = toggle.disabled = true;
-        try {
-          renderSetup(await activityAIRequest(activityFetch, "/api/activity/ai-settings", {
-            method: "POST",
-            headers: {"Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID()},
-            body: JSON.stringify({enabled: !enabled, revision: view.policy.revision}),
-          }));
-          providerStatus.textContent = enabled ? "AI assistance is off." : "AI assistance is on.";
-        } catch (error) {
-          providerStatus.textContent = error.message;
-          toggle.disabled = false;
-        } finally {
-          testing = false;
-        }
-      });
-      setup.append(toggle);
-      renderModelSelection(view.model_selection);
-      if (openReview) {
-        const review = element("button", "Review Handler and Director Plays");
-        review.type = "button";
-        review.addEventListener("click", openReview);
-        setup.append(review);
+      setup.append(campaignFacts([[
+        view.configured ? "AI assistance" : "Saved AI assistance", enabled ? "On" : "Off",
+      ]]));
+      if (view.provider || enabled) {
+        const toggle = element("button", enabled ? "Turn AI assistance off" : "Turn AI assistance on");
+        toggle.type = "button";
+        toggle.addEventListener("click", async () => {
+          if (testing) return;
+          testing = toggle.disabled = true;
+          try {
+            renderSetup(await activityAIRequest(activityFetch, "/api/activity/ai-settings", {
+              method: "POST",
+              headers: {"Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID()},
+              body: JSON.stringify({enabled: !enabled, revision: view.policy.revision}),
+            }));
+            providerStatus.textContent = enabled ? "AI assistance is off." : "AI assistance is on.";
+          } catch (error) {
+            providerStatus.textContent = error.message;
+            toggle.disabled = false;
+          } finally {
+            testing = false;
+          }
+        });
+        setup.append(toggle);
       }
-      renderProviders(view.provider, enabled);
+      if (view.provider) {
+        setup.append(element("p", "Scene consent and facilitator review still apply when AI assistance is on."));
+        renderModelSelection(view.model_selection);
+        if (openReview) {
+          const review = element("button", "Review Handler and Director Plays");
+          review.type = "button";
+          review.addEventListener("click", openReview);
+          setup.append(review);
+        }
+        renderProviders(view.provider, enabled);
+      }
     }
     const reference = element("div");
     reference.className = "campaign-setup-reference";
