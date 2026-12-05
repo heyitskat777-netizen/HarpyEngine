@@ -261,7 +261,12 @@ if introduction_ai or bond_ai or scene_ai:
                 print(json.dumps(packet), file=calls)
             stances = {'None': 'refuse', 'Personal': 'wait', 'Intense': 'accept'}
             if 'starting_prompts' in packet:
-                draft = {'option': 0, 'prompt': 0, 'note': 'We could call that a shared patrol.'}
+                counterpart = {'WATCH': 'LARK', 'LARK': 'WATCH'}.get(packet['pilot'])
+                candidates = packet['candidates']
+                target = next((x for x in candidates if x['callsign'] == counterpart),
+                              candidates[0])
+                draft = {'option': target['option'], 'prompt': 0,
+                         'note': 'We could call that a shared patrol.'}
             elif 'candidates' in packet:
                 counterpart = {'LARK': 'BOT ONE', 'WATCH': 'LARK'}.get(packet['pilot'])
                 target = next((x for x in packet['candidates']

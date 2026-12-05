@@ -2181,7 +2181,7 @@ export function renderPlayerSetup(target, state, send, bondTarget = target, wiza
       }
 
       if (wizard?.aiPilot) bondPanel.append(element("p",
-        "File starting choices for this AI Pilot. Human pilots answer their own proposals."));
+        "Human recipients answer in their own Inbox, including after activation."));
       if (wizard) renderStartingBonds(bondPanel, state, send, true);
       if (state.bond_setup) {
         renderBondComposer(bondPanel, state.bond_setup, send, review.starting_bonds);
@@ -2275,8 +2275,8 @@ function renderStartingBonds(bondTarget, state, send, emphasize = false, canResp
     record.append(element("p", bond.prompt + (bond.context ? " · " + bond.context : "")));
     if (bond.ai_reply) record.append(element("p", bond.ai_reply));
     if (incoming) {
-      const decisions = state.bond_setup && state.stage === "active" && bond.role !== "Mentor"
-        ? ["decline"] : ["accept", "decline"];
+      const canAccept = bond.can_accept ?? !(state.bond_setup && state.stage === "active" && bond.role !== "Mentor");
+      const decisions = canAccept ? ["accept", "decline"] : ["decline"];
       for (const decision of decisions) {
         const control = action(decision === "accept" ? "Accept Bond" : "Decline Bond",
           () => send("bond-decision", {id: bond.id, revision: bond.revision, decision}));
@@ -2327,7 +2327,7 @@ function renderBondComposer(target, setup, send, choices) {
     : "House rule · You can file a second Personal Bond with a different pilot."));
   if (!setup.slots) return;
   if (!setup.targets.length) {
-    if (setup.role !== "Mentor") target.append(element("p", "No eligible pilots. A recipient needs a filed callsign and an available starting Bond slot. Planned AI pilots also need a Girl and Frame on the campaign plan."));
+    if (setup.role !== "Mentor") target.append(element("p", "No eligible pilots. Enrolling recipients need a filed callsign and an available starting Bond slot. Planned AI pilots also need a Girl and Frame on the campaign plan."));
     return;
   }
   const outgoing = form(target, "Propose starting Bond", values => {

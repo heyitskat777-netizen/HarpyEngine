@@ -1512,6 +1512,8 @@ class PlayerSetup:
                 "context": item["context"],
             }
             if self.bound_roster:
+                if "can_accept" in item:
+                    bond["can_accept"] = item["can_accept"]
                 if item["ai_target"] and not (incoming and viewer.ai_pilot):
                     bond["awaiting_reply"] = "Awaiting AI Pilot response"
                 if item.get("ai_reply"):

@@ -11,6 +11,87 @@ from test_handler_pilot_view import login
 from test_handler_scene_choices import wait_for
 
 
+def test_ai_starting_bond_can_be_accepted_by_an_active_human_pilot(tmp_path):
+    options = {"bot_handler": True, "session_zero_setup": True, "bond_ai": True}
+    with role_activity(tmp_path, **options) as host:
+        facilitator, human = (login(host, role) for role in ("handler", "invited"))
+        campaign = request(host, "/api/campaigns", facilitator)["campaigns"][0]["id"]
+        query = "?campaign=" + campaign
+        prepare_handler_campaign(host, facilitator, human, query)
+        before = request(host, SETUP + query, human)
+        assert before["stage"] == "active" and before["callsign"] == "BOT ONE"
+        plan = request(host, ZERO + query, facilitator)
+        portrayal = {
+            "girl_playbook": "MOCKINGBIRD",
+            "frame_playbook": "JANUS",
+            "voice": "Speak plainly to the person already on watch.",
+        }
+        request(
+            host,
+            ZERO + "-plan" + query,
+            facilitator,
+            {
+                "revision": plan["revision"],
+                "goals": "An isolated enrollment rehearsal.",
+                "difficulty": "normal",
+                "facilitator": CONFIG.handler_user_id,
+                "facilitator_only": False,
+                "seats": {
+                    "player_count": 2,
+                    "ai_pilots": [{"callsign": "ANCHOR", "portrayal": portrayal}],
+                },
+            },
+        )
+        plan = request(host, ZERO + query, facilitator)
+        request(
+            host,
+            ZERO + "-plan-vote" + query,
+            facilitator,
+            {"proposal": plan["plan_proposal"], "approve": True},
+        )
+        (pilot,) = plan["ai_enrollment"]["pilots"]
+        enrollment = INTAKE + pilot["id"] + query
+        request(host, enrollment, facilitator, {"step": "register", "payload": {}})
+        draft = request(host, enrollment, facilitator)
+        assert draft["stage"] == "draft"
+        assert [target["callsign"] for target in draft["bond_setup"]["targets"]] == [
+            "BOT ONE",
+            "BOT ZERO",
+        ]
+        request(
+            host,
+            "/api/activity/ai-settings" + query,
+            facilitator,
+            {"enabled": True, "revision": 0},
+        )
+        proposal = wait_for(
+            lambda: request(host, SETUP + query, human)["bonds"],
+            lambda row: row["incoming"] and row["counterpart"] == "ANCHOR",
+        )
+        assert proposal["can_accept"] and proposal["state"] == "pending"
+        decision = {"id": proposal["id"], "revision": proposal["revision"], "decision": "accept"}
+        reply = SETUP + "/bond-decision" + query
+        request(host, reply, facilitator, decision, HTTPStatus.CONFLICT)
+        assert request(host, enrollment, facilitator)["stage"] == "draft"
+        reopened = login(host, "invited")
+        assert proposal in request(host, SETUP + query, reopened)["bonds"]
+        key = str(uuid4())
+        accepted = request(host, reply, reopened, decision, key=key)
+        assert accepted["state"] == "accepted"
+        assert request(host, reply, reopened, decision, key=key) == accepted
+
+        active = wait_for(
+            lambda: [request(host, enrollment, facilitator)], lambda row: row["stage"] == "active"
+        )
+        assert any(row["id"] == proposal["id"] for row in active["sheet"]["review"]["bonds"])
+        current = request(host, SETUP + query, reopened)
+        assert current["sheet_reset"]["character"] == before["sheet_reset"]["character"]
+        assert any(
+            row["callsign"] == "ANCHOR" and row["depth"] == 1
+            for row in current["live_bonds"]["options"]
+        )
+
+
 def test_ai_bond_mail_and_character_bound_acceptance(tmp_path):
     options = {"bot_handler": True, "session_zero_setup": True, "bond_ai": True}
     with role_activity(tmp_path, **options) as host:

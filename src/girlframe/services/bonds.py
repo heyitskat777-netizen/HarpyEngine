@@ -163,7 +163,9 @@ class BondService:
             raise WorkflowError("This proposal is unavailable.")
         return row
 
-    def _record(self, connection: Connection, row: dict[str, Any]) -> dict[str, Any]:
+    def _record(
+        self, connection: Connection, row: dict[str, Any], state: GameState | None = None
+    ) -> dict[str, Any]:
         ai_target = self._ai_target(connection, int(row["target_id"]))
         reply = None
         if ai_target and row["state"] in ("accepted", "declined"):
@@ -174,12 +176,22 @@ class BondService:
                     t.events.c.actor_id == row["target_id"],
                 )
             )
-        return row | {
+        record = row | {
             "stale": self._stale(connection, row),
             "ai_target": ai_target,
             "reviewer_id": None if is_ai_pilot_id(int(row["target_id"])) else row["target_id"],
             **({"ai_reply": reply} if reply else {}),
         }
+        if state is not None:
+            record["can_accept"] = not record["stale"] and self._enrollment_recipient_open(
+                state,
+                row["source_id"],
+                row["target_id"],
+                mentor=row["girl_playbook"] == "NEWGIRL",
+                ai_source=self._ai_target(connection, int(row["source_id"])),
+                ai_target=ai_target,
+            )
+        return record
 
     def get(self, viewer: GuildViewer, identity: str) -> dict[str, Any]:
         with self.store.engine.connect() as connection:
@@ -196,7 +208,22 @@ class BondService:
                 and (before is None or row["id"] < before)
             ]
             rows.sort(key=lambda row: row["id"], reverse=True)
-            return [self._record(connection, row) for row in rows[:20]]
+            rows = rows[:20]
+            incoming = {
+                row["id"]
+                for row in rows
+                if self.enrollment
+                and self.store.managed_activity
+                and not viewer.ai_pilot
+                and row["state"] == "pending"
+                and row["target_id"] == str(viewer.user_id)
+                and is_ai_pilot_id(int(row["source_id"]))
+            }
+            state = load_state(connection, self.store.campaign_id) if incoming else None
+            return [
+                self._record(connection, row, state if row["id"] in incoming else None)
+                for row in rows
+            ]
 
     def pending_for(self, viewer: GuildViewer, identity: str) -> bool:
         """Check reminder ownership without revealing a proposal to a former reviewer."""
@@ -222,6 +249,24 @@ class BondService:
             row["target_id"] if row["source_id"] == source else row["source_id"] for row in rows
         }
 
+    @staticmethod
+    def _enrollment_recipient_open(
+        state: GameState,
+        source: str,
+        target: str,
+        *,
+        mentor: bool,
+        ai_source: bool,
+        ai_target: bool,
+    ) -> bool:
+        if mentor:
+            return source not in state.sheets
+        return (
+            target not in state.sheets
+            or ai_target
+            or (ai_source and source not in state.sheets and not is_ai_pilot_id(int(target)))
+        )
+
     def _enrollment_blocker(
         self,
         connection: Connection,
@@ -231,11 +276,14 @@ class BondService:
         open_bonds: builtins.list[dict[str, Any]],
         *,
         mentor: bool,
+        ai_source: bool,
     ) -> str | None:
-        if mentor and source in state.sheets:
-            return "Mentor Bond intake belongs to a Newgirl still in enrollment."
         ai_target = self._ai_target(connection, int(target))
-        if not mentor and target in state.sheets and not ai_target:
+        if not self._enrollment_recipient_open(
+            state, source, target, mentor=mentor, ai_source=ai_source, ai_target=ai_target
+        ):
+            if mentor:
+                return "Mentor Bond intake belongs to a Newgirl still in enrollment."
             return "Choose a pilot who is still completing enrollment."
         peers = self._counterparts(open_bonds, source)
         if target in peers:
@@ -302,7 +350,13 @@ class BondService:
                     or (assignment is not None and uid == assignment.mentor.user_id)
                 )
                 and self._enrollment_blocker(
-                    connection, state, source, str(uid), open_bonds, mentor=assignment is not None
+                    connection,
+                    state,
+                    source,
+                    str(uid),
+                    open_bonds,
+                    mentor=assignment is not None,
+                    ai_source=viewer.ai_pilot and self.store.managed_activity,
                 )
                 is None
             ]
@@ -386,6 +440,7 @@ class BondService:
                     target,
                     open_bonds,
                     mentor=assignment is not None,
+                    ai_source=viewer.ai_pilot,
                 )
                 if error:
                     raise WorkflowError(error)
@@ -467,11 +522,14 @@ class BondService:
                 if self._stale(connection, row):
                     raise WorkflowError("STALE_PROFILE: profiles changed; request a new proposal.")
                 if self.enrollment:
-                    sheets = load_state(connection, self.store.campaign_id).sheets
-                    enrolling = (
-                        row["source_id"] if row["girl_playbook"] == "NEWGIRL" else row["target_id"]
-                    )
-                    if enrolling in sheets and (not ai_target or row["girl_playbook"] == "NEWGIRL"):
+                    if not self._enrollment_recipient_open(
+                        load_state(connection, self.store.campaign_id),
+                        row["source_id"],
+                        row["target_id"],
+                        mentor=row["girl_playbook"] == "NEWGIRL",
+                        ai_source=self._ai_target(connection, int(row["source_id"])),
+                        ai_target=ai_target,
+                    ):
                         raise WorkflowError(
                             "Starting Bond acceptance belongs to a pilot still in enrollment."
                         )
