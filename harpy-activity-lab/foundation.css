@@ -995,3 +995,10 @@ textarea { min-height: 72px; font: inherit; color: inherit; }
   .record-card { padding: 9px; }
   .deck { min-height: clamp(100px, 24vw, 170px); }
 }
+.text-draft-status {
+  grid-column: 1 / -1;
+  width: 100%;
+  margin: .25rem 0;
+  color: var(--quiet-ink);
+  font: .8rem var(--mono);
+}

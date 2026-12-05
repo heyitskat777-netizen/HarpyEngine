@@ -1,3 +1,5 @@
+import {draftScope} from "/text-drafts.js";
+
 let active;
 let context;
 let opener;
@@ -45,12 +47,13 @@ export function closePopup(key) {
   document.getElementById("utility-dialog").close();
 }
 
-export function renderDraftDialog(dialog, key, render) {
+export function renderDraftDialog(dialog, key, render, stableKey = key) {
   const previous = dialog.dataset.draftKey;
   const values = captureFields(dialog);
   if (previous && values.length) dialogDrafts.set(previous,values);
   render();
   dialog.dataset.draftKey = key;
+  draftScope(dialog,"dialog",stableKey);
   restoreFields(dialog,structuredClone(dialogDrafts.get(key) ?? []));
 }
 
@@ -107,6 +110,7 @@ export function popupAction(title, content, key = title, {compact = false} = {})
     dialog.classList.toggle("compact-record", compact);
     document.getElementById("utility-title").textContent = title;
     document.getElementById("utility-feedback").textContent = "";
+    draftScope(body,"record",key);
     body.replaceChildren(content);
     for (const form of body.querySelectorAll("form")) form.dataset.popupKey = key;
     restoreFields(body,structuredClone(saved ?? []));

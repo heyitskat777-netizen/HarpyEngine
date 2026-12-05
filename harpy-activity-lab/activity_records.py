@@ -30,6 +30,10 @@ RELAY = {
 }
 ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 INVITE_LIFETIME = 86400
+TEXT_DRAFT_LIMIT = 32_000
+TEXT_DRAFT_FIELDS = 512
+TEXT_DRAFT_BYTES = 512 * 1024
+TEXT_DRAFT_BATCH = 16
 
 
 def location_fields(stored):
@@ -159,6 +163,11 @@ class ActivityRecords:
                 );
                 CREATE TABLE IF NOT EXISTS artwork_uploads (
                     id TEXT PRIMARY KEY, image BLOB NOT NULL, thumbnail BLOB
+                );
+                CREATE TABLE IF NOT EXISTS text_drafts (
+                    actor INTEGER NOT NULL, field TEXT NOT NULL,
+                    revision INTEGER NOT NULL, value TEXT,
+                    PRIMARY KEY (actor, field)
                 );
                 CREATE TABLE IF NOT EXISTS dialogue (
                     room TEXT NOT NULL, actor INTEGER NOT NULL, callsign TEXT NOT NULL,
@@ -1074,6 +1083,67 @@ class ActivityRecords:
                 (kind, subject): art_id
                 for kind, subject, art_id in db.execute("SELECT kind, subject, art_id FROM artwork")
             }
+
+    def text_drafts(self, viewer):
+        with closing(sqlite3.connect(self.path)) as db:
+            return {
+                field: {"revision": revision, "value": value}
+                for field, revision, value in db.execute(
+                    "SELECT field, revision, value FROM text_drafts WHERE actor = ?",
+                    (viewer.user_id,),
+                )
+            }
+
+    def save_text_drafts(self, viewer, fields):
+        if not isinstance(fields, dict) or not 0 < len(fields) <= TEXT_DRAFT_BATCH:
+            raise ValueError("Choose the current draft fields.")
+        for field, entry in fields.items():
+            if not (
+                isinstance(field, str)
+                and 0 < len(field) <= 1200
+                and not any(ord(char) < 32 for char in field)
+                and isinstance(entry, dict)
+                and entry.keys() == {"revision", "value"}
+                and type(entry["revision"]) is int
+                and 0 <= entry["revision"] < 2**53
+                and (
+                    entry["value"] is None
+                    or isinstance(entry["value"], str)
+                    and len(entry["value"]) <= TEXT_DRAFT_LIMIT
+                )
+            ):
+                raise ValueError("Choose the current draft fields.")
+            # SQLite and JSON must agree on the text we can store.
+            field.encode("utf-8")
+            if entry["value"] is not None:
+                entry["value"].encode("utf-8")
+        owner = viewer.user_id
+        records = {}
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            count, size = db.execute(
+                """SELECT count(value), coalesce(sum(length(CAST(value AS BLOB))), 0)
+                   FROM text_drafts WHERE actor = ?""",
+                (owner,),
+            ).fetchone()
+            for field, edit in fields.items():
+                current = db.execute(
+                    "SELECT revision, value FROM text_drafts WHERE actor = ? AND field = ?",
+                    (owner, field),
+                ).fetchone()
+                revision, value = current or (0, None)
+                if edit["revision"] == revision and edit["value"] != value:
+                    size += len((edit["value"] or "").encode()) - len((value or "").encode())
+                    count += (edit["value"] is not None) - (value is not None)
+                    if count > TEXT_DRAFT_FIELDS or size > TEXT_DRAFT_BYTES:
+                        raise WorkflowError("The server draft archive is full.")
+                    revision, value = revision + 1, edit["value"]
+                    db.execute(
+                        "INSERT OR REPLACE INTO text_drafts VALUES (?, ?, ?, ?)",
+                        (owner, field, revision, value),
+                    )
+                records[field] = {"revision": revision, "value": value}
+        return records
 
     def uploaded_artwork(self, art_id, *, thumbnail=False):
         with closing(sqlite3.connect(self.path)) as db:

@@ -1,3 +1,5 @@
+import {draftScope} from "/text-drafts.js";
+
 export function communicationsUI(request, onUpdate, artwork, refreshDelivery) {
   const panel = document.getElementById("communications");
   const list = document.getElementById("communications-contacts");
@@ -144,6 +146,7 @@ export function communicationsUI(request, onUpdate, artwork, refreshDelivery) {
 
   function open(contact, message, options = {}) {
     const key = contact.id + (options.draftKey ? ":" + options.draftKey : "");
+    draftScope(dialog,"communications",key);
     const previous = threads.get(key);
     active = previous ?? {...contact, intent:null, draft:options.draft ?? "",pending:false};
     Object.assign(active,contact,{message});

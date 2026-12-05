@@ -1,6 +1,7 @@
 import {facilityLabels, markTerrain, playCard, playRail, renderRecordMetadata, sheetPlayCaption, terrainNames} from "/foundation-ui.js";
 import {closePopup, popupAction, recordStatus, renderDraftDialog, showSelectionText} from "/popup-ui.js";
 import {renderRiskChoice, renderTagDecision} from "/player-setup.js";
+import {draftDestination, draftScope} from "/text-drafts.js";
 
 const orderChoices = new Set(["order_response", "order_disobey"]);
 const tagChoices = new Set(["tag_window", "tag_resolution", "tag_marker_selection", "tag_marker_agreement",
@@ -270,6 +271,7 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork,
         capability.type = "checkbox";
         capability.required = true;
         const [evidenceLabel, evidence] = account("Evidence of opening and reach");
+        draftScope(evidence,"declaration-review",draft.id);
         form.append(
           node("h3", "Test Handler review"),
           label("Confirm the opening", opening),
@@ -301,6 +303,7 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork,
     if (action.targets.some(item => item.id === target)) opponent.value = target;
     updateTarget();
     opponent.addEventListener("change", updateTarget);
+    draftDestination(description,opponent,weapon);
     form.append(label("Target", opponent), label("Attacking Asset", weapon));
     if (!core) form.append(opposingAssetField);
     form.append(wrapped, node("button", core ? "Declare Core strike" : "Declare assault", "primary"));
@@ -413,7 +416,7 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork,
       renderBoard(null);
       return;
     }
-    const form = node("form");
+    const form = draftScope(node("form"),"battlefield-action",action.id,action.actor,action.obligation ?? action.order?.choice?.id);
     form.append(node("p", action.range.label));
     if (action.range.kind === "followup") {
       const [wrapped, description] = account("Describe what your pilot does");
@@ -458,6 +461,7 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork,
     } else {
       const opponent = select(targetsFor(action), "Select a target");
       if (action.targets.some(item => item.id === target)) opponent.value = target;
+      draftDestination(description,opponent);
       form.append(label("Target", opponent));
       const beneath = action.id === "put_someone_beneath_you";
       const heat = beneath ? select(state.heat_options.map(value => [value, String(value)]), "Select Heat") : null;
@@ -598,11 +602,12 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork,
       body.append(entry);
     }
     if (link.can_send) {
-      const form = node("form");
+      const form = draftScope(node("form"),"neural-message",card.id);
       const actor = select(link.actors.map(ref => [JSON.stringify(ref), roleLabel(ref)]), "Send as");
       actor.remove(0);
       if (link.actors.length > 1) form.append(label("Send as", actor));
       const [caption, input] = account("Private neural message");
+      draftDestination(input,actor);
       input.name = "mind-message-" + card.id;
       input.maxLength = 1200;
       const allow = node("input");
@@ -654,7 +659,7 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork,
 
   function renderChoice(choice, panel = controls) {
     const roles = {pilot:"Pilot", handler:state.encounter ? "Handler" : "Test Handler", opponent:"Drill opponent"};
-    const body = node("article");
+    const body = draftScope(node("article"),"battlefield-choice",choice.id);
     body.dataset.role = choice.role;
     const save = answer => submit("choice", {role:choice.role, id:choice.id, revision:choice.revision, answer});
     if (tagChoices.has(choice.kind)) {
@@ -863,7 +868,7 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork,
   }
 
   function encounterForm(title, command, fields, payload, source = state.encounter?.turn ?? state.title) {
-    const form = node("form", undefined, "record-card encounter-form");
+    const form = draftScope(node("form", undefined, "record-card encounter-form"),"encounter",state.encounter.scene_id);
     form.append(node("h4", title), ...fields);
     const save = node("button", title, "primary");
     save.type = "submit";
@@ -1020,7 +1025,8 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork,
 
   function render() {
     renderDraftDialog(playDialog,JSON.stringify(["battlefield",selection,state?.revision,
-      state?.play?.id,state?.choices.map(choice => [choice.id,choice.revision])]),renderContent);
+      state?.play?.id,state?.choices.map(choice => [choice.id,choice.revision])]),renderContent,
+    JSON.stringify(["battlefield",state?.encounter?.scene_id ?? state?.title]));
   }
 
   function renderContent() {

@@ -1,3 +1,5 @@
+import {draftScope} from "/text-drafts.js";
+
 function node(tag, text) {
   const result = document.createElement(tag);
   if (text !== undefined) result.textContent = text;
@@ -190,6 +192,7 @@ export function mountDirectorTrial(request) {
     });
     if (!work) return;
     const input = textInput(body, speaker === "handler" ? "Handler transmission" : "Pilot transmission", 1000);
+    draftScope(body,"training-transmission",data.scene_id,speaker);
     input.dataset.trainingComposer = "";
     input.value = dialogueDraft;
     input.addEventListener("input", () => { dialogueDraft = input.value; });
@@ -260,6 +263,7 @@ export function mountDirectorTrial(request) {
     screen = "memory";
     body.replaceChildren();
     result.replaceChildren();
+    draftScope(result,"training-memory",data.scene_id);
     backToRecord();
     const source = textInput(result, "Original source ID", 128);
     const topic = node("select");
@@ -305,6 +309,7 @@ export function mountDirectorTrial(request) {
     screen = "gm";
     body.replaceChildren();
     result.replaceChildren();
+    draftScope(result,"training-gm-work",data.scene_id);
     backToRecord();
     result.append(node("h3", "Private GM review"));
     if (gm.declarations.length) show("Play requests", gm.declarations);
@@ -326,6 +331,7 @@ export function mountDirectorTrial(request) {
         body.replaceChildren();
         privateRequest = response.request;
         result.replaceChildren();
+        draftScope(result,"training-proposal",privateRequest);
         backToRecord();
         show("Private source packet", response.packet);
         const proposal = textInput(result, "Typed proposal JSON", 24000);

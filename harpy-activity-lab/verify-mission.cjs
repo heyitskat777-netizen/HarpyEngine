@@ -44,8 +44,9 @@ const playParityCheck = process.argv.includes("--play-parity-check");
 const p2Facility = process.argv.includes("--outpost") ? "outpost" : "hangar";
 const directorDiscordCheck = archiveCheck || intelCheck || sceneArtworkCheck || p2BattlefieldCheck || playParityCheck || rehearsalCheck || process.argv.includes("--director-discord-check");
 const enrollmentDraftCheck = process.argv.includes("--enrollment-draft-check");
+const textDraftCheck = process.argv.includes("--text-draft-check");
 const boundRosterCheck = enrollmentDraftCheck || sceneOrdersCheck || missionDeskCheck || rosterBattlefieldCheck || campaignSwitchCheck || campaignDmCheck || handlerPlaysCheck || dmDeliveryCheck || campaignSetupMobileCheck || process.argv.includes("--bound-roster-check");
-const discordOffline = directorDiscordCheck || dmOffline || boundRosterCheck || pilotAssetsCheck || responsiveHudCheck || inboxFoldersCheck || process.argv.includes("--discord-offline");
+const discordOffline = directorDiscordCheck || dmOffline || boundRosterCheck || pilotAssetsCheck || responsiveHudCheck || inboxFoldersCheck || textDraftCheck || process.argv.includes("--discord-offline");
 const chromePath = process.argv.slice(2).find(argument => !argument.startsWith("--"));
 const tacticalTier = process.argv.slice(2).find(argument => argument.startsWith("--tactical-tier="))?.split("=")[1];
 const coreCase = process.argv.slice(2).find(argument => argument.startsWith("--core-case="))?.split("=")[1];
@@ -663,9 +664,9 @@ async function verifySceneArchive(browser, server, previous) {
 }
 
 async function openPilot(browser, server, role, failFirstMissionPost = false, campaignId, channelId, options = {}) {
-  const page = await browser.newPage(campaignSetupMobileCheck || options.mobile ? {
+  const page = await browser.newPage({...(campaignSetupMobileCheck || options.mobile ? {
     viewport:{width:390,height:740}, hasTouch:true,
-  } : {});
+  } : {}), storageState:options.storageState});
   page.setDefaultTimeout(8000);
   if (!discordOffline) {
     await page.goto(server.pilots[role === "invited" ? "Invited pilot" : "Other pilot"]);
@@ -2751,6 +2752,127 @@ async function verifyPartialEnrollment(browser, server) {
   await reopened.page.context().close();
 }
 
+async function verifyTextDrafts(browser, server) {
+  const drafts = "/api/activity/text-drafts";
+  const post = "/api/player-setup/room-post";
+  const text = "Check the relay. オカミ reporting.";
+  const next = "Draft the next transmission.";
+  const message = "Private Comms draft.";
+  const pendingScene = "A scene with an unsaved title";
+  const room = pilot => pilot.view.getByRole("textbox",{name:"Dialogue or narration",exact:true});
+  const start = pilot => pilot.view.getByRole("dialog",{name:"Start Scene",exact:true});
+  const api = async (pilot, route) => {
+    const response = await fetch(server.origin + route,{headers:{Authorization:"Bearer " + pilot.session}});
+    assert.equal(response.status,200);
+    return response.json();
+  };
+  const openRoom = async pilot => {
+    const close = pilot.view.getByRole("button",{name:"Close inbox",exact:true});
+    if (await close.isVisible()) await close.click();
+    await pilot.view.locator('[data-folder="scenes"]').click();
+    if (!await room(pilot).isVisible()) {
+      await pilot.view.getByRole("button",{name:"Open Relay operations",exact:true}).click();
+    }
+    await room(pilot).waitFor();
+  };
+  const syncValue = async (pilot, value) => {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      if (Object.values((await api(pilot,drafts)).fields).some(entry => entry.value === value)) return;
+      await new Promise(resolve => setTimeout(resolve,100));
+    }
+    assert.fail("The draft did not synchronize.");
+  };
+
+  const first = await openPilot(browser,server,"invited",false,undefined,undefined,{mobile:true});
+  await first.page.route(url => url.pathname === drafts, route => route.request().method() === "POST"
+    ? route.fulfill({status:503,json:{error:"Synthetic offline interval"}}) : route.fallback());
+  await openRoom(first);
+  await room(first).fill(text);
+  assert.equal(await room(first).getAttribute("data-draft-bound"),"");
+  const local = await first.page.context().storageState();
+  assert.deepEqual((await api(first,drafts)).fields,{});
+  await first.page.context().close();
+
+  const restored = await openPilot(browser,server,"invited",false,undefined,undefined,{storageState:local});
+  await openRoom(restored);
+  assert.equal(await room(restored).inputValue(),text);
+  await restored.view.getByText("Draft restored.",{exact:true}).waitFor();
+  await syncValue(restored,text);
+  await restored.view.locator('[data-folder="profile"]').click();
+  await restored.view.locator("#locations-toggle").click();
+  await restored.view.getByRole("button",{name:"Start Scene",exact:true}).click();
+  await start(restored).getByLabel("Scene name",{exact:true}).fill(pendingScene);
+  await start(restored).getByRole("button",{name:"Close Start Scene",exact:true}).click();
+  await syncValue(restored,pendingScene);
+  const directory = await api(restored,"/api/player-setup");
+  assert(!directory.directory.rooms.some(item => item.name === pendingScene));
+
+  const handler = directory.communications.find(item => item.label === "Handler");
+  assert(handler);
+  const openComms = async pilot => {
+    await pilot.view.locator("#communications-toggle").click();
+    await pilot.view.locator(`#communications-contacts [data-contact="${handler.id}"]`).click();
+    const thread = pilot.view.locator("#communication-dialog");
+    await thread.waitFor();
+    return thread;
+  };
+  const comms = await openComms(restored);
+  await comms.getByLabel("Outgoing transmission",{exact:true}).fill(message);
+  await syncValue(restored,message);
+  await restored.page.context().close();
+
+  const fresh = await openPilot(browser,server,"invited");
+  await openRoom(fresh);
+  await fresh.view.getByText("Draft restored.",{exact:true}).waitFor();
+  assert.equal(await room(fresh).inputValue(),text);
+  const reopenedComms = await openComms(fresh);
+  assert.equal(await reopenedComms.getByLabel("Outgoing transmission",{exact:true}).inputValue(),message);
+  await reopenedComms.getByRole("button",{name:"Close private communication",exact:true}).click();
+  const closeComms = fresh.view.getByRole("button",{name:"Close Communications",exact:true});
+  if (await closeComms.isVisible()) await closeComms.click();
+
+  const send = fresh.view.locator(".scene-composer button[type=submit]");
+  const postRoute = url => url.pathname === post;
+  const filed = () => fresh.page.waitForResponse(response => new URL(response.url()).pathname === post);
+  await fresh.page.route(postRoute, route => route.fulfill({status:409,json:{error:"Synthetic rejection"}}),{times:1});
+  const rejected = filed();
+  await send.click();
+  assert.equal((await rejected).status(),409);
+  await fresh.view.getByText("Synthetic rejection",{exact:true}).waitFor();
+  assert.equal(await room(fresh).inputValue(),text);
+  await syncValue(fresh,text);
+
+  let release;
+  let arrived;
+  const held = new Promise(resolve => { release = resolve; });
+  const submitted = new Promise(resolve => { arrived = resolve; });
+  await fresh.page.route(postRoute, async route => {
+    arrived();
+    await held;
+    await route.fallback();
+  },{times:1});
+  const accepted = filed();
+  await send.click();
+  await submitted;
+  await room(fresh).fill(next);
+  release();
+  assert.equal((await accepted).status(),200);
+  await syncValue(fresh,next);
+  assert.equal(await room(fresh).inputValue(),next);
+  const following = filed();
+  await send.click();
+  assert.equal((await following).status(),200);
+  await fresh.view.locator(".scene-composer-status").getByText("Transmission filed.",{exact:true}).waitFor();
+  await syncValue(fresh,null);
+  assert.equal(await room(fresh).inputValue(),"");
+  const transcript = await api(fresh,"/api/rooms/relay/transcript");
+  assert.equal(transcript.entries.filter(entry => entry.body === text).length,1);
+  assert.equal(transcript.entries.filter(entry => entry.body === next).length,1);
+  const fields = Object.values((await api(fresh,drafts)).fields).map(entry => entry.value);
+  assert(fields.includes(message) && fields.includes(pendingScene) && !fields.includes(next));
+  await fresh.page.context().close();
+}
+
 async function mainTest() {
   let server;
   let browser;
@@ -2781,6 +2903,11 @@ async function mainTest() {
       executablePath: chromePath ?? chromium.executablePath(),
       headless: true, args: ["--disable-background-networking", "--disable-sync"],
     });
+    if (textDraftCheck) {
+      await verifyTextDrafts(browser,server);
+      console.log("Device recovery, fresh sign-in, scene and Comms isolation, rejected sends, and newer edits passed.");
+      return;
+    }
     if (responsiveHudCheck) {
       await verifyResponsiveHud(browser, server);
       return;

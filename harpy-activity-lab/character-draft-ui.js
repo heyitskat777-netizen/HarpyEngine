@@ -3,6 +3,7 @@ import {createDraft, serializeDraft} from "/character-sheets/harpyengine-sheets.
 import {validateDraft} from "/character-sheets/validators.mjs";
 import book from "/rulebook-text.json" with { type: "json" };
 import {showSelectionText} from "/popup-ui.js";
+import {discardTextDraft, draftScope} from "/text-drafts.js";
 
 /** @typedef {import('./character-sheets/harpyengine-sheets').CharacterDraftDocument} Draft */
 /** @typedef {import('./character-sheets/harpyengine-sheets').PortableChoices} Choices */
@@ -200,7 +201,11 @@ function collection(target, title, items, add, remove, render, redraw) {
       const row = element("fieldset");
       row.append(element("legend", `${title} ${index + 1}`));
       render(row, item);
-      row.append(action(`Remove ${title} ${index + 1}`, () => { remove(index); redraw(); }));
+      row.append(action(`Remove ${title} ${index + 1}`, () => {
+        for (const control of row.querySelectorAll("input,textarea")) discardTextDraft(control);
+        remove(index);
+        redraw();
+      }));
       group.append(row);
     });
     if (items.length < 2) group.append(action(`Add ${title}`, () => { add(); redraw(); }));
@@ -263,6 +268,7 @@ export function renderCreationFields(target, form, girl, frame, creation, update
       const name = names.find(name => !items.some(item => item.name === name)) ?? "";
       updateCreation(key, [...items, {name, description:descriptionFor(name)}]);
     }, index => updateCreation(key, items.filter((_, i) => i !== index)), (row, item) => {
+      draftScope(row,key,item.name);
       picker(row, title + " name", item.name, named(names), value => {
         const name = value ?? "";
         if (!item.description || item.description === descriptionFor(item.name)) {
@@ -289,6 +295,7 @@ export function renderCreationFields(target, form, girl, frame, creation, update
       const slot = npcRoles.findIndex((_, slot) => !npcs.some(npc => npc.slot === slot));
       updateCreation("npc_bonds", [...npcs, {slot:Math.max(0, slot)}]);
     }, index => updateCreation("npc_bonds", npcs.filter((_, i) => i !== index)), (row, npc) => {
+      draftScope(row,"npc-bond",npc.slot);
       picker(row, "NPC Bond role", npc.slot, numbered(npcRoles), value => { npc.slot = value; redraw(); });
       text(row, "NPC name", npc.name, value => { npc.name = value; changes(); });
       text(row, "Feelings about the NPC", npc.feelings, value => { npc.feelings = value; changes(); }, true);

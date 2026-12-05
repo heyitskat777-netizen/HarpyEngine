@@ -218,6 +218,7 @@ HANDLER_DESK_STEPS = frozenset(HANDLER_PLAY_STEPS) | {
     "handler-punishment",
 }
 START_FRESH_PATH = "/api/activity/start-fresh"
+TEXT_DRAFT_PATH = "/api/activity/text-drafts"
 FRESH_JOB_ROUTE = re.compile(r"/api/activity/start-fresh/([0-9a-f]{32})")
 UI_FILES = (
     "foundation.css",
@@ -225,6 +226,7 @@ UI_FILES = (
     "shift-handover.css",
     "shift-handover.js",
     "popup-ui.js",
+    "text-drafts.js",
     "rulebook-text.json",
     "foundation-ui.js",
     "intake-ui.js",
@@ -2368,6 +2370,12 @@ def serve(
                 # A managed host has no default campaign. Its public launch page and
                 # assets must work before sign-in, without opening campaign state.
                 self.send_json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
+            elif path == TEXT_DRAFT_PATH and setup.records:
+                try:
+                    _, viewer = self.session()
+                    self.send_json(HTTPStatus.OK, {"fields": setup.records.text_drafts(viewer)})
+                except SignInError as error:
+                    self.send_access_error(error)
             elif path == CAMPAIGN_SAFETY_PATH:
                 try:
                     _, viewer = self.session()
@@ -3116,6 +3124,16 @@ def serve(
                 campaign.battlefield,
             )
             handler = setup.handler
+            if path == TEXT_DRAFT_PATH and setup.records:
+                try:
+                    data = self.read_object(512 * 1024, {"fields"})
+                    fields = setup.records.save_text_drafts(session[1], data["fields"])
+                    self.send_json(HTTPStatus.OK, {"fields": fields})
+                except (TypeError, ValueError):
+                    self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid draft text."})
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
+                return
             if campaign.managed and (match := SCENE_READ_ROUTE.fullmatch(path)):
                 try:
                     data = self.read_object(128, {"through"})
