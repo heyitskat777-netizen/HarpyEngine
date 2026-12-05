@@ -361,7 +361,7 @@
     <div class="terminal-line"><span>Foundation / Personnel records</span><span class="terminal-state">OWNER CONFIRMATION</span></div>
     <p id="sheet-reset-notice"></p>
     <form id="sheet-reset-form">
-      <label class="field">Type the current callsign<input name="callsign" autocomplete="off" required maxlength="80"></label>
+      <label class="field">Type the current callsign<input name="callsign" autocomplete="off" required maxlength="80" data-no-text-draft></label>
       <label><input name="confirmed" type="checkbox" required> I approve archiving this sheet and starting a new character.</label>
       <div class="actions"><button class="primary" type="submit">Archive and restart</button></div>
     </form>
@@ -498,6 +498,11 @@
 <script type="module">
 import {popupAction, popupContext, recordStatus, renderDraftDialog} from "/popup-ui.js";
 import {intakeUI} from "/intake-ui.js";
+import {draftReceipt, draftScope, identifyDrafts, installTextDrafts} from "/text-drafts.js";
+const textDraftPath = "/api/activity/text-drafts";
+installTextDrafts(async fields => responseData(await activityFetch(textDraftPath, fields ? {
+  method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({fields}),
+} : {})));
 const status = document.getElementById("status");
 const retryActivity = document.getElementById("retry-activity");
 retryActivity.addEventListener("click", () => location.reload());
@@ -1072,7 +1077,7 @@ async function openSceneUpdates(opener) {
   try {
     let policy = await responseData(await activityFetch(sceneUpdateSettings));
     if (!current()) return;
-    const form = reviewElement("form");
+    const form = draftScope(reviewElement("form"),"daily-scene-updates");
     form.className = "terminal-form";
     const enabledLabel = reviewElement("label", "Send daily updates by Discord DM");
     const enabled = reviewElement("input");
@@ -1165,7 +1170,7 @@ function askHandler(room, sources, opener) {
   const {dialog, contents, feedback} = reviewDialog("Ask Handler", opener);
   contents.className = "terminal-panel facilitator-review-panel";
   const scope = currentPlayer.mailbox;
-  const form = reviewElement("form");
+  const form = draftScope(reviewElement("form"),"ask-handler",room);
   const label = reviewElement("label", "Request type");
   label.className = "field";
   const cue = reviewElement("select");
@@ -1260,7 +1265,7 @@ async function openSceneWork(opener, selected) {
     if (item.source) contents.append(reviewElement("blockquote", item.source.body));
     if (item.text) contents.append(reviewElement("p", item.text));
 
-    const form = reviewElement("form");
+    const form = draftScope(reviewElement("form"),"scene-filing",item.id);
     const controls = [];
     const fields = {};
     let pending;
@@ -1476,6 +1481,12 @@ function openHandlerSpeech(room, opener, review) {
   message.rows = 4;
   message.maxLength = 1200;
   textLabel.append(message);
+  const draftDestination = () => draftScope(form,"handler-speech",review ? "review" : "scene",review ?? scene.value);
+  draftDestination();
+  scene.addEventListener("change", () => {
+    message.value = "";
+    draftDestination();
+  });
   const submit = reviewElement("button", "File transmission");
   submit.type = "submit";
   submit.className = "primary";
@@ -1589,10 +1600,11 @@ function mountMentorBonds(parent) {
   }
 
   function callsignEditor(row) {
-    const form = reviewElement("form");
+    const form = draftScope(reviewElement("form"),"mentor-callsign",row.newgirl.id);
     form.className = "mentor-assignment";
     const field = reviewElement("label", "Callsign for " + row.newgirl.callsign);
     const input = reviewElement("input");
+    input.dataset.draftField = "callsign";
     input.required = true;
     input.maxLength = 32;
     input.value = row.activation_callsign;
@@ -1647,7 +1659,7 @@ function mountMentorBonds(parent) {
       contents.append(reviewElement("p", "Countersigned. This Bond is on file for enrollment."));
       return;
     }
-    const form = reviewElement("form");
+    const form = draftScope(reviewElement("form"),"mentor-bond-context",row.newgirl.id,row.mentor?.id);
     const actions = reviewElement("div");
     actions.className = "actions";
     const buttons = [];
@@ -1830,6 +1842,7 @@ function openSpecialistWork(initialItem, opener = specialistWorkButton) {
   function open(item) {
     const query = new URLSearchParams({kind:item.kind,id:item.id});
     return read("?" + query, record => {
+      draftScope(panel,"specialist-inbox",record.kind,record.id);
       panel.append(reviewElement("h3", record.title));
       if (record.text) {
         const narrative = reviewElement("p", record.text);
@@ -1915,7 +1928,7 @@ async function requestFacilitatorReview(room, opener) {
   try {
     const view = await activityFetch(facilitatorReviewPath + "?room=" + encodeURIComponent(room)).then(responseData);
     if (!dialog.open) return;
-    const form = reviewElement("form");
+    const form = draftScope(reviewElement("form"),"request-facilitator-review",room);
     const source = reviewField(form, "Source record", reviewElement("select"));
     const rule = reviewField(form, "Rule or action", reviewElement("select"));
     const reason = reviewField(form, "Action and reason for review", reviewElement("textarea"));
@@ -1962,7 +1975,7 @@ async function openFacilitatorReview(id, opener = inboxToggle) {
       openFacilitatorReview(id, opener);
     };
     if (can_rule && ["awaiting_ruling", "adapter_blocked"].includes(request.status)) {
-      const form = reviewElement("form");
+      const form = draftScope(reviewElement("form"),"facilitator-ruling",id);
       const text = reviewField(form, "Ruling and reason", reviewElement("textarea"));
       text.required = true;
       text.maxLength = 1200;
@@ -2052,10 +2065,11 @@ let relayCooldownUntil = 0;
 const relayDelay = () => Math.max(0, relayCooldownUntil - Date.now());
 const retryDelay = response => (Number(response.headers.get("Retry-After")) || 1) * 1000;
 
-async function activityFetch(path, {background = false, ...options} = {}) {
+async function activityFetch(path, {background = false, draftConfirm, ...options} = {}) {
   const target = new URL(path, location.origin);
   const needsRelay = /^\/api\/(?:discord\/|activity\/(?:ai-|start-fresh|scene-updates$)|campaign-opening\/(?:session-zero|facilitator-))/.test(target.pathname);
   const writesWorkspace = options.method === "POST" && target.pathname !== "/api/activity/presence"
+    && target.pathname !== textDraftPath
     && !target.pathname.startsWith("/api/discord/");
   if (writesWorkspace && switchingRole) {
     throw new Error("Wait for the role change before filing new work.");
@@ -2081,6 +2095,7 @@ async function activityFetch(path, {background = false, ...options} = {}) {
     target.searchParams.set("campaign", campaignId);
   }
   const retries = !options.method || path === "/api/discord/challenge" ? 2 : 0;
+  const confirmDraft = writesWorkspace ? draftConfirm ?? draftReceipt(options.body) : undefined;
   if (writesWorkspace) {
     workspaceWrites++;
     renderRoleControls();
@@ -2095,7 +2110,14 @@ async function activityFetch(path, {background = false, ...options} = {}) {
             relayCooldownUntil = Math.max(relayCooldownUntil, Date.now() + delay * 1000);
           }
         }
-        if (attempt === retries || ![502, 503, 504].includes(response.status)) return response;
+        if (attempt === retries || ![502, 503, 504].includes(response.status)) {
+          if (confirmDraft && response.ok && response.status !== 202 &&
+              response.headers.get("Content-Type")?.startsWith("application/json")) {
+            const receipt = await response.clone().json().catch(() => null);
+            if (receipt && !receipt.error) confirmDraft();
+          }
+          return response;
+        }
         await response.body?.cancel();
       } catch (error) {
         if (attempt === retries || !(error instanceof TypeError)) throw error;
@@ -2119,6 +2141,7 @@ async function responseData(response) {
   });
   if (!response.ok) {
     if (session && data?.reauthenticate === true) {
+      identifyDrafts(null);
       session = null;
       location.reload();
     }
@@ -2268,6 +2291,7 @@ async function saveSetup(step, payload) {
   if (controls === enrollmentDialog) enrollment.clearErrors();
   if (!playCommand) feedback.textContent = "Saving setup…";
   const body = JSON.stringify(payload);
+  const draftConfirm = draftReceipt(body);
   try {
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
     const fingerprint = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, "0")).join("");
@@ -2275,7 +2299,7 @@ async function saveSetup(step, payload) {
     const receipt = await responseData(await activityFetch("/api/player-setup/" + step, {
       method:"POST",
       headers:{"Content-Type":"application/json","Idempotency-Key":key},
-      body,
+      body, draftConfirm,
     }));
     if (receipt.dm_receipt) refreshDmDelivery();
     if (creating) {
@@ -2511,6 +2535,7 @@ async function refreshScene({roleChange = false, room, background = false} = {})
     for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
   }
   currentPlayer = player;
+  identifyDrafts(player.workspace ?? player.mailbox,player.perspective);
   renderRoleControls();
   facilitatorHandlerSetup.hidden = !player.can_file_handler_sheet;
   if (!player.can_file_handler_sheet || reviewContextChanged) {
@@ -3040,7 +3065,8 @@ function updateSpecialistForm() {
   const route = card.action === "scene_orders" ? "scene-orders" : "scene-specialist";
   renderDraftDialog(fields,JSON.stringify(["specialist",card.room,card.id,card.revision,
     card.work_revision,card.cast_revision,card.game_revision]),() =>
-    renderHandlerPunishments(fields,[card],(step,payload) => saveSetup(step,{...payload,room:card.room}),route,operation));
+    renderHandlerPunishments(fields,[card],(step,payload) => saveSetup(step,{...payload,room:card.room}),route,operation),
+    JSON.stringify(["specialist",card.room,card.id,operation]));
 }
 
 function openBeneathWork(card) {
@@ -3132,6 +3158,7 @@ async function sendMission(payload, control) {
   result.textContent = "Filing mission record…";
   try {
     const body = JSON.stringify(payload);
+    const draftConfirm = draftReceipt(body,control.form ?? control.closest("[data-text-draft]"));
     const intent = JSON.stringify([campaignId, currentPlayer?.mailbox, body]);
     const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(intent));
     const signature = "mission-desk:" + Array.from(new Uint8Array(hash),
@@ -3147,7 +3174,7 @@ async function sendMission(payload, control) {
     const receipt = await responseData(await activityFetch("/api/mission-desk", {
       method:"POST",
       headers:{"Content-Type":"application/json","Idempotency-Key":pendingMission.key},
-      body,
+      body, draftConfirm,
     }));
     if (receipt.dm_receipt) refreshDmDelivery();
     await refreshOffers();
@@ -3324,6 +3351,7 @@ async function selectAvailableCampaign(expectedUser, channelId, inDm = false) {
   }
   const selected = campaigns.find(item => item.id === initial) ?? campaigns[0];
   if (!selected) throw new Error("Your duty group has no clearance for these campaign files.");
+  if (campaignId !== selected.id) identifyDrafts(null);
   campaignId = selected.id;
   history.replaceState(history.state, "", campaignUrl(campaignId));
   document.getElementById("campaign-name").textContent = selected.name;

@@ -4,6 +4,7 @@ import {aiPilotProfiles} from "/ai-pilot-profiles.js";
 import {catalog, renderCreationFields} from "/character-draft-ui.js";
 import {renderProjection} from "/character-sheet-ui.js";
 import {openAIPilotEnrollment} from "/player-setup.js";
+import {discardTextDraft, draftDestination, draftReceipt, draftScope, draftSource} from "/text-drafts.js";
 
 const characterInput = [
   ["goal", "Character goal"], ["hook", "Story hook"], ["spotlight", "Desired spotlight"],
@@ -121,7 +122,7 @@ function editAIPilot(panel, generator, controllers, draft, editing, registered, 
   const dialog = document.getElementById("ai-pilot-enrollment");
   const fields = document.getElementById("ai-pilot-enrollment-fields");
   const feedback = document.getElementById("ai-pilot-enrollment-feedback");
-  const form = element("form");
+  const form = draftScope(element("form"),"ai-pilot-plan",draft.id ?? (editing ? draft.callsign : "new"));
   form.className = "terminal-form";
   const current = draft.portrayal ?? {};
   const [girlLabel, girl] = choiceField("Girl playbook",
@@ -207,6 +208,7 @@ function editAIPilot(panel, generator, controllers, draft, editing, registered, 
     creation ??= startingKit(generator, girl.value, frame.value, "custom");
     const update = (key, value) => { creation[key] = value; };
     if (girl.value === "BONDED") kit.append(element("p", "Pair Asset choices are filed during enrollment."));
+    draftScope(kit,"starting-kit",girl.value,frame.value);
     renderCreationFields(kit, kit, girl.value, frame.value, creation, update, () => {}, drawKit, {includePair:false});
   }
 
@@ -219,6 +221,7 @@ function editAIPilot(panel, generator, controllers, draft, editing, registered, 
     const title = element("label", label);
     title.className = "field";
     const input = element(singleLine ? "input" : "textarea");
+    input.dataset.draftField = key;
     input.id = title.htmlFor = "ai-pilot-field-" + key;
     input.value = value ?? "";
     input.maxLength = limit;
@@ -279,9 +282,14 @@ function editAIPilot(panel, generator, controllers, draft, editing, registered, 
   portrayal.append(traits);
   load.addEventListener("click", () => {
     const profile = profiles()[preset.value];
-    if (!profile && !registered) callsign.value = "";
+    if (!profile && !registered) {
+      discardTextDraft(callsign);
+      callsign.value = "";
+    }
+    discardTextDraft(concept);
     concept.value = profile?.concept ?? "";
     for (const [key, {input, lock}] of Object.entries(edits)) {
+      discardTextDraft(input);
       input.value = profile?.portrayal[key] ?? "";
       if (lock) lock.checked = false;
     }
@@ -298,7 +306,10 @@ function editAIPilot(panel, generator, controllers, draft, editing, registered, 
       if (!lock || lock.checked) continue;
       const alternatives = [...new Set(pool.map(({portrayal}) => portrayal[key]))]
         .filter(value => input.value !== value);
-      if (alternatives.length) input.value = pickPilotOption(alternatives);
+      if (alternatives.length) {
+        discardTextDraft(input);
+        input.value = pickPilotOption(alternatives);
+      }
     }
     note.textContent = "Unlocked traits rerolled.";
   });
@@ -833,6 +844,7 @@ export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
         if (!direction) return;
         for (const [key, input] of inputs) {
           const value = direction[key];
+          discardTextDraft(input);
           input.value = Array.isArray(value) ? value.join("\n") : value ?? "";
         }
       });
@@ -968,6 +980,9 @@ export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
       reference.value = "";
       sync();
     });
+    const memoryDestination = () => draftScope(form,"memory",memoryKind.value,subject.value,existing.value);
+    for (const choice of [memoryKind,subject,existing]) choice.addEventListener("change",memoryDestination);
+    memoryDestination();
     sync();
     const save = () => ({actor:sheet.actor, version:sheet.version, memory:{
       kind:memoryKind.value, text:input.value.trim(),
@@ -1198,6 +1213,7 @@ export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
       return;
     }
     token = sheet.token;
+    draftScope(body,"portrayal",scene,token);
     if (sheets.length > 1) {
       const [label, select] = choiceField("Your character", sheets.map(x => [x.token, x.label]), token);
       select.remove(0);
@@ -1270,8 +1286,8 @@ function startingPilotBonds(parent, setup, playbook) {
   rank.options[0].remove();
   const requirement = element("p");
   parent.append(requirement, rankLabel);
-  const slots = [first, second].map(item => {
-    const group = element("fieldset");
+  const slots = [first, second].map((item, index) => {
+    const group = draftScope(element("fieldset"),"pilot-bond-slot",index);
     const legend = element("legend");
     const actor = pilots.find(x => x.ref.entity === item?.pilot.entity
       && x.ref.incarnation === item?.pilot.incarnation);
@@ -1280,8 +1296,12 @@ function startingPilotBonds(parent, setup, playbook) {
     const [promptLabel, prompt] = choiceField("Relationship prompt", []);
     group.append(legend, pilotLabel, promptLabel);
     const history = textArea(group, "Bond history", item?.history, 1200, false);
+    draftDestination(history,pilot);
     prompt.addEventListener("change", () => {
-      if (prompt.value) history.value = rules().histories[Number(prompt.value)].text;
+      if (prompt.value) {
+        discardTextDraft(history);
+        history.value = rules().histories[Number(prompt.value)].text;
+      }
     });
     parent.append(group);
     return {group, legend, pilotLabel, pilot, prompt, history, savedPrompt: item?.prompt};
@@ -1347,7 +1367,7 @@ function startingPilotBonds(parent, setup, playbook) {
 
 function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile, button, write, refresh, facilitator = false, dialog = false, enrollment, artwork, artworkChanged}) {
   function timeForm(parent, label) {
-    const panel = element(scene ? "details" : "section");
+    const panel = draftScope(element(scene ? "details" : "section"),label);
     panel.append(element(scene ? "summary" : "h4", label));
     parent.append(panel);
     return panel;
@@ -1458,7 +1478,7 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
 
   const sheet = setup.sheet;
   if (!sheet) return;
-  const row = element("section");
+  const row = draftScope(element("section"),"handler-sheet",sheet.persona_id ?? sheet.artwork_subject);
   if (!dialog) row.append(element(scene ? "h4" : "h3", "Handler character sheet"));
   body.append(row);
   let sections;
@@ -1658,6 +1678,7 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
     const [npcLabel, npc] = choiceField(label, npcChoices, id);
     npcFields.append(npcLabel);
     const history = textArea(npcFields, label + " history", saved?.history, 1200, false);
+    draftDestination(history,npc);
     return {npc, history};
   });
   const showNpcLabels = () => { npcFields.hidden = !setup.starting_bonds[playbook.value]?.npc_labels; };
@@ -1704,7 +1725,7 @@ function renderHandlerSheet(body, setup, {scene, activityFetch, approvedProfile,
   }, () => JSON.stringify(values()));
   if (enrollment) {
     save.classList.add("primary");
-    enrollment.actions.append(save);
+    enrollment.actions.append(draftSource(save,row));
     review.append(element("h4", "Activation review"));
   } else row.append(save);
   if (facilitator && decisions.length) {
@@ -1833,7 +1854,7 @@ export async function mountHandlerSheet(contents, feedback, request, current, ch
 }
 
 export function mountDirectorDesk(parent, scene, activityFetch, activityShadow = false, liveTrial = false, reviewOnly = false, openNativePlay, picture, openRecordedScene, handlerEnrollment) {
-  const desk = element(scene ? "details" : "div");
+  const desk = draftScope(element(scene ? "details" : "div"),"director-desk",scene);
   if (scene) desk.append(element("summary", "Director work"));
   const body = element("div");
   if (!scene) body.className = "campaign-setup-flow";
@@ -2034,6 +2055,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         group.append(label);
         const [correction, text] = field("Corrected statement", "");
         text.maxLength = 600;
+        draftDestination(text,fact);
         group.append(correction);
         timeSave(group, "Save correction", "canon-correct", () => ({fact: fact.value, statement: text.value}));
         if (staffWindow && witnesses?.pilots.length) {
@@ -2060,8 +2082,8 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     return deskButton(status, label, operation, currentIntent);
   }
 
-  function card(container, title) {
-    const row = element("section");
+  function card(container, title, id = title) {
+    const row = draftScope(element("section"),"record",id);
     row.append(element(!scene && container === body ? "h3" : "h4", title));
     container.append(row);
     return row;
@@ -2078,7 +2100,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       }
     }, () => JSON.stringify(values()));
     action.classList.add("primary");
-    panel.append(action);
+    panel.append(draftSource(action,panel));
   }
 
   function handlerPicker(picker, handover = false) {
@@ -2186,7 +2208,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     dialog.className = "activity-dialog terminal-dialog";
     dialog.setAttribute("aria-label", "Prepare Cadre introduction");
     dialog.addEventListener("close", () => dialog.remove(), {once:true});
-    const form = element("section", undefined, "campaign-setup-flow");
+    const form = draftScope(element("section", undefined, "campaign-setup-flow"),"prepare-introduction");
     const note = element("p");
     note.setAttribute("role", "status");
     let draft = state.intro_ai_suggestion?.id;
@@ -2810,11 +2832,12 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     row.append(npcLabel, element("p", "Add a Pilot through character setup and join them to the opening scene to assign this role."));
     const facts = element("div");
     const editors = [];
+    let nextEditor = 0;
     let changed = () => {};
     row.append(facts);
 
     function addFact(fact = {}) {
-      const editor = element("fieldset");
+      const editor = draftScope(element("fieldset"),"starting-fact",fact.id ?? nextEditor++);
       editor.append(element("legend", "Starting fact"));
       const [textLabel, factText] = field("Fact to share", fact.text);
       const [sourceLabel, source] = field("How it was learned (GM notes)", fact.learned_from);
@@ -2932,21 +2955,22 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
   }
 
   function timeForm(parent, label) {
-    const panel = element(scene ? "details" : "section");
+    const panel = draftScope(element(scene ? "details" : "section"),label);
     panel.append(element(scene ? "summary" : "h4", label));
     parent.append(panel);
     return panel;
   }
 
   function timeSave(parent, label, route, values) {
-    parent.append(button(label, async key => {
+    const action = button(label, async key => {
       const result = await write(route, values(), key);
       await refresh();
       if (result.reason) status.textContent = "Waiting for the Handler to review the timing.";
       if (result.action_id) status.textContent = "Timed Play opened. Continue with the scene’s Play controls.";
     }, () => {
       try { return JSON.stringify(values()); } catch { return ""; }
-    }));
+    });
+    parent.append(draftSource(action,parent));
   }
 
   function renderCalendar(row, view, controls) {
@@ -2967,6 +2991,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       for (const entry of booking.entries) row.append(element("p", entry.account));
       if (booking.status === "late" && (booking.joined || controls)) {
         const form = timeForm(row, "Late debrief");
+        draftScope(form,"late-debrief",booking.id,booking.late_cut);
         const [entryLabel, entry] = field("Debrief account", "");
         form.append(entryLabel);
         const submission = kind => ({scene: booking.id, cut: booking.late_cut, entry: {kind, account: entry.value}});
@@ -2990,13 +3015,16 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       const [locationLabel, location] = field("Scene location", "");
       location.maxLength = 100;
       const dependencies = element("textarea");
+      const bookingDraft = () => draftScope(form,"scene-booking",select.value);
       const dependencyLabel = element("label", "Required receipts, one per line as choice:id, work:id, play_receipt:id, or fact:id");
       dependencyLabel.append(dependencies);
       select.addEventListener("change", () => {
         const booking = scenes.find(item => item.id === select.value);
         location.value = booking?.location ?? "";
         dependencies.value = (booking?.requires ?? []).map(item => `${item.kind}:${item.id}`).join("\n");
+        bookingDraft();
       });
+      bookingDraft();
       form.append(selectLabel, pilotsLabel, locationLabel, dependencyLabel);
       const start = positionFields(form, "Scene starts", view.anchor.position);
       const end = positionFields(form, "Scene ends", view.anchor.position);
@@ -3285,7 +3313,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       dialog.addEventListener("close", () => dialog.remove(), {once: true});
       const note = element("p");
       note.setAttribute("role", "status");
-      const form = element("section");
+      const form = draftScope(element("section"),"first-mission",state.opening_anchor);
       const objective = textArea(form, "First mission objective", view.review?.objective, 1200);
       const recipients = element("fieldset");
       recipients.append(element("legend", "Pilots receiving the offer"));
@@ -3349,6 +3377,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     }
     for (const item of work.declarations.filter(row => row.keep)) {
       const declaration = timeForm(owned, "Keep Your Head");
+      draftScope(declaration,"keep-declaration",item.id);
       declaration.append(element("p", item.keep.intent));
       const [label, heat] = field("Heat to spend", item.keep.available_heat >= 5 ? item.keep.available_heat : 0);
       heat.type = "number";
@@ -3363,7 +3392,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       owned.append(element("p", "Open Scene Plays or the Inbox for your native choices."));
     }
     for (const item of work.proposals.filter(x => x.status === "awaiting_confirmation")) {
-      const row = card(owned, "Review " + item.operation.replaceAll("_", " "));
+      const row = card(owned, "Review " + item.operation.replaceAll("_", " "),item.id);
       row.append(button("Preview ruling", async () => {
         const review = await read("owner-review/" + routeId(item.id));
         const decision = review.decision;
@@ -3396,7 +3425,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     for (const offer of work.handler_play_offers ?? []) {
       const title = handlerPlayTitles[offer.play];
       if (!title || offer.requires_native_grant) continue;
-      const row = card(body, title);
+      const row = card(body, title, offer.id);
       if (offer.native_text) row.append(element("p", offer.native_text));
       const payload = {draft: offer.id, game_revision: offer.game_revision, play: offer.play};
       let choice = null;
@@ -3452,7 +3481,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       }, () => JSON.stringify(payload())));
     }
     for (const item of native.advocate) {
-      const row = card(body, "Get Them Alone");
+      const row = card(body, "Get Them Alone",item.id);
       row.append(element("p", item.question));
       if (!item.handler) {
         const answer = textArea(row, "Your answer", "", 1200);
@@ -3468,7 +3497,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     }
     for (const item of native.orders) {
       const empathy = item.kind === "advocate_empathy";
-      const row = card(body, empathy ? "Conditional Empathy" : "Private Order");
+      const row = card(body, empathy ? "Conditional Empathy" : "Private Order",item.id);
       row.append(element("p", item.order));
       const choices = empathy
         ? [["pass", "Pass"], ["apologize", "Apologize"], ["apologize_profusely", "Apologize profusely"],
@@ -3494,14 +3523,14 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       }), empathy ? [choice, text, tag] : [choice]);
     }
     for (const item of native.dress) {
-      const row = card(body, "Dress Them Down");
+      const row = card(body, "Dress Them Down",item.id);
       const text = textArea(row, "Address the Girl’s competency", "", 1200);
       const tag = textArea(row, "Tag to record", "", 120);
       confirm(row, "Confirm competency step", "dress-submit", item,
         () => ({text: text.value, tag: tag.value, target: item.target}), [text, tag]);
     }
     for (const item of native.frantic) {
-      const row = card(body, "Break Down");
+      const row = card(body, "Break Down",item.id);
       row.append(element("p", item.account), element("p", `Saved roll ${item.total}`));
       if (item.choose) {
         const options = element("select");
@@ -3594,7 +3623,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         : kind.startsWith("mistress_") ? handlerPlayTitles.catch_more_flies_with_honey
         : kind.startsWith("insurgent_") ? handlerPlayTitles.rebel_sympathizers
         : handlerPlayTitles.conditioning_phrases;
-      const row = card(section, title);
+      const row = card(section, title,item.id);
       row.dataset.nativeSignature = item.id;
       row.tabIndex = -1;
       if (item.text) row.append(element("p", item.text));
@@ -3721,7 +3750,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       }
     }
     for (const item of native.hunts) {
-      const row = card(section, "Hunt · All Out Assault");
+      const row = card(section, "Hunt · All Out Assault",item.choice);
       row.append(element("p", item.text));
       function check(name) {
         const label = element("label", name);
@@ -3770,6 +3799,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       const row = card(section, "Issue a direct Order");
       const target = menu(row, "Girl", native.direct_targets);
       const order = textArea(row, "What do you order?", "", 1200);
+      draftDestination(order,target);
       target.required = true;
       const request = () => ({action:"signature-direct-order", id:scene,
         revision:native.game_revision, target:target.value, text:order.value});
@@ -3808,6 +3838,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     sync();
     target.addEventListener("change",sync);
     phrase.addEventListener("change",sync);
+    draftDestination(text,target,phrase,counterpart,actor);
     const order = () => ({action:"conditioning-order", id:scene, revision:native.game_revision,
       target:target.value, phrase:phrase.value, text:text.value,
       counterpart:counterpart.required ? counterpart.value : null, actor:actor.required ? actor.value : null});
@@ -3830,7 +3861,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
           ? ({gorgon:"Gorgon", external_pilot:"Harpy", npc:"NPC"}[item.actor.kind] + " dialogue")
           : "Alternate actor initiative")
         : item.kind === "DIALOGUE" ? "Pilot dialogue" : item.initiative ? "Pilot initiative" : "Pilot intent";
-      const row = card(list, action);
+      const row = card(list, action,item.id);
       if (item.status === "stale_reopen_source") {
         row.append(element("p", "The scene changed. Review a fresh batch."));
         continue;
@@ -3972,7 +4003,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     }
   }
 
-  function alternatePopup(name, form) {
+  function alternatePopup(name, form, id) {
     const trigger = button(name, async () => {
       const dialog = element("dialog");
       dialog.className = "activity-dialog terminal-dialog";
@@ -3982,7 +4013,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       close.addEventListener("click", () => dialog.close());
       const feedback = element("p");
       feedback.setAttribute("role", "status");
-      const row = element("section");
+      const row = draftScope(element("section"),"alternate-actor",scene,id);
       dialog.append(element("h2", name), close, row, feedback);
       dialog.addEventListener("close", () => dialog.remove());
       const save = (label, route, values, valid) => {
@@ -4029,7 +4060,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
           id:item.id, revision:item.revision, faction:choice.value === "declined" ? null : choice.value.slice(8),
           finding:finding.value,
         }), () => [choice, finding].every(input => input.reportValidity()));
-      }));
+      },item.id));
     }
   }
 
@@ -4056,7 +4087,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
             () => ({id:item.id, revision:item.revision, answer:answer(),
               ...(item.native_work ? {game_revision:item.game_revision} : {})}), validate);
         }
-      }));
+      },item.id));
     }
   }
 
@@ -4064,7 +4095,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     if (!view || (!view.battles.length && !view.advances.length && !view.pursuits?.length)) return;
     const panel = card(body, "Alternate Play declarations");
     for (const item of view.battles) {
-      const row = card(panel, item.play.replaceAll("_", " "));
+      const row = card(panel, item.play.replaceAll("_", " "),item.id);
       row.append(element("p", item.account));
       if (item.review) row.append(alternatePopup("Review opening and reach", (form, save) => {
         const labels = [
@@ -4080,7 +4111,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         for (const [name, input] of decisions) input.required = name === "opening" || name === "reach";
         save("File the judge’s ruling", "scene-alternate-battle-review", data,
           () => [...decisions.map(([, input]) => input), evidence].every(input => input.reportValidity()));
-      }));
+      }, item.id));
       else if (item.commit) row.append(alternatePopup("Confirm the Harpy’s Play", (form, save) => {
         const heat = menu(form, "Your actual Heat to spend", item.heat.map(value => [String(value), String(value)]));
         heat.required = true;
@@ -4125,7 +4156,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       }));
     }
     for (const item of pending) {
-      const row = card(panel, "Handler initiative");
+      const row = card(panel, "Handler initiative",item.id);
       if (item.status === "stale_reopen_source") {
         row.append(element("p", "Source changed. Prepare a new initiative."));
         continue;
@@ -4248,7 +4279,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       }));
     }
     for (const pending of gm.handler_needs ?? []) {
-      const row = card(queue, "Handler response-need proposal");
+      const row = card(queue, "Handler response-need proposal",pending.id);
       row.append(button("Open response-need proposal", async () => {
         const review = await read("handler-need/" + routeId(pending.id));
         row.replaceChildren(element("h4", "Handler response-need proposal"));
@@ -4372,7 +4403,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       queue.append(element("p", "No pending reviews."));
     }
     for (const item of gm.handler_drafts) {
-      const row = card(queue, "Handler draft");
+      const row = card(queue, "Handler draft",item.id);
       if (item.status === "stale_reopen_source") {
         row.append(element("p", "Source changed. Review the current message."));
         continue;
@@ -4432,7 +4463,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       }));
     }
     for (const item of gm.outcome_sources) {
-      const row = card(queue, item.operation.replaceAll("_", " "));
+      const row = card(queue, item.operation.replaceAll("_", " "),item.id);
       if (item.operation === "table") {
         row.append(element("p", "Use the native GM choice to select the table outcome."));
         continue;
@@ -4733,6 +4764,7 @@ async function activityAIRequest(activityFetch, path, options) {
 
 export function mountActivityAISetup(parent, activityFetch, openReview) {
   const panel = setupSection(parent, "AI setup", "campaign-setup-ai");
+  draftScope(panel,"ai-setup");
   panel.hidden = true;
   const setup = element("section");
   const providerBody = element("div");
@@ -4985,11 +5017,12 @@ export function mountStartFresh(parent, activityFetch, openCampaign) {
   dialog.setAttribute("aria-labelledby", "start-fresh-title");
   const title = element("h2", "Start fresh");
   title.id = "start-fresh-title";
-  const form = element("form");
+  const form = draftScope(element("form"),"start-fresh");
   const [nameLabel, name] = field("New campaign name", "");
   name.maxLength = 80;
   const [confirmationLabel, confirmation] = field("Type the current campaign name", "");
   confirmation.maxLength = 80;
+  confirmation.dataset.noTextDraft = "";
   const explanation = element("p");
   const feedback = element("p");
   feedback.setAttribute("role", "status");
@@ -5085,7 +5118,7 @@ export function mountActivityAITrial(parent, activityFetch, openNativePlay) {
     if (reviewOnly) return;
     const room = element("section");
     const transcript = element("ol");
-    const form = element("form");
+    const form = draftScope(element("form"),"reviewed-scene-composer",selection.id);
     const note = element("p");
     const reload = element("button", "Refresh scene dialogue");
     reload.type = "button";
@@ -5106,6 +5139,7 @@ export function mountActivityAITrial(parent, activityFetch, openNativePlay) {
       correction = undefined;
       pending = undefined;
       text.value = "";
+      draftScope(form,"reviewed-scene-composer",selection.id);
       channel.value = "comms";
       channel.disabled = false;
       cancel.hidden = true;
@@ -5139,6 +5173,7 @@ export function mountActivityAITrial(parent, activityFetch, openNativePlay) {
             correction = entry;
             pending = undefined;
             text.value = entry.text;
+            draftScope(form,"reviewed-scene-correction",selection.id,entry.id);
             channel.value = entry.channel;
             channel.disabled = true;
             cancel.hidden = false;
@@ -5163,13 +5198,14 @@ export function mountActivityAITrial(parent, activityFetch, openNativePlay) {
           ...(correction ? {source_id: correction.id, expected_source_revision: correction.revision} : {}),
         };
         const signature = JSON.stringify(turn);
+        const draftConfirm = draftReceipt(signature,form);
         if (pending?.signature !== signature) {
           const state = await activityAIRequest(activityFetch, root + "status");
           pending = {signature, key: crypto.randomUUID(), body: {...turn, expected_scene_revision: state.scene_revision}};
         }
         if (generation !== visit) return;
         await activityAIRequest(activityFetch, root + "input", {method: "POST", headers: {"Content-Type": "application/json", "Idempotency-Key": pending.key},
-          body: JSON.stringify(pending.body)});
+          body: JSON.stringify(pending.body), draftConfirm});
         clear();
         await load();
       } catch (error) {

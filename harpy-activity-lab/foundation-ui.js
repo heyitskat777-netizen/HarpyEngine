@@ -1,5 +1,6 @@
 import {closePopup, popupAction, recordStatus} from "/popup-ui.js";
 import {createShiftHandover} from "/shift-handover.js";
+import {discardTextDraft, draftScope} from "/text-drafts.js";
 
 function element(tag, text, className) {
   const item = document.createElement(tag);
@@ -983,6 +984,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
 
   function openStartScene() {
     if (startScene.open) return;
+    draftScope(startScene,"start-scene");
     const name = textField("Scene name", 80);
     const location = textField("Location (optional)", 80);
     location.input.required = false;
@@ -1129,6 +1131,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
 
   function openShareIntel(room) {
     if (shareIntel.open) return;
+    draftScope(shareIntel,"share-intel",room.id);
     intelStatus.textContent = "";
     const targets = element("fieldset", undefined, "intel-recipients");
     targets.append(element("legend", "Pilot recipients"));
@@ -1329,7 +1332,8 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       const opening = element("section", undefined, "scene-opening-brief");
       opening.id = "scene-opening-brief";
       opening.hidden = true;
-      const form = element("form", undefined, "scene-composer");
+      const form = draftScope(element("form", undefined, "scene-composer"),"scene-composer",roomId);
+      form.dataset.draftAction = "transmit";
       const identity = handler ? (player.callsign === "Handler" ? "Handler" : player.callsign + " · Handler")
         : player.callsign + " · Pilot";
       const label = element("label", "Dialogue or narration", "field");
@@ -1372,6 +1376,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
         if (draft.pending) return;
         const command = /^\/play(?:[ \t]+([^\r\n]+))?$/i.exec(input.value.trim());
         if (command && !introduction && !handler) {
+          discardTextDraft(input);
           input.value = "";
           draft.text = "";
           status.textContent = "";

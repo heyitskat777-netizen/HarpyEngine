@@ -1,6 +1,7 @@
 import {decisionName, playCard, playName, playRail, renderRecordMetadata} from "/foundation-ui.js";
 import {catalog, renderPlaybookFields} from "/character-draft-ui.js";
 import {popupAction, recordStatus, renderDraftDialog, showSelectionText} from "/popup-ui.js";
+import {draftDestination, draftScope} from "/text-drafts.js";
 
 let fieldSequence = 0;
 
@@ -49,6 +50,7 @@ function actionStages(target, operations, preferred = "") {
 
 function form(target, label, save) {
   const node = element("form");
+  node.dataset.draftAction = label;
   const submit = element("button", label);
   submit.type = "submit";
   node.addEventListener("submit", event => {
@@ -217,6 +219,7 @@ export function renderTagDecision(target, choice, submit, role) {
     }
     submit(answer);
   });
+  draftScope(entry,"tag-decision",choice.id,choice.kind);
   const controls = new Map();
   const hasStatus = fields.some(spec => spec.key === "fields.status");
   for (const spec of fields) {
@@ -253,6 +256,7 @@ export function renderTagDecision(target, choice, submit, role) {
 }
 
 export function renderRiskChoice(target, choice, submit) {
+  draftScope(target,"risk-choice",choice.id);
   target.append(element("h4", "Risk Factor"), element("p", choice.prompt));
   renderVoidOperations(target, choice.risk_operations, ({operation, values}) => {
     if (operation === "mockingbird_risk") {
@@ -298,6 +302,7 @@ function renderKeep(details, state, send) {
   }
   for (const choice of choices) {
     const record = element("div", undefined, "scene-choice-record");
+    draftScope(record,"choice",choice.id);
     record.dataset.sceneChoice = choice.id;
     details.append(record);
     const submit = answer => send("keep-choice", {
@@ -423,6 +428,7 @@ function renderSceneAction(details, play, label, state, send) {
   }
   for (const choice of choices) {
     const record = element("div", undefined, "scene-choice-record");
+    draftScope(record,"choice",choice.id);
     record.dataset.sceneChoice = choice.id;
     details.append(record);
     const sendChoice = answer => send("scene-choice", {id:choice.id, revision:choice.revision, role:choice.role, answer});
@@ -590,7 +596,7 @@ export function renderScenePlays(target, scene, send, openBattlefieldPlay) {
         actionFields.append(element("p", play.reference_reason ?? "This Play’s workflow is unavailable in the Activity."));
       }
       if (related) {
-        const followUp = element("section");
+        const followUp = draftScope(element("section"),followPlay.id);
         followUp.append(element("h3", "Flirt follow-through"));
         renderSceneAction(followUp, followPlay, "Flirt follow-through", related, send);
         actionFields.append(followUp);
@@ -601,7 +607,7 @@ export function renderScenePlays(target, scene, send, openBattlefieldPlay) {
         }));
       }
       actionDialog.dispatchEvent(new Event("beneath-source"));
-    });
+    }, JSON.stringify(["scene-play",scene.id,play.id]));
     const row = playCard({...play,label},play.trigger,() => {
       if (picker?.open) picker.close();
       actionDialog.dataset.role = "pilot";
@@ -629,6 +635,7 @@ export function renderHandlerPlaybook(target, book, send) {
   target.hidden = !book;
   target.replaceChildren();
   if (!book) return;
+  draftScope(target,"handler-rulebook");
   const reference = element("section", undefined, "record-card");
   reference.append(element("h3", "Handler rulebook"));
   const index = element("ul", undefined, "records");
@@ -681,6 +688,7 @@ export function renderHandlerPlaybook(target, book, send) {
   }
   for (const task of book.tasks) {
     const entry = element("article", undefined, "record-card");
+    draftScope(entry,"task",task.id);
     entry.dataset.handlerTask = task.id;
     entry.append(element("h3", task.targets.map(target => target.label).join(", ") || "Saved Handler Play"));
     if (task.observed_moment) entry.append(element("p", task.observed_moment));
@@ -776,6 +784,9 @@ export function renderHandlerPlaybook(target, book, send) {
       };
       for (const control of [move, target, kind, dressSteps]) control.addEventListener("change", update);
       update();
+      for (const control of effect.querySelectorAll("input:not([type]), textarea")) {
+        draftDestination(control,move);
+      }
       if (task.ordinary) entry.append(action("Withdraw untouched Play", () => send("handler-play-withdraw", payload)));
     } else {
       entry.append(element("p", "This source-owned Play has no effect form in the Activity."));
@@ -785,6 +796,7 @@ export function renderHandlerPlaybook(target, book, send) {
 
 function renderSuccessor(target, work, pilots, send) {
   const card = element("section", undefined, "record-card");
+  draftScope(card,"successor",work.id);
   card.append(element("h3", "Successor record"));
   const payload = {id:work.id, revision:work.revision};
   if (work.advice.length) {
@@ -860,7 +872,7 @@ export const punishmentActions = {
 export function renderHandlerPunishments(target, cards, send, route = "handler-punishment", operation = "") {
   target.replaceChildren();
   for (const card of cards) {
-    const record = element("article", undefined, "record-card");
+    const record = draftScope(element("article", undefined, "record-card"),route,card.id,card.action);
     record.dataset.punishmentCase = card.id;
     record.tabIndex = -1;
     record.append(element("h3", card.instruction || "Punishment instruction"));
@@ -1000,6 +1012,7 @@ export function renderVoidOperations(record, operations, send, preferred = "") {
     }[operation.id] ?? operation.id.replaceAll("_"," ");
     const submit = values => send({operation:operation.id, values});
     const render = panel => {
+      if (operations.length > 1) draftScope(panel,"operation",operation.id);
       if (!operation.fields) {
         enginePayloadForm(panel,label,operation.initial,submit);
         return;
@@ -1138,6 +1151,7 @@ export function renderHandlerSceneChoices(target, cards, send) {
     const key = JSON.stringify([root,group]);
     if (dialog.dataset.role === "handler" && dialog.dataset.content === key) return;
     dialog.dataset.role = "handler";
+    draftScope(dialog,"handler-scene",root);
     dialog.dataset.root = root;
     dialog.dataset.content = key;
     if (group.length) dialog.dataset.location = group[0].room_name;
@@ -1236,6 +1250,7 @@ function renderOffDutyScene(section, scene, send) {
   };
   kind.addEventListener("change", sync);
   sync();
+  draftDestination(summary,kind,...(investor ? [investor] : []));
 }
 
 function renderRecovery(section, recovery, send) {
@@ -1370,12 +1385,14 @@ export function renderOffDuty(target, state, save, preview) {
   target.dataset.revision = state ? `${state.revision}:${state.game_revision}` : "";
   target.dataset.period = state?.period ?? "";
   if (!state) return;
+  draftScope(target,"off-duty",state.period);
   const send = (action, answer) => save("off-duty-followup", {action, answer,
     period:state.period, revision:state.revision, game_revision:state.game_revision});
   if (state.reason) target.append(element("p", state.reason));
   if (state.refresh_rewards) target.append(action("Refresh Frame reward reviews", () => send("refresh_rewards", {})));
   for (const work of state.work) {
     const section = element("section");
+    draftScope(section,"work",work.id);
     section.dataset.offDutyWork = work.id;
     section.tabIndex = -1;
     renderOffDutyWork(section, work, send);
@@ -1914,6 +1931,7 @@ export function createEnrollment(dialog, trigger, artwork, send, refresh, {aiPil
 export async function openAIPilotEnrollment(pilot, activityFetch, changed, {initialStep} = {}) {
   const path = "/api/ai-pilot-enrollment/" + pilot.id;
   const dialog = document.getElementById("enrollment-dialog").cloneNode(true);
+  draftScope(dialog,"ai-pilot-enrollment",pilot.id);
   dialog.removeAttribute("open");
   dialog.setAttribute("aria-labelledby", "ai-enrollment-title");
   for (const node of [dialog, ...dialog.querySelectorAll("[id]")]) node.id = "ai-" + node.id;
@@ -1992,6 +2010,7 @@ export function renderPlayerSetup(target, state, send, bondTarget = target, wiza
   if (bondTarget !== target) bondTarget.replaceChildren();
   if (state.stage === "handler") return;
   const sheet = element("article");
+  draftScope(sheet,"pilot-enrollment",state.enrollment?.artwork_subject ?? state.stage);
   target.append(sheet);
   if (state.stage === "active") {
     const scene = state.scene;
@@ -2089,7 +2108,8 @@ export function renderPlayerSetup(target, state, send, bondTarget = target, wiza
           const questions = element("fieldset");
           questions.append(element("legend", "Deep Exploration"));
           for (const [index, label] of ["First new Frame question", "Second new Frame question"].entries()) {
-            input(questions, "starting_exploration", label, draft.starting_exploration?.[index] ?? "", 1000);
+            const question = input(questions, "starting_exploration", label, draft.starting_exploration?.[index] ?? "", 1000);
+            question.dataset.draftField = "question-" + index;
           }
           const showQuestions = () => {
             questions.disabled = questions.hidden = !options.starting_requisitions.some(
@@ -2322,13 +2342,21 @@ function renderBondComposer(target, setup, send, choices) {
       ...(recipient.plan ? {target_plan:recipient.plan} : {}),
     });
   });
-  field(outgoing, "recipient", "Recipient", "", [
+  const recipient = field(outgoing, "recipient", "Recipient", "", [
     ["", "Select a pilot"], ...setup.targets.map(pilot => [
       pilot.id, pilot.callsign + (pilot.ai_pilot ? " · AI Pilot" : "") + (pilot.enrolling ? " · Enrollment pending" : ""),
     ]),
-  ]).required = true;
-  field(outgoing, "prompt", "Starting prompt", "0", setup.prompts.map((prompt, index) => [index,prompt]));
-  input(outgoing, "context", "Bond context (optional)", "", 500, false);
+  ]);
+  recipient.required = true;
+  const prompt = field(outgoing, "prompt", "Starting prompt", "0", setup.prompts.map((prompt, index) => [index,prompt]));
+  const context = input(outgoing, "context", "Bond context (optional)", "", 500, false);
+  const destination = () => {
+    context.value = "";
+    draftScope(outgoing,"starting-bond",recipient.value,prompt.value);
+  };
+  recipient.addEventListener("change",destination);
+  prompt.addEventListener("change",destination);
+  destination();
 }
 
 const liveBondDepth = ["No Bond", "Personal", "Intense"];
@@ -2545,6 +2573,7 @@ export function renderEnrollmentChoices(target, work, send) {
   }
   for (const proposal of work.proposals) {
     const panel = element("section");
+    draftScope(panel,"enrollment-choice",proposal.kind,proposal.target,proposal.context);
     panel.append(element("h3", setupLabels[proposal.kind] + " · " + proposal.callsign));
     const editor = form(panel, "File your choice", values => {
       const choice = proposal.kind === "court" ? {role:values.get("role")}

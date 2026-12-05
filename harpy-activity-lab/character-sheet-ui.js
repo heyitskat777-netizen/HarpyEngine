@@ -1,6 +1,7 @@
 import {DRAFT_FORMAT, MAX_DOCUMENT_BYTES, parseDraftJSON, SHEET_FORMAT} from "/character-sheets/harpyengine-sheets.mjs";
 import {validateDraft, validateSheet} from "/character-sheets/validators.mjs";
 import {action, catalog, printedCreation, element, list, renderDraft, schemaErrors, section, starterDraft} from "/character-draft-ui.js";
+import {discardTextDraft, draftScope} from "/text-drafts.js";
 
 /** @typedef {import('./character-sheets/harpyengine-sheets').CharacterSheetDocument} Snapshot */
 
@@ -174,6 +175,7 @@ export function characterFiles(dialog) {
   file.accept = ".json,application/json";
   label.append(file);
   const body = element("div");
+  body.dataset.localTextDraft = "";
   const newDraft = action("Start a new draft", () => {
     replaceDraft(starterDraft(player), "New creation draft ready.");
   });
@@ -181,6 +183,7 @@ export function characterFiles(dialog) {
   tools.append(label, newDraft, returnDraft);
   target.append(tools, body);
   let player, draft, baseline, snapshot, discordUserId, mode = "draft";
+  let draftId = "new";
   let selection = 0;
 
   function showStatus(message) {
@@ -188,9 +191,13 @@ export function characterFiles(dialog) {
     status.hidden = !message;
   }
 
-  function replaceDraft(next, message) {
+  function replaceDraft(next, message, id = "new") {
     const replace = () => {
+      if (id === "new" && draftId === "new") {
+        for (const control of body.querySelectorAll("input,textarea")) discardTextDraft(control);
+      }
       draft = next;
+      draftId = id;
       baseline = JSON.stringify(draft);
       mode = "draft";
       showStatus(message);
@@ -208,6 +215,7 @@ export function characterFiles(dialog) {
   function show() {
     returnDraft.hidden = mode === "draft" || !draft;
     if (mode === "draft") {
+      draftScope(body,"character-json",draftId);
       renderDraft(body, draft, download);
       return;
     }
@@ -242,7 +250,10 @@ export function characterFiles(dialog) {
       catch { throw new Error("This character file is not valid UTF-8."); }
       const document = decodeDocument(content);
       if (document.format === DRAFT_FORMAT) {
-        replaceDraft(document, "Creation draft loaded. Changes stay in this editor until you export.");
+        const hash = await crypto.subtle.digest("SHA-256",bytes);
+        if (pending !== selection) return;
+        const id = Array.from(new Uint8Array(hash),octet => octet.toString(16).padStart(2,"0")).join("");
+        replaceDraft(document, "Creation draft loaded. Export to keep a portable copy.", id);
         return;
       }
       if (document.audience === "owner") {
@@ -268,6 +279,8 @@ export function characterFiles(dialog) {
       if (discordUserId !== verifiedDiscordId) {
         ++selection;
         discordUserId = verifiedDiscordId;
+        draft = undefined;
+        draftId = "new";
         if (snapshot?.audience === "owner" && snapshot.owner_id !== discordUserId) {
           snapshot = undefined;
           mode = "draft";

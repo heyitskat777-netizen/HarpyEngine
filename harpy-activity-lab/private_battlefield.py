@@ -290,6 +290,7 @@ class PrivateBattlefield(Battlefield):
                 )
         return {
             "handler": handler,
+            "scene_id": scene["id"] if scene else None,
             "has_world": state.world is not None,
             "gorgon_types": GORGON_TYPES if handler and not state.world else (),
             "can_open": handler and not paused and (not scene or not joined),

@@ -1,4 +1,5 @@
 import {recordStatus} from "/popup-ui.js";
+import {draftScope} from "/text-drafts.js";
 
 const corePath = "/api/campaign-opening/core-setup";
 const rulingPath = "/api/campaign-opening/intake-rulings";
@@ -114,12 +115,12 @@ export function intakeUI(read, write, element, dialog, refresh, scope, viewer) {
   }
 
   function coreFacts(contents, feedback, record, done) {
-    const form = element("form");
+    const form = draftScope(element("form"),"core-registration",record.id,"");
     const preset = control(form, "preset", "Recovered Harpy profile", {
       options:[["","Custom"], ...Object.entries(corePresets).map(([id, entry]) => [id,entry.label])],
       required:false,
     });
-    form.append(element("p", "Selecting a profile or Custom replaces any unsaved edits."));
+    form.append(element("p", "Each recovery profile and Custom has its own draft."));
     const assessment = element("p");
     assessment.setAttribute("role", "status");
     assessment.hidden = true;
@@ -170,6 +171,7 @@ export function intakeUI(read, write, element, dialog, refresh, scope, viewer) {
       return value ? "yes" : "no";
     }
     preset.addEventListener("change", () => {
+      draftScope(form,"core-registration",record.id,preset.value);
       const selected = corePresets[preset.value];
       appearance.value = selected?.appearance ?? "";
       heat.value = selected?.heat ?? "";
@@ -263,7 +265,7 @@ export function intakeUI(read, write, element, dialog, refresh, scope, viewer) {
             existing.append(element("li", item.name + " · " + item.description + (item.damaged ? " · Damaged" : "")));
           }
           if (existing.children.length) contents.append(existing);
-          const form = element("form");
+          const form = draftScope(element("form"),"core-source-ruling",recordId);
           contents.append(form);
           control(form, "approve", "Source ruling", {
             options:[["","Select…"],["yes","Approve actual Core facts"],["no","Decline this filing"]],
@@ -329,7 +331,7 @@ export function intakeUI(read, write, element, dialog, refresh, scope, viewer) {
         addAction(record, "File Status ruling", opener => {
           const popup = dialog("Princess starting Status", opener);
           popup.contents.classList.add("terminal-panel","intake-record");
-          const form = element("form");
+          const form = draftScope(element("form"),"princess-status",pilot.id);
           popup.contents.append(element("h3",pilot.callsign),
             element("p","The Cadre has one Ace. Authorize this pilot to enroll at its assigned Status."),form);
           control(form,"reason","Reason for exception",{multiline:true,maxLength:500});
