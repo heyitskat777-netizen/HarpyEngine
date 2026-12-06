@@ -246,12 +246,10 @@
             <button id="facilitator-plan-file" type="button" aria-haspopup="dialog">Campaign plan</button>
             <button id="facilitator-ai-review" type="button" hidden>Review Handler and Director Plays</button>
             <button id="facilitator-handler-setup" type="button" aria-haspopup="dialog" hidden>Handler character sheet</button>
-            <button id="facilitator-speech" type="button" aria-haspopup="dialog">Impersonate</button>
             <button data-scene-work type="button" aria-haspopup="dialog">Scene briefs and Handler replies</button>
             <button id="facilitator-scene-updates" type="button" aria-haspopup="dialog" hidden>Daily scene updates</button>
             <button id="facilitator-dossiers-link" type="button">Campaign dossiers</button>
           </div>
-          <p id="facilitator-speech-status" class="record-caption" role="status" hidden></p>
         </section>
         <section id="facilitator-dossiers" aria-labelledby="facilitator-dossiers-title" hidden>
           <h3 id="facilitator-dossiers-title" tabindex="-1">Campaign dossiers</h3>
@@ -520,7 +518,7 @@ function startupFailed(error) {
   status.textContent = "Personnel terminal unavailable. " + (error?.message ?? "Reload the terminal to retry.");
   retryActivity.hidden = false;
 }
-const [{createEnrollment, renderPlayerSetup, renderScenePlays, renderOffDuty, renderHandlerPlaybook, renderHandlerSceneChoices, renderHandlerPunishments, renderVoidOperations, punishmentActions, renderPilotBondSetup, renderLiveBondMail, renderEnrollmentChoices, startingBondStatus}, {foundationUI, playName, decisionName, focusDecision, renderRecordMetadata}, {tacticalUI}, {communicationsUI}, {artworkUI}, {mailSpool}, {renderMissions, missionStatus}] = await Promise.all([
+const [{createEnrollment, renderPlayerSetup, renderScenePlays, renderPortrayedPlay, renderOffDuty, renderHandlerPlaybook, renderHandlerSceneChoices, renderHandlerPunishments, renderVoidOperations, punishmentActions, renderPilotBondSetup, renderLiveBondMail, renderEnrollmentChoices, startingBondStatus}, {foundationUI, playName, decisionName, focusDecision, renderRecordMetadata}, {tacticalUI}, {communicationsUI}, {artworkUI}, {mailSpool}, {renderMissions, missionStatus}] = await Promise.all([
   import("/player-setup.js"),
   import("/foundation-ui.js"),
   import("/battlefield-ui.js"),
@@ -831,6 +829,7 @@ const ui = foundationUI(sendRecord, readTranscript, open => {
     openSceneWork,
     askHandler,
     saveSceneRead,
+    impersonate:openScenePortrayal,
   });
 const inbox = document.getElementById("inbox");
 const activityHeader = inbox.closest(".activity-header");
@@ -891,7 +890,6 @@ const facilitatorAIReview = document.getElementById("facilitator-ai-review");
 const facilitatorSceneUpdates = document.getElementById("facilitator-scene-updates");
 const facilitatorHandlerSetup = document.getElementById("facilitator-handler-setup");
 const handlerEnrollmentTrigger = document.getElementById("handler-enrollment-trigger");
-const facilitatorSpeech = document.getElementById("facilitator-speech");
 const handlerSpeech = document.getElementById("handler-speech");
 const campaignFacilitators = document.getElementById("campaign-facilitators");
 let refreshReviewedScenes;
@@ -955,7 +953,6 @@ document.getElementById("facilitator-dossiers-link").addEventListener("click", (
   heading.focus({preventScroll:true});
   heading.scrollIntoView({block:"start"});
 });
-facilitatorSpeech.addEventListener("click", () => openScenePortrayal(facilitatorSpeech));
 handlerSpeech.addEventListener("click", () => openHandlerSpeech(null, handlerSpeech));
 campaignFacilitators.addEventListener("click", () => openCampaignFacilitators(campaignFacilitators));
 const reviewStatus = {
@@ -1116,85 +1113,191 @@ async function openCampaignFacilitators(opener) {
   }
 }
 
-async function openScenePortrayal(opener) {
+async function openScenePortrayal(room, opener, plays = false) {
   const path = "/api/activity/impersonate";
-  const {dialog, contents, feedback} = reviewDialog("Impersonate", opener);
-  dialog.id = "facilitator-impersonation";
-  const confirmation = document.getElementById("facilitator-speech-status");
-  confirmation.hidden = true;
+  const query = "?room=" + encodeURIComponent(room.id);
+  const title = plays ? "Impersonate (Plays)" : "Impersonate";
+  const {dialog, contents, feedback} = reviewDialog(title, opener);
+  dialog.id = "scene-impersonation";
   contents.className = "terminal-panel facilitator-review-panel";
-  contents.append(reviewTerminalLine("Scene communications", "FACILITATOR CLEARANCE"));
+  contents.append(reviewTerminalLine(plays ? "Scene Plays" : "Scene communications", "FACILITATOR CLEARANCE"));
+  const scene = reviewElement("dl");
+  scene.className = "record-caption";
+  const sceneLabel = reviewElement("dt", "Scene");
+  scene.append(sceneLabel, reviewElement("dd", room.name));
+  contents.append(scene);
   try {
-    const {rooms} = await activityFetch(path).then(responseData);
+    const {characters} = await activityFetch(path + query).then(responseData);
     if (!dialog.open) return;
-    if (!rooms.length) {
-      feedback.textContent = "No open scenes are available.";
+    const pilots = characters.filter(item => item.kind === "AI Pilot");
+    if (!pilots.length) {
+      feedback.textContent = "No active AI pilots are available.";
       return;
     }
-    const form = reviewElement("form");
-    const scene = reviewField(form, "Scene", reviewElement("select"));
-    scene.setAttribute("aria-label", "Scene");
-    reviewOptions(scene, [["", "Choose a scene"], ...rooms.map(({id, name}) => [id, name])]);
+    const form = reviewElement(plays ? "div" : "form");
     const character = reviewField(form, "AI Pilot", reviewElement("select"));
     character.setAttribute("aria-label", "AI Pilot");
-    const message = reviewField(form, "Dialogue or narration", reviewElement("textarea"));
-    for (const field of [scene, character, message]) {
-      field.required = true;
-      field.parentElement.className = "field";
+    character.parentElement.className = "field";
+    character.required = true;
+    reviewOptions(character, [["", "Choose an AI Pilot"], ...pilots.map(({id, name}) => [id, name])]);
+    contents.append(form);
+    feedback.textContent = "";
+    character.focus();
+    if (plays) {
+      scenePortrayalPlays(path + "/plays", room, dialog, contents, character, feedback);
+      return;
     }
-    character.disabled = true;
+    const message = reviewField(form, "Dialogue or narration", reviewElement("textarea"));
+    message.required = true;
+    message.parentElement.className = "field";
     message.disabled = true;
     message.rows = 4;
     message.maxLength = 1200;
     const submit = saveReview(form, "File transmission", path, () => ({
-      room:scene.value, character:character.value, text:message.value,
+      room:room.id, character:character.value, text:message.value,
     }), feedback, () => {
       dialog.close();
-      confirmation.textContent = "Scene transmission filed.";
-      confirmation.hidden = false;
+      const status = opener.closest("form")?.querySelector(".scene-composer-status");
+      if (status) status.textContent = "Scene transmission filed.";
       refreshScene().catch(() => {});
     });
     submit.disabled = true;
     submit.className = "primary";
-    contents.append(form);
-    reviewOptions(character, [["", "Choose a scene first"]]);
-    feedback.textContent = "The transcript records who filed the portrayal.";
-
     character.addEventListener("change", () => {
       message.value = "";
       message.disabled = !character.value;
       submit.disabled = !character.value;
-      if (character.value) {
-        draftScope(form, "scene-portrayal", scene.value, character.value);
-        feedback.textContent = "The transcript records who filed the portrayal.";
-      }
-    });
-    let selection = 0;
-    scene.addEventListener("change", async () => {
-      const request = ++selection;
-      const room = scene.value;
-      reviewOptions(character, [["", room ? "Retrieving AI pilots…" : "Choose a scene first"]]);
-      character.disabled = true;
-      message.value = "";
-      message.disabled = true;
-      submit.disabled = true;
-      if (!room) return;
-      try {
-        const {characters} = await activityFetch(path + "?room=" + encodeURIComponent(room)).then(responseData);
-        if (!dialog.open || selection !== request) return;
-        const pilots = characters.filter(item => item.kind === "AI Pilot");
-        reviewOptions(character, [["", "Choose an AI Pilot"], ...pilots.map(({id, name}) => [id, name])]);
-        character.disabled = !pilots.length;
-        feedback.textContent = pilots.length ? "Select an AI pilot for the transmission." : "No active AI pilots are available.";
-      } catch (error) {
-        if (!dialog.open || selection !== request) return;
-        reviewOptions(character, [["", "AI pilots unavailable"]]);
-        feedback.textContent = error.message;
-      }
+      if (character.value) draftScope(form, "scene-portrayal", room.id, character.value);
     });
   } catch (error) {
-    feedback.textContent = error.message;
+    if (dialog.open) feedback.textContent = error.message;
   }
+}
+
+function scenePortrayalPlays(path, room, dialog, contents, character, feedback) {
+  const fields = reviewElement("section");
+  contents.append(fields);
+  let request = 0;
+  let pending = false;
+  let intent;
+
+  function button(label, action) {
+    const node = reviewElement("button", label);
+    node.type = "button";
+    node.addEventListener("click", action);
+    return node;
+  }
+
+  async function save(step, data, selected) {
+    if (pending || !dialog.open) return;
+    const body = JSON.stringify({room:room.id, character:character.value, step, data});
+    if (intent?.body !== body) intent = {body, key:crypto.randomUUID()};
+    const active = dialog.contains(document.activeElement) ? document.activeElement : null;
+    pending = true;
+    character.disabled = true;
+    if (active?.matches("button")) active.disabled = true;
+    feedback.textContent = "Filing Play record…";
+    try {
+      await activityFetch(path, {method:"POST", body,
+        headers:{"Content-Type":"application/json", "Idempotency-Key":intent.key},
+        draftConfirm:draftReceipt(JSON.stringify(data), fields),
+      }).then(responseData);
+      intent = undefined;
+      refreshScene().catch(() => {});
+      if (dialog.open) await load(selected, "Play record filed.");
+    } catch (error) {
+      if (dialog.open) feedback.textContent = error.message;
+    } finally {
+      pending = false;
+      character.disabled = false;
+      if (active?.matches("button")) active.disabled = false;
+    }
+  }
+
+  async function load(selected, message = "") {
+    const selection = ++request;
+    fields.replaceChildren();
+    const actor = character.value;
+    feedback.textContent = actor ? "Retrieving Play eligibility…" : "";
+    if (!actor) return;
+    const query = new URLSearchParams({room:room.id, character:actor});
+    try {
+      const {pilot, scene} = await activityFetch(path + "?" + query).then(responseData);
+      if (!dialog.open || request !== selection) return;
+      feedback.textContent = message;
+      const acting = reviewElement("p", "Acting as " + pilot);
+      acting.className = "eyebrow";
+      if (!scene?.joined) {
+        const enter = button("Enter scene as " + pilot, () => save("enter-scene", {}, null));
+        enter.className = "primary";
+        fields.append(acting, enter);
+        return;
+      }
+      const actions = new Map();
+      const specialists = scene.specialist_work.filter(card => card.action);
+      const specialized = new Set(specialists.flatMap(card => (card.operations ?? []).map(form => form.id)));
+      const plays = [...scene.plays];
+      if (scene.options.flirt_followthrough?.can_start || scene.options.flirt_followthrough?.current) {
+        plays.push({id:"flirt_followthrough", label:"Flirt follow-through"});
+      }
+      for (const play of plays) {
+        const record = play.id === "keep_your_head" ? scene.keep : scene.options[play.id];
+        if (!record && specialized.has(play.id)) continue;
+        const ready = record?.can_start && !play.blocked;
+        const owned = record?.choices?.some(choice => choice.role === "pilot");
+        const waiting = record?.waiting && record?.current;
+        actions.set(play.id, {
+          label:play.label ?? playName(play.id),
+          reason:ready || owned || waiting ? "" : record?.reason ?? play.reference_reason ??
+            (play.destination === "battlefield" ? "This Play uses Battlefield controls."
+              : "No Play form is available in this scene."),
+          show:(form, send) => renderPortrayedPlay(form, play, {...record, can_start:ready}, send),
+        });
+      }
+      for (const card of specialists) {
+        actions.set("specialist:" + card.id, {
+          label:card.instruction,
+          show:(form, send) => renderHandlerPunishments(form, [card], send,
+            card.action === "scene_orders" ? "scene-orders" : "scene-specialist"),
+        });
+      }
+
+      const list = reviewElement("div");
+      list.className = "record-list";
+      function open(id) {
+        const work = actions.get(id);
+        const form = draftScope(reviewElement("section"), "impersonate-play", room.id, actor, id);
+        const back = button("Back to Plays", () => {
+          fields.replaceChildren(acting, list);
+          list.querySelector('[data-portrayed-play="' + CSS.escape(id) + '"]')?.focus();
+        });
+        const controls = reviewElement("div");
+        controls.className = "actions";
+        controls.append(back, button("Refresh Play", () => load(id)));
+        work.show(form, (step, data) => save(step, data, id));
+        fields.replaceChildren(acting, controls, reviewElement("h3", work.label), form);
+        (form.querySelector("input,select,textarea,button") ?? back).focus();
+      }
+      for (const [id, work] of actions) {
+        const row = reviewElement("div");
+        row.className = "record-card";
+        if (work.reason) {
+          row.append(reviewElement("strong", work.label), reviewElement("p", work.reason));
+        } else {
+          const control = button(work.label, () => open(id));
+          control.dataset.portrayedPlay = id;
+          row.append(control);
+        }
+        list.append(row);
+      }
+      if (!actions.size) list.append(reviewElement("p", "No Plays are available in this scene."));
+      if (selected && actions.has(selected) && !actions.get(selected).reason) open(selected);
+      else fields.replaceChildren(acting, list);
+    } catch (error) {
+      if (dialog.open && request === selection) feedback.textContent = error.message;
+    }
+  }
+  character.addEventListener("change", () => load());
 }
 
 const sceneUpdateSettings = "/api/activity/scene-updates";
@@ -2218,7 +2321,7 @@ async function activityFetch(path, {background = false, draftConfirm, ...options
   if (pilotPerspective && /^\/api\/(?:player-setup(?:\/|$)|rooms\/[^/]+\/transcript$)/.test(target.pathname)) {
     target.searchParams.set("perspective", "pilot");
   }
-  if (operatorPerspective && /^\/api\/(?:player-setup|battlefield|mission-offers|mission-desk|specialist-work|campaign-opening\/intake-rulings)(?:\/|$)/.test(target.pathname)) {
+  if (operatorPerspective && /^\/api\/(?:player-setup|battlefield|mission-offers|mission-desk|specialist-work|activity\/impersonate|campaign-opening\/intake-rulings)(?:\/|$)/.test(target.pathname)) {
     target.searchParams.set("perspective", "handler");
   }
   if (campaignId !== "default" && !/^\/api\/(?:activity\/config|campaigns|discord\/)/.test(path)) {
@@ -2677,10 +2780,8 @@ async function refreshScene({roleChange = false, room, background = false} = {})
   document.getElementById("facilitator-tools").hidden = !player.can_review_dossiers;
   facilitatorAIReview.hidden = !(player.can_review_ai_scenes ?? player.can_review_dossiers) || !refreshReviewedScenes;
   facilitatorSceneUpdates.hidden = !player.can_configure_scene_updates;
-  facilitatorSpeech.hidden = !player.can_impersonate;
-  if (!player.can_impersonate) document.getElementById("facilitator-impersonation")?.close();
+  if (!player.can_impersonate) document.getElementById("scene-impersonation")?.close();
   campaignFacilitators.hidden = !player.can_manage_facilitators;
-  if (reviewContextChanged) document.getElementById("facilitator-speech-status").hidden = true;
   handlerSpeech.hidden = player.stage !== "handler" || !player.handler_speech_rooms?.length;
   document.querySelector("#handler-desk [data-scene-work]").hidden = player.stage !== "handler" || !campaignSwitcher;
   document.getElementById("facilitator-dossiers").hidden = !player.can_review_dossiers;

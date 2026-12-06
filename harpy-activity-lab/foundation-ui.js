@@ -1368,6 +1368,11 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
         const ask = dialogButton("Ask Handler", () => roleActions.askHandler(roomId, handlerSources, ask));
         actions.append(ask);
       }
+      const portray = dialogButton("Impersonate", () => roleActions.impersonate(room, portray));
+      const playAs = dialogButton("Impersonate (Plays)", () => roleActions.impersonate(room, playAs, true));
+      portray.dataset.sceneImpersonation = "dialogue";
+      playAs.dataset.sceneImpersonation = "plays";
+      actions.append(portray, playAs);
       actions.append(submit);
       form.append(element("p", "Acting as " + identity, "eyebrow"), label, mode, actions);
       submit.disabled = draft.pending;
@@ -1415,6 +1420,10 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       });
       composer.replaceChildren(...(archived || (handler || introduction) && !room.can_post ? [] : [form]));
       panel.replaceChildren(opening, element("h3", "Scene transcript"), history);
+    }
+    for (const control of composer.querySelectorAll("[data-scene-impersonation]")) {
+      control.hidden = !player.can_impersonate || !room.joined || archived ||
+        (introduction && control.dataset.sceneImpersonation === "plays");
     }
     refreshTranscript(roomId, isNew).catch(() => {
       if (transcriptRoom !== roomId) return;
@@ -1533,7 +1542,9 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const author = element("div", undefined, "dialogue-author");
     const mark = element("i", undefined, "insignia notice-insignia");
     mark.setAttribute("aria-hidden", "true");
-    author.append(mark, transcriptHeading("HARPYENGINE · BOT", date));
+    const heading = transcriptHeading("HARPYENGINE · BOT", date);
+    if (receipt.filed_by) heading.append(element("span", "Filed by " + receipt.filed_by));
+    author.append(mark, heading);
     const header = element("header", undefined, "stamped-row");
     const actionable = !transcriptArchived && choices.length > 0;
     const waiting = !transcriptArchived && receipt.waiting_on?.length

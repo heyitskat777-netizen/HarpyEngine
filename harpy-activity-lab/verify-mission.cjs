@@ -2916,13 +2916,15 @@ async function mainTest() {
       return;
     }
     if (campaignSetupMobileCheck) {
-      const {page, view} = await openPilot(browser, server, "invited", false, undefined, "888888888888888891");
+      const subject = facilitatorImpersonationCheck ? "handler" : "invited";
+      const {page, view} = await openPilot(browser, server, subject, false, undefined, "888888888888888891");
       const closeEnrollment = view.getByRole("button", {name:"Close pilot enrollment", exact:true});
       if (await closeEnrollment.isVisible()) await closeEnrollment.click();
       const closeInbox = view.getByRole("button", {name:"Close inbox", exact:true});
       if (await closeInbox.isVisible()) await closeInbox.click();
       if (facilitatorImpersonationCheck) {
         const actor = randomUUID();
+        const reserve = randomUUID();
         const members = [discordUsers.other, discordUsers.handler];
         await page.route(/\/api\/player-setup(?:\?.*)?$/, async route => {
           const input = route.request();
@@ -2931,8 +2933,14 @@ async function mainTest() {
             headers:{Authorization:input.headers().authorization},
           });
           assert.equal(response.status, 200);
-          return route.fulfill({json:{...await response.json(),
+          const player = await response.json();
+          return route.fulfill({json:{...player,
             can_impersonate:true, can_review_dossiers:true, can_manage_facilitators:true,
+            directory:{...player.directory, rooms:[{
+              id:"relay", name:"Relay operations", joined:true, can_post:true,
+              handler_joined:true, handler_present:true, kind:"relay",
+              location:"hangar", location_name:"Hangar Deck",
+            }]},
           }});
         });
         await page.route(/\/api\/activity\/impersonate(?:\?.*)?$/, route => {
@@ -2940,13 +2948,34 @@ async function mainTest() {
             assert.deepEqual(route.request().postDataJSON(), {room:"relay", character:actor, text:"Hold position at the relay."});
             return route.fulfill({json:{entry:1}});
           }
-          return route.fulfill({json:new URL(route.request().url()).searchParams.has("room") ? {
+          assert.equal(new URL(route.request().url()).searchParams.get("room"), "relay");
+          return route.fulfill({json:{
             characters:[
               {id:actor, name:"RELAY TEST", kind:"AI Pilot"},
+              {id:reserve, name:"RESERVE", kind:"AI Pilot"},
               {id:randomUUID(), name:"Relay Handler", kind:"Handler"},
               {id:randomUUID(), name:"Relay Operator", kind:"Pilot"},
             ],
-          } : {rooms:[{id:"relay", name:"Relay operations"}]}});
+          }});
+        });
+        let filedPlay = false;
+        await page.route(url => url.pathname === "/api/activity/impersonate/plays", route => {
+          if (route.request().method() === "POST") {
+            assert.deepEqual(route.request().postDataJSON(), {
+              room:"relay", character:actor, step:"keep-start",
+              data:{context:"Endure the synthetic feedback.", confirmed:true, character_revision:9},
+            });
+            filedPlay = true;
+            return route.fulfill({json:{action_id:randomUUID(), state:"locking"}});
+          }
+          const selected = new URL(route.request().url()).searchParams.get("character");
+          const can_start = selected === actor && !filedPlay;
+          const keep = {can_start, character_revision:9, choices:[],
+            reason:can_start ? null : "Resolve the current Play first."};
+          return route.fulfill({json:{pilot:selected === actor ? "RELAY TEST" : "RESERVE", scene:{
+            joined:true, keep, options:{}, specialist_work:[],
+            plays:[{id:"keep_your_head", label:"Keep Your Head"}],
+          }}});
         });
         await page.route(/\/api\/activity\/facilitators(?:\?.*)?$/, route => {
           if (route.request().method() === "POST") {
@@ -2962,16 +2991,22 @@ async function mainTest() {
         const folders = view.getByRole("navigation", {name:"Campaign folders"});
         await folders.getByRole("button", {name:"Facilitator", exact:true}).click();
         const desk = view.locator('[data-pane="dossiers"]');
-        const impersonate = desk.getByRole("button", {name:"Impersonate", exact:true});
+        assert.equal(await desk.getByRole("button", {name:"Impersonate", exact:true}).count(), 0);
+        await folders.getByRole("button", {name:"Scenes", exact:true}).click();
+        await view.getByRole("button", {name:"Open Relay operations", exact:true}).click();
+        const composer = view.locator("#scene-composer-host");
+        const ownDraft = composer.getByRole("textbox", {name:"Dialogue or narration"});
+        await ownDraft.fill("My own open scene draft.");
+        const impersonate = composer.getByRole("button", {name:"Impersonate", exact:true});
         await impersonate.click();
         const transmission = view.getByRole("dialog", {name:"Impersonate", exact:true});
         const file = transmission.getByRole("button", {name:"File transmission", exact:true});
         await file.waitFor();
         assert.equal(await file.isEnabled(), false);
-        await transmission.getByLabel("Scene", {exact:true}).selectOption("relay");
+        assert(await transmission.getByText("Relay operations", {exact:true}).isVisible());
         const pilot = transmission.getByLabel("AI Pilot", {exact:true});
         await pilot.selectOption({label:"RELAY TEST"});
-        assert.deepEqual(await pilot.getByRole("option").allTextContents(), ["Choose an AI Pilot", "RELAY TEST"]);
+        assert.deepEqual(await pilot.getByRole("option").allTextContents(), ["Choose an AI Pilot", "RELAY TEST", "RESERVE"]);
         await transmission.getByLabel("Dialogue or narration", {exact:true}).fill("Hold position at the relay.");
         const activity = await (await page.locator("iframe").elementHandle()).contentFrame();
         for (const width of [320, 1440]) {
@@ -2981,7 +3016,31 @@ async function mainTest() {
         }
         await file.click();
         await transmission.waitFor({state:"hidden"});
-        await desk.getByText("Scene transmission filed.", {exact:true}).waitFor();
+        await composer.getByText("Scene transmission filed.", {exact:true}).waitFor();
+        assert.equal(await ownDraft.inputValue(), "My own open scene draft.");
+        const playAs = composer.getByRole("button", {name:"Impersonate (Plays)", exact:true});
+        await playAs.click();
+        const play = view.getByRole("dialog", {name:"Impersonate (Plays)", exact:true});
+        const selected = play.getByLabel("AI Pilot", {exact:true});
+        await selected.selectOption(reserve);
+        await play.getByText("Resolve the current Play first.", {exact:true}).waitFor();
+        assert.equal(await play.getByRole("button", {name:"Keep Your Head", exact:true}).count(), 0);
+        await selected.selectOption(actor);
+        await play.getByRole("button", {name:"Keep Your Head", exact:true}).click();
+        assert(await play.getByText("Acting as RELAY TEST", {exact:true}).isVisible());
+        const endurance = play.getByLabel("What are you trying to endure?", {exact:true});
+        await endurance.fill("Endure the synthetic feedback.");
+        for (const width of [320, 1440]) {
+          await page.setViewportSize({width,height:740});
+          await activity.waitForFunction(expected => innerWidth === expected, width);
+          assert(await play.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth + 1));
+        }
+        await play.getByRole("button", {name:"Roll Keep Your Head", exact:true}).click();
+        await play.getByText("Play record filed.", {exact:true}).waitFor();
+        assert(filedPlay);
+        await selected.press("Escape");
+        await play.waitFor({state:"hidden"});
+        assert.equal(await ownDraft.inputValue(), "My own open scene draft.");
         await folders.getByRole("button", {name:"Campaign Setup", exact:true}).click();
         await view.getByRole("button", {name:"Manage facilitators", exact:true}).click();
         const roster = view.getByRole("dialog", {name:"Campaign facilitators", exact:true});
@@ -2995,7 +3054,7 @@ async function mainTest() {
         }
         await roster.getByRole("button", {name:"Save facilitators", exact:true}).click();
         await roster.getByText("Facilitator roster filed.", {exact:true}).waitFor();
-        console.log("Emulated Discord verified scene impersonation and the facilitator roster at mobile and desktop widths.");
+        console.log("Emulated Discord verified in-scene AI dialogue and Play impersonation and the facilitator roster at mobile and desktop widths.");
         return;
       }
       const viewer = discordUsers.invited;

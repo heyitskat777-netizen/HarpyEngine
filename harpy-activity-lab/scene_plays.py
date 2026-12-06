@@ -66,6 +66,7 @@ from girlframe.services.onboarding import WorkflowError
 from girlframe.services.p1_source_pause import require_clear as require_source_clear
 
 PLAY = "keep_your_head"
+PLAY_PORTRAYAL_PREFIX = "activity-impersonate-play:"
 KEEP_PILOT_CHOICES = TAG_DECISIONS | {"actor_keep", RISK_CHOICE}
 KEEP_CHOICES = KEEP_PILOT_CHOICES | {"handler_keep"}
 TAG_REVIEW_CHOICES = {"tag_marker_selection", "actor_tag_selection"}
@@ -685,16 +686,17 @@ class ScenePlays:
         participants = sa.func.json_each(table.c.body_json, "$.participants").table_valued(
             "value", joins_implicitly=True
         )
-        filed = (
-            sa.select(events.c.created_utc)
+        source = (
+            sa.select(events)
             .where(
                 events.c.campaign_id == table.c.campaign_id,
                 sa.func.json_extract(events.c.payload_json, "$.action_id") == table.c.id,
             )
             .order_by(events.c.seq)
             .limit(1)
-            .scalar_subquery()
         )
+        filed = source.with_only_columns(events.c.created_utc).scalar_subquery()
+        filed_key = source.with_only_columns(events.c.command_key).scalar_subquery()
         updated = (
             sa.select(events.c.created_utc)
             .where(
@@ -714,7 +716,12 @@ class ScenePlays:
             )
             rows = (
                 connection.execute(
-                    sa.select(table, filed.label("filed"), updated.label("updated"))
+                    sa.select(
+                        table,
+                        filed.label("filed"),
+                        filed_key.label("filed_key"),
+                        updated.label("updated"),
+                    )
                     .where(
                         table.c.campaign_id == self.game.store.campaign_id,
                         table.c.channel_id.in_(rooms),
@@ -800,6 +807,13 @@ class ScenePlays:
                 if not roll and not result and not pending:
                     continue
                 pilot = state.sheets.get(row["actor_id"])
+                operator = {}
+                if (key := row["filed_key"] or "").startswith(PLAY_PORTRAYAL_PREFIX):
+                    operator_id = key.removeprefix(PLAY_PORTRAYAL_PREFIX).partition(":")[0]
+                    sheet = state.sheets.get(operator_id)
+                    operator["filed_by"] = (
+                        sheet.callsign if sheet else "Facilitator · " + operator_id[-4:]
+                    )
                 receipts.append(
                     {
                         "id": row["id"],
@@ -832,6 +846,7 @@ class ScenePlays:
                         "waiting_on": sorted(waiting.get(row["id"], ()))
                         if view["state"] not in ("complete", "aborted")
                         else [],
+                        **operator,
                     }
                 )
             return receipts
@@ -882,6 +897,15 @@ class ScenePlays:
             lessons = self.scene_lessons(viewer, state, PLAY)
         return {
             "can_start": can_start,
+            "reason": (
+                "A safety pause is active."
+                if paused
+                else "Resolve the current Play first."
+                if locked
+                else "This Play is blocked on your sheet."
+                if blocked
+                else None
+            ),
             "character_revision": character["revision"],
             "current": current,
             "history": history,
