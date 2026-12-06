@@ -27,7 +27,8 @@ const inboxFoldersCheck = process.argv.includes("--inbox-folders-check");
 const handlerProposalCheck = process.argv.includes("--handler-proposal-check");
 const sharedEnrollmentCheck = process.argv.includes("--shared-enrollment-check");
 const facilitatorImpersonationCheck = process.argv.includes("--facilitator-impersonation-check");
-const campaignSetupMobileCheck = handlerProposalCheck || sharedEnrollmentCheck || facilitatorImpersonationCheck || process.argv.includes("--campaign-setup-mobile-check");
+const campaignProgressCheck = process.argv.includes("--campaign-setup-progress-check");
+const campaignSetupMobileCheck = handlerProposalCheck || sharedEnrollmentCheck || facilitatorImpersonationCheck || campaignProgressCheck || process.argv.includes("--campaign-setup-mobile-check");
 const responsiveHudCheck = process.argv.includes("--responsive-hud-check");
 const playRailCheck = process.argv.includes("--play-rail-check");
 const rosterBattlefieldCheck = process.argv.includes("--private-battlefield-check");
@@ -3015,6 +3016,14 @@ async function mainTest() {
         status_locked:true, difficulty:"normal", difficulty_options:{normal:"Use campaign rules.", hard:"Brief one extra obstacle."},
         handler_controller:picker,
       };
+      if (campaignProgressCheck) Object.assign(state, {
+        shared_campaign_setup:true, members:[], in_group:false, can_edit_plan:false,
+        setup_progress:{
+          group_filed:false, handler_ready:false, plan:"unfiled",
+          pilot_sheets:{required:0, attached:0}, ai_sheets:{registered:0, active:0},
+          introduction:"unopened", can_attach_sheet:false,
+        },
+      });
       const pilotId = "9000000000000000001";
       const placement = {owner:pilotId, character_revision:1, callsign:"FEAR", setup_revision:6};
       if (sharedEnrollmentCheck) Object.assign(state, {
@@ -3050,7 +3059,7 @@ async function mainTest() {
       });
       await page.route(/\/api\/activity\/ai-setup(?:\?.*)?$/, route => route.fulfill({json:{
         campaign_id:"00000000-0000-4000-8000-000000000123", setup_preview:true,
-        configured:true, handler_model:"gpt-6.1-sol", ai_on:false,
+        configured:!campaignProgressCheck, handler_model:"gpt-6.1-sol", ai_on:false,
       }}));
       const reviewedScene = randomUUID();
       await page.route(/\/api\/activity\/review-scenes(?:\?.*)?$/, route => route.fulfill({json:{
@@ -3073,6 +3082,114 @@ async function mainTest() {
       });
       await view.getByRole("button", {name:"Campaign Setup", exact:true}).click();
       const pane = view.locator('[data-pane="campaign-setup"]');
+      if (campaignProgressCheck) {
+        const progress = pane.getByRole("region", {name:"Campaign setup progress"});
+        const heading = (name) => progress.getByRole("heading", {name, exact:true});
+        const files = pane.locator(".campaign-setup-section > .setup-disclosure[open]");
+        const opened = () => files.evaluateAll(nodes => nodes.map(node => node.parentElement.id));
+        const links = pane.getByRole("navigation", {name:"Jump to campaign setup section"});
+        const sheet = pane.locator("#campaign-setup-sheets");
+        const plan = pane.locator("#campaign-setup-plan");
+        const activity = await (await page.locator("iframe").elementHandle()).contentFrame();
+        const refresh = async () => {
+          const previous = await progress.locator("h3").elementHandle();
+          await pane.getByRole("button", {name:"Refresh campaign setup", exact:true}).click();
+          await activity.waitForFunction(node => !node.isConnected, previous);
+        };
+        await heading("Session Zero group pending").waitFor();
+        assert.deepEqual(await opened(), ["campaign-setup-session-zero"]);
+        await progress.getByText("0 of 4 complete", {exact:true}).waitFor();
+        await pane.locator("#campaign-setup-ai summary").getByText("Provider setup needed", {exact:true}).waitFor();
+        Object.assign(state, {members, in_group:true, can_edit_plan:true, facilitator:discordUsers.other});
+        state.sheets = {[viewer]:"missing", [discordUsers.other]:"attached"};
+        Object.assign(state.setup_progress, {
+          group_filed:true, handler_ready:true, pilot_sheets:{required:2, attached:1}, ai_sheets:{registered:1, active:0},
+        });
+        await refresh();
+        await heading("Campaign plan pending").waitFor();
+        await progress.getByText("One pilot needs to attach a current sheet.", {exact:true}).waitFor();
+        await progress.getByText("One registered AI pilot is awaiting activation.", {exact:true}).waitFor();
+        assert.deepEqual(await opened(), ["campaign-setup-plan"]);
+        assert.equal(await progress.getByRole("button").count(), 1);
+
+        state.setup_progress.plan = "filed";
+        Object.assign(state, {plan_proposal:randomUUID(), can_approve_plan:false, can_edit_plan:false});
+        await refresh();
+        await heading("Campaign plan awaiting approval").waitFor();
+        await progress.getByText("Waiting for RELAY TWO to approve the campaign plan.", {exact:true}).waitFor();
+        await progress.getByRole("button", {name:"Open Pilot Profile", exact:true}).waitFor();
+        assert.equal(await plan.getByRole("button", {name:"Approve the campaign plan", exact:true}).count(), 0);
+        await links.getByRole("link", {name:"Pilot sheets", exact:true}).click();
+        assert(await sheet.locator("summary").evaluate(summary => summary === document.activeElement));
+        await sheet.getByText("Complete enrollment and file your sheet review from Pilot Profile.", {exact:true}).waitFor();
+        assert.equal(await sheet.getByRole("button", {name:"Attach my current sheet", exact:true}).count(), 0);
+        await sheet.locator("summary").press("Enter");
+        assert.deepEqual(await opened(), ["campaign-setup-plan"]);
+
+        state.facilitator = viewer;
+        state.can_approve_plan = true;
+        await refresh();
+        await progress.getByRole("button", {name:"Review the campaign plan", exact:true}).waitFor();
+        await plan.getByRole("button", {name:"Approve the campaign plan", exact:true}).waitFor();
+        assert.deepEqual(await opened(), ["campaign-setup-plan"]);
+        state.can_approve_plan = false;
+        state.plan_approved = true;
+        Object.assign(state.setup_progress, {plan:"approved", can_attach_sheet:true});
+        await refresh();
+        await heading("Pilot sheets pending").waitFor();
+        await progress.getByRole("button", {name:"Open pilot sheets", exact:true}).click();
+        await sheet.getByRole("button", {name:"Attach my current sheet", exact:true}).waitFor();
+        await links.getByRole("link", {name:"Group worksheet", exact:true}).click();
+        await refresh();
+        await progress.getByText("2 of 4 complete", {exact:true}).waitFor();
+        assert.deepEqual((await opened()).sort(), ["campaign-setup-plan", "campaign-setup-sheets"]);
+        await view.getByRole("button", {name:"Pilot Profile", exact:true}).click();
+        await view.getByRole("button", {name:"Campaign Setup", exact:true}).click();
+        await progress.getByText("2 of 4 complete", {exact:true}).waitFor();
+        assert.deepEqual((await opened()).sort(), ["campaign-setup-plan", "campaign-setup-sheets"]);
+
+        state.sheets[viewer] = "attached";
+        state.direction_on_profile = true;
+        Object.assign(state.setup_progress, {pilot_sheets:{required:2, attached:2}, ai_sheets:{registered:0, active:0}});
+        Object.assign(state, {can_open_introduction:true, intro_scene_flow:true, intro_ai_available:false});
+        await refresh();
+        await heading("Cadre introduction ready").waitFor();
+        await progress.getByText("3 of 4 complete", {exact:true}).waitFor();
+        assert.equal(await progress.getByText("Provider setup needed", {exact:true}).count(), 0);
+        await progress.getByRole("button", {name:"Open introduction setup", exact:true}).click();
+        const preparation = pane.getByRole("button", {name:"Prepare introduction", exact:true});
+        await preparation.click();
+        const dialog = view.getByRole("dialog", {name:"Prepare Cadre introduction", exact:true});
+        await dialog.getByLabel("Handler brief", {exact:true}).waitFor();
+        assert.equal(await dialog.getByRole("button", {name:"Draft with AI Handler", exact:true}).count(), 0);
+        await dialog.press("Escape");
+        await dialog.waitFor({state:"hidden"});
+        const theme = view.getByRole("button", {name:"Toggle light and dark mode", exact:true});
+        for (const width of [320, 390, 1440]) {
+          await page.setViewportSize({width,height:740});
+          await activity.waitForFunction(expected => innerWidth === expected, width);
+          for (const mode of ["dark", "light"]) {
+            if (await activity.locator("html").getAttribute("data-theme") !== mode) await theme.click();
+            assert(await pane.evaluate(node => node.scrollWidth <= node.clientWidth + 1), "Campaign Setup overflows at " + width + " in " + mode);
+            assert(await pane.locator("#campaign-setup-intro summary").evaluate(node => node.getBoundingClientRect().height >= 44));
+            if (process.env.HARPY_CAMPAIGN_SETUP_CAPTURE && [390,1440].includes(width) && mode === "dark") {
+              await progress.evaluate(node => node.scrollIntoView({block:"start"}));
+              await page.locator("iframe").screenshot({path:process.env.HARPY_CAMPAIGN_SETUP_CAPTURE + "-" + width + ".png"});
+            }
+          }
+        }
+        Object.assign(state, {
+          opening:{first_mission_day:4, introduction:"The cadre reports to its post."},
+          opening_day:4, can_open_introduction:false,
+        });
+        state.setup_progress.introduction = "complete";
+        await refresh();
+        await heading("Campaign ready").waitFor();
+        await progress.getByText("4 of 4 complete", {exact:true}).waitFor();
+        await pane.locator("#campaign-setup-intro summary").getByText("Done", {exact:true}).waitFor();
+        console.log("Emulated Discord verified Campaign Setup stages, permissions, offline introduction, keyboard navigation, and responsive themes.");
+        return;
+      }
       await pane.getByRole("heading", {name:"Session Zero", exact:true}).waitFor();
       if (sharedEnrollmentCheck) {
         await page.setViewportSize({width:320,height:640});
