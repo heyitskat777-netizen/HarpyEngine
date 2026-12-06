@@ -6882,7 +6882,7 @@ class GameService:
                 result = visible_result(action, viewer, result)
             elif result and viewer.user_id not in parties:
                 result = {k: v for k, v in result.items() if k in ("total", "tier")}
-            return {
+            view = {
                 "id": identity,
                 "state": action["state"],
                 "revision": action["revision"],
@@ -6894,6 +6894,11 @@ class GameService:
                 ],
                 "result": result,
             }
+            if viewer.user_id == int(action["actor_id"]) and (
+                reason := action["data"].get("prepared", {}).get("trigger_reason")
+            ):
+                view["trigger_reason"] = reason
+            return view
 
     def rebuild(self) -> int:
         with self.store.transaction() as c:

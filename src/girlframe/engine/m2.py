@@ -445,6 +445,9 @@ class PlayInput(Model):
     prince_exception: str | None = Field(default=None, exclude_if=lambda value: value is None)
     play: str
     context: str = Field(min_length=1, max_length=1200)
+    trigger_reason: str | None = Field(
+        default=None, min_length=1, max_length=500, exclude_if=lambda value: value is None
+    )
     trigger_confirmed: Literal[True]
     heat: int = Field(ge=0)
     dampener_modifier: Literal[2, 3] | None = Field(

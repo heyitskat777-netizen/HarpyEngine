@@ -91,6 +91,11 @@ function input(form, name, label, value, maxLength, required = true) {
   return control;
 }
 
+function explainPlayTrigger(form) {
+  const trigger = input(form, "trigger_reason", "This triggers because…", "", 500);
+  trigger.pattern = ".*\\S.*";
+}
+
 function picks(form, prefix, label, options, selected) {
   for (const index of [0, 1]) {
     const name = prefix + index;
@@ -125,6 +130,7 @@ function rollLabel(play) {
 }
 
 function appendKeepResult(target, play) {
+  if (play.trigger_reason) target.append(element("p", "Trigger · " + play.trigger_reason));
   if (play.result) {
     const receipt = element("section");
     receipt.dataset.keepReceipt = play.id;
@@ -276,10 +282,12 @@ function renderKeep(details, state, send) {
   if (state.can_start) {
     const start = form(details, "Roll Keep Your Head", values => send("keep-start", {
       context: values.get("context"), confirmed: true, character_revision,
+      trigger_reason: values.get("trigger_reason"),
       ...(values.has("heat") ? {heat:Number(values.get("heat"))} : {}),
       ...selectedSceneLessons(values),
     }));
     input(start, "context", "What are you trying to endure?", "", 1200);
+    explainPlayTrigger(start);
     sceneLessonFields(start, state);
   }
   if (current?.receipt) {
@@ -379,6 +387,7 @@ const choiceLabels = {
 };
 
 function appendSceneResult(target, label, play) {
+  if (play.trigger_reason) target.append(element("p", "Trigger · " + play.trigger_reason));
   if (play.receipt) target.append(element("p", rollLabel(play)));
   const result = play.result;
   if (play.state !== "complete" || !result) return;
@@ -398,6 +407,8 @@ function renderSceneAction(details, play, label, state, send) {
   if (choices.length || waiting) details.open = true;
   if (can_start) {
     const proposing = Boolean(state.counterparts);
+    const usesFiledTrigger = proposing || state.sources ||
+      ["defeat", "flirt_followthrough", "reject_tag"].includes(play.id);
     const startLabel = proposing ? "Record conversation trigger"
       : play.id === "flirt_followthrough" ? "Start follow-through"
       : play.id === "reject_tag" ? "Record Tag rejection" : "Roll " + label;
@@ -406,6 +417,7 @@ function renderSceneAction(details, play, label, state, send) {
       send("scene-start", {
         play:play.id, context:state.sources?.find(item => item.id === target)?.label ?? values.get("context"),
         confirmed:true, character_revision, target,
+        ...(values.has("trigger_reason") ? {trigger_reason:values.get("trigger_reason")} : {}),
         ...(values.has("heat") ? {heat:Number(values.get("heat"))} : {}),
         ...(period ? {period} : {}),
         ...selectedSceneLessons(values),
@@ -422,6 +434,7 @@ function renderSceneAction(details, play, label, state, send) {
     }
     if (state.heat_options) offDutySelect(start,"heat","Heat to spend",state.heat_options.map(value => [value,String(value)]),{required:true});
     if (!state.sources) input(start, "context", play.trigger || "Describe the actual trigger", "", 1200);
+    if (!usesFiledTrigger) explainPlayTrigger(start);
     sceneLessonFields(start, state);
   } else if (state.reason) {
     details.append(element("p", state.reason));
