@@ -172,7 +172,7 @@ class ActivityRecords:
                 CREATE TABLE IF NOT EXISTS dialogue (
                     room TEXT NOT NULL, actor INTEGER NOT NULL, callsign TEXT NOT NULL,
                     body TEXT NOT NULL, request_key TEXT NOT NULL UNIQUE, created INTEGER NOT NULL,
-                    author_character TEXT
+                    author_character TEXT, portrayal_json TEXT
                 );
                 CREATE TABLE IF NOT EXISTS scene_reads (
                     actor INTEGER NOT NULL, room TEXT NOT NULL, through INTEGER NOT NULL,
@@ -199,10 +199,11 @@ class ActivityRecords:
                 """
             )
             db.execute("BEGIN IMMEDIATE")
-            if not any(
-                row[1] == "author_character" for row in db.execute("PRAGMA table_info(dialogue)")
-            ):
+            dialogue_columns = {row[1] for row in db.execute("PRAGMA table_info(dialogue)")}
+            if "author_character" not in dialogue_columns:
                 db.execute("ALTER TABLE dialogue ADD COLUMN author_character TEXT")
+            if "portrayal_json" not in dialogue_columns:
+                db.execute("ALTER TABLE dialogue ADD COLUMN portrayal_json TEXT")
             if not any(
                 row[1] == "pilots_json" for row in db.execute("PRAGMA table_info(scene_archives)")
             ):
@@ -236,7 +237,7 @@ class ActivityRecords:
             for room, actor, callsign in db.execute(
                 """SELECT p.room, p.actor,
                           (SELECT d.callsign FROM dialogue d WHERE d.room = p.room AND
-                            d.actor = p.actor
+                            d.actor = p.actor AND d.portrayal_json IS NULL
                            ORDER BY d.rowid DESC LIMIT 1)
                    FROM participants p
                    JOIN scene_archives a ON a.room = p.room AND a.pilots_json IS NULL
@@ -519,14 +520,21 @@ class ActivityRecords:
     def dialogue(db, target, *, limit=75):
         rows = db.execute(
             """SELECT dialogue.rowid AS id, callsign, body, created, artwork.art_id AS portrait,
-                      CASE WHEN author_character IS NULL THEN actor END AS legacy_author
+                      CASE WHEN author_character IS NULL THEN actor END AS legacy_author,
+                      json_extract(portrayal_json, '$.by') AS portrayed_by
                FROM dialogue
                LEFT JOIN artwork ON artwork.subject = author_character AND artwork.kind =
                    CASE WHEN author_character GLOB 'handler:*' THEN 'handler' ELSE 'pilot' END
                WHERE room = ? ORDER BY dialogue.rowid DESC LIMIT ?""",
             (target, limit),
         ).fetchall()
-        return [dict(row) for row in reversed(rows)]
+        entries = []
+        for row in reversed(rows):
+            entry = dict(row)
+            if entry["portrayed_by"] is None:
+                del entry["portrayed_by"]
+            entries.append(entry)
+        return entries
 
     def transcript(self, viewer, target, *, handler_id=None):
         with closing(sqlite3.connect(self.path)) as db:
@@ -551,6 +559,7 @@ class ActivityRecords:
                         row[0]
                         for row in db.execute(
                             """SELECT rowid FROM dialogue WHERE room = ? AND actor = ?
+                               AND portrayal_json IS NULL
                                ORDER BY rowid DESC LIMIT 75""",
                             (target, viewer.user_id),
                         )
@@ -569,17 +578,26 @@ class ActivityRecords:
         if not rows and self._is_introduction(db, target):
             rows = db.execute(
                 f"SELECT {fields}, 'handler' AS voice FROM dialogue d "
-                "WHERE d.room = ? ORDER BY d.rowid LIMIT 1",
+                "WHERE d.room = ? AND d.portrayal_json IS NULL ORDER BY d.rowid LIMIT 1",
                 (target,),
             ).fetchall()
         return [dict(row) for row in rows]
 
     @staticmethod
-    def _append_dialogue(db, actor, key, callsign, room, text, character=None):
+    def _append_dialogue(db, actor, key, callsign, room, text, character=None, *, portrayal=None):
         result = db.execute(
             """INSERT INTO dialogue (room, actor, callsign, body, request_key,
-              created, author_character) VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (room, actor, callsign, text, key, int(time()), character),
+              created, author_character, portrayal_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                room,
+                actor,
+                callsign,
+                text,
+                key,
+                int(time()),
+                character,
+                json.dumps(portrayal) if portrayal is not None else None,
+            ),
         )
         return {"entry": result.lastrowid}
 
@@ -591,6 +609,7 @@ class ActivityRecords:
             rows = db.execute(
                 """WITH recent AS (
                        SELECT d.room, d.rowid AS id, d.callsign, d.created, art.art_id,
+                              json_extract(d.portrayal_json, '$.by') AS portrayed_by,
                               ROW_NUMBER() OVER (PARTITION BY d.room ORDER BY d.rowid
                                 DESC) AS position
                        FROM json_each(?) requested
@@ -603,7 +622,7 @@ class ActivityRecords:
                               THEN 'handler' ELSE 'pilot' END
                        WHERE a.room IS NULL AND (p.actor IS NOT NULL OR (d.room = ? AND ?))
                    )
-                   SELECT room, id, callsign, created, art_id FROM recent
+                   SELECT room, id, callsign, created, art_id, portrayed_by FROM recent
                    WHERE position <= 75 ORDER BY room, id""",
                 (
                     json.dumps(list(dict.fromkeys(room_ids))),
@@ -613,9 +632,10 @@ class ActivityRecords:
                 ),
             ).fetchall()
         scenes = {}
-        for room, identity, callsign, created, portrait in rows:
+        for room, identity, callsign, created, portrait, portrayed_by in rows:
             scenes.setdefault(room, []).append(
                 {"id": identity, "callsign": callsign, "created": created, "portrait": portrait}
+                | ({"portrayed_by": portrayed_by} if portrayed_by is not None else {})
             )
         return scenes
 
@@ -725,7 +745,7 @@ class ActivityRecords:
             for actor, callsign in db.execute(
                 """SELECT d.actor, d.callsign FROM dialogue d
                    JOIN participants p ON p.room = d.room AND p.actor = d.actor
-                   WHERE d.room = ? ORDER BY d.rowid DESC""",
+                   WHERE d.room = ? AND d.portrayal_json IS NULL ORDER BY d.rowid DESC""",
                 (target,),
             ):
                 pilots.setdefault(str(actor), callsign)

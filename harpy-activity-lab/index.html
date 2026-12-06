@@ -218,6 +218,7 @@
         <a href="#campaign-setup-plan">Group worksheet</a>
         <a href="#campaign-setup-ai">AI setup</a>
       </nav>
+      <button id="campaign-facilitators" type="button" aria-haspopup="dialog" hidden>Manage facilitators</button>
       <div id="campaign-setup-panels"></div>
     </section>
     <section data-pane="dossiers" class="record-card" aria-labelledby="dossier-page-title" hidden>
@@ -242,12 +243,12 @@
             <button id="facilitator-plan-file" type="button" aria-haspopup="dialog">Campaign plan</button>
             <button id="facilitator-ai-review" type="button" hidden>Review Handler and Director Plays</button>
             <button id="facilitator-handler-setup" type="button" aria-haspopup="dialog" hidden>Handler character sheet</button>
-            <button id="facilitator-speech" type="button" aria-haspopup="dialog" aria-describedby="facilitator-speech-status">Speak as Handler</button>
+            <button id="facilitator-speech" type="button" aria-haspopup="dialog">IMPERSONATE</button>
             <button data-scene-work type="button" aria-haspopup="dialog">Scene briefs and Handler replies</button>
             <button id="facilitator-scene-updates" type="button" aria-haspopup="dialog" hidden>Daily scene updates</button>
             <button id="facilitator-dossiers-link" type="button">Campaign dossiers</button>
           </div>
-          <p id="facilitator-speech-status" class="record-caption" hidden>Join a scene or open a review shared with you to speak as Handler.</p>
+          <p id="facilitator-speech-status" class="record-caption" role="status" hidden></p>
         </section>
         <section id="facilitator-dossiers" aria-labelledby="facilitator-dossiers-title" hidden>
           <h3 id="facilitator-dossiers-title" tabindex="-1">Campaign dossiers</h3>
@@ -889,6 +890,7 @@ const facilitatorHandlerSetup = document.getElementById("facilitator-handler-set
 const handlerEnrollmentTrigger = document.getElementById("handler-enrollment-trigger");
 const facilitatorSpeech = document.getElementById("facilitator-speech");
 const handlerSpeech = document.getElementById("handler-speech");
+const campaignFacilitators = document.getElementById("campaign-facilitators");
 let refreshReviewedScenes;
 let displayedFacilitatorReviews;
 const promptedHandlerEnrollments = new Set();
@@ -950,9 +952,9 @@ document.getElementById("facilitator-dossiers-link").addEventListener("click", (
   heading.focus({preventScroll:true});
   heading.scrollIntoView({block:"start"});
 });
-for (const button of [facilitatorSpeech, handlerSpeech]) {
-  button.addEventListener("click", () => openHandlerSpeech(null, button));
-}
+facilitatorSpeech.addEventListener("click", () => openScenePortrayal(facilitatorSpeech));
+handlerSpeech.addEventListener("click", () => openHandlerSpeech(null, handlerSpeech));
+campaignFacilitators.addEventListener("click", () => openCampaignFacilitators(campaignFacilitators));
 const reviewStatus = {
   configuration_required:"Awaiting facilitator assignment",
   awaiting_ruling:"Awaiting facilitator ruling",
@@ -1066,6 +1068,132 @@ function reviewTerminalLine(label, state) {
   badge.className = "terminal-state";
   line.append(reviewElement("span", "Foundation / " + label), badge);
   return line;
+}
+
+async function openCampaignFacilitators(opener) {
+  const path = "/api/activity/facilitators";
+  const {dialog, contents, feedback} = reviewDialog("Campaign facilitators", opener);
+  contents.className = "terminal-panel facilitator-review-panel";
+  try {
+    const {revision, lead, members} = await activityFetch(path).then(responseData);
+    if (!dialog.open) return;
+    contents.append(reviewTerminalLine("Campaign records", "OWNER CLEARANCE"));
+    if (lead) contents.append(reviewElement("p", "Lead facilitator · " + lead));
+    if (!members.length) {
+      feedback.textContent = "No other campaign members have checked in.";
+      return;
+    }
+    const form = reviewElement("form");
+    const group = reviewElement("fieldset");
+    group.append(reviewElement("legend", "Additional facilitators"));
+    for (const member of members) {
+      const checkbox = reviewElement("input");
+      checkbox.type = "checkbox";
+      checkbox.value = member.id;
+      checkbox.checked = member.selected;
+      const label = reviewElement("label", undefined, "facilitator-roster-member");
+      label.append(checkbox, reviewElement("span", member.name));
+      group.append(label);
+    }
+    form.append(group);
+    const submit = saveReview(form, "Save facilitators", path, () => ({
+      revision,
+      members:Array.from(group.querySelectorAll("input:checked"), checkbox => checkbox.value),
+    }), feedback, () => {
+      feedback.textContent = "Facilitator roster filed.";
+      group.disabled = true;
+      submit.hidden = true;
+      refreshScene().catch(() => {});
+    });
+    submit.className = "primary";
+    contents.append(form);
+    feedback.textContent = "";
+  } catch (error) {
+    feedback.textContent = error.message;
+  }
+}
+
+async function openScenePortrayal(opener) {
+  const path = "/api/activity/impersonate";
+  const {dialog, contents, feedback} = reviewDialog("Impersonate", opener);
+  dialog.id = "facilitator-impersonation";
+  const confirmation = document.getElementById("facilitator-speech-status");
+  confirmation.hidden = true;
+  contents.className = "terminal-panel facilitator-review-panel";
+  contents.append(reviewTerminalLine("Scene communications", "FACILITATOR CLEARANCE"));
+  try {
+    const {rooms} = await activityFetch(path).then(responseData);
+    if (!dialog.open) return;
+    if (!rooms.length) {
+      feedback.textContent = "No open scenes are available.";
+      return;
+    }
+    const form = reviewElement("form");
+    const scene = reviewField(form, "Scene", reviewElement("select"));
+    scene.setAttribute("aria-label", "Scene");
+    reviewOptions(scene, [["", "Choose a scene"], ...rooms.map(({id, name}) => [id, name])]);
+    const character = reviewField(form, "Character", reviewElement("select"));
+    character.setAttribute("aria-label", "Character");
+    const message = reviewField(form, "Dialogue or narration", reviewElement("textarea"));
+    for (const field of [scene, character, message]) {
+      field.required = true;
+      field.parentElement.className = "field";
+    }
+    character.disabled = true;
+    message.disabled = true;
+    message.rows = 4;
+    message.maxLength = 1200;
+    const submit = saveReview(form, "File transmission", path, () => ({
+      room:scene.value, character:character.value, text:message.value,
+    }), feedback, () => {
+      dialog.close();
+      confirmation.textContent = "Scene transmission filed.";
+      confirmation.hidden = false;
+      refreshScene().catch(() => {});
+    });
+    submit.disabled = true;
+    submit.className = "primary";
+    contents.append(form);
+    reviewOptions(character, [["", "Choose a scene first"]]);
+    feedback.textContent = "The transcript records who filed the portrayal.";
+
+    character.addEventListener("change", () => {
+      message.value = "";
+      message.disabled = !character.value;
+      submit.disabled = !character.value;
+      if (character.value) {
+        draftScope(form, "scene-portrayal", scene.value, character.value);
+        feedback.textContent = character.selectedOptions[0].dataset.kind === "Gorgon"
+          ? "Describe the Gorgon’s actions."
+          : "The transcript records who filed the portrayal.";
+      }
+    });
+    let selection = 0;
+    scene.addEventListener("change", async () => {
+      const request = ++selection;
+      const room = scene.value;
+      reviewOptions(character, [["", room ? "Retrieving characters…" : "Choose a scene first"]]);
+      character.disabled = true;
+      message.value = "";
+      message.disabled = true;
+      submit.disabled = true;
+      if (!room) return;
+      try {
+        const {characters} = await activityFetch(path + "?room=" + encodeURIComponent(room)).then(responseData);
+        if (!dialog.open || selection !== request) return;
+        reviewOptions(character, [["", "Choose a character"], ...characters.map(({id, name, kind}) => [id, name + " · " + kind])]);
+        characters.forEach(({kind}, index) => { character.options[index + 1].dataset.kind = kind; });
+        character.disabled = !characters.length;
+        feedback.textContent = characters.length ? "Select a character for the transmission." : "No eligible characters are on file for this scene.";
+      } catch (error) {
+        if (!dialog.open || selection !== request) return;
+        reviewOptions(character, [["", "Characters unavailable"]]);
+        feedback.textContent = error.message;
+      }
+    });
+  } catch (error) {
+    feedback.textContent = error.message;
+  }
 }
 
 const sceneUpdateSettings = "/api/activity/scene-updates";
@@ -2546,10 +2674,12 @@ async function refreshScene({roleChange = false, room, background = false} = {})
   facilitatorPlanRecord.hidden = !player.can_review_plan;
   document.getElementById("facilitator-clearance").textContent = player.can_review_dossiers ? "FACILITATOR ACCESS" : "PLAN SIGN-OFF";
   document.getElementById("facilitator-tools").hidden = !player.can_review_dossiers;
-  facilitatorAIReview.hidden = !player.can_review_dossiers || !refreshReviewedScenes;
+  facilitatorAIReview.hidden = !(player.can_review_ai_scenes ?? player.can_review_dossiers) || !refreshReviewedScenes;
   facilitatorSceneUpdates.hidden = !player.can_configure_scene_updates;
-  facilitatorSpeech.disabled = !player.handler_speech_rooms?.length;
-  document.getElementById("facilitator-speech-status").hidden = !facilitatorSpeech.disabled;
+  facilitatorSpeech.hidden = !player.can_impersonate;
+  if (!player.can_impersonate) document.getElementById("facilitator-impersonation")?.close();
+  campaignFacilitators.hidden = !player.can_manage_facilitators;
+  if (reviewContextChanged) document.getElementById("facilitator-speech-status").hidden = true;
   handlerSpeech.hidden = player.stage !== "handler" || !player.handler_speech_rooms?.length;
   document.querySelector("#handler-desk [data-scene-work]").hidden = player.stage !== "handler" || !campaignSwitcher;
   document.getElementById("facilitator-dossiers").hidden = !player.can_review_dossiers;

@@ -70,7 +70,7 @@ export function handoverSceneRows(player, markers = new Map()) {
     const entries = player.handover_dialogue?.[room.id] ?? [];
     const timeline = [
       ...entries.filter(entry => entryId(entry.id)).map(entry => ({
-        source:{entry:entry.id}, author:entry.callsign, portrait:entry.portrait,
+        source:{entry:entry.id}, author:entry.callsign, portrait:entry.portrait, portrayedBy:entry.portrayed_by,
         time:activityTime(entry.created), unread:entry.id > (saved?.entry ?? 0),
       })),
       ...receipts.map(receipt => ({
@@ -135,6 +135,7 @@ export function createShiftHandover(target, {openScene, artwork, saveRead}) {
     const meta = element("p", room.location, "handover-meta");
     const recent = room.latest;
     if (recent?.author) meta.append(document.createTextNode(" · " + recent.author + (recent.bot ? " · Bot" : "")));
+    if (recent?.portrayedBy) meta.append(document.createTextNode(" · Portrayed by " + recent.portrayedBy));
     if (recent?.time) {
       const date = new Date(recent.time);
       const time = element("time", date.toLocaleString(undefined, {month:"short", day:"numeric", hour:"numeric", minute:"2-digit"}));
