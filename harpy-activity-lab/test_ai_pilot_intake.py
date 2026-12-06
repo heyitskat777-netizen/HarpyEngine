@@ -679,24 +679,25 @@ def test_native_ai_enrollment_and_starting_bonds_survive_restart(tmp_path):
             host,
             SETUP + "/room-create" + query,
             player,
-            {"name": "AI pilot rehearsal", "location": "Hangar Deck"},
+            {"name": "AI pilot rehearsal", "location": "Hangar Deck", "include_handler": True},
         )["room"]
         impersonate = "/api/activity/impersonate" + query
         actors = request(host, impersonate + "&room=" + room, facilitator)["characters"]
-        assert [(row["kind"], row["name"]) for row in actors] == [
-            ("AI Pilot", "WATCH"),
-            ("Pilot", "ECHO"),
-        ]
+        assert [(row["kind"], row["name"]) for row in actors] == [("AI Pilot", "WATCH")]
         transmission = {
             "room": room,
             "character": actors[0]["id"],
             "text": "I will cover the relay.",
         }
         request(host, impersonate, player, transmission, HTTPStatus.CONFLICT)
-        request(host, impersonate, facilitator, transmission)
+        key = "file-ai-portrayal"
+        filed = request(host, impersonate, facilitator, transmission, key=key)
+        assert request(host, impersonate, facilitator, transmission, key=key) == filed
         transcript = f"/api/rooms/{room}/transcript" + query
+        request(host, transcript, facilitator, status=HTTPStatus.FORBIDDEN)
         (portrayal,) = request(host, transcript, player)["entries"]
-        assert portrayal["callsign"] == "WATCH" and portrayal["portrayed_by"]
+        assert portrayal["callsign"] == "WATCH"
+        assert portrayal["portrayed_by"] and portrayal["portrayed_by"] != "WATCH"
 
         original = request(host, SETUP + query, player)["sheet_reset"]["character"]
         remove = ZERO + "-ai-pilot-remove" + query
@@ -718,7 +719,9 @@ def test_native_ai_enrollment_and_starting_bonds_survive_restart(tmp_path):
             assert request(host, remove, facilitator, payload, key=key) == result
         plan = request(host, ZERO + query, facilitator)
         assert plan["plan_approved"] and plan["seats"]["ai_pilots"] == []
-        request(host, impersonate, facilitator, transmission, HTTPStatus.CONFLICT)
+        assert request(host, impersonate + "&room=" + room, facilitator)["characters"] == []
+        request(host, impersonate, facilitator, transmission, HTTPStatus.CONFLICT, key=key)
+        request(host, SETUP + "/room-end" + query, player, {"room": room})
         assert request(host, transcript, player)["entries"] == [portrayal]
         retired = request(
             host,

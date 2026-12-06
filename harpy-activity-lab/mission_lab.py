@@ -3219,7 +3219,7 @@ def serve(
                             or not isinstance(character, str)
                             or str(UUID(character)) != character
                         ):
-                            raise ValueError("Choose a scene and character.")
+                            raise ValueError("Choose a scene and an AI Pilot.")
                         result = ScenePortrayal(
                             setup, SCENE, relay_allowed=not director_room("relay")
                         ).post(viewer, key, room, character, data["text"])
@@ -3228,7 +3228,7 @@ def serve(
                     message = (
                         "Choose current members."
                         if path == FACILITATORS_PATH
-                        else "Choose a scene and character."
+                        else "Choose a scene and an AI Pilot."
                     )
                     self.send_json(HTTPStatus.BAD_REQUEST, {"error": message})
                 except WorkflowError as error:

@@ -3,10 +3,13 @@
 import json
 from http import HTTPStatus
 
+from p2_scene import FACILITATOR_HANDLER_READ
 from test_activity_introduction import attach_sheets, file_handler
 from test_campaign_role_access import CONFIG, request, role_activity
 from test_facilitator_handler_sheet import SETUP, ZERO, prepare_handler_campaign
 from test_handler_pilot_view import login
+
+from girlframe.engine.m3_actor_state import ActorRef
 
 WORK = "/api/activity/scene-work"
 IMPERSONATE = "/api/activity/impersonate"
@@ -26,7 +29,7 @@ def resolve(identity, revision, texts, action="file"):
     return {"id": identity, "revision": revision, "texts": texts, "action": action}
 
 
-def test_appointed_facilitators_can_portray_characters_without_joining(tmp_path):
+def test_appointed_facilitators_can_open_the_ai_pilot_picker_without_joining(tmp_path):
     options = dict(bot_handler=True, session_zero_setup=True)
     with role_activity(tmp_path, **options) as host:
         lead, pilot, query = select_campaign(host)
@@ -72,48 +75,35 @@ def test_appointed_facilitators_can_portray_characters_without_joining(tmp_path)
                 host, IMPERSONATE + query, reviewer
             )["rooms"]
         request(host, transcript, additional, status=HTTPStatus.FORBIDDEN)
-        choices = request(host, IMPERSONATE + query + "&room=" + room, additional)["characters"]
-        assert [(item["kind"], item["name"]) for item in choices] == [
-            ("Handler", "Mara"),
-            ("Pilot", "BOT ONE"),
-        ]
-        handler, human = (item["id"] for item in choices)
-        note = "<crew> Hold at the hatch."
-        payload = {"room": room, "character": handler, "text": note}
         post = IMPERSONATE + query
-        filed = request(host, post, additional, payload, key="portray-handler")
-        assert request(host, post, additional, payload, key="portray-handler") == filed
-        request(
-            host,
-            post,
-            additional,
-            payload | {"character": human},
-            HTTPStatus.CONFLICT,
-            key="portray-handler",
+        picker = post + "&room=" + room
+        assert request(host, picker, additional)["characters"] == []
+        sheet = request(host, "/api/campaign-opening/" + FACILITATOR_HANDLER_READ + query, lead)[
+            "sheet"
+        ]
+        assert sheet["activated"] and sheet["persona_id"]
+        handler = ActorRef(kind="handler", entity=CONFIG.client_id, incarnation=sheet["persona_id"])
+        human = ActorRef(
+            kind="pilot",
+            entity=CONFIG.invited_user_id,
+            incarnation=request(host, SETUP + query, pilot)["sheet_reset"]["character"],
         )
-        request(host, post, lead, payload | {"character": human, "text": "/play"})
-        request(host, transcript, additional, status=HTTPStatus.FORBIDDEN)
-        details = request(host, transcript, pilot)
-        assert [row["callsign"] for row in details["entries"]] == ["Mara", "BOT ONE"]
-        assert details["entries"][0]["body"] == note
-        assert details["entries"][0]["portrayed_by"]
-        assert details["entries"][1]["portrayed_by"] == "BOT ZERO"
-        assert not details.get("reply_sources")
+        for actor in (handler, human):
+            transmission = {"room": room, "character": actor.token, "text": "Hold at the hatch."}
+            denied = request(host, post, additional, transmission, HTTPStatus.CONFLICT)
+            assert denied["error"] == "Only active AI pilots can be impersonated."
+        assert request(host, transcript, pilot)["entries"] == []
 
     with role_activity(tmp_path, **options) as host:
         lead, pilot, additional = (login(host, name) for name in ("handler", "invited", "other"))
         roster = request(host, FACILITATORS + query, lead)
         assert {item["id"] for item in roster["members"] if item["selected"]} == set(members)
-        assert (
-            request(host, IMPERSONATE + query + "&room=" + room, additional)["characters"]
-            == choices
-        )
-        assert request(host, transcript, pilot)["entries"] == details["entries"]
+        assert request(host, picker, additional)["characters"] == []
         request(host, FACILITATORS + query, lead, {"revision": roster["revision"], "members": []})
-        request(host, post, additional, payload, HTTPStatus.CONFLICT)
+        request(host, picker, additional, status=HTTPStatus.FORBIDDEN)
         request(host, SETUP + "/room-end" + query, pilot, {"room": room})
-        assert request(host, transcript, pilot)["entries"] == details["entries"]
-        request(host, post, lead, payload, HTTPStatus.CONFLICT)
+        assert request(host, transcript, pilot)["entries"] == []
+        request(host, post, lead, transmission, HTTPStatus.CONFLICT)
         request(host, transcript, additional, status=HTTPStatus.FORBIDDEN)
 
 
