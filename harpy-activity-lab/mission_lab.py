@@ -1095,9 +1095,11 @@ def serve(
         inbox_notices = InboxNotices(RUNTIME / f"activity-inbox-notices-{namespace}.sqlite3")
     scene_updates = DailySceneUpdates(inbox_notices) if inbox_notices else None
     ai_host = ActivityAIHost({})
+    ai_provider_parsed = False
     if discord and catalog:
         try:
             ai_host = ActivityAIHost.from_environment(RUNTIME / "activity-ai-usage.sqlite3")
+            ai_provider_parsed = True
         except ValueError:
             print(
                 "Reviewed AI is disabled. Check the Activity AI environment settings.",
@@ -4181,10 +4183,11 @@ def serve(
         epoch = None
         presence_stop = None
         if maintenance:
+            reservation = os.environ.get("HARPY_ACTIVITY_RESERVATION")
             epoch = maintenance.start(
                 os.environ["HARPY_ACTIVITY_BUILD_SHA"],
                 os.getpid(),
-                os.environ.get("HARPY_ACTIVITY_RESERVATION"),
+                reservation,
                 storage=CampaignStorage(
                     RUNTIME,
                     service.store.policy.sandbox / "missions.sqlite3" if service else None,
@@ -4194,12 +4197,28 @@ def serve(
             # Health is updated by the HTTP serving loop. A stopped or wedged loop
             # cannot sustain readiness. Discord network IO is separate.
             last_heartbeat = 0.0
+            ai_startup_checked = False
 
             def service_actions():
-                nonlocal last_heartbeat
+                nonlocal last_heartbeat, ai_startup_checked
                 if monotonic() - last_heartbeat >= 2:
                     maintenance.heartbeat(epoch)
                     last_heartbeat = monotonic()
+                    if not ai_startup_checked and reservation and discord and catalog:
+                        ai_startup_checked = True
+                        from activity_held_ai_readiness import report_startup
+
+                        report_startup(
+                            maintenance,
+                            token=reservation,
+                            epoch=epoch,
+                            runtime=RUNTIME,
+                            catalog=catalog,
+                            application=discord.config.client_id,
+                            guild=None if discord.config.multi_server else discord.config.guild_id,
+                            ai_host=ai_host,
+                            provider_parsed=ai_provider_parsed,
+                        )
 
             server.service_actions = service_actions
             probe = participant_lookup
