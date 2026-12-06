@@ -243,7 +243,7 @@
             <button id="facilitator-plan-file" type="button" aria-haspopup="dialog">Campaign plan</button>
             <button id="facilitator-ai-review" type="button" hidden>Review Handler and Director Plays</button>
             <button id="facilitator-handler-setup" type="button" aria-haspopup="dialog" hidden>Handler character sheet</button>
-            <button id="facilitator-speech" type="button" aria-haspopup="dialog">IMPERSONATE</button>
+            <button id="facilitator-speech" type="button" aria-haspopup="dialog">Impersonate</button>
             <button data-scene-work type="button" aria-haspopup="dialog">Scene briefs and Handler replies</button>
             <button id="facilitator-scene-updates" type="button" aria-haspopup="dialog" hidden>Daily scene updates</button>
             <button id="facilitator-dossiers-link" type="button">Campaign dossiers</button>
@@ -1132,8 +1132,8 @@ async function openScenePortrayal(opener) {
     const scene = reviewField(form, "Scene", reviewElement("select"));
     scene.setAttribute("aria-label", "Scene");
     reviewOptions(scene, [["", "Choose a scene"], ...rooms.map(({id, name}) => [id, name])]);
-    const character = reviewField(form, "Character", reviewElement("select"));
-    character.setAttribute("aria-label", "Character");
+    const character = reviewField(form, "AI Pilot", reviewElement("select"));
+    character.setAttribute("aria-label", "AI Pilot");
     const message = reviewField(form, "Dialogue or narration", reviewElement("textarea"));
     for (const field of [scene, character, message]) {
       field.required = true;
@@ -1163,16 +1163,14 @@ async function openScenePortrayal(opener) {
       submit.disabled = !character.value;
       if (character.value) {
         draftScope(form, "scene-portrayal", scene.value, character.value);
-        feedback.textContent = character.selectedOptions[0].dataset.kind === "Gorgon"
-          ? "Describe the Gorgon’s actions."
-          : "The transcript records who filed the portrayal.";
+        feedback.textContent = "The transcript records who filed the portrayal.";
       }
     });
     let selection = 0;
     scene.addEventListener("change", async () => {
       const request = ++selection;
       const room = scene.value;
-      reviewOptions(character, [["", room ? "Retrieving characters…" : "Choose a scene first"]]);
+      reviewOptions(character, [["", room ? "Retrieving AI pilots…" : "Choose a scene first"]]);
       character.disabled = true;
       message.value = "";
       message.disabled = true;
@@ -1181,13 +1179,13 @@ async function openScenePortrayal(opener) {
       try {
         const {characters} = await activityFetch(path + "?room=" + encodeURIComponent(room)).then(responseData);
         if (!dialog.open || selection !== request) return;
-        reviewOptions(character, [["", "Choose a character"], ...characters.map(({id, name, kind}) => [id, name + " · " + kind])]);
-        characters.forEach(({kind}, index) => { character.options[index + 1].dataset.kind = kind; });
-        character.disabled = !characters.length;
-        feedback.textContent = characters.length ? "Select a character for the transmission." : "No eligible characters are on file for this scene.";
+        const pilots = characters.filter(item => item.kind === "AI Pilot");
+        reviewOptions(character, [["", "Choose an AI Pilot"], ...pilots.map(({id, name}) => [id, name])]);
+        character.disabled = !pilots.length;
+        feedback.textContent = pilots.length ? "Select an AI pilot for the transmission." : "No active AI pilots are available.";
       } catch (error) {
         if (!dialog.open || selection !== request) return;
-        reviewOptions(character, [["", "Characters unavailable"]]);
+        reviewOptions(character, [["", "AI pilots unavailable"]]);
         feedback.textContent = error.message;
       }
     });

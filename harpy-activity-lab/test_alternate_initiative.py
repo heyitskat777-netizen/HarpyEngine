@@ -198,10 +198,8 @@ def submit_choice(app, scene, actor, kind, **answer):
     return receipt
 
 
-@pytest.mark.parametrize(
-    ("kind", "label"), (("npc", "NPC"), ("external_pilot", "Cast"), ("gorgon", "Gorgon"))
-)
-def test_facilitator_can_portray_a_current_alternate_cast_member(ledger, kind, label):
+@pytest.mark.parametrize("kind", ("npc", "external_pilot", "gorgon"))
+def test_facilitator_cannot_impersonate_alternate_cast_members(ledger, kind):
     game, _, _, owner, actor, _, _ = native_case(ledger, kind)
     ledger.managed_activity = True
     setup = PlayerSetup(ledger, ADMIN, PLAYER, OTHER, bound_roster=True)
@@ -212,14 +210,10 @@ def test_facilitator_can_portray_a_current_alternate_cast_member(ledger, kind, l
         )
     before = state(game)
     portrayal = ScenePortrayal(setup, 900)
-    selected = next(
-        row for row in portrayal.view(owner, "relay")["characters"] if row["id"] == actor.token
-    )
-    assert selected["kind"] == label
-    text = "Movement behind the relay window."
-    portrayal.post(owner, "relay-portrayal", "relay", selected["id"], text)
-    (entry,) = setup.records.transcript(owner, "relay")["entries"]
-    assert entry["callsign"] == selected["name"] and entry["body"] == text and entry["portrayed_by"]
+    assert portrayal.view(owner, "relay")["characters"] == []
+    with pytest.raises(WorkflowError, match="Only active AI pilots"):
+        portrayal.post(owner, "relay-portrayal", "relay", actor.token, "Movement at the relay.")
+    assert setup.records.transcript(owner, "relay")["entries"] == []
     assert state(game) == before
 
 

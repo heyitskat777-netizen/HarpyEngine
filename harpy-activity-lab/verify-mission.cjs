@@ -2940,7 +2940,11 @@ async function mainTest() {
             return route.fulfill({json:{entry:1}});
           }
           return route.fulfill({json:new URL(route.request().url()).searchParams.has("room") ? {
-            characters:[{id:actor, name:"RELAY TEST", kind:"AI Pilot"}],
+            characters:[
+              {id:actor, name:"RELAY TEST", kind:"AI Pilot"},
+              {id:randomUUID(), name:"Relay Handler", kind:"Handler"},
+              {id:randomUUID(), name:"Relay Operator", kind:"Pilot"},
+            ],
           } : {rooms:[{id:"relay", name:"Relay operations"}]}});
         });
         await page.route(/\/api\/activity\/facilitators(?:\?.*)?$/, route => {
@@ -2957,14 +2961,16 @@ async function mainTest() {
         const folders = view.getByRole("navigation", {name:"Campaign folders"});
         await folders.getByRole("button", {name:"Facilitator", exact:true}).click();
         const desk = view.locator('[data-pane="dossiers"]');
-        const impersonate = desk.getByRole("button", {name:"IMPERSONATE", exact:true});
+        const impersonate = desk.getByRole("button", {name:"Impersonate", exact:true});
         await impersonate.click();
         const transmission = view.getByRole("dialog", {name:"Impersonate", exact:true});
         const file = transmission.getByRole("button", {name:"File transmission", exact:true});
         await file.waitFor();
         assert.equal(await file.isEnabled(), false);
         await transmission.getByLabel("Scene", {exact:true}).selectOption("relay");
-        await transmission.getByLabel("Character", {exact:true}).selectOption({label:"RELAY TEST · AI Pilot"});
+        const pilot = transmission.getByLabel("AI Pilot", {exact:true});
+        await pilot.selectOption({label:"RELAY TEST"});
+        assert.deepEqual(await pilot.getByRole("option").allTextContents(), ["Choose an AI Pilot", "RELAY TEST"]);
         await transmission.getByLabel("Dialogue or narration", {exact:true}).fill("Hold position at the relay.");
         const activity = await (await page.locator("iframe").elementHandle()).contentFrame();
         for (const width of [320, 1440]) {
