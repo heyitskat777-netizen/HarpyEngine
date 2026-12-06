@@ -554,6 +554,12 @@ function renderSceneAction(details, play, label, state, send) {
   }
 }
 
+export function renderPortrayedPlay(target, play, state, send) {
+  const owned = {...state, choices:state.choices.filter(choice => choice.role === "pilot")};
+  if (play.id === "keep_your_head") renderKeep(target, owned, send);
+  else renderSceneAction(target, play, play.label ?? playName(play.id), owned, send);
+}
+
 export function renderScenePlays(target, scene, send, openBattlefieldPlay) {
   const actionDialog = document.getElementById("scene-action-dialog");
   const picker = target.closest("dialog");

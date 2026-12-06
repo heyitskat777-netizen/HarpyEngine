@@ -727,7 +727,12 @@ class PlayerSetup:
         )
 
     def activity_scene_actor(self, user_id):
-        viewer = replace(self.owner, user_id=user_id)
+        viewer = replace(
+            self.owner,
+            user_id=user_id,
+            is_administrator=False,
+            ai_pilot=is_ai_pilot_id(user_id),
+        )
         self.game.sheet(viewer)
         return viewer
 
@@ -810,7 +815,7 @@ class PlayerSetup:
             if card.get("decision")
         ]
 
-    def room_plays(self, viewer, target, *, enter=False, pilot_mode=False):
+    def room_plays(self, viewer, target, *, enter=False, pilot_mode=False, handler_id=None):
         if not isinstance(target, str):
             raise TypeError
         if target == RELAY["id"]:
@@ -831,7 +836,7 @@ class PlayerSetup:
                 if room == target:
                     return self.scene_plays.for_channel(channel)
             raise WorkflowError("Scene unavailable.")
-        _, channel = self.records.play_room(viewer, target, allocate=enter)
+        _, channel = self.records.play_room(viewer, target, allocate=enter, handler_id=handler_id)
         if channel is None:
             raise WorkflowError("Enter this scene first.")
         if enter:

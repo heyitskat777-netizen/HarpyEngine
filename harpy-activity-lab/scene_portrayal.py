@@ -1,4 +1,4 @@
-"""Facilitator-authored AI Pilot dialogue in the Activity scene ledger."""
+"""Scene-scoped facilitator controls for active AI Pilots."""
 
 import sqlite3
 from contextlib import closing
@@ -7,6 +7,8 @@ import sqlalchemy as sa
 from activity_facilitators import may_facilitate
 from activity_records import RELAY
 from activity_scene_work import checked_text
+from handler_control import HandlerControl
+from scene_plays import PLAY_PORTRAYAL_PREFIX
 
 from girlframe.database import tables as t
 from girlframe.engine.ai_pilot_intake import AI_PILOT_ROLE
@@ -14,6 +16,18 @@ from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.services.campaign_difficulty import opening
 from girlframe.services.m2_state import load_state
 from girlframe.services.onboarding import WorkflowError
+
+PLAY_STEPS = frozenset(
+    (
+        "enter-scene",
+        "keep-start",
+        "keep-choice",
+        "scene-start",
+        "scene-choice",
+        "scene-specialist",
+        "scene-orders",
+    )
+)
 
 
 class ScenePortrayal:
@@ -105,6 +119,115 @@ class ScenePortrayal:
             ],
         }
 
+    def _play_room(self, c, db, viewer, room, handler_mode):
+        self._authorize(c, viewer)
+        name, native = self._scope(c, db, viewer, room)
+        if self.records._is_introduction(db, room):
+            raise WorkflowError("This introduction is reserved for roleplay.")
+        handler_id = None
+        if viewer == self.setup.handler or (
+            handler_mode and HandlerControl(self.store).allows(c, viewer)
+        ):
+            handler_id = self.setup.handler.user_id
+        if room == RELAY["id"]:
+            if not self.setup.relay_member(viewer):
+                raise WorkflowError("Open this scene as a participant to file Plays for its cast.")
+        else:
+            self.records.require_member(db, viewer, room, handler_id=handler_id)
+        return {"id": room, "name": name}, native, handler_id
+
+    def _pilot(self, c, state, actor):
+        pilot = self._pilots(c, state).get(actor)
+        if pilot is None:
+            raise WorkflowError("Only active AI pilots can be impersonated.")
+        return pilot
+
+    @staticmethod
+    def _entered(db, room, native, owner):
+        return (
+            native is not None
+            and owner in native["participants"]
+            and (
+                room == RELAY["id"]
+                or db.execute(
+                    "SELECT 1 FROM participants WHERE room = ? AND actor = ?", (room, owner)
+                ).fetchone()
+                is not None
+            )
+        )
+
+    def plays(self, viewer, room, actor, *, handler_mode=False):
+        with self.store.engine.connect() as c, closing(sqlite3.connect(self.records.path)) as db:
+            record, native, _ = self._play_room(c, db, viewer, room, handler_mode)
+            state = load_state(c, self.store.campaign_id)
+            pilot = self._pilot(c, state, actor)
+            if not self._entered(db, room, native, pilot.owner):
+                return {"pilot": pilot.callsign, "scene": None}
+        principal = self.setup.activity_scene_actor(pilot.owner)
+        channel = int(native["channel_id"])
+        adapter = self.setup.scene_plays.for_channel(channel)
+        scene = self.setup.scene_projection(
+            principal,
+            record,
+            channel,
+            {"revision": pilot.revision},
+            {"revision": pilot.revision},
+            state,
+            adapter.safety_status(principal),
+            adapter.off_duty_status(principal),
+        )
+        return {"pilot": pilot.callsign, "scene": scene}
+
+    def perform_play(self, viewer, key, room, actor, step, data, *, handler_mode=False):
+        if not isinstance(step, str) or step not in PLAY_STEPS or not isinstance(data, dict):
+            raise ValueError("Use the controls for this AI pilot’s scene.")
+        entering = step == "enter-scene"
+        if (entering and data) or (
+            step in ("keep-choice", "scene-choice") and data.get("role") != "pilot"
+        ):
+            raise ValueError("Use the AI pilot’s own assigned response.")
+        key = f"{PLAY_PORTRAYAL_PREFIX}{viewer.user_id}:{key}"
+
+        with self.store.engine.connect() as c, closing(sqlite3.connect(self.records.path)) as db:
+            _, native, handler_id = self._play_room(c, db, viewer, room, handler_mode)
+            pilot = self._pilot(c, load_state(c, self.store.campaign_id), actor)
+            if not entering and not self._entered(db, room, native, pilot.owner):
+                raise WorkflowError("Enter this scene as the AI pilot before using its Plays.")
+
+        principal = self.setup.activity_scene_actor(pilot.owner)
+        if entering:
+            adapter = self.setup.room_plays(viewer, room, enter=True, handler_id=handler_id)
+            channel = adapter.channel
+        else:
+            channel = int(native["channel_id"])
+
+        def require_original_source(c):
+            with closing(sqlite3.connect(self.records.path)) as db:
+                _, current, _ = self._play_room(c, db, viewer, room, handler_mode)
+                self._pilot(c, load_state(c, self.store.campaign_id), actor)
+                if (
+                    current is None
+                    or int(current["channel_id"]) != channel
+                    or (
+                        not entering
+                        and (
+                            current["id"] != native["id"]
+                            or not self._entered(db, room, current, pilot.owner)
+                        )
+                    )
+                ):
+                    raise WorkflowError("Reopen the AI pilot’s current scene before filing.")
+
+        with self.store.source_guard(require_original_source):
+            if not entering:
+                return self.setup.perform(principal, key, step, data | {"room": room})
+            result = adapter.enter(principal, key)
+        if room != RELAY["id"]:
+            with self.setup.scene_work.write() as db:
+                self.records.require_open(db, room)
+                db.execute("INSERT OR IGNORE INTO participants VALUES (?, ?)", (room, pilot.owner))
+        return result
+
     def post(self, viewer, key, room, actor, text):
         text = checked_text(text, required=True)
         key = f"scene-portrayal:{viewer.user_id}:{key}"
@@ -115,9 +238,7 @@ class ScenePortrayal:
             if native is not None:
                 self.game.scene_unpaused(c, native["id"])
             state = load_state(c, self.store.campaign_id)
-            pilot = self._pilots(c, state).get(actor)
-            if pilot is None:
-                raise WorkflowError("Only active AI pilots can be impersonated.")
+            pilot = self._pilot(c, state, actor)
             previous = db.execute(
                 """SELECT rowid, room, actor, body, json_extract(portrayal_json, '$.character')
                    FROM dialogue WHERE request_key = ?""",

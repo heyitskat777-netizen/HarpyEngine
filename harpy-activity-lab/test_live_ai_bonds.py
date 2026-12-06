@@ -10,6 +10,147 @@ from test_facilitator_handler_sheet import prepare_handler_campaign
 from test_handler_pilot_view import login
 from test_handler_scene_choices import wait_for
 
+from girlframe.engine.m3_actor_state import ActorRef
+from girlframe.engine.m3_mockingbird_state import PERSON
+
+
+def test_scene_impersonation_uses_the_selected_active_ai_pilot(tmp_path):
+    options = {"bot_handler": True, "session_zero_setup": True, "bond_ai": True, "rolls": [(4, 4)]}
+    with role_activity(tmp_path, **options) as host:
+        facilitator, peer = (login(host, name) for name in ("handler", "invited"))
+        query = "?campaign=" + request(host, "/api/campaigns", facilitator)["campaigns"][0]["id"]
+        prepare_handler_campaign(host, facilitator, peer, query)
+
+        def read(path, viewer=facilitator):
+            return request(host, path + query, viewer)
+
+        def write(path, data, viewer=facilitator, status=HTTPStatus.OK, *, key=None):
+            return request(host, path + query, viewer, data, status, key=key)
+
+        plan = read(ZERO)
+        kits = plan["pilot_generator"]
+        seats = []
+        for name, girl, frame in (
+            ("WATCH", "MOCKINGBIRD", "JANUS"),
+            ("LARK", "STIM-BLISSED", "THE ENFORCER"),
+        ):
+            books = {"girl_playbook": girl, "frame_playbook": frame}
+            draft = kits["girl_kits"][girl][0] | kits["frame_kits"][frame][0] | books
+            seats.append(
+                {
+                    "callsign": name,
+                    "portrayal": books | {"voice": "Report observed facts in short sentences."},
+                    "creation": draft,
+                }
+            )
+        write(
+            ZERO + "-plan",
+            {
+                "revision": plan["revision"],
+                "difficulty": "normal",
+                "goals": "Run the relay drill.",
+                "facilitator": CONFIG.handler_user_id,
+                "seats": {"player_count": 2, "ai_pilots": seats + [{"callsign": "RESERVE"}]},
+            },
+        )
+        write(ZERO + "-plan-vote", {"proposal": read(ZERO)["plan_proposal"], "approve": True})
+        enrolled = read(ZERO)["ai_enrollment"]["pilots"]
+        write("/api/activity/ai-settings", {"enabled": True, "revision": 0})
+        for pilot in enrolled[:2]:
+            wait_for(
+                lambda pilot=pilot: [read(INTAKE + pilot["id"])],
+                lambda dossier: dossier["stage"] == "active",
+            )
+        policy = read("/api/activity/ai-setup")["policy"]
+        write("/api/activity/ai-settings", {"enabled": False, "revision": policy["revision"]})
+
+        room = write(SETUP + "/room-create", {"name": "AI relay drill", "location": "Hangar Deck"})[
+            "room"
+        ]
+        invite = write(SETUP + "/scene-invite", {"room": room, "recipient": CONFIG.invited_user_id})
+        write(SETUP + "/scene-invite-decision", {"id": invite["id"], "decision": "accept"}, peer)
+        write(SETUP + "/enter-scene", {"room": room}, peer)
+
+        impersonate = "/api/activity/impersonate"
+        plays = impersonate + "/plays"
+        picker = impersonate + query + "&room=" + room
+        actors = {
+            entry["name"]: entry["id"] for entry in request(host, picker, facilitator)["characters"]
+        }
+        assert set(actors) == {"WATCH", "LARK"}
+
+        def inspect(actor, viewer=facilitator, status=HTTPStatus.OK):
+            path = plays + query + "&room=" + room + "&character=" + actor
+            return request(host, path, viewer, status=status)
+
+        def file(actor, step, data, status=HTTPStatus.OK, *, key=None):
+            return write(
+                plays,
+                {"room": room, "character": actor, "step": step, "data": data},
+                status=status,
+                key=key,
+            )
+
+        watch, lark = actors["WATCH"], actors["LARK"]
+        inspect(watch, peer, HTTPStatus.FORBIDDEN)
+        assert inspect(watch)["scene"] is None
+        human = ActorRef(
+            kind="pilot",
+            entity=CONFIG.invited_user_id,
+            incarnation=read(SETUP, peer)["sheet_reset"]["character"],
+        ).token
+        inspect(human, status=HTTPStatus.FORBIDDEN)
+        file(human, "enter-scene", {}, HTTPStatus.CONFLICT)
+
+        for actor in (watch, lark):
+            file(actor, "enter-scene", {})
+        watch_scene, lark_scene = (inspect(actor)["scene"] for actor in (watch, lark))
+        assert PERSON in {item["id"] for item in watch_scene["plays"]}
+        assert PERSON not in {item["id"] for item in lark_scene["plays"]}
+        assert {target["label"] for target in watch_scene["options"]["flirt"]["targets"]} == {
+            "LARK",
+            "BOT ONE",
+        }
+        invalid = {
+            "play": PERSON,
+            "target": [human],
+            "character_revision": lark_scene["keep"]["character_revision"],
+            "confirmed": True,
+            "context": "Attempt to use the other pilot’s specialist Play.",
+        }
+        file(lark, "scene-start", invalid, HTTPStatus.BAD_REQUEST)
+        data = {
+            "context": "Hold the receiver through the feedback.",
+            "confirmed": True,
+            "character_revision": watch_scene["keep"]["character_revision"],
+        }
+        file(watch, "keep-start", data | {"character_revision": -1}, HTTPStatus.CONFLICT)
+        key = str(uuid4())
+        roll = file(watch, "keep-start", data, key=key)
+        assert file(watch, "keep-start", data, key=key) == roll
+        assert not inspect(lark)["scene"]["keep"]["can_start"]
+        transcript = f"/api/rooms/{room}/transcript"
+        receipt = wait_for(
+            lambda: read(transcript, peer)["receipts"], lambda item: item["roll"] is not None
+        )
+        assert receipt["id"] == roll["action_id"]
+        assert receipt["pilot"] == "WATCH" and receipt["filed_by"] == "BOT ZERO"
+        assert receipt["roll"] == {"faces": [4, 4], "pre_total": 8}
+        (peer_choice,) = receipt["pending"]
+        assert peer_choice["kind"] == "tag_window" and peer_choice["owner"] == "viewer"
+        file(
+            watch,
+            "keep-choice",
+            {
+                "role": "pilot",
+                "id": peer_choice["id"],
+                "revision": peer_choice["revision"],
+                "answer": {"options": ["pass"]},
+            },
+            HTTPStatus.CONFLICT,
+        )
+        file(watch, "keep-choice", {"role": "handler"}, HTTPStatus.BAD_REQUEST)
+
 
 def test_ai_bond_mail_and_character_bound_acceptance(tmp_path):
     options = {"bot_handler": True, "session_zero_setup": True, "bond_ai": True}

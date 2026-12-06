@@ -191,6 +191,7 @@ SCENE_READ_ROUTE = re.compile(r"/api/rooms/(relay|[0-9a-f]{16})/read")
 SCENE_UPDATE_SETTINGS = "/api/activity/scene-updates"
 FACILITATORS_PATH = "/api/activity/facilitators"
 IMPERSONATE_PATH = "/api/activity/impersonate"
+IMPERSONATE_PLAY_PATH = IMPERSONATE_PATH + "/plays"
 SCENE_ROOM = re.compile(r"relay|[0-9a-f]{16}")
 COMMUNICATION_ROUTE = re.compile(r"/api/communications/((?:pilot|handler)-[0-9a-z-]{1,80})")
 BATTLEFIELD_ROUTE = re.compile(
@@ -1658,6 +1659,7 @@ def serve(
                     DOSSIER_PATH,
                     FACILITATORS_PATH,
                     IMPERSONATE_PATH,
+                    IMPERSONATE_PLAY_PATH,
                     SPECIALIST_WORK_PATH,
                     SCENE_UPDATE_SETTINGS,
                 )
@@ -2471,28 +2473,49 @@ def serve(
                     self.send_access_error(error)
                 except WorkflowError as error:
                     self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
-            elif campaign.managed and path in (FACILITATORS_PATH, IMPERSONATE_PATH):
+            elif campaign.managed and path in (
+                FACILITATORS_PATH,
+                IMPERSONATE_PATH,
+                IMPERSONATE_PLAY_PATH,
+            ):
                 try:
                     _, viewer = self.session()
                     if path == FACILITATORS_PATH:
                         result = CampaignFacilitators(setup, campaign_owner(campaign)).view(viewer)
                     else:
-                        choice = parse_qs(request.query, keep_blank_values=True).get("room", [])
+                        query = parse_qs(request.query, keep_blank_values=True)
+                        choice = query.get("room", [])
                         if choice and (len(choice) != 1 or not SCENE_ROOM.fullmatch(choice[0])):
                             raise ValueError
                         portrayals = ScenePortrayal(
                             setup, SCENE, relay_allowed=not director_room("relay")
                         )
-                        result = (
-                            portrayals.view(viewer, choice[0])
-                            if choice
-                            else portrayals.rooms(viewer)
-                        )
+                        if path == IMPERSONATE_PLAY_PATH:
+                            actor = query.get("character", [])
+                            if not choice or len(actor) != 1 or str(UUID(actor[0])) != actor[0]:
+                                raise ValueError
+                            result = portrayals.plays(
+                                viewer,
+                                choice[0],
+                                actor[0],
+                                handler_mode=query.get("perspective") == ["handler"],
+                            )
+                        else:
+                            result = (
+                                portrayals.view(viewer, choice[0])
+                                if choice
+                                else portrayals.rooms(viewer)
+                            )
                     self.send_json(HTTPStatus.OK, result)
                 except SignInError as error:
                     self.send_access_error(error)
                 except ValueError:
-                    self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Choose an open scene."})
+                    message = (
+                        "Choose an open scene and an AI Pilot."
+                        if path == IMPERSONATE_PLAY_PATH
+                        else "Choose an open scene."
+                    )
+                    self.send_json(HTTPStatus.BAD_REQUEST, {"error": message})
                 except WorkflowError as error:
                     self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
             elif campaign.managed and (match := FACILITATOR_ROUTE.fullmatch(path)):
@@ -3189,7 +3212,11 @@ def serve(
                         HTTPStatus.BAD_REQUEST, {"error": "Choose a scene entry to read."}
                     )
                 return
-            if campaign.managed and path in (FACILITATORS_PATH, IMPERSONATE_PATH):
+            if campaign.managed and path in (
+                FACILITATORS_PATH,
+                IMPERSONATE_PATH,
+                IMPERSONATE_PLAY_PATH,
+            ):
                 try:
                     viewer = session[1]
                     key = self.headers.get("Idempotency-Key", "")
@@ -3212,7 +3239,11 @@ def serve(
                             viewer, key, revision, members
                         )
                     else:
-                        data = self.read_object(16384, {"room", "character", "text"})
+                        plays = path == IMPERSONATE_PLAY_PATH
+                        fields = {"step", "data"} if plays else {"text"}
+                        data = self.read_object(
+                            32768 if plays else 16384, {"room", "character"} | fields
+                        )
                         room, character = data["room"], data["character"]
                         if (
                             not isinstance(room, str)
@@ -3221,14 +3252,31 @@ def serve(
                             or str(UUID(character)) != character
                         ):
                             raise ValueError("Choose a scene and an AI Pilot.")
-                        result = ScenePortrayal(
+                        portrayals = ScenePortrayal(
                             setup, SCENE, relay_allowed=not director_room("relay")
-                        ).post(viewer, key, room, character, data["text"])
+                        )
+                        if plays:
+                            handler_mode = parse_qs(request_path.query).get("perspective") == [
+                                "handler"
+                            ]
+                            result = portrayals.perform_play(
+                                viewer,
+                                key,
+                                room,
+                                character,
+                                data["step"],
+                                data["data"],
+                                handler_mode=handler_mode,
+                            )
+                        else:
+                            result = portrayals.post(viewer, key, room, character, data["text"])
                     self.send_json(HTTPStatus.OK, result)
                 except (TypeError, ValueError):
                     message = (
                         "Choose current members."
                         if path == FACILITATORS_PATH
+                        else "Use the fields from the current AI pilot’s Play form."
+                        if path == IMPERSONATE_PLAY_PATH
                         else "Choose a scene and an AI Pilot."
                     )
                     self.send_json(HTTPStatus.BAD_REQUEST, {"error": message})

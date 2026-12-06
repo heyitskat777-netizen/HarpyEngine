@@ -17,7 +17,9 @@ from girlframe.services.read_only_bot import GuildViewer
 
 class CampaignLedger(OnboardingStore):
     def __init__(self, store: OnboardingStore, *, dice: DiceSource | None = None):
-        super().__init__(store.engine, store.policy, store.clock)
+        super().__init__(
+            store.engine, store.policy, store.clock, managed_activity=store.managed_activity
+        )
         self.dice = dice if dice is not None else OsDice()
         self.rng_source = "os" if dice is None else "test_injected"
 
