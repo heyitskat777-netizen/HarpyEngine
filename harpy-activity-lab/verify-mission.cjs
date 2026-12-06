@@ -2963,7 +2963,8 @@ async function mainTest() {
           if (route.request().method() === "POST") {
             assert.deepEqual(route.request().postDataJSON(), {
               room:"relay", character:actor, step:"keep-start",
-              data:{context:"Endure the synthetic feedback.", confirmed:true, character_revision:9},
+              data:{context:"Endure the synthetic feedback.", confirmed:true, character_revision:9,
+                trigger_reason:"The receiver is vibrating under load."},
             });
             filedPlay = true;
             return route.fulfill({json:{action_id:randomUUID(), state:"locking"}});
@@ -3030,6 +3031,11 @@ async function mainTest() {
         assert(await play.getByText("Acting as RELAY TEST", {exact:true}).isVisible());
         const endurance = play.getByLabel("What are you trying to endure?", {exact:true});
         await endurance.fill("Endure the synthetic feedback.");
+        const trigger = play.getByLabel("This triggers because…", {exact:true});
+        assert.equal(await trigger.evaluate(input => input.validity.valueMissing), true);
+        await trigger.fill("   ");
+        assert.equal(await trigger.evaluate(input => input.validity.patternMismatch), true);
+        await trigger.fill("The receiver is vibrating under load.");
         for (const width of [320, 1440]) {
           await page.setViewportSize({width,height:740});
           await activity.waitForFunction(expected => innerWidth === expected, width);
@@ -4166,6 +4172,7 @@ async function mainTest() {
         await selectPlayCategory(sender.view.locator("#scene-play-options"), "Scan");
         await sender.view.locator('#scene-play-options button[data-play="check_sensors"]').click();
         await sensors.locator('input[name="context"]').fill("Sweep the relay approach.");
+        await sensors.getByLabel("This triggers because…", {exact:true}).fill("The relay just lost contact.");
         await sensors.getByRole("button",{name:"Roll Check Sensors",exact:true}).click();
         await finishTags("check_sensors",refreshedRecruit);
         const questions = await firstChoice(sender,"check_sensors","actor_sensors");
@@ -4770,6 +4777,7 @@ async function mainTest() {
       assert.equal(await dialogue.inputValue(),"");
       assert.deepEqual((await (await request(owner,transcriptPath)).json()).entries,entriesBefore);
       await owner.view.getByLabel("What are you trying to endure?").fill("Hold steady through the relay interference.");
+      await owner.view.getByLabel("This triggers because…", {exact:true}).fill("The feedback is getting stronger.");
       const start = owner.page.waitForResponse(response => response.url().endsWith("/keep-start"));
       await owner.view.getByRole("button", {name:"Roll Keep Your Head"}).click();
       const started = await start;
@@ -4843,6 +4851,7 @@ async function mainTest() {
       };
       assert.equal((await setupPost(owner,"scene-start",{...values,play:alternate})).status,409);
       await card.getByLabel("Describe your time at base").fill(values.context);
+      await card.getByLabel("This triggers because…", {exact:true}).fill("The relay watch has ended.");
       const starting = owner.page.waitForResponse(response => response.url().endsWith("/scene-start"));
       await card.getByRole("button", {name:"Roll " + label, exact:true}).click();
       const started = await starting;

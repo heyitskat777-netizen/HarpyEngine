@@ -119,15 +119,22 @@ def test_scene_impersonation_uses_the_selected_active_ai_pilot(tmp_path):
             "context": "Attempt to use the other pilot’s specialist Play.",
         }
         file(lark, "scene-start", invalid, HTTPStatus.BAD_REQUEST)
+        reason = "The feedback is rising while WATCH holds the receiver."
         data = {
             "context": "Hold the receiver through the feedback.",
+            "trigger_reason": "  " + reason + "  ",
             "confirmed": True,
             "character_revision": watch_scene["keep"]["character_revision"],
         }
+        invalid_trigger = file(
+            watch, "keep-start", data | {"trigger_reason": "   "}, HTTPStatus.CONFLICT
+        )
+        assert "Explain why this Play triggers" in invalid_trigger["error"]
         file(watch, "keep-start", data | {"character_revision": -1}, HTTPStatus.CONFLICT)
         key = str(uuid4())
         roll = file(watch, "keep-start", data, key=key)
         assert file(watch, "keep-start", data, key=key) == roll
+        assert inspect(watch)["scene"]["keep"]["current"]["trigger_reason"] == reason
         assert not inspect(lark)["scene"]["keep"]["can_start"]
         transcript = f"/api/rooms/{room}/transcript"
         receipt = wait_for(
@@ -136,6 +143,7 @@ def test_scene_impersonation_uses_the_selected_active_ai_pilot(tmp_path):
         assert receipt["id"] == roll["action_id"]
         assert receipt["pilot"] == "WATCH" and receipt["filed_by"] == "BOT ZERO"
         assert receipt["roll"] == {"faces": [4, 4], "pre_total": 8}
+        assert "trigger_reason" not in receipt
         (peer_choice,) = receipt["pending"]
         assert peer_choice["kind"] == "tag_window" and peer_choice["owner"] == "viewer"
         file(

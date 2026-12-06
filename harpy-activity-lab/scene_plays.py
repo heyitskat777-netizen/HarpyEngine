@@ -72,6 +72,7 @@ KEEP_CHOICES = KEEP_PILOT_CHOICES | {"handler_keep"}
 TAG_REVIEW_CHOICES = {"tag_marker_selection", "actor_tag_selection"}
 FOLLOW_THROUGH = "flirt_followthrough"
 REJECT_TAG = "reject_tag"
+FILED_TRIGGER_PLAYS = frozenset((DEFEAT, PERSON, FOLLOW_THROUGH, REJECT_TAG))
 OFF_DUTY_PLAYS = ("go_off_duty", "void_observation")
 LESSON_MARK_FIELDS = {"learned_psyche", "identity", "gain", "disposable_heat"}
 LESSON_FIELDS = {
@@ -326,6 +327,15 @@ def start_game_worker(game, gateway, *, work_lock=None, activity_work=None):
     thread = Thread(target=lambda: asyncio.run(run()), daemon=True)
     thread.start()
     return stopped, thread
+
+
+def play_trigger_reason(data):
+    if "trigger_reason" not in data:
+        return None
+    value = data["trigger_reason"]
+    if not isinstance(value, str) or not 1 <= len(value.strip()) <= 500:
+        raise WorkflowError("Explain why this Play triggers in 500 characters or fewer.")
+    return value.strip()
 
 
 class ScenePlays:
@@ -1508,6 +1518,8 @@ class ScenePlays:
             )
         )
         optional = LESSON_FIELDS.get(play, set())
+        if play not in FILED_TRIGGER_PLAYS:
+            optional = optional | {"trigger_reason"}
         if play in LESSON_FIELDS and not off_duty:
             optional = optional | {"heat"}
         if not required <= data.keys() <= required | optional:
@@ -1517,6 +1529,7 @@ class ScenePlays:
         if type(data["character_revision"]) is not int or not isinstance(data["context"], str):
             raise ValueError
         context = data["context"].strip()
+        trigger_reason = play_trigger_reason(data)
         target = data["target"]
         if off_duty and (not isinstance(data["period"], str) or not data["period"]):
             raise ValueError
@@ -1544,6 +1557,7 @@ class ScenePlays:
                     play=SNOOP,
                     target_actor=ActorRef.model_validate(actor),
                     context=context,
+                    trigger_reason=trigger_reason,
                     trigger_confirmed=True,
                     heat=data["heat"],
                 ),
@@ -1592,6 +1606,7 @@ class ScenePlays:
             PlayInput(
                 play=play,
                 context=context,
+                trigger_reason=trigger_reason,
                 trigger_confirmed=True,
                 heat=heat,
                 piloting=piloting,
@@ -1616,7 +1631,8 @@ class ScenePlays:
             "character_revision",
         }
         if step == "keep-start" and required <= data.keys() <= required | LESSON_FIELDS[PLAY] | {
-            "heat"
+            "heat",
+            "trigger_reason",
         }:
             if not isinstance(data["context"], str) or not data["context"].strip():
                 raise WorkflowError("Describe what the pilot is trying to endure.")
@@ -1625,6 +1641,7 @@ class ScenePlays:
             prepared = PlayInput(
                 play=PLAY,
                 context=data["context"].strip(),
+                trigger_reason=play_trigger_reason(data),
                 trigger_confirmed=True,
                 heat=data.get("heat", 0),
                 **{name: data[name] for name in LESSON_FIELDS[PLAY] if name in data},

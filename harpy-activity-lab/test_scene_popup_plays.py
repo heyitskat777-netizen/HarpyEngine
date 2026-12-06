@@ -39,7 +39,7 @@ def play_options(game, viewer, play):
     )[play]
 
 
-def start(game, play, context, target=None, *, heat=None):
+def start(game, play, context, target=None, *, heat=None, trigger_reason=None):
     return adapter(game).perform_scene(
         PLAYER,
         str(uuid4()),
@@ -51,6 +51,7 @@ def start(game, play, context, target=None, *, heat=None):
             "confirmed": True,
             "character_revision": game.sheet(PLAYER)["revision"],
             **({"heat": heat} if heat is not None else {}),
+            **({"trigger_reason": trigger_reason} if trigger_reason is not None else {}),
         },
     )
 
@@ -80,7 +81,12 @@ def test_exclusive_scene_still_guards_a_pending_source(ledger, battlefield):
 def test_dive_popup_uses_native_effect_and_individual_table_answers(ledger):
     game, worker, gateway = ready(ledger, (1, 1))
     assert play_options(game, PLAYER, "dive_deep")["can_start"]
-    root = start(game, "dive_deep", "Follow the Void signal", heat=0)["action_id"]
+    reason = "The Void signal is strong enough to follow."
+    root = start(game, "dive_deep", "Follow the Void signal", heat=0, trigger_reason=reason)[
+        "action_id"
+    ]
+    assert game.inspect(PLAYER, root)["trigger_reason"] == reason
+    assert "trigger_reason" not in game.inspect(OTHER, root)
     tick(worker, gateway, 3)
     pass_tags(game)
     (card,) = adapter(game).handler_choices(ADMIN)
