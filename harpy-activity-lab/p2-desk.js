@@ -1876,7 +1876,7 @@ export async function mountHandlerSheet(contents, feedback, request, current, ch
   await refresh();
 }
 
-export function mountDirectorDesk(parent, scene, activityFetch, activityShadow = false, liveTrial = false, reviewOnly = false, openNativePlay, picture, openRecordedScene, handlerEnrollment) {
+export function mountDirectorDesk(parent, scene, activityFetch, activityShadow = false, liveTrial = false, reviewOnly = false, openNativePlay, picture, openRecordedScene, handlerEnrollment, setupPresentation) {
   const desk = draftScope(element(scene ? "details" : "div"),"director-desk",scene);
   if (scene) desk.append(element("summary", "Director work"));
   const body = element("div");
@@ -1892,6 +1892,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
   const routeId = id => encodeURIComponent(id).replaceAll("%3A", ":");
   let briefingExpanded = false;
   let openWorksheetFor;
+  let setupRequest = 0;
 
   async function read(route, optional = false) {
     const response = await activityFetch(root + route);
@@ -2375,7 +2376,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     const missing = Object.entries(state.sheets ?? {}).filter(([,status]) => status !== "attached");
     let next;
     let destination = "campaign-setup-session-zero";
-    if (!state.opening && !state.owner_preview) {
+    if (!state.setup_progress && !state.opening && !state.owner_preview) {
       if (!state.members.length && state.can_set_group) next = "Choose the Session Zero group";
       else if (state.is_pilot && missing.some(([id]) => id === state.viewer)) next = "Attach your current pilot sheet";
       else if (state.plan_proposal && !state.plan_approved) {
@@ -2455,7 +2456,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         if (state.member_portraits?.[id]) picture?.(portrait, state.member_portraits[id], {decorative:true,fallback:initials});
         label.append(input, portrait, element("span", member(id)));
         const sheet = state.sheets?.[id];
-        if (!open && sheet) label.append(element("small", sheet === "attached" ? "Sheet attached" : "Sheet " + sheet));
+        if (!open && sheet && !state.setup_progress) label.append(element("small", sheet === "attached" ? "Sheet attached" : "Sheet " + sheet));
         roster.append(label);
         return {id, input};
       });
@@ -2565,16 +2566,31 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       }
       checklist.append(list);
     }
-    if (!open) {
-      const separateSheets = sheets.filter(([id]) => !state.can_set_group || !state.group_options.includes(id));
-      const canAttach = state.in_group && (state.is_pilot ?? !isHandler);
-      const panel = separateSheets.length || canAttach ? card(row, "Pilot sheets") : null;
+    const sheetSection = state.setup_progress ? setupSection(body, "Pilot sheets", "campaign-setup-sheets") : null;
+    if (sheetSection) {
+      const {pilot_sheets:human, ai_sheets:ai} = state.setup_progress;
+      sheetSection.append(campaignFacts([
+        ["Current pilot sheets", human.attached + " of " + human.required + " attached"],
+        ...(ai.registered ? [["Registered AI pilots", ai.active + " of " + ai.registered + " active"]] : []),
+      ]));
+    }
+    if (!open || sheetSection) {
+      const separateSheets = sheetSection ? sheets : sheets.filter(([id]) => !state.can_set_group || !state.group_options.includes(id));
+      const eligible = !open && state.in_group && (state.is_pilot ?? !isHandler);
+      const canAttach = eligible && (state.setup_progress?.can_attach_sheet ?? true);
+      const attached = state.sheets?.[state.viewer] === "attached";
+      const panel = sheetSection ?? (separateSheets.length || canAttach ? card(row, "Pilot sheets") : null);
       if (separateSheets.length) {
         panel.append(campaignFacts(separateSheets.map(([id, value]) => [member(id), "Sheet " + value])));
       }
+      if (sheetSection && eligible && !canAttach && !attached) {
+        panel.append(element("p", "Complete enrollment and file your sheet review from Pilot Profile."));
+      }
       if (canAttach) {
-        sessionZeroSave(panel, "Attach my current sheet", "session-zero-attach", () => ({revision}));
-        if (state.sheets[state.viewer] === "attached" && !state.direction_on_profile) {
+        if (!sheetSection || !attached) {
+          sessionZeroSave(panel, "Attach my current sheet", "session-zero-attach", () => ({revision}));
+        }
+        if (attached && !state.direction_on_profile) {
           const notes = setupSection(body, "My character input", "campaign-setup-input");
           const limit = state.character_notes_limit ?? 400;
           notes.append(element("p", "Up to " + limit.toLocaleString() + " characters per field. "
@@ -2609,6 +2625,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       }
     }
     const worksheet = setupSection(body, "Group worksheet", "campaign-setup-plan");
+    if (sheetSection) worksheet.after(sheetSection);
     if (state.handler_controller?.options.length) worksheet.append(handlerPicker(state.handler_controller, true));
     if (state.in_group && state.members.length) mountWorksheet(worksheet, state);
     if (!state.in_group && state.shared_campaign_setup) {
@@ -2809,10 +2826,13 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         ...startingStatus?.(),
       }));
     }
+    const introduction = state.setup_progress ? setupSection(body, "Cadre introduction", "campaign-setup-intro") : row;
     if (state.can_open_introduction && state.intro_scene_flow) {
-      row.append(button("Prepare introduction", () => prepareIntroduction(state)));
+      const prepare = button("Prepare introduction", () => prepareIntroduction(state));
+      prepare.classList.add("primary");
+      introduction.append(prepare);
     } else if (state.can_open_introduction) {
-      const launch = timeForm(row, "Open the approved introduction");
+      const launch = timeForm(introduction, "Open the approved introduction");
       const introduction = textArea(launch, "Handler introduction", "", 1200);
       const [daysLabel, days] = field("Introductory days", "3");
       days.type = "number";
@@ -2824,7 +2844,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       }));
     }
     if (open) {
-      const intro = card(row, "Cadre introduction");
+      const intro = state.setup_progress ? introduction : card(row, "Cadre introduction");
       intro.append(element("p", inIntro
         ? "Roleplay only · Day " + state.opening_day + ". First mission opens on Day " + open.first_mission_day + "."
         : "The first mission can be offered in the Mission Desk."));
@@ -2857,6 +2877,11 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         }
       }
       if (state.first_briefing?.ready) renderFirstMissionBriefing(intro, state);
+    } else if (state.setup_progress && !state.can_open_introduction) {
+      const phase = state.setup_progress.introduction;
+      introduction.append(element("p", phase === "complete" ? "The Cadre introduction is complete."
+        : phase === "open" ? "The Cadre introduction is under way for the approved group."
+        : "The introduction opens after the campaign plan and pilot sheets are ready."));
     }
   }
 
@@ -4744,6 +4769,8 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       body.append(button("Refresh Director work", refresh));
       return;
     }
+    const request = ++setupRequest;
+    const workspace = setupPresentation?.context();
     const [work, gm, opening, brief, persona, policy, observation, review, time, timingReview, sessionZero, pilotDossiers, canon, missionDrafts, sceneOpening, nativeHandler, initiatives, alternate, handovers, alternateChoices, alternateBattles] = await Promise.all([
       scene ? read("work", true) : null, scene ? read("gm-work", true) : null,
       read("opening", true), read("opening-brief", true), read("persona-setup", true),
@@ -4767,6 +4794,9 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       scene && liveTrial ? read("scene-alternate-choices", true) : null,
       scene && liveTrial ? read("scene-alternate-battles", true) : null,
     ]);
+    if (setupPresentation && (request !== setupRequest || workspace !== setupPresentation.context())) return;
+    const active = document.activeElement;
+    const previousFocus = body.contains(active) ? active.closest(".campaign-setup-section")?.id : undefined;
     body.replaceChildren();
     if (scene) renderSceneOpening(sceneOpening ?? {});
     if (activityShadow) renderShadow(policy, observation, review, nativeHandler?.signatures);
@@ -4806,11 +4836,13 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     }
     if (!work || !gm) renderTimingReviews(body, timingReview?.items);
     body.append(button(scene ? "Refresh Director work" : "Refresh campaign setup", refresh));
+    setupPresentation?.render(sessionZero, previousFocus);
   }
 
   const loadDesk = () =>
     refresh().catch(error => {
       body.replaceChildren();
+      setupPresentation?.render(null);
       status.textContent = error.message;
     });
   if (!scene) return loadDesk;
@@ -4837,7 +4869,7 @@ async function activityAIRequest(activityFetch, path, options) {
   return result;
 }
 
-export function mountActivityAISetup(parent, activityFetch, openReview) {
+export function mountActivityAISetup(parent, activityFetch, openReview, showState, context = () => "") {
   const panel = setupSection(parent, "AI setup", "campaign-setup-ai");
   draftScope(panel,"ai-setup");
   panel.hidden = true;
@@ -4850,7 +4882,7 @@ export function mountActivityAISetup(parent, activityFetch, openReview) {
   panel.append(setup, providerStatus, providerBody, refresh);
   const probeKeys = new Map();
   let testing = false;
-  let loading = false;
+  let loading;
   const roleLabels = {handler:"Handler", pilot:"AI Pilots", director:"Director"};
   const providerLabels = {
     unchecked: "Connection unchecked",
@@ -4985,6 +5017,7 @@ export function mountActivityAISetup(parent, activityFetch, openReview) {
   }
 
   function renderSetup(view) {
+    showState?.(view);
     const [label, uuid] = field("Campaign UUID", view.campaign_id);
     uuid.required = false;
     uuid.readOnly = true;
@@ -5064,15 +5097,18 @@ export function mountActivityAISetup(parent, activityFetch, openReview) {
   }
 
   async function loadSetup() {
-    if (testing || loading) return;
-    loading = true;
+    const request = context();
+    if (testing || loading === request) return;
+    loading = request;
     try {
-      renderSetup(await activityAIRequest(activityFetch, "/api/activity/ai-setup"));
+      const view = await activityAIRequest(activityFetch, "/api/activity/ai-setup");
+      if (request === context()) renderSetup(view);
     } catch (error) {
+      if (request !== context()) return;
       if ([401, 403, 404].includes(error.httpStatus)) panel.hidden = true;
       else providerStatus.textContent = error.message;
     } finally {
-      loading = false;
+      if (loading === request) loading = undefined;
     }
   }
 

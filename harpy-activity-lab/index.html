@@ -210,12 +210,15 @@
     <section data-pane="frame" class="record-card" hidden><h2>Frame Status</h2><div id="frame-data"></div></section>
     <section data-pane="campaign-setup" class="record-card" aria-labelledby="campaign-setup-title" hidden>
       <h2 id="campaign-setup-title">Campaign Setup</h2>
+      <section id="campaign-setup-progress" class="terminal-panel" aria-label="Campaign setup progress" hidden></section>
       <nav id="campaign-setup-links" aria-label="Jump to campaign setup section">
         <a href="#campaign-setup-session-zero">Session Zero</a>
+        <a href="#campaign-setup-sheets">Pilot sheets</a>
         <a href="#campaign-setup-enrollment-status">Enrollment Status</a>
         <a href="#campaign-setup-mentor">Mentor Bonds</a>
         <a href="#campaign-setup-input">My input</a>
         <a href="#campaign-setup-plan">Group worksheet</a>
+        <a href="#campaign-setup-intro">Cadre introduction</a>
         <a href="#campaign-setup-ai">AI setup</a>
       </nav>
       <button id="campaign-facilitators" type="button" aria-haspopup="dialog" hidden>Manage facilitators</button>
@@ -3641,8 +3644,10 @@ async function start() {
     if (config.director_scene) mountDirectorDesk(workbench, config.director_scene, activityFetch, config.activity_shadow);
     if (config.campaign_setup) {
       const pane = document.getElementById("campaign-setup-panels");
-      if (campaignSwitcher) refreshMentorBonds = mountMentorBonds(pane);
-      if (rosterEnabled) refreshIntakeRulings = intake.mountRulings(pane);
+      const {mountCampaignSetupProgress} = await import("/campaign-setup-progress.js");
+      const context = () => currentPlayer?.workspace ?? campaignId;
+      const presentation = mountCampaignSetupProgress(pane.closest('[data-pane="campaign-setup"]'),
+        context, () => document.querySelector('button[data-folder="profile"]').click());
       const showSetup = mountDirectorDesk(pane, null, activityFetch, false, false, false, undefined, artwork.picture,
         async room => {
           await refreshScene();
@@ -3651,11 +3656,13 @@ async function start() {
         }, campaignSwitcher ? {
           available: () => Boolean(handlerEnrollmentKey(currentPlayer)),
           open: (opener, approvedProfile) => openHandlerSheet(opener, {approvedProfile}),
-        } : undefined);
+        } : undefined, presentation);
+      if (campaignSwitcher) refreshMentorBonds = mountMentorBonds(pane);
+      if (rosterEnabled) refreshIntakeRulings = intake.mountRulings(pane);
       let review;
       if (campaignSwitcher) {
         const openReview = config.reviewed_ai_trial ? () => review.open() : null;
-        refreshAiSetup = mountActivityAISetup(pane, activityFetch, openReview);
+        refreshAiSetup = mountActivityAISetup(pane, activityFetch, openReview, presentation.showAI, context);
       }
       if (config.reviewed_ai_trial) {
         review = mountActivityAITrial(pane, activityFetch, openApprovedNativePlay);
@@ -3663,12 +3670,7 @@ async function start() {
       }
       const refreshStartFresh = campaignSwitcher ? mountStartFresh(pane, activityFetch, switchCampaign) : null;
       function focusSetupSection(id) {
-        const section = document.getElementById(id);
-        if (!section) return;
-        const heading = section.querySelector("h3");
-        heading.tabIndex = -1;
-        heading.focus({preventScroll:true});
-        section.scrollIntoView({block:"start"});
+        presentation.open(id);
       }
       pane.closest('[data-pane="campaign-setup"]').addEventListener("click", event => {
         const link = event.target.closest("#campaign-setup-links a, .campaign-setup-next");

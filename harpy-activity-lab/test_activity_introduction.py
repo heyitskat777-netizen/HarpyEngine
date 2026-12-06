@@ -53,6 +53,54 @@ def attach_sheets(host, people, query):
         request(host, ZERO + "-attach" + query, uid, {"revision": state["revision"]})
 
 
+def test_setup_progress_follows_sheet_attachments_and_the_manual_introduction(tmp_path):
+    with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as host:
+        facilitator, pilot, outside = (
+            login(host, name) for name in ("handler", "invited", "other")
+        )
+        query = "?campaign=" + request(host, "/api/campaigns", facilitator)["campaigns"][0]["id"]
+        route = ZERO + query
+        progress = request(host, route, facilitator)["setup_progress"]
+        assert not progress["group_filed"] and progress["plan"] == "unfiled"
+        prepare_handler_campaign(host, facilitator, pilot, query)
+        state = request(host, route, facilitator)
+        progress = state["setup_progress"]
+        assert (
+            progress["group_filed"] and progress["handler_ready"] and progress["plan"] == "approved"
+        )
+        assert progress["pilot_sheets"] == {"required": 2, "attached": 0}
+        assert progress["ai_sheets"] == {"registered": 0, "active": 0}
+        assert progress["can_attach_sheet"] and not state["can_open_introduction"]
+        ordinary = request(host, route, outside)
+        assert "sheets" not in ordinary
+        assert ordinary["setup_progress"] == progress | {"can_attach_sheet": False}
+        attach_sheets(host, (pilot,), query)
+        state = request(host, route, facilitator)
+        assert state["setup_progress"]["pilot_sheets"]["attached"] == 1
+        assert not state["can_open_introduction"]
+        attach_sheets(host, (facilitator,), query)
+        state = request(host, route, facilitator)
+        assert state["setup_progress"]["pilot_sheets"]["attached"] == 2
+        assert state["can_open_introduction"] and not state.get("intro_ai_available")
+        assert not request(host, route, pilot)["can_open_introduction"]
+        filed = request(
+            host,
+            ZERO + "-open" + query,
+            facilitator,
+            {"revision": state["revision"], "introduction": "Report for inspection.", "days": 2},
+        )
+        outside_view = request(host, route, outside)
+        assert outside_view["setup_progress"]["introduction"] == "open"
+        assert not outside_view.get("introduction_room")
+        state = request(host, route, facilitator)
+        assert state["intro_advance_blocker"] and state["setup_progress"]["introduction"] == "open"
+        request(host, SETUP + "/room-end" + query, facilitator, {"room": filed["room"]})
+        for _ in range(2):
+            anchor = request(host, route, facilitator)["opening_anchor"]
+            request(host, ZERO + "-advance" + query, facilitator, {"anchor": anchor})
+        assert request(host, route, outside)["setup_progress"]["introduction"] == "complete"
+
+
 def test_handler_draft_and_day_approval_with_private_scene_and_dm_queue(tmp_path):
     options = dict(bot_handler=True, session_zero_setup=True, introduction_ai=True, inbox=True)
     calls = tmp_path / "role-runtime" / "introduction-calls.jsonl"

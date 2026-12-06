@@ -246,6 +246,7 @@ UI_FILES = (
     "communications-ui.js",
     "director-trial.js",
     "p2-desk.js",
+    "campaign-setup-progress.js",
     "ai-pilot-profiles.js",
     "character-sheet-ui.js",
     "character-draft-ui.js",

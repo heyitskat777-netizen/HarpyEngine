@@ -904,20 +904,17 @@ class SessionZeroService:
             update,
         )
 
-    def _ranked_pilots(self, c: Connection, plan: SessionZero) -> tuple[int, ...]:
+    def _registered_ai_pilots(self, c: Connection, plan: SessionZero) -> set[int]:
         if not self.store.managed_activity:
-            return plan.pilots
+            return set()
         intake = AIPilotIntake(self)
-        return (*plan.pilots, *sorted(intake.registered(c).intersection(intake.seats(plan))))
+        return intake.registered(c).intersection(intake.seats(plan))
+
+    def _ranked_pilots(self, c: Connection, plan: SessionZero) -> tuple[int, ...]:
+        return (*plan.pilots, *sorted(self._registered_ai_pilots(c, plan)))
 
     def _ai_sheets_ready(self, c: Connection, plan: SessionZero, state: GameState) -> bool:
-        if not self.store.managed_activity:
-            return True
-        intake = AIPilotIntake(self)
-        return all(
-            str(owner) in state.sheets
-            for owner in intake.registered(c).intersection(intake.seats(plan))
-        )
+        return all(str(owner) in state.sheets for owner in self._registered_ai_pilots(c, plan))
 
     def enrollment_order(
         self, c: Connection, roster: dict[int, dict[str, Any]]
@@ -1151,8 +1148,11 @@ class SessionZeroService:
         )
         return [{"id": row.id, **json.loads(row.payload_json)} for row in reversed(list(rows))]
 
-    def _submissions(self, c: Connection, current: SessionZero) -> dict[int, str]:
-        game = load_state(c, self.store.campaign_id)
+    def _submissions(
+        self, c: Connection, current: SessionZero, *, game: GameState | None = None
+    ) -> dict[int, str]:
+        if game is None:
+            game = load_state(c, self.store.campaign_id)
         statuses = {}
         for uid in current.pilots:
             submission = current.submissions.get(str(uid))
@@ -1308,6 +1308,54 @@ class SessionZeroService:
                     required_group_member=str(self.setup_organizer),
                 )
             campaign = load_state(c, self.store.campaign_id) if shared_summary or group else None
+            submissions = (
+                self._submissions(c, current, game=campaign)
+                if campaign is not None and ready is not None
+                else {}
+            )
+            anchor = (
+                calendar.anchor(c, self.store.campaign_id)
+                if record and campaign is not None
+                else None
+            )
+            if shared_summary and campaign is not None:
+                registered_ai = self._registered_ai_pilots(c, current)
+                can_attach_sheet = False
+                if ready is not None and viewer.user_id in current.pilots and record is None:
+                    can_attach_sheet = submissions.get(viewer.user_id) == "attached"
+                    if not can_attach_sheet:
+                        try:
+                            self._sheet(c, campaign, viewer.user_id)
+                        except WorkflowError:
+                            pass
+                        else:
+                            can_attach_sheet = True
+                result["setup_progress"] = {
+                    "group_filed": ready is not None
+                    or bool(current.members and self._active_group(c, current)),
+                    "handler_ready": ready is not None,
+                    "plan": "approved"
+                    if current.plan_approved
+                    else "filed"
+                    if current.plan_proposal
+                    else "unfiled",
+                    "pilot_sheets": {
+                        "required": len(current.pilots),
+                        "attached": sum(status == "attached" for status in submissions.values()),
+                    },
+                    "ai_sheets": {
+                        "registered": len(registered_ai),
+                        "active": sum(str(owner) in campaign.sheets for owner in registered_ai),
+                    },
+                    "introduction": (
+                        "complete"
+                        if record and anchor and anchor[1].position.day >= record.first_mission_day
+                        else "open"
+                        if record
+                        else "unopened"
+                    ),
+                    "can_attach_sheet": can_attach_sheet,
+                }
             if (
                 shared_summary
                 and campaign is not None
@@ -1334,9 +1382,7 @@ class SessionZeroService:
                 )
             if group:
                 assert campaign is not None
-                submissions = self._submissions(c, current) if ready is not None else {}
                 own = current.submissions.get(str(viewer.user_id))
-                anchor = calendar.anchor(c, self.store.campaign_id) if record else None
                 active = campaign.sheets.get(str(viewer.user_id))
                 direction = (
                     self.direction.stored(c, str(viewer.user_id), active.character_id)
