@@ -8,11 +8,12 @@ from contextlib import closing, contextmanager
 from dataclasses import replace
 
 from activity_artwork import current_handler_subject
+from activity_facilitators import may_facilitate
 from activity_introduction import HandlerText, handler_name, handler_portrayal
 from handler_control import HandlerControl
 
 from girlframe.ai.model_transport import ModelUnavailable
-from girlframe.services.campaign_difficulty import opening, review_facilitator
+from girlframe.services.campaign_difficulty import opening
 from girlframe.services.m2_state import load_state
 from girlframe.services.onboarding import WorkflowError
 
@@ -56,7 +57,7 @@ class ActivitySceneWork:
 
     def clearance(self, c, viewer):
         self.game.authorize(c, viewer, game=False)
-        facilitator = review_facilitator(c, self.store) == viewer.user_id
+        facilitator = may_facilitate(c, self.store, viewer)
         on_duty = viewer == self.setup.handler or HandlerControl(self.store).allows(c, viewer)
         return facilitator, on_duty
 
@@ -150,7 +151,7 @@ class ActivitySceneWork:
             if source is not None:
                 selected = db.execute(
                     """SELECT rowid AS id, callsign, body FROM dialogue
-                       WHERE room = ? AND rowid = ? AND actor = ?""",
+                       WHERE room = ? AND rowid = ? AND actor = ? AND portrayal_json IS NULL""",
                     (room, source, viewer.user_id),
                 ).fetchone()
                 if not selected:

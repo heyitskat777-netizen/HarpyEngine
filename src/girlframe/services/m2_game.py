@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from sqlalchemy import Connection
 
 from girlframe.database import tables as t
+from girlframe.engine.ai_pilot_intake import REMOVED_STATUS_SLOT
 from girlframe.engine.drafts import DraftInput
 from girlframe.engine.m2 import (
     PLAY_IDS,
@@ -699,6 +700,11 @@ class GameService:
                 for x in state.career_archives
                 if int(x.actor.entity) not in state.order
             }
+            removed_slots = {
+                int(fact["pilot"])
+                for fact in state.facts
+                if fact.get("kind") == REMOVED_STATUS_SLOT
+            }
             session_order = next(
                 (
                     json.loads(x["order"])
@@ -708,10 +714,14 @@ class GameService:
                 None,
             )
             expected_roster = (
-                set(session_order)
-                if session_order is not None
-                else {x.user_id for x in setup.status_order}
-            ) - absent_careers
+                (
+                    set(session_order)
+                    if session_order is not None
+                    else {x.user_id for x in setup.status_order}
+                )
+                - absent_careers
+                - removed_slots
+            )
             if session_order is not None:
                 from girlframe.engine.m3_budget_demotion import demotions
 

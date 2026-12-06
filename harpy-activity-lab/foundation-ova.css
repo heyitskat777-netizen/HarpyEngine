@@ -329,6 +329,14 @@ dialog::backdrop { background: #0a0c0bd1; }
 .facilitator-review-panel :is(h3, p) { overflow-wrap: anywhere; }
 .facilitator-review-panel > form { display: grid; gap: 8px; }
 .facilitator-review-panel .field { display: grid; gap: 4px; }
+.facilitator-roster-member {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 44px;
+  overflow-wrap: anywhere;
+}
+.facilitator-roster-member input { flex: none; accent-color: var(--key); }
 .facilitator-review-panel form > button { justify-self: start; min-block-size: 44px; }
 .facilitator-review-panel .terminal-actions > form { border: 0; padding: 0; }
 .handler-sheet-form :is(section, details) { margin-block-start: 16px; }
@@ -360,6 +368,7 @@ dialog::backdrop { background: #0a0c0bd1; }
   text-underline-offset: 4px;
 }
 [data-pane="campaign-setup"]:has(#campaign-setup-session-zero) a[href="#campaign-setup-session-zero"],
+[data-pane="campaign-setup"]:has(#campaign-setup-enrollment-status) a[href="#campaign-setup-enrollment-status"],
 [data-pane="campaign-setup"]:has(#campaign-setup-mentor:not([hidden])) a[href="#campaign-setup-mentor"],
 [data-pane="campaign-setup"]:has(#campaign-setup-input) a[href="#campaign-setup-input"],
 [data-pane="campaign-setup"]:has(#campaign-setup-plan) a[href="#campaign-setup-plan"],

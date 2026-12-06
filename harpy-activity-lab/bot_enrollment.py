@@ -104,7 +104,11 @@ class BotEnrollment:
             elif assigned_late_wing(state, setup, viewer.user_id, profile):
                 notes.append("Wing placement filed. Complete your own review to activate.")
             else:
-                notes.append("Wing placement is awaiting the Handler.")
+                notes.append(
+                    "File the Wing placement in Campaign Setup under Enrollment Status."
+                    if self.store.managed_activity
+                    else "Wing placement is awaiting the Handler."
+                )
         if (
             sum(princess_needs_ace(setup, uid, row) for uid, row in roster.items()) > 1
             and not state.order

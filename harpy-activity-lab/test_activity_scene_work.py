@@ -9,6 +9,8 @@ from test_facilitator_handler_sheet import SETUP, ZERO, prepare_handler_campaign
 from test_handler_pilot_view import login
 
 WORK = "/api/activity/scene-work"
+IMPERSONATE = "/api/activity/impersonate"
+FACILITATORS = "/api/activity/facilitators"
 
 
 def select_campaign(host):
@@ -22,6 +24,97 @@ def select_campaign(host):
 
 def resolve(identity, revision, texts, action="file"):
     return {"id": identity, "revision": revision, "texts": texts, "action": action}
+
+
+def test_appointed_facilitators_can_portray_characters_without_joining(tmp_path):
+    options = dict(bot_handler=True, session_zero_setup=True)
+    with role_activity(tmp_path, **options) as host:
+        lead, pilot, query = select_campaign(host)
+        additional = login(host, "other")
+        request(host, SETUP + query, additional)
+        campaigns = request(host, "/api/campaigns", lead)["campaigns"]
+        other_campaign = next(
+            row["id"] for row in campaigns if row["id"] != query.removeprefix("?campaign=")
+        )
+        request(host, IMPERSONATE + query, additional, status=HTTPStatus.FORBIDDEN)
+        request(host, FACILITATORS + query, additional, status=HTTPStatus.FORBIDDEN)
+        roster = request(host, FACILITATORS + query, lead)
+        assert roster["lead"] == "BOT ZERO"
+        members = [CONFIG.other_user_id, CONFIG.invited_user_id]
+        assert {item["id"] for item in roster["members"]} == set(members)
+        path = FACILITATORS + query
+        payload = {"revision": roster["revision"], "members": members}
+        request(host, path, additional, payload, HTTPStatus.CONFLICT)
+        saved = request(host, path, lead, payload, key="appoint-reviewers")
+        assert request(host, path, lead, payload, key="appoint-reviewers") == saved
+        request(host, path, lead, payload | {"members": []}, HTTPStatus.CONFLICT)
+        request(
+            host,
+            IMPERSONATE + "?campaign=" + other_campaign,
+            additional,
+            status=HTTPStatus.FORBIDDEN,
+        )
+        assert request(host, SETUP + query, additional)["can_impersonate"]
+        # Supplementary facilitators do not gain plan sign-off or the appointed
+        # Handler's perspective.
+        profile = request(host, SETUP + query, additional)
+        assert not profile["can_operate_handler"] and not profile["can_review_plan"]
+        created = request(
+            host,
+            SETUP + "/room-create" + query,
+            pilot,
+            {"name": "Unattended bay", "location": "Hangar Deck", "include_handler": True},
+        )
+        room = created["room"]
+        transcript = f"/api/rooms/{room}/transcript" + query
+        for reviewer in (additional, lead, pilot):
+            assert {"id": room, "name": "Unattended bay"} in request(
+                host, IMPERSONATE + query, reviewer
+            )["rooms"]
+        request(host, transcript, additional, status=HTTPStatus.FORBIDDEN)
+        choices = request(host, IMPERSONATE + query + "&room=" + room, additional)["characters"]
+        assert [(item["kind"], item["name"]) for item in choices] == [
+            ("Handler", "Mara"),
+            ("Pilot", "BOT ONE"),
+        ]
+        handler, human = (item["id"] for item in choices)
+        note = "<crew> Hold at the hatch."
+        payload = {"room": room, "character": handler, "text": note}
+        post = IMPERSONATE + query
+        filed = request(host, post, additional, payload, key="portray-handler")
+        assert request(host, post, additional, payload, key="portray-handler") == filed
+        request(
+            host,
+            post,
+            additional,
+            payload | {"character": human},
+            HTTPStatus.CONFLICT,
+            key="portray-handler",
+        )
+        request(host, post, lead, payload | {"character": human, "text": "/play"})
+        request(host, transcript, additional, status=HTTPStatus.FORBIDDEN)
+        details = request(host, transcript, pilot)
+        assert [row["callsign"] for row in details["entries"]] == ["Mara", "BOT ONE"]
+        assert details["entries"][0]["body"] == note
+        assert details["entries"][0]["portrayed_by"]
+        assert details["entries"][1]["portrayed_by"] == "BOT ZERO"
+        assert not details.get("reply_sources")
+
+    with role_activity(tmp_path, **options) as host:
+        lead, pilot, additional = (login(host, name) for name in ("handler", "invited", "other"))
+        roster = request(host, FACILITATORS + query, lead)
+        assert {item["id"] for item in roster["members"] if item["selected"]} == set(members)
+        assert (
+            request(host, IMPERSONATE + query + "&room=" + room, additional)["characters"]
+            == choices
+        )
+        assert request(host, transcript, pilot)["entries"] == details["entries"]
+        request(host, FACILITATORS + query, lead, {"revision": roster["revision"], "members": []})
+        request(host, post, additional, payload, HTTPStatus.CONFLICT)
+        request(host, SETUP + "/room-end" + query, pilot, {"room": room})
+        assert request(host, transcript, pilot)["entries"] == details["entries"]
+        request(host, post, lead, payload, HTTPStatus.CONFLICT)
+        request(host, transcript, additional, status=HTTPStatus.FORBIDDEN)
 
 
 def test_both_opening_voices_are_reviewed_and_filed_once(tmp_path):

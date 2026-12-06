@@ -2,6 +2,7 @@
 
 import json
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 import sqlalchemy as sa
 from sqlalchemy import Connection
@@ -9,6 +10,7 @@ from sqlalchemy import Connection
 from girlframe.database import tables as t
 from girlframe.engine.ai_pilot_intake import (
     AI_PILOT_ROLE,
+    REMOVED_STATUS_SLOT,
     ai_pilot_id,
     frame_kit,
     girl_kit,
@@ -18,6 +20,7 @@ from girlframe.engine.campaign_opening import PlannedAIPilot
 from girlframe.engine.creation import CreationDraft
 from girlframe.engine.drafts import DraftInput
 from girlframe.engine.frame_setup import frame_setup
+from girlframe.engine.m2 import GameState
 from girlframe.engine.session_zero import SessionZero
 from girlframe.services.character_transfer import CharacterTransferService
 from girlframe.services.creation import CreationService
@@ -64,6 +67,24 @@ class AIPilotIntake:
             )
         }
 
+    def removed(self, c: Connection) -> set[int]:
+        return {
+            int(owner)
+            for owner in c.scalars(
+                sa.select(t.members.c.user_id).where(
+                    t.members.c.campaign_id == self.store.campaign_id,
+                    t.members.c.active.is_(False),
+                    t.members.c.role == AI_PILOT_ROLE,
+                )
+            )
+        }
+
+    @staticmethod
+    def _removal_context(state: GameState, owner: int, registered: set[int]) -> str:
+        if sheet := state.sheets.get(str(owner)):
+            return f"active:{sheet.character_id}:{sheet.revision}"
+        return "enrollment" if owner in registered else "planned"
+
     def starting_bond_targets(self, c: Connection) -> tuple[str, dict[int, PlannedAIPilot]]:
         plan = self.zero._latest(c)
         registered = set(
@@ -93,11 +114,13 @@ class AIPilotIntake:
             raise WorkflowError("STALE_PLAN: reopen Starting Bonds to use the filed AI Pilot.")
         self._register(c, viewer, key, owner, seats[owner])
 
-    def view(self, c: Connection, viewer: GuildViewer, plan: SessionZero) -> dict[str, Any]:
+    def view(
+        self, c: Connection, viewer: GuildViewer, plan: SessionZero, state: GameState
+    ) -> dict[str, Any]:
         registered = self.registered(c)
-        state = load_state(c, self.store.campaign_id)
+        can_control = self._can_control(c, viewer, plan)
         return {
-            "can_control": self._can_control(c, viewer, plan),
+            "can_control": can_control,
             "pilots": [
                 {
                     "id": str(owner),
@@ -109,10 +132,134 @@ class AIPilotIntake:
                         and pilot.portrayal.girl_playbook
                         and pilot.portrayal.frame_playbook
                     ),
+                    **(
+                        {"removal": self._removal_context(state, owner, registered)}
+                        if can_control
+                        else {}
+                    ),
                 }
                 for owner, pilot in self.seats(plan).items()
             ],
         }
+
+    def remove(
+        self,
+        viewer: GuildViewer,
+        key: str,
+        expected: int,
+        owner: int,
+        callsign: str,
+        context: str,
+    ) -> dict[str, Any]:
+        def authorize(c: Connection) -> None:
+            self.store._membership(c, viewer)
+            if not self._can_control(c, viewer, self.zero._latest(c)):
+                raise WorkflowError("Only the approved AI Pilot roster manager can remove a pilot.")
+
+        def update(c: Connection, plan: SessionZero) -> SessionZero:
+            self.zero._expect(plan, expected)
+            seat = self.seats(plan).get(owner)
+            if seat is None or seat.callsign != callsign.strip() or plan.seats is None:
+                raise WorkflowError("Type the current callsign of the AI Pilot to remove.")
+            state = load_state(c, self.store.campaign_id)
+            registered = self.registered(c)
+            if context != self._removal_context(state, owner, registered):
+                raise WorkflowError("The AI Pilot's status changed. Reopen the current dossier.")
+            if owner in state.order or str(owner) in state.sheets:
+                self._remove_from_cadre(c, viewer, key, state, owner)
+            if owner in registered:
+                c.execute(
+                    t.members.update()
+                    .where(
+                        t.members.c.campaign_id == self.store.campaign_id,
+                        t.members.c.user_id == str(owner),
+                        t.members.c.role == AI_PILOT_ROLE,
+                    )
+                    .values(active=False)
+                )
+            plan.seats = plan.seats.model_copy(
+                update={"ai_pilots": tuple(item for item in plan.seats.ai_pilots if item != seat)}
+            )
+            if placement := plan.starting_status:
+                plan.starting_status = (
+                    None
+                    if owner in (placement.ace, placement.dog)
+                    else placement.model_copy(
+                        update={"wings": tuple(uid for uid in placement.wings if uid != owner)}
+                    )
+                )
+            return plan
+
+        return self.zero._write(
+            viewer,
+            key,
+            "ai_pilot_removed",
+            {"expected": expected, "pilot": str(owner), "callsign": callsign, "context": context},
+            update,
+            access=authorize,
+        )
+
+    def _remove_from_cadre(
+        self, c: Connection, viewer: GuildViewer, key: str, state: GameState, owner: int
+    ) -> None:
+        from girlframe.engine.m3_actor_bonds import current_ref
+        from girlframe.engine.m3_missions import Mission
+        from girlframe.services.m2_game import GameService
+        from girlframe.services.m3_access import Access
+        from girlframe.services.m3_careers import CareerService, end_in_transaction, synchronize_end
+
+        game = GameService(self.store)
+        active_sheet = str(owner) in state.sheets
+        if active_sheet:
+            Access(self.store).authorize(c, viewer, "playbooks")
+        else:
+            game.authorize(c, viewer)
+        game.unpaused(c)
+        try:
+            CareerService(self.store)._idle(c)
+        except WorkflowError as error:
+            raise WorkflowError(
+                "Resolve pending Plays and restore chat before removing a pilot."
+            ) from error
+        event = str(uuid4())
+        archive = None
+        if active_sheet:
+            missions = t.m3["m3_missions"]
+            for body in c.scalars(
+                sa.select(missions.c.body_json).where(
+                    missions.c.campaign_id == self.store.campaign_id,
+                    missions.c.phase.in_(("active", "ending", "awaiting_consequences")),
+                )
+            ):
+                if owner in Mission.model_validate_json(body).participants:
+                    raise WorkflowError("Finish this pilot's current mission before removing them.")
+            archive = str(uuid4())
+            state = end_in_transaction(
+                c,
+                game,
+                state,
+                current_ref(state, owner),
+                reason="retirement",
+                source_event=event,
+                account="The facilitator confirmed removal from the AI Pilot roster.",
+                archive_id=archive,
+            )
+        else:
+            state.order = tuple(uid for uid in state.order if uid != owner)
+            state.facts.append({"kind": REMOVED_STATUS_SLOT, "pilot": str(owner)})
+        game.event(
+            c,
+            viewer.user_id,
+            key,
+            "m3.activity_ai_pilot_removed",
+            state,
+            event_id=event,
+            event_index=1,
+            pilot=str(owner),
+            archive_id=archive,
+        )
+        if archive is not None:
+            synchronize_end(c, game, state.career_archives[-1])
 
     def dossier(self, viewer: GuildViewer, owner: int) -> dict[str, Any]:
         with self.store.engine.connect() as c:

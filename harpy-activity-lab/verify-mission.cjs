@@ -25,7 +25,9 @@ const pilotAssetsCheck = process.argv.includes("--pilot-assets-check");
 const dmDeliveryCheck = process.argv.includes("--dm-delivery-check");
 const inboxFoldersCheck = process.argv.includes("--inbox-folders-check");
 const handlerProposalCheck = process.argv.includes("--handler-proposal-check");
-const campaignSetupMobileCheck = handlerProposalCheck || process.argv.includes("--campaign-setup-mobile-check");
+const sharedEnrollmentCheck = process.argv.includes("--shared-enrollment-check");
+const facilitatorImpersonationCheck = process.argv.includes("--facilitator-impersonation-check");
+const campaignSetupMobileCheck = handlerProposalCheck || sharedEnrollmentCheck || facilitatorImpersonationCheck || process.argv.includes("--campaign-setup-mobile-check");
 const responsiveHudCheck = process.argv.includes("--responsive-hud-check");
 const playRailCheck = process.argv.includes("--play-rail-check");
 const rosterBattlefieldCheck = process.argv.includes("--private-battlefield-check");
@@ -2918,6 +2920,77 @@ async function mainTest() {
       if (await closeEnrollment.isVisible()) await closeEnrollment.click();
       const closeInbox = view.getByRole("button", {name:"Close inbox", exact:true});
       if (await closeInbox.isVisible()) await closeInbox.click();
+      if (facilitatorImpersonationCheck) {
+        const actor = randomUUID();
+        const members = [discordUsers.other, discordUsers.handler];
+        await page.route(/\/api\/player-setup(?:\?.*)?$/, async route => {
+          const input = route.request();
+          const path = new URL(input.url());
+          const response = await fetch(server.origin + path.pathname + path.search, {
+            headers:{Authorization:input.headers().authorization},
+          });
+          assert.equal(response.status, 200);
+          return route.fulfill({json:{...await response.json(),
+            can_impersonate:true, can_review_dossiers:true, can_manage_facilitators:true,
+          }});
+        });
+        await page.route(/\/api\/activity\/impersonate(?:\?.*)?$/, route => {
+          if (route.request().method() === "POST") {
+            assert.deepEqual(route.request().postDataJSON(), {room:"relay", character:actor, text:"Hold position at the relay."});
+            return route.fulfill({json:{entry:1}});
+          }
+          return route.fulfill({json:new URL(route.request().url()).searchParams.has("room") ? {
+            characters:[{id:actor, name:"RELAY TEST", kind:"AI Pilot"}],
+          } : {rooms:[{id:"relay", name:"Relay operations"}]}});
+        });
+        await page.route(/\/api\/activity\/facilitators(?:\?.*)?$/, route => {
+          if (route.request().method() === "POST") {
+            assert.deepEqual(route.request().postDataJSON(), {revision:5, members});
+            return route.fulfill({json:{revision:6}});
+          }
+          return route.fulfill({json:{revision:5, lead:"RELAY ONE", members:[
+            {id:members[0], name:"RELAY TWO", selected:true},
+            {id:members[1], name:"RELAY THREE", selected:false},
+          ]}});
+        });
+        await view.locator("#refresh").click();
+        const folders = view.getByRole("navigation", {name:"Campaign folders"});
+        await folders.getByRole("button", {name:"Facilitator", exact:true}).click();
+        const desk = view.locator('[data-pane="dossiers"]');
+        const impersonate = desk.getByRole("button", {name:"IMPERSONATE", exact:true});
+        await impersonate.click();
+        const transmission = view.getByRole("dialog", {name:"Impersonate", exact:true});
+        const file = transmission.getByRole("button", {name:"File transmission", exact:true});
+        await file.waitFor();
+        assert.equal(await file.isEnabled(), false);
+        await transmission.getByLabel("Scene", {exact:true}).selectOption("relay");
+        await transmission.getByLabel("Character", {exact:true}).selectOption({label:"RELAY TEST · AI Pilot"});
+        await transmission.getByLabel("Dialogue or narration", {exact:true}).fill("Hold position at the relay.");
+        const activity = await (await page.locator("iframe").elementHandle()).contentFrame();
+        for (const width of [320, 1440]) {
+          await page.setViewportSize({width,height:740});
+          await activity.waitForFunction(expected => innerWidth === expected, width);
+          assert(await transmission.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth + 1));
+        }
+        await file.click();
+        await transmission.waitFor({state:"hidden"});
+        await desk.getByText("Scene transmission filed.", {exact:true}).waitFor();
+        await folders.getByRole("button", {name:"Campaign Setup", exact:true}).click();
+        await view.getByRole("button", {name:"Manage facilitators", exact:true}).click();
+        const roster = view.getByRole("dialog", {name:"Campaign facilitators", exact:true});
+        await roster.getByText("Lead facilitator · RELAY ONE", {exact:true}).waitFor();
+        assert(await roster.getByRole("checkbox", {name:"RELAY TWO", exact:true}).isChecked());
+        await roster.getByRole("checkbox", {name:"RELAY THREE", exact:true}).check();
+        for (const width of [320, 1440]) {
+          await page.setViewportSize({width,height:740});
+          await activity.waitForFunction(expected => innerWidth === expected, width);
+          assert(await roster.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth + 1));
+        }
+        await roster.getByRole("button", {name:"Save facilitators", exact:true}).click();
+        await roster.getByText("Facilitator roster filed.", {exact:true}).waitFor();
+        console.log("Emulated Discord verified scene impersonation and the facilitator roster at mobile and desktop widths.");
+        return;
+      }
       const viewer = discordUsers.invited;
       const members = [viewer, discordUsers.other, discordUsers.handler];
       const worksheetCampaign = randomUUID();
@@ -2936,8 +3009,14 @@ async function mainTest() {
         status_locked:true, difficulty:"normal", difficulty_options:{normal:"Use campaign rules.", hard:"Brief one extra obstacle."},
         handler_controller:picker,
       };
+      const pilotId = "9000000000000000001";
+      const placement = {owner:pilotId, character_revision:1, callsign:"FEAR", setup_revision:6};
+      if (sharedEnrollmentCheck) Object.assign(state, {
+        shared_campaign_setup:true, in_group:false, can_set_group:false,
+        setup_revision:placement.setup_revision, enrollment_status:{late_wings:[placement]},
+      });
       const posts = [];
-      await page.route(/\/api\/campaign-opening\/session-zero(?:-group|-notes|-plan|-plan-vote|-handler-control|-handler-vote)?(?:\?.*)?$/, route => {
+      await page.route(/\/api\/campaign-opening\/session-zero(?:-group|-notes|-plan|-plan-vote|-handler-control|-handler-vote|-wing-placement|-ai-pilot-remove)?(?:\?.*)?$/, route => {
         if (route.request().method() === "POST") {
           posts.push(route.request().postDataJSON());
           if (route.request().url().includes("session-zero-group")) state.members = posts.at(-1).members;
@@ -2954,6 +3033,11 @@ async function mainTest() {
           }
           if (route.request().url().includes("session-zero-plan-vote")) {
             Object.assign(state, {plan_approved:true, plan_approvals:1, own_plan_approval:true});
+          }
+          if (route.request().url().includes("session-zero-wing-placement")) delete state.enrollment_status;
+          if (route.request().url().includes("session-zero-ai-pilot-remove")) {
+            state.seats.ai_pilots = [];
+            state.ai_enrollment.pilots = [];
           }
         }
         return route.fulfill({json:state});
@@ -2984,6 +3068,43 @@ async function mainTest() {
       await view.getByRole("button", {name:"Campaign Setup", exact:true}).click();
       const pane = view.locator('[data-pane="campaign-setup"]');
       await pane.getByRole("heading", {name:"Session Zero", exact:true}).waitFor();
+      if (sharedEnrollmentCheck) {
+        await page.setViewportSize({width:320,height:640});
+        const navigation = pane.getByRole("link", {name:"Enrollment Status", exact:true});
+        await navigation.click();
+        const statuses = pane.locator("#campaign-setup-enrollment-status");
+        await statuses.getByText("FEAR", {exact:true}).waitFor();
+        assert(await statuses.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+        await statuses.getByRole("button", {name:"File Wing placement", exact:true}).click();
+        await statuses.waitFor({state:"hidden"});
+        assert.deepEqual(posts.at(-1), {
+          setup_revision:6, pilot:{owner:pilotId, character_revision:1},
+        });
+        Object.assign(state, {
+          in_group:true, can_edit_plan:false, plan_approved:true,
+          seats:{ai_pilots:[{callsign:"FEAR"}]},
+          ai_enrollment:{can_control:true, pilots:[{id:pilotId, callsign:"FEAR", removal:"planned"}]},
+        });
+        await page.setViewportSize({width:1440,height:900});
+        await view.getByRole("button", {name:"Campaign Setup", exact:true}).click();
+        const dossier = pane.getByRole("button", {name:"FEAR", exact:true});
+        await dossier.click();
+        await view.getByRole("button", {name:"Remove AI Pilot", exact:true}).click();
+        const confirmation = view.getByRole("dialog", {name:"Remove AI Pilot", exact:true});
+        const callsign = confirmation.getByLabel("Type FEAR to confirm");
+        const remove = confirmation.getByRole("button", {name:"Confirm removal", exact:true});
+        await callsign.fill("WRONG");
+        await remove.click();
+        assert.equal(await callsign.evaluate(node => node.validity.valid), false);
+        assert.equal(posts.length, 1);
+        await callsign.fill("FEAR");
+        await remove.click();
+        await confirmation.waitFor({state:"hidden"});
+        await dossier.waitFor({state:"hidden"});
+        assert.deepEqual(posts.at(-1), {revision:3, pilot:pilotId, callsign:"FEAR", context:"planned"});
+        console.log("Emulated Discord verified shared Enrollment Status and callsign-confirmed AI Pilot removal.");
+        return;
+      }
       if (handlerProposalCheck) {
         const proposal = randomUUID();
         const appointment = randomUUID();
@@ -3163,7 +3284,6 @@ async function mainTest() {
         assert.equal(upstream.status, 200);
         await route.fulfill({json:{...await upstream.json(),
           can_review_plan:!state.plan_approved, can_review_dossiers:Boolean(state.plan_approved),
-          handler_speech_rooms:[{id:"relay",name:"Relay operations"}],
         }});
       });
       const reviewId = randomUUID();
@@ -3233,16 +3353,6 @@ async function mainTest() {
       await decisionRecord.getByRole("button", {name:"File ruling", exact:true}).waitFor();
       await decisionRecord.getByRole("button", {name:"Close facilitator review", exact:true}).click();
       assert(await decision.evaluate(button => document.activeElement === button));
-      await view.getByRole("button", {name:"Speak as Handler", exact:true}).click();
-      const transmission = view.getByRole("dialog", {name:"Handler transmission", exact:true});
-      assert.equal(await transmission.getByLabel("Scene", {exact:true}).inputValue(), "relay");
-      await transmission.getByLabel("Message as Handler", {exact:true}).fill("Hold position at the relay.");
-      await page.route(/\/api\/activity\/handler-speech(?:\?.*)?$/, route => {
-        assert.deepEqual(route.request().postDataJSON(), {room:"relay", text:"Hold position at the relay."});
-        return route.fulfill({json:{entry:1}});
-      });
-      await transmission.getByRole("button", {name:"File transmission", exact:true}).click();
-      await transmission.waitFor({state:"hidden"});
       const dossier = {id:"dossier-proposal:fixture", generated_pilot:true, status:"awaiting_controller_confirmation"};
       const pilot = {kind:"pilot", entity:"offline-actor"};
       const dossierPosts = [];

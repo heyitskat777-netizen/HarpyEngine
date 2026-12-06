@@ -410,7 +410,7 @@ function plannedPilotSheet(pilot) {
   }}, false, {embedded:true});
 }
 
-function aiPilotDossierRow(pilot, state, {readSheet, openEnrollment, register, edit, remove}) {
+function aiPilotDossierRow(pilot, state, {readSheet, openEnrollment, register, edit, remove, removeFiled}) {
   const file = state.ai_enrollment?.pilots.find(record => record.callsign === pilot.callsign);
   const filedPlan = state.seats?.ai_pilots.find(seat => seat === pilot);
   const stage = file?.active ? "Active sheet" : file?.registered ? "Enrollment pending" : "Planned";
@@ -458,7 +458,30 @@ function aiPilotDossierRow(pilot, state, {readSheet, openEnrollment, register, e
     control.setAttribute("aria-haspopup", "dialog");
     commands.append(control);
   }
-  if (remove) commands.append(deskButton(feedback, "Remove from plan draft", () => {
+  if (file?.removal) {
+    const removalKey = key + ":remove:" + state.revision + ":" + file.removal;
+    const confirmation = element("section");
+    confirmation.append(element("p", file.active
+      ? "Remove " + pilot.callsign + " from the Cadre and archive its sheet."
+      : "Remove " + pilot.callsign + " from the AI Pilot roster."));
+    const [label, callsign] = field("Type " + pilot.callsign + " to confirm");
+    callsign.required = true;
+    callsign.autocomplete = "off";
+    const result = element("p");
+    result.setAttribute("role", "status");
+    const confirm = deskButton(result, "Confirm removal", async command => {
+      callsign.setCustomValidity(callsign.value.trim() === pilot.callsign
+        ? "" : "Enter the current callsign exactly.");
+      if (!callsign.reportValidity()) return;
+      await removeFiled(file, callsign.value.trim(), command);
+      closePopup(removalKey);
+    }, () => callsign.value);
+    callsign.addEventListener("input", () => callsign.setCustomValidity(""));
+    confirmation.append(label, confirm, result);
+    const trigger = popupAction("Remove AI Pilot", confirmation, removalKey, {compact:true});
+    trigger.addEventListener("click", () => { callsign.value = ""; });
+    commands.append(trigger);
+  } else if (remove) commands.append(deskButton(feedback, "Remove from plan draft", () => {
     closePopup(key);
     remove();
   }));
@@ -2095,7 +2118,8 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         .some(input => !input.reportValidity())) return;
       await write(route, values(), key);
       await refresh();
-      if (route === "session-zero-plan" || route === "session-zero-plan-vote") {
+      if (["session-zero-plan", "session-zero-plan-vote",
+           "session-zero-status-order", "session-zero-wing-placement"].includes(route)) {
         window.dispatchEvent(new Event("campaign-setup-changed"));
       }
     }, () => JSON.stringify(values()));
@@ -2303,6 +2327,49 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       state.appointed === state.viewer && handlerEnrollment?.available();
   }
 
+  function renderEnrollmentStatus(state) {
+    const status = state.enrollment_status;
+    if (!status) return;
+    const panel = setupSection(body, "Enrollment Status", "campaign-setup-enrollment-status");
+    const setup_revision = state.setup_revision;
+    if (status.waiting) panel.append(element("p", status.waiting));
+    if (status.pilots) {
+      const choices = status.pilots.map(pilot => [pilot.owner, pilot.callsign]);
+      const [aceLabel, ace] = choiceField("Starting Ace", choices, status.order[0] ?? choices[0][0]);
+      const [dogLabel, dog] = choiceField("Starting Dog", choices, status.order.at(-1) ?? choices.at(-1)[0]);
+      const note = element("p");
+      note.setAttribute("role", "status");
+      const references = new Map(status.pilots.map(({owner, character_revision}) =>
+        [owner, {owner, character_revision}]));
+      const base = [...new Set([...status.order, ...references.keys()])];
+      const wings = () => base.filter(id => id !== ace.value && id !== dog.value);
+      const names = new Map(choices);
+      const showWings = () => {
+        dog.setCustomValidity(ace.value === dog.value ? "Choose distinct pilots for Ace and Dog." : "");
+        const placed = wings().map(id => names.get(id));
+        note.textContent = placed.length ? "Wings · " + placed.join(", ") : "No Wing seats in this roster.";
+      };
+      for (const select of [ace, dog]) {
+        select.required = true;
+        select.addEventListener("change", showWings);
+      }
+      showWings();
+      panel.append(aceLabel, dogLabel, note);
+      sessionZeroSave(panel, "Confirm starting Status", "session-zero-status-order", () => ({
+        setup_revision, order:[ace.value, ...wings(), dog.value].map(id => references.get(id)),
+      }));
+    }
+    for (const {owner, character_revision, callsign} of status.late_wings ?? []) {
+      const row = element("div");
+      row.className = "facilitator-entry stamped-row";
+      row.append(element("strong", callsign), recordStatus("Wing placement pending", {stamp:true}));
+      sessionZeroSave(row, "File Wing placement", "session-zero-wing-placement", () => ({
+        setup_revision, pilot:{owner, character_revision},
+      }));
+      panel.append(row);
+    }
+  }
+
   function renderSessionZero(state) {
     const nameFor = id => state.member_names?.[id] ?? "Recruit";
     const missing = Object.entries(state.sheets ?? {}).filter(([,status]) => status !== "attached");
@@ -2450,6 +2517,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     if (state.shared_campaign_setup && !state.can_set_group && state.members.length) {
       row.append(campaignFacts([["Session Zero group", state.members.map(member).join(", ")]]));
     }
+    renderEnrollmentStatus(state);
     if (state.in_group && !open && !state.bot_managed) {
       const panel = timeForm(row, profile ? "Edit Handler proposal" : "Propose the Handler");
       const options = state.appointed ? [state.appointed] : state.members;
@@ -2599,6 +2667,13 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || "AI Pilot could not be registered.");
         await refresh();
+      },
+      removeFiled:async (pilot, callsign, key) => {
+        await write("session-zero-ai-pilot-remove", {
+          revision, pilot:pilot.id, callsign, context:pilot.removal,
+        }, key);
+        await refresh();
+        window.dispatchEvent(new Event("campaign-setup-changed"));
       },
       ...edits,
     });

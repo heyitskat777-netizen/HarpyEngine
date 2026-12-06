@@ -215,15 +215,21 @@ class CreationReviewService:
             position = rank_ids.index(owner)
             status = "Ace" if position == 0 else "Dog" if position == len(rank_ids) - 1 else "Wings"
         if status is None:
+            status_instruction = "Handler must confirm a current complete Status order."
+            if planned_order is not None:
+                status_instruction = (
+                    "Approve the current Session Zero Status plan and file the pilot profiles."
+                )
+            elif self.store.managed_activity and not (career and career.previous_archive):
+                status_instruction = (
+                    "File this pilot's Wing placement in Campaign Setup under Enrollment Status."
+                    if canonical.order
+                    else "Confirm the starting order in Campaign Setup under Enrollment Status."
+                )
             issues.append(
                 ReviewIssue(
                     code="status",
-                    message=status_error
-                    or (
-                        "Approve the current Session Zero Status plan and file the pilot profiles."
-                        if planned_order is not None
-                        else "Handler must confirm a current complete Status order."
-                    ),
+                    message=status_error or status_instruction,
                 )
             )
         if status != "Ace" and princess_needs_ace(setup, owner, roster.get(owner)):

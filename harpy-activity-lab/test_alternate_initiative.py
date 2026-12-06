@@ -3,9 +3,12 @@
 from types import SimpleNamespace
 
 import pytest
+from activity_facilitators import EVENT as FACILITATOR_EVENT
 from ai_native_plays import ActivityNativePlays
 from p2_scene import local_fixture_director
+from player_setup import PlayerSetup
 from private_battlefield import TURN_FACT, PrivateBattlefield
+from scene_portrayal import ScenePortrayal
 from test_activity_shadow_readiness import configure, consent, opt, submission
 from test_cast_service import change
 from test_gorgon_runtime import gorgon_source
@@ -193,6 +196,31 @@ def submit_choice(app, scene, actor, kind, **answer):
     receipt = app.write(actor, key, scene, "scene-alternate-answer", payload)
     assert app.write(actor, key, scene, "scene-alternate-answer", payload) == receipt
     return receipt
+
+
+@pytest.mark.parametrize(
+    ("kind", "label"), (("npc", "NPC"), ("external_pilot", "Cast"), ("gorgon", "Gorgon"))
+)
+def test_facilitator_can_portray_a_current_alternate_cast_member(ledger, kind, label):
+    game, _, _, owner, actor, _, _ = native_case(ledger, kind)
+    ledger.managed_activity = True
+    setup = PlayerSetup(ledger, ADMIN, PLAYER, OTHER, bound_roster=True)
+    setup.enable_activity_records()
+    with ledger.transaction() as c:
+        ledger._audit(
+            c, ADMIN.user_id, "portrayal-role", FACILITATOR_EVENT, {"members": [str(owner.user_id)]}
+        )
+    before = state(game)
+    portrayal = ScenePortrayal(setup, 900)
+    selected = next(
+        row for row in portrayal.view(owner, "relay")["characters"] if row["id"] == actor.token
+    )
+    assert selected["kind"] == label
+    text = "Movement behind the relay window."
+    portrayal.post(owner, "relay-portrayal", "relay", selected["id"], text)
+    (entry,) = setup.records.transcript(owner, "relay")["entries"]
+    assert entry["callsign"] == selected["name"] and entry["body"] == text and entry["portrayed_by"]
+    assert state(game) == before
 
 
 @pytest.mark.parametrize("kind", ("npc", "external_pilot", "gorgon"))

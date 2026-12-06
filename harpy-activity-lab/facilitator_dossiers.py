@@ -1,5 +1,6 @@
-"""Read-only campaign sheet review for its approved facilitator."""
+"""Read-only campaign sheet review for approved facilitators."""
 
+from activity_facilitators import may_facilitate
 from p2_scene import activity_facilitator
 
 from girlframe.engine.m3_actor_state import ActorRef
@@ -127,8 +128,8 @@ def review_dossiers(game, viewer):
     with game.store.engine.connect() as connection:
         connection.exec_driver_sql("BEGIN")
         game.authorize(connection, viewer, game=False)
-        if not may_review(connection, game, viewer):
-            raise WorkflowError("Campaign dossiers are restricted to the approved facilitator.")
+        if not may_facilitate(connection, game.store, viewer):
+            raise WorkflowError("Campaign dossiers are restricted to approved facilitators.")
         state = load_state(connection, campaign)
         records = [pilot_record(sheet, state) for sheet in state.sheets.values()]
         records.extend(cast_records(state, profiles(connection, campaign)))

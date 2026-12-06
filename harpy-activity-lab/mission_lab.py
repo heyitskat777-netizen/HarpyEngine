@@ -59,6 +59,7 @@ from activity_artwork import (
     current_handler_subject,
     handler_subject,
 )
+from activity_facilitators import CampaignFacilitators, may_facilitate
 from activity_introduction import INTRO_WRITES, ActivityIntroduction
 from activity_maintenance import (
     DISCORD_HEADER,
@@ -102,6 +103,7 @@ from p2_scene import (
 )
 from player_setup import SCENE, EnrollmentInputError, PlayerSetup, seed_players, seed_roster
 from private_battlefield import PRIVATE_BATTLEFIELD_CHANNEL, PrivateBattlefield
+from scene_portrayal import ScenePortrayal
 from specialist_work import SpecialistWork
 
 from girlframe.config import Settings
@@ -187,6 +189,9 @@ SETUP_WRITE_LIMITS = {
 TRANSCRIPT_ROUTE = re.compile(r"/api/rooms/(relay|[0-9a-f]{16})/transcript")
 SCENE_READ_ROUTE = re.compile(r"/api/rooms/(relay|[0-9a-f]{16})/read")
 SCENE_UPDATE_SETTINGS = "/api/activity/scene-updates"
+FACILITATORS_PATH = "/api/activity/facilitators"
+IMPERSONATE_PATH = "/api/activity/impersonate"
+SCENE_ROOM = re.compile(r"relay|[0-9a-f]{16}")
 COMMUNICATION_ROUTE = re.compile(r"/api/communications/((?:pilot|handler)-[0-9a-z-]{1,80})")
 BATTLEFIELD_ROUTE = re.compile(
     r"/api/battlefield/(open|join|place|review-placement|create-enemy|add-enemy|start-turns|end-turn|close-turns|move|engage|check_sensors|keep_your_head|flirt|put_someone_beneath_you|living_battery|disobey_orders|issue-order|choice|fulfill|core-expose|frame-work|(?:assault|core)-(?:declare|review|roll))"
@@ -1650,6 +1655,8 @@ def serve(
                     "/api/activity/ai-models",
                     CAMPAIGN_SAFETY_PATH,
                     DOSSIER_PATH,
+                    FACILITATORS_PATH,
+                    IMPERSONATE_PATH,
                     SPECIALIST_WORK_PATH,
                     SCENE_UPDATE_SETTINGS,
                 )
@@ -2463,6 +2470,30 @@ def serve(
                     self.send_access_error(error)
                 except WorkflowError as error:
                     self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
+            elif campaign.managed and path in (FACILITATORS_PATH, IMPERSONATE_PATH):
+                try:
+                    _, viewer = self.session()
+                    if path == FACILITATORS_PATH:
+                        result = CampaignFacilitators(setup, campaign_owner(campaign)).view(viewer)
+                    else:
+                        choice = parse_qs(request.query, keep_blank_values=True).get("room", [])
+                        if choice and (len(choice) != 1 or not SCENE_ROOM.fullmatch(choice[0])):
+                            raise ValueError
+                        portrayals = ScenePortrayal(
+                            setup, SCENE, relay_allowed=not director_room("relay")
+                        )
+                        result = (
+                            portrayals.view(viewer, choice[0])
+                            if choice
+                            else portrayals.rooms(viewer)
+                        )
+                    self.send_json(HTTPStatus.OK, result)
+                except SignInError as error:
+                    self.send_access_error(error)
+                except ValueError:
+                    self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Choose an open scene."})
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
             elif campaign.managed and (match := FACILITATOR_ROUTE.fullmatch(path)):
                 try:
                     _, viewer = self.session()
@@ -2825,6 +2856,7 @@ def serve(
                             control = HandlerControl(setup.store)
                             can_operate = control.allows(connection, account)
                             can_review = may_review(connection, setup.game, account)
+                            can_facilitate = may_facilitate(connection, setup.store, account)
                             can_file = can_review and may_file_handler_sheet(
                                 connection, setup.store, account
                             )
@@ -2853,7 +2885,10 @@ def serve(
                                 state = load_state(connection, setup.store.campaign_id)
                         dual_role = native_handler and str(viewer.user_id) in state.sheets
                         record.update(
-                            can_review_dossiers=can_review,
+                            can_review_dossiers=can_facilitate,
+                            can_impersonate=can_facilitate,
+                            can_review_ai_scenes=can_review,
+                            can_manage_facilitators=account.user_id == campaign_owner(campaign),
                             can_configure_scene_updates=can_review and scene_updates is not None,
                             can_review_plan=can_review_plan,
                             can_operate_handler=can_operate,
@@ -3152,6 +3187,52 @@ def serve(
                     self.send_json(
                         HTTPStatus.BAD_REQUEST, {"error": "Choose a scene entry to read."}
                     )
+                return
+            if campaign.managed and path in (FACILITATORS_PATH, IMPERSONATE_PATH):
+                try:
+                    viewer = session[1]
+                    key = self.headers.get("Idempotency-Key", "")
+                    if not KEY.fullmatch(key):
+                        raise ValueError("Use the current filing.")
+                    if path == FACILITATORS_PATH:
+                        data = self.read_object(16384, {"revision", "members"})
+                        revision, members = data["revision"], data["members"]
+                        if (
+                            type(revision) is not int
+                            or revision < 0
+                            or not isinstance(members, list)
+                            or not all(
+                                isinstance(member, str) and SNOWFLAKE.fullmatch(member)
+                                for member in members
+                            )
+                        ):
+                            raise ValueError("Choose current members for the facilitator roster.")
+                        result = CampaignFacilitators(setup, campaign_owner(campaign)).change(
+                            viewer, key, revision, members
+                        )
+                    else:
+                        data = self.read_object(16384, {"room", "character", "text"})
+                        room, character = data["room"], data["character"]
+                        if (
+                            not isinstance(room, str)
+                            or not SCENE_ROOM.fullmatch(room)
+                            or not isinstance(character, str)
+                            or str(UUID(character)) != character
+                        ):
+                            raise ValueError("Choose a scene and character.")
+                        result = ScenePortrayal(
+                            setup, SCENE, relay_allowed=not director_room("relay")
+                        ).post(viewer, key, room, character, data["text"])
+                    self.send_json(HTTPStatus.OK, result)
+                except (TypeError, ValueError):
+                    message = (
+                        "Choose current members."
+                        if path == FACILITATORS_PATH
+                        else "Choose a scene and character."
+                    )
+                    self.send_json(HTTPStatus.BAD_REQUEST, {"error": message})
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
                 return
             if campaign.managed and path == SCENE_UPDATE_SETTINGS:
                 try:
@@ -3636,6 +3717,13 @@ def serve(
                                     )
                                 for owner in sorted(owners):
                                     setup.bot_enrollment.reconcile(owner=owner)
+                    elif route in {
+                        "session-zero-status-order",
+                        "session-zero-wing-placement",
+                        "session-zero-ai-pilot-remove",
+                    }:
+                        with campaign.enrollment_lock:
+                            result = adapter.write(viewer, key, scene, route, data)
                     else:
                         result = adapter.write(viewer, key, scene, route, data)
                     self.send_json(HTTPStatus.OK, result)

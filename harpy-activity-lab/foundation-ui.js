@@ -1473,7 +1473,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       row.dataset.dialogueEntry = entry.id;
       row.tabIndex = -1;
       const content = element("p", entry.body);
-      if (!transcriptArchived && entry.body.trim().toLowerCase() === "/play") {
+      if (!transcriptArchived && !entry.portrayed_by && entry.body.trim().toLowerCase() === "/play") {
         const link = button("/play", () => openRoomPlays(roomId), "link-button");
         link.setAttribute("aria-label", "Open Scene Plays from transcript");
         content.replaceChildren(link);
@@ -1483,7 +1483,9 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       const avatar = element("span", initials, "dialogue-portrait");
       avatar.setAttribute("aria-hidden", "true");
       if (entry.portrait) artwork.picture(avatar, entry.portrait, {decorative:true, thumbnail:true, fallback:initials});
-      author.append(avatar, transcriptHeading(entry.callsign, entry.created * 1000));
+      const heading = transcriptHeading(entry.callsign, entry.created * 1000);
+      if (entry.portrayed_by) heading.append(element("span", "Portrayed by " + entry.portrayed_by));
+      author.append(avatar, heading);
       row.append(author, content);
       if (entry.action) row.append(element("p", entry.action));
       return {date:entry.created * 1000, id:entry.id, row};
