@@ -3636,6 +3636,13 @@ def serve(
                                     )
                                 for owner in sorted(owners):
                                     setup.bot_enrollment.reconcile(owner=owner)
+                    elif route in {
+                        "session-zero-status-order",
+                        "session-zero-wing-placement",
+                        "session-zero-ai-pilot-remove",
+                    }:
+                        with campaign.enrollment_lock:
+                            result = adapter.write(viewer, key, scene, route, data)
                     else:
                         result = adapter.write(viewer, key, scene, route, data)
                     self.send_json(HTTPStatus.OK, result)

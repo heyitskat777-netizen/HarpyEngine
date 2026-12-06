@@ -13,6 +13,7 @@ from girlframe.engine.campaign_opening import (
     PlannedAIPilot,
 )
 from girlframe.engine.creation import CreationDraft
+from girlframe.engine.handler_setup import PilotRef
 from girlframe.engine.identity import Snowflake
 from girlframe.engine.m3_handler_state import PLAYBOOKS
 from girlframe.engine.m3_strain import SCENARIOS, StartingScenario
@@ -27,6 +28,7 @@ from girlframe.engine.session_zero import (
     PlayerHandlerReference,
     StartingStatus,
 )
+from girlframe.services.ai_pilot_intake import AIPilotIntake
 from girlframe.services.first_mission_briefing import FirstMissionBriefing
 from girlframe.services.m3_missions import MissionService
 from girlframe.services.read_only_bot import GuildViewer
@@ -42,6 +44,9 @@ WRITES = {
     "session-zero-notes": {"revision", "notes"},
     "session-zero-plan": {"revision", "goals", "difficulty"},
     "session-zero-ai-pilot-draft": {"revision", "pilot"},
+    "session-zero-ai-pilot-remove": {"revision", "pilot", "callsign", "context"},
+    "session-zero-status-order": {"setup_revision", "order"},
+    "session-zero-wing-placement": {"setup_revision", "pilot"},
     "session-zero-plan-vote": {"proposal", "approve"},
     "session-zero-open": {"revision", "introduction", "days"},
     "session-zero-advance": {"anchor"},
@@ -60,6 +65,12 @@ def _member(value: Any) -> int:
     ):
         raise ValueError("Choose an exact campaign member.")
     return TypeAdapter(Snowflake).validate_python(int(value))
+
+
+def _status_pilot(value: Any) -> PilotRef:
+    if not isinstance(value, dict) or value.keys() != {"owner", "character_revision"}:
+        raise ValueError("Use a current Enrollment Status record.")
+    return PilotRef(user_id=_member(value["owner"]), character_revision=value["character_revision"])
 
 
 class SessionZeroDesk:
@@ -184,6 +195,24 @@ class SessionZeroDesk:
             return service.appoint(
                 viewer, key, data["setup_revision"], data["proposal"], _member(data["nominee"])
             )
+        if route == "session-zero-status-order":
+            if not isinstance(data["order"], list):
+                raise ValueError("Use the current Enrollment Status order.")
+            return service.handler.rank(
+                viewer,
+                key,
+                data["setup_revision"],
+                tuple(_status_pilot(pilot) for pilot in data["order"]),
+                shared_setup=True,
+            )
+        if route == "session-zero-wing-placement":
+            return service.handler.assign_late_wing(
+                viewer,
+                key,
+                data["setup_revision"],
+                _status_pilot(data["pilot"]),
+                shared_setup=True,
+            )
         args = (viewer, key, data["revision"])
         if route == "session-zero-group":
             if not isinstance(data["members"], list) or len(data["members"]) > MAX_GROUP:
@@ -204,6 +233,18 @@ class SessionZeroDesk:
         if route == "session-zero-ai-pilot-draft":
             pilot = PlannedAIPilot.model_validate_json(json.dumps(data["pilot"]))
             return service.file_ai_pilot_draft(*args, pilot)
+        if route == "session-zero-ai-pilot-remove":
+            if any(
+                not isinstance(data[field], str) or not 0 < len(data[field]) <= 160
+                for field in ("callsign", "context")
+            ):
+                raise ValueError("Confirm the current AI Pilot dossier by callsign.")
+            return AIPilotIntake(service).remove(
+                *args,
+                _member(data["pilot"]),
+                data["callsign"],
+                data["context"],
+            )
         if route == "session-zero-plan":
             if data["difficulty"] not in DIFFICULTIES:
                 raise ValueError("Choose Narrative, Normal or Hard difficulty.")

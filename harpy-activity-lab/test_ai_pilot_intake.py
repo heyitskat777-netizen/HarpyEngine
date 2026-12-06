@@ -4,7 +4,7 @@ import json
 import sqlite3
 from contextlib import closing
 from http import HTTPStatus
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from player_setup import OWNER_CREATION_FIELDS
 from test_campaign_role_access import CONFIG, request, role_activity
@@ -80,6 +80,155 @@ def proposal(state, target):
         "prompt": 0,
         "context": "A synthetic shared patrol.",
     } | ({"target_plan": option["plan"]} if "plan" in option else {})
+
+
+def test_campaign_setup_member_can_file_status_for_an_enrolling_ai_pilot(tmp_path):
+    from test_bot_enrollment import enroll_two_discord_pilots
+
+    with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as host:
+        facilitator, peer, member = (login(host, code) for code in ("handler", "invited", "other"))
+        campaigns = request(host, "/api/campaigns", facilitator)["campaigns"]
+        query = "?campaign=" + campaigns[0]["id"]
+        enroll_two_discord_pilots(host, facilitator, peer, query, activate=False)
+        setup = request(host, ZERO + query, member)
+        assert not setup["in_group"]
+        request(
+            host,
+            ZERO + "-group" + query,
+            facilitator,
+            {
+                "revision": setup["revision"],
+                "members": [CONFIG.handler_user_id, CONFIG.invited_user_id],
+            },
+        )
+        plan = request(host, ZERO + query, facilitator)
+        portrayal = {"girl_playbook": "MOCKINGBIRD", "frame_playbook": "JANUS"}
+        request(
+            host,
+            ZERO + "-plan" + query,
+            facilitator,
+            {
+                "revision": plan["revision"],
+                "difficulty": "normal",
+                "goals": "Synthetic intake.",
+                "facilitator": CONFIG.handler_user_id,
+                "seats": {
+                    "player_count": 2,
+                    "ai_pilots": [
+                        {"callsign": "FEAR", "portrayal": portrayal},
+                        {
+                            "callsign": "RESERVE",
+                            "portrayal": portrayal,
+                            "creation": girl_kit("MOCKINGBIRD", 0)
+                            | frame_kit("JANUS", 0)
+                            | portrayal,
+                        },
+                    ],
+                },
+            },
+        )
+        plan = request(host, ZERO + query, facilitator)
+        request(
+            host,
+            ZERO + "-plan-vote" + query,
+            facilitator,
+            {
+                "proposal": plan["plan_proposal"],
+                "approve": True,
+            },
+        )
+        plan = request(host, ZERO + query, facilitator)
+        fear, reserve = plan["ai_enrollment"]["pilots"]
+        assert reserve["registered"] and not fear["registered"]
+        setup = request(host, ZERO + query, member)
+        status = setup["enrollment_status"]
+        refs = {
+            row["owner"]: {"owner": row["owner"], "character_revision": row["character_revision"]}
+            for row in status["pilots"]
+        }
+        payload = {
+            "setup_revision": setup["setup_revision"],
+            "order": [
+                refs[CONFIG.invited_user_id],
+                refs[reserve["id"]],
+                refs[CONFIG.handler_user_id],
+            ],
+        }
+        command = ZERO + "-status-order" + query
+        request(host, command, member, payload)
+        request(host, command, member, payload, HTTPStatus.CONFLICT)
+        assert request(host, ZERO + query, member)["enrollment_status"]["order"] == [
+            CONFIG.invited_user_id,
+            reserve["id"],
+            CONFIG.handler_user_id,
+        ]
+        for token in (peer, facilitator):
+            if token == facilitator:
+                # The first activation froze RESERVE's unactivated slot.
+                # Remove the reservation before opening the remaining human's review.
+                request(
+                    host,
+                    ZERO + "-ai-pilot-remove" + query,
+                    facilitator,
+                    {
+                        "revision": plan["revision"],
+                        "pilot": reserve["id"],
+                        "callsign": reserve["callsign"],
+                        "context": reserve["removal"],
+                    },
+                )
+            review = request(host, SETUP + query, token)["review"]
+            request(
+                host,
+                SETUP + "/review" + query,
+                token,
+                {
+                    "revision": review["revision"],
+                    "fingerprint": review["fingerprint"],
+                },
+            )
+            request(
+                host, SETUP + "/activate" + query, token, {"fingerprint": review["fingerprint"]}
+            )
+
+        picker = request(host, ZERO + query, facilitator)["handler_controller"]
+        request(
+            host,
+            ZERO + "-handler-control" + query,
+            facilitator,
+            {
+                "revision": picker["revision"],
+                "controller": CONFIG.invited_user_id,
+            },
+        )
+        intake = INTAKE + fear["id"] + query
+        request(host, intake, facilitator, {"step": "register", "payload": {}})
+        before = request(host, intake, facilitator)["review"]
+        assert before["status"] is None and any(
+            "Wing placement" in text for text in before["issues"]
+        )
+        setup = request(host, ZERO + query, member)
+        (job,) = setup["enrollment_status"]["late_wings"]
+        assert job["callsign"] == "FEAR"
+        placement = {
+            "setup_revision": job["setup_revision"],
+            "pilot": {"owner": job["owner"], "character_revision": job["character_revision"]},
+        }
+        limited = login(host, "role-pilot")
+        request(
+            host,
+            ZERO + "-wing-placement?campaign=" + campaigns[1]["id"],
+            limited,
+            placement,
+            HTTPStatus.FORBIDDEN,
+        )
+        request(host, ZERO + "-wing-placement" + query, member, placement)
+        review = request(host, intake, facilitator)["review"]
+        assert review["status"] == "Wings"
+        assert not any("Wing placement" in text for text in review["issues"])
+        assert request(host, SETUP + query, facilitator)["profile"]["status"] == "Dog"
+        assert "enrollment_status" not in request(host, ZERO + query, member)
+        request(host, intake, member, status=HTTPStatus.FORBIDDEN)
 
 
 def test_campaign_members_file_ai_pilot_drafts_for_facilitator_approval(tmp_path):
@@ -525,3 +674,62 @@ def test_native_ai_enrollment_and_starting_bonds_survive_restart(tmp_path):
         assert {
             row["id"]: row["state"] for row in request(host, SETUP + query, facilitator)["bonds"]
         } == {pending["id"]: "pending"}
+
+        original = request(host, SETUP + query, player)["sheet_reset"]["character"]
+        remove = ZERO + "-ai-pilot-remove" + query
+        for callsign in ("RIVET", "WATCH", "PLACEHOLDER"):
+            plan = request(host, ZERO + query, facilitator)
+            file = next(
+                row for row in plan["ai_enrollment"]["pilots"] if row["callsign"] == callsign
+            )
+            payload = {
+                "revision": plan["revision"],
+                "pilot": file["id"],
+                "callsign": callsign,
+                "context": file["removal"],
+            }
+            request(host, remove, player, payload, HTTPStatus.CONFLICT)
+            request(host, remove, facilitator, payload | {"callsign": "WRONG"}, HTTPStatus.CONFLICT)
+            key = str(uuid4())
+            result = request(host, remove, facilitator, payload, key=key)
+            assert request(host, remove, facilitator, payload, key=key) == result
+        plan = request(host, ZERO + query, facilitator)
+        assert plan["plan_approved"] and plan["seats"]["ai_pilots"] == []
+        retired = request(
+            host,
+            ZERO + "-ai-pilot-draft" + query,
+            facilitator,
+            {
+                "revision": plan["revision"],
+                "pilot": {
+                    "callsign": "WATCH",
+                    "portrayal": {
+                        "girl_playbook": "MOCKINGBIRD",
+                        "frame_playbook": "JANUS",
+                    },
+                },
+            },
+            HTTPStatus.CONFLICT,
+        )
+        assert "retired" in retired["error"]
+        request(host, route, facilitator, status=HTTPStatus.FORBIDDEN)
+        owner_view = request(host, SETUP + query, login(host, "invited"))
+        assert not any(pilot["callsign"] == "WATCH" for pilot in owner_view["cadre"])
+        assert owner_view["sheet_reset"]["character"] == original
+        assert request(host, SETUP + query, facilitator)["bonds"] == []
+        ledger = (
+            tmp_path
+            / "role-runtime"
+            / "playtest-campaigns"
+            / ("activity-" + UUID(campaign).hex)
+            / "missions.sqlite3"
+        )
+        with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True)) as db:
+            state = json.loads(
+                db.execute(
+                    "SELECT body_json FROM m2_state WHERE campaign_id = ?", (str(UUID(campaign)),)
+                ).fetchone()[0]
+            )
+        archived = next(row for row in state["career_archives"] if row["actor"]["entity"] == owner)
+        assert archived["ending"] == "retirement"
+        assert json.loads(archived["sheet_json"])["callsign"] == "WATCH"

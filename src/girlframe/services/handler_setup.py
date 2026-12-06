@@ -105,6 +105,21 @@ class HandlerService:
         if self.current(connection)[1].handler_id != viewer.user_id:
             raise WorkflowError("Only the explicitly appointed campaign Handler can do this.")
 
+    def _authorize_enrollment_status(
+        self, connection: Connection, viewer: GuildViewer, *, shared_setup: bool
+    ) -> None:
+        if not shared_setup:
+            self.authorize(connection, viewer)
+            return
+        self.store.guild_member(viewer)
+        self.store._membership(connection, viewer)
+        if (
+            not self.store.managed_activity
+            or viewer.ai_pilot
+            or viewer.user_id == self.store.policy.application_id
+        ):
+            raise WorkflowError("A human campaign member must file this Campaign Setup choice.")
+
     def _roster(self, connection: Connection) -> dict[int, dict[str, Any]]:
         rows = connection.execute(
             sa.select(t.characters.c.user_id, t.characters.c.revision, t.characters.c.public_json)
@@ -371,12 +386,31 @@ class HandlerService:
         )
 
     def rank(
-        self, viewer: GuildViewer, key: str, expected: int, order: tuple[PilotRef, ...]
+        self,
+        viewer: GuildViewer,
+        key: str,
+        expected: int,
+        order: tuple[PilotRef, ...],
+        *,
+        shared_setup: bool = False,
     ) -> dict[str, Any]:
         order = tuple(PilotRef.model_validate_json(x.model_dump_json()) for x in order)
 
         def change(connection: Connection, previous: HandlerSetup) -> HandlerSetup:
             roster = self._roster(connection)
+            if shared_setup:
+                from girlframe.services.m2_state import load_state
+                from girlframe.services.session_zero import SessionZeroService
+
+                state = load_state(connection, self.store.campaign_id)
+                if state.order or state.career_archives:
+                    raise WorkflowError("Starting Status is already locked.")
+                if SessionZeroService(self.store)._latest(connection).starting_order:
+                    raise WorkflowError("Use the Status order in the Session Zero plan.")
+                if previous.handler_id is None or not self._member(connection, previous.handler_id):
+                    raise WorkflowError("Appoint a campaign Handler before filing Status.")
+                if any(row["callsign"].casefold() == "recruit" for row in roster.values()):
+                    raise WorkflowError("Each pilot must file a callsign before confirming Status.")
             ids = [x.user_id for x in order]
             if len(ids) < 2:
                 raise WorkflowError(
@@ -407,7 +441,7 @@ class HandlerService:
             expected,
             "campaign.status_assigned",
             {"order": [x.model_dump(mode="json") for x in order]},
-            lambda c: self.authorize(c, viewer),
+            lambda c: self._authorize_enrollment_status(c, viewer, shared_setup=shared_setup),
             change,
         )
 
@@ -479,21 +513,80 @@ class HandlerService:
             self.authorize(connection, viewer)
             revision, setup = self.current(connection)
             state = load_state(connection, self.store.campaign_id)
-            return [
+            return self._late_wing_requests(connection, revision, setup, state)
+
+    def _late_wing_requests(
+        self, c: Connection, revision: int, setup: HandlerSetup, state: "GameState"
+    ) -> list[dict[str, Any]]:
+        return [
+            {
+                "owner": str(owner),
+                "callsign": profile["callsign"],
+                "character_revision": profile["revision"],
+                "setup_revision": revision,
+                "late_wing": True,
+            }
+            for owner, profile in self._roster(c).items()
+            if late_wing_eligible(state, setup, owner, profile)
+            and not assigned_late_wing(state, setup, owner, profile)
+        ]
+
+    def enrollment_status(
+        self,
+        c: Connection,
+        revision: int,
+        setup: HandlerSetup,
+        state: "GameState",
+        *,
+        has_plan_order: bool,
+    ) -> dict[str, Any] | None:
+        if state.order:
+            late = self._late_wing_requests(c, revision, setup, state)
+            return {"late_wings": late} if late else None
+        if (
+            state.career_archives
+            or has_plan_order
+            or setup.handler_id is None
+            or not self._member(c, setup.handler_id)
+        ):
+            return None
+        from girlframe.engine.starting_status import recommendation
+
+        roster = self._roster(c)
+        if len(roster) < 2 or any(
+            row["callsign"].casefold() == "recruit" for row in roster.values()
+        ):
+            return {"waiting": "File at least two pilot callsigns and complete the Status roster."}
+        ranked = recommendation(
+            {
+                owner: (row["callsign"], row["girl_playbook"], row["frame_playbook"])
+                for owner, row in roster.items()
+            }
+        )
+        filed = len(setup.status_order) == len(roster) and all(
+            ref.user_id in roster and roster[ref.user_id]["revision"] == ref.character_revision
+            for ref in setup.status_order
+        )
+        return {
+            "pilots": [
                 {
-                    "owner": str(owner),
-                    "callsign": profile["callsign"],
-                    "character_revision": profile["revision"],
-                    "setup_revision": revision,
-                    "late_wing": True,
+                    "owner": item["owner"],
+                    "callsign": item["callsign"],
+                    "character_revision": roster[int(item["owner"])]["revision"],
                 }
-                for owner, profile in self._roster(connection).items()
-                if late_wing_eligible(state, setup, owner, profile)
-                and not assigned_late_wing(state, setup, owner, profile)
-            ]
+                for item in ranked
+            ],
+            "order": [str(ref.user_id) for ref in setup.status_order] if filed else [],
+        }
 
     def assign_late_wing(
-        self, viewer: GuildViewer, key: str, expected: int, pilot: PilotRef
+        self,
+        viewer: GuildViewer,
+        key: str,
+        expected: int,
+        pilot: PilotRef,
+        *,
+        shared_setup: bool = False,
     ) -> dict[str, Any]:
         def change(connection: Connection, previous: HandlerSetup) -> HandlerSetup:
             from girlframe.services.m2_state import load_state
@@ -504,6 +597,8 @@ class HandlerService:
                 raise WorkflowError("Choose an eligible filed pilot for a Wing placement.")
             if profile is None or profile["revision"] != pilot.character_revision:
                 raise WorkflowError("STALE_PROFILE: reopen the late enrollment request.")
+            if shared_setup and assigned_late_wing(state, previous, pilot.user_id, profile):
+                raise WorkflowError("This Wing placement is already on file.")
             return previous.model_copy(
                 update={
                     "late_wings": tuple(
@@ -519,6 +614,6 @@ class HandlerService:
             expected,
             "campaign.late_wing_assigned",
             {"pilot": pilot.model_dump(mode="json")},
-            lambda c: self.authorize(c, viewer),
+            lambda c: self._authorize_enrollment_status(c, viewer, shared_setup=shared_setup),
             change,
         )

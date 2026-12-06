@@ -8,6 +8,7 @@ from girlframe.engine.creation_catalog import CATALOG
 from girlframe.engine.starting_assets import DESCRIPTIONS, replace_preset_placeholder
 
 AI_PILOT_ROLE = "ai_pilot"
+REMOVED_STATUS_SLOT = "activity_ai_pilot_status_slot_removed"
 # Reserved well above current Discord IDs, while remaining within SQLite's signed range.
 AI_PILOT_ID_MIN = 9_000_000_000_000_000_000
 AI_PILOT_ID_LIMIT = 2**63

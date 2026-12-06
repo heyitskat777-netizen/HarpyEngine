@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from sqlalchemy import Connection
 
 from girlframe.database import tables as t
-from girlframe.engine.ai_pilot_intake import AI_PILOT_ROLE, is_ai_pilot_id
+from girlframe.engine.ai_pilot_intake import AI_PILOT_ROLE, ai_pilot_id, is_ai_pilot_id
 from girlframe.engine.campaign_opening import (
     DIFFICULTY_DESCRIPTIONS,
     CampaignSeats,
@@ -664,6 +664,10 @@ class SessionZeroService:
             names.update(row["callsign"].casefold() for row in roster.values())
             if profile.callsign.casefold() in names:
                 raise WorkflowError("That callsign is already on file in this campaign.")
+            if ai_pilot_id(self.store.campaign_id, profile.callsign) in AIPilotIntake(self).removed(
+                c
+            ):
+                raise WorkflowError("Choose a different callsign. That AI Pilot file was retired.")
             if len(existing) >= MAX_GROUP:
                 raise WorkflowError(f"The campaign plan can hold up to {MAX_GROUP} AI Pilots.")
             current.seats = CampaignSeats(
@@ -819,6 +823,8 @@ class SessionZeroService:
                 intake = AIPilotIntake(self)
                 filed = intake.registered(c).intersection(intake.seats(current))
                 new = intake.seats(current.model_copy(update={"seats": seats}))
+                if intake.removed(c).intersection(new):
+                    raise WorkflowError("Choose a different callsign for any retired AI Pilot.")
                 if not filed <= new.keys():
                     raise WorkflowError("Keep the registered AI Pilots on the campaign plan.")
                 for owner in filed:
@@ -1301,8 +1307,20 @@ class SessionZeroService:
                     bot_managed=True,
                     required_group_member=str(self.setup_organizer),
                 )
+            campaign = load_state(c, self.store.campaign_id) if shared_summary or group else None
+            if (
+                shared_summary
+                and campaign is not None
+                and not viewer.ai_pilot
+                and viewer.user_id != self.store.policy.application_id
+            ):
+                status = self.handler.enrollment_status(
+                    c, setup_revision, setup, campaign, has_plan_order=bool(current.starting_order)
+                )
+                if status is not None:
+                    result["enrollment_status"] = status
             if shared_summary and not group:
-                campaign = load_state(c, self.store.campaign_id)
+                assert campaign is not None
                 result.update(
                     goals=current.goals if current.plan_proposal else "",
                     difficulty=current.difficulty,
@@ -1315,10 +1333,10 @@ class SessionZeroService:
                     starting_scenario=self._starting_scenario_view(c, current, record, campaign),
                 )
             if group:
+                assert campaign is not None
                 submissions = self._submissions(c, current) if ready is not None else {}
                 own = current.submissions.get(str(viewer.user_id))
                 anchor = calendar.anchor(c, self.store.campaign_id) if record else None
-                campaign = load_state(c, self.store.campaign_id)
                 active = campaign.sheets.get(str(viewer.user_id))
                 direction = (
                     self.direction.stored(c, str(viewer.user_id), active.character_id)
@@ -1409,7 +1427,7 @@ class SessionZeroService:
                     and all(x == "attached" for x in submissions.values()),
                 )
                 if self.store.managed_activity and current.seats and current.seats.ai_pilots:
-                    result["ai_enrollment"] = AIPilotIntake(self).view(c, viewer, current)
+                    result["ai_enrollment"] = AIPilotIntake(self).view(c, viewer, current, campaign)
             return result
 
     def _worksheet_snapshot(

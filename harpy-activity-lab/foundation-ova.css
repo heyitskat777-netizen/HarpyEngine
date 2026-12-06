@@ -360,6 +360,7 @@ dialog::backdrop { background: #0a0c0bd1; }
   text-underline-offset: 4px;
 }
 [data-pane="campaign-setup"]:has(#campaign-setup-session-zero) a[href="#campaign-setup-session-zero"],
+[data-pane="campaign-setup"]:has(#campaign-setup-enrollment-status) a[href="#campaign-setup-enrollment-status"],
 [data-pane="campaign-setup"]:has(#campaign-setup-mentor:not([hidden])) a[href="#campaign-setup-mentor"],
 [data-pane="campaign-setup"]:has(#campaign-setup-input) a[href="#campaign-setup-input"],
 [data-pane="campaign-setup"]:has(#campaign-setup-plan) a[href="#campaign-setup-plan"],

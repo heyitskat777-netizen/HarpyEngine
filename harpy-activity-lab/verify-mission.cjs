@@ -25,7 +25,8 @@ const pilotAssetsCheck = process.argv.includes("--pilot-assets-check");
 const dmDeliveryCheck = process.argv.includes("--dm-delivery-check");
 const inboxFoldersCheck = process.argv.includes("--inbox-folders-check");
 const handlerProposalCheck = process.argv.includes("--handler-proposal-check");
-const campaignSetupMobileCheck = handlerProposalCheck || process.argv.includes("--campaign-setup-mobile-check");
+const sharedEnrollmentCheck = process.argv.includes("--shared-enrollment-check");
+const campaignSetupMobileCheck = handlerProposalCheck || sharedEnrollmentCheck || process.argv.includes("--campaign-setup-mobile-check");
 const responsiveHudCheck = process.argv.includes("--responsive-hud-check");
 const playRailCheck = process.argv.includes("--play-rail-check");
 const rosterBattlefieldCheck = process.argv.includes("--private-battlefield-check");
@@ -2936,8 +2937,14 @@ async function mainTest() {
         status_locked:true, difficulty:"normal", difficulty_options:{normal:"Use campaign rules.", hard:"Brief one extra obstacle."},
         handler_controller:picker,
       };
+      const pilotId = "9000000000000000001";
+      const placement = {owner:pilotId, character_revision:1, callsign:"FEAR", setup_revision:6};
+      if (sharedEnrollmentCheck) Object.assign(state, {
+        shared_campaign_setup:true, in_group:false, can_set_group:false,
+        setup_revision:placement.setup_revision, enrollment_status:{late_wings:[placement]},
+      });
       const posts = [];
-      await page.route(/\/api\/campaign-opening\/session-zero(?:-group|-notes|-plan|-plan-vote|-handler-control|-handler-vote)?(?:\?.*)?$/, route => {
+      await page.route(/\/api\/campaign-opening\/session-zero(?:-group|-notes|-plan|-plan-vote|-handler-control|-handler-vote|-wing-placement|-ai-pilot-remove)?(?:\?.*)?$/, route => {
         if (route.request().method() === "POST") {
           posts.push(route.request().postDataJSON());
           if (route.request().url().includes("session-zero-group")) state.members = posts.at(-1).members;
@@ -2954,6 +2961,11 @@ async function mainTest() {
           }
           if (route.request().url().includes("session-zero-plan-vote")) {
             Object.assign(state, {plan_approved:true, plan_approvals:1, own_plan_approval:true});
+          }
+          if (route.request().url().includes("session-zero-wing-placement")) delete state.enrollment_status;
+          if (route.request().url().includes("session-zero-ai-pilot-remove")) {
+            state.seats.ai_pilots = [];
+            state.ai_enrollment.pilots = [];
           }
         }
         return route.fulfill({json:state});
@@ -2984,6 +2996,43 @@ async function mainTest() {
       await view.getByRole("button", {name:"Campaign Setup", exact:true}).click();
       const pane = view.locator('[data-pane="campaign-setup"]');
       await pane.getByRole("heading", {name:"Session Zero", exact:true}).waitFor();
+      if (sharedEnrollmentCheck) {
+        await page.setViewportSize({width:320,height:640});
+        const navigation = pane.getByRole("link", {name:"Enrollment Status", exact:true});
+        await navigation.click();
+        const statuses = pane.locator("#campaign-setup-enrollment-status");
+        await statuses.getByText("FEAR", {exact:true}).waitFor();
+        assert(await statuses.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+        await statuses.getByRole("button", {name:"File Wing placement", exact:true}).click();
+        await statuses.waitFor({state:"hidden"});
+        assert.deepEqual(posts.at(-1), {
+          setup_revision:6, pilot:{owner:pilotId, character_revision:1},
+        });
+        Object.assign(state, {
+          in_group:true, can_edit_plan:false, plan_approved:true,
+          seats:{ai_pilots:[{callsign:"FEAR"}]},
+          ai_enrollment:{can_control:true, pilots:[{id:pilotId, callsign:"FEAR", removal:"planned"}]},
+        });
+        await page.setViewportSize({width:1440,height:900});
+        await view.getByRole("button", {name:"Campaign Setup", exact:true}).click();
+        const dossier = pane.getByRole("button", {name:"FEAR", exact:true});
+        await dossier.click();
+        await view.getByRole("button", {name:"Remove AI Pilot", exact:true}).click();
+        const confirmation = view.getByRole("dialog", {name:"Remove AI Pilot", exact:true});
+        const callsign = confirmation.getByLabel("Type FEAR to confirm");
+        const remove = confirmation.getByRole("button", {name:"Confirm removal", exact:true});
+        await callsign.fill("WRONG");
+        await remove.click();
+        assert.equal(await callsign.evaluate(node => node.validity.valid), false);
+        assert.equal(posts.length, 1);
+        await callsign.fill("FEAR");
+        await remove.click();
+        await confirmation.waitFor({state:"hidden"});
+        await dossier.waitFor({state:"hidden"});
+        assert.deepEqual(posts.at(-1), {revision:3, pilot:pilotId, callsign:"FEAR", context:"planned"});
+        console.log("Emulated Discord verified shared Enrollment Status and callsign-confirmed AI Pilot removal.");
+        return;
+      }
       if (handlerProposalCheck) {
         const proposal = randomUUID();
         const appointment = randomUUID();
