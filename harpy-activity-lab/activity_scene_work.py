@@ -317,6 +317,8 @@ class ActivitySceneWork:
                         receipt["room"],
                         authored[voice],
                         character,
+                        response=False,
+                        connection=c,
                     )
                     if row["kind"] == "opening":
                         db.execute(

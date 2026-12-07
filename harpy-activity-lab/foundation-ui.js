@@ -1418,13 +1418,25 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
           submit.disabled = false;
         }
       });
-      composer.replaceChildren(...(archived || (handler || introduction) && !room.can_post ? [] : [form]));
+      if (archived || (handler && !introduction && !room.can_post)) {
+        composer.replaceChildren();
+      } else if (introduction && !room.can_post) {
+        const portrayalOnly = element("div", undefined, "scene-composer");
+        portrayalOnly.dataset.portrayalOnly = "";
+        actions.replaceChildren(status, portray);
+        portrayalOnly.append(actions);
+        composer.replaceChildren(portrayalOnly);
+      } else {
+        composer.replaceChildren(form);
+      }
       panel.replaceChildren(opening, element("h3", "Scene transcript"), history);
     }
     for (const control of composer.querySelectorAll("[data-scene-impersonation]")) {
       control.hidden = !player.can_impersonate || !room.joined || archived ||
         (introduction && control.dataset.sceneImpersonation === "plays");
     }
+    const portrayalOnly = composer.querySelector("[data-portrayal-only]");
+    if (portrayalOnly) portrayalOnly.hidden = !player.can_impersonate || !room.joined || archived;
     refreshTranscript(roomId, isNew).catch(() => {
       if (transcriptRoom !== roomId) return;
       transcriptSnapshot = undefined;

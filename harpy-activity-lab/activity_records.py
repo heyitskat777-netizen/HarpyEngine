@@ -107,6 +107,7 @@ class ActivityRecords:
         self.path = path
         self.owner = owner
         self.campaign_codes = campaign_codes
+        self.on_scene_dialogue = None
         with closing(sqlite3.connect(path)) as db, db:
             db.executescript(
                 """
@@ -178,6 +179,15 @@ class ActivityRecords:
                     actor INTEGER NOT NULL, room TEXT NOT NULL, through INTEGER NOT NULL,
                     PRIMARY KEY (actor, room)
                 );
+                CREATE TABLE IF NOT EXISTS scene_awaiting_reply (
+                    room TEXT NOT NULL, recipient TEXT NOT NULL, entry INTEGER NOT NULL,
+                    revision INTEGER NOT NULL, source TEXT NOT NULL DEFAULT 'dialogue',
+                    PRIMARY KEY (room, recipient)
+                ) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS scene_roll_cursor (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    revision INTEGER NOT NULL, through INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS private_messages (
                     id INTEGER PRIMARY KEY, sender TEXT NOT NULL, recipient TEXT NOT NULL,
                     callsign TEXT NOT NULL, body TEXT NOT NULL, created INTEGER NOT NULL,
@@ -204,6 +214,13 @@ class ActivityRecords:
                 db.execute("ALTER TABLE dialogue ADD COLUMN author_character TEXT")
             if "portrayal_json" not in dialogue_columns:
                 db.execute("ALTER TABLE dialogue ADD COLUMN portrayal_json TEXT")
+            if not any(
+                row[1] == "source" for row in db.execute("PRAGMA table_info(scene_awaiting_reply)")
+            ):
+                db.execute(
+                    "ALTER TABLE scene_awaiting_reply ADD COLUMN source TEXT NOT NULL "
+                    "DEFAULT 'dialogue'"
+                )
             if not any(
                 row[1] == "pilots_json" for row in db.execute("PRAGMA table_info(scene_archives)")
             ):
@@ -357,7 +374,9 @@ class ActivityRecords:
                 ).fetchone()
             )
 
-    def file_introduction(self, viewer, opening, location, participants, entries):
+    def file_introduction(
+        self, viewer, opening, location, participants, entries, *, announce=False, connection=None
+    ):
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             previous = db.execute(
@@ -379,7 +398,20 @@ class ActivityRecords:
                      author_character) VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 ((room, *entry) for entry in entries),
             )
+            if announce and self.on_scene_dialogue:
+                entry = db.execute(
+                    "SELECT min(rowid) FROM dialogue WHERE room = ?", (room,)
+                ).fetchone()[0]
+                self.on_scene_dialogue(
+                    db, room, entry, viewer.user_id, response=False, connection=connection
+                )
             return room
+
+    def introduction_brief_entry(self, room):
+        with closing(sqlite3.connect(self.path)) as db:
+            return db.execute("SELECT min(rowid) FROM dialogue WHERE room = ?", (room,)).fetchone()[
+                0
+            ]
 
     def active_group_rooms(self, audience):
         with closing(sqlite3.connect(self.path)) as db:
@@ -583,8 +615,20 @@ class ActivityRecords:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    @staticmethod
-    def _append_dialogue(db, actor, key, callsign, room, text, character=None, *, portrayal=None):
+    def _append_dialogue(
+        self,
+        db,
+        actor,
+        key,
+        callsign,
+        room,
+        text,
+        character=None,
+        *,
+        portrayal=None,
+        response=True,
+        connection=None,
+    ):
         result = db.execute(
             """INSERT INTO dialogue (room, actor, callsign, body, request_key,
               created, author_character, portrayal_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
@@ -599,6 +643,10 @@ class ActivityRecords:
                 json.dumps(portrayal) if portrayal is not None else None,
             ),
         )
+        if self.on_scene_dialogue:
+            self.on_scene_dialogue(
+                db, room, result.lastrowid, actor, response=response, connection=connection
+            )
         return {"entry": result.lastrowid}
 
     def handover_dialogue(self, viewer, room_ids, *, relay_joined=False):
@@ -662,35 +710,6 @@ class ActivityRecords:
                    RETURNING through""",
                 (viewer.user_id, room, entry),
             ).fetchone()[0]
-
-    def dialogue_position(self):
-        with closing(sqlite3.connect(self.path)) as db:
-            return db.execute("SELECT coalesce(max(rowid), 0) FROM dialogue").fetchone()[0]
-
-    def unread_scene_messages(self, viewer, after, through, *, relay, introduction):
-        with closing(sqlite3.connect(self.path)) as db:
-            return db.execute(
-                """SELECT count(*), count(DISTINCT d.room)
-                   FROM dialogue d
-                   LEFT JOIN scene_reads s ON s.actor = ? AND s.room = d.room
-                   LEFT JOIN scene_archives a ON a.room = d.room
-                   LEFT JOIN introduction_rooms i ON i.room = d.room
-                   WHERE d.rowid > ? AND d.rowid <= ? AND d.rowid > coalesce(s.through, 0)
-                     AND d.actor <> ? AND a.room IS NULL
-                     AND (i.room IS NULL OR i.opening = ?)
-                     AND ((d.room = 'relay' AND ?)
-                          OR EXISTS (SELECT 1 FROM participants p
-                                     WHERE p.room = d.room AND p.actor = ?))""",
-                (
-                    viewer.user_id,
-                    after,
-                    through,
-                    viewer.user_id,
-                    introduction,
-                    relay,
-                    viewer.user_id,
-                ),
-            ).fetchone()
 
     def archived_receipts(self, viewer, archived_rooms):
         """Read filed mail from the same private snapshot as the archived transcript."""
@@ -766,6 +785,7 @@ class ActivityRecords:
                 "UPDATE room_handlers SET archived_actor = ? WHERE room = ?",
                 (handler_id, target),
             )
+            db.execute("DELETE FROM scene_awaiting_reply WHERE room = ?", (target,))
             return {"room": target, "archived_at": closed_at}
 
     def post_dialogue(

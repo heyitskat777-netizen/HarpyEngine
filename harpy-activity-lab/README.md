@@ -193,7 +193,13 @@ The Windows Activity task also enables the DM version of `/activity-campaign lau
 Open **Safety** in the Activity header or **Campaign safety** in the enrollment window. It works before character creation and without joining a scene. It pauses the same campaign as the scene safety controls. Anyone signed into that campaign can pause without a reason, and each person can clear only their own pause. If the Activity cannot confirm a pause, stop play and tell the group out of character.
 
 Discord DM notifications use the bot's own Discord requests. Before sending a queued notice, the bot checks that the recipient still holds the campaign role. Checking the Activity Inbox uses the signed-in Activity session.
-The bot records the Discord message reference for each new reminder. It clears the exact reminder once the assigned decision closes. The Activity keeps the underlying Inbox and delivery records. Reminders sent before this version have no saved Discord message reference.
+The bot records the Discord message reference for pending Inbox decisions and clears that reminder once the decision closes. The Activity keeps the underlying Inbox and delivery records.
+
+Scene dialogue, a newly filed Cadre brief, and public native roll receipts in a scene transcript can start one Discord alert for each eligible human participant. A same-scene transmission or public roll filed by that participant clears their reminder. If they have not replied 24 hours after delivery, they receive one reminder. Reading the transcript and posting elsewhere leave it pending.
+
+Alerts link to the bound campaign channel and omit scene text. Facilitators can pause delivery from **Facilitator → Scene notifications**. Existing campaign opt-outs carry over, and activity from before activation is excluded. Private receipts and pending choices retain their existing access and Inbox handling.
+
+In the **Cadre introduction**, a facilitator who belongs to the approved group and has joined the room can use **Impersonate** to file dialogue for the current AI Handler. The transcript shows the Handler's name and credits the facilitator who filed the line.
 
 Run `node harpy-activity-lab/verify-mission.cjs --campaign-switch-check` to switch between two active sheets in separate role-bound campaigns.
 Run `node harpy-activity-lab/verify-mission.cjs --campaign-dm-check` to check both DM selection paths with synthetic accounts.

@@ -14,7 +14,6 @@ import subprocess
 import sys
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
 from functools import partial
 from hashlib import sha256
 from http import HTTPStatus
@@ -74,7 +73,7 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from battlefield import Battlefield, BattlefieldChanged, seed_battlefield
-from campaign_inbox import SCENE_UPDATE
+from campaign_inbox import SCENE_ACTIVITY, SCENE_NOTICES, SCENE_UPDATE
 from campaign_registry import (
     DEFAULT_CAMPAIGN,
     SNOWFLAKE,
@@ -82,7 +81,6 @@ from campaign_registry import (
     CampaignBindingError,
     CampaignRegistry,
 )
-from daily_scene_updates import DailySceneUpdates
 from facilitator_dossiers import may_review, review_dossiers
 from handler_control import HandlerControl
 from handler_playbook import HANDLER_PLAY_STEPS
@@ -103,6 +101,7 @@ from p2_scene import (
 )
 from player_setup import SCENE, EnrollmentInputError, PlayerSetup, seed_players, seed_roster
 from private_battlefield import PRIVATE_BATTLEFIELD_CHANNEL, PrivateBattlefield
+from scene_notifications import SceneNotifications
 from scene_portrayal import ScenePortrayal
 from specialist_work import SpecialistWork
 
@@ -481,8 +480,12 @@ def managed_handler_creation_policy(policy: BotPolicy) -> BotPolicy:
     )
 
 
+def managed_campaign_sandbox(binding: CampaignBinding) -> Path:
+    return (RUNTIME / "playtest-campaigns" / ("activity-" + UUID(binding.id).hex)).resolve()
+
+
 def open_managed_campaign(binding: CampaignBinding, *, initialize=True) -> MissionService:
-    sandbox = (RUNTIME / "playtest-campaigns" / ("activity-" + UUID(binding.id).hex)).resolve()
+    sandbox = managed_campaign_sandbox(binding)
     if initialize:
         sandbox.mkdir(parents=True, exist_ok=True)
     database = sandbox / "missions.sqlite3"
@@ -1093,7 +1096,9 @@ def serve(
         # Keep the existing home's outbox if the same Activity is upgraded in place.
         namespace = f"{discord.config.client_id}-{discord.config.guild_id or 'multi-server'}"
         inbox_notices = InboxNotices(RUNTIME / f"activity-inbox-notices-{namespace}.sqlite3")
-    scene_updates = DailySceneUpdates(inbox_notices) if inbox_notices else None
+    scene_updates = (
+        SceneNotifications(inbox_notices, relay_channel=SCENE) if inbox_notices else None
+    )
     ai_host = ActivityAIHost({})
     ai_provider_parsed = False
     if discord and catalog:
@@ -1155,6 +1160,8 @@ def serve(
         for binding in catalog.bindings(discord.config.client_id, discord.config.guild_id):
             if str(UUID(binding.id)) == str(service.store.campaign_id):
                 default.managed = True
+                if scene_updates:
+                    scene_updates.attach(default.setup)
                 bind_ai(default)
                 runtimes[binding.id] = default
     workers = []
@@ -1220,10 +1227,9 @@ def serve(
         return None
 
     scanned = {}
-    last_update_scan = None
 
     @contextmanager
-    def scene_update_source(binding):
+    def scene_notification_source(binding):
         with runtime_lock:
             campaign = runtimes.get(binding.id)
         if campaign:
@@ -1239,32 +1245,30 @@ def serve(
         finally:
             source.store.engine.dispose()
 
-    def scan_scene_updates():
-        nonlocal last_update_scan
+    def scan_scene_notifications():
         if scene_updates is None:
             return
-        now = datetime.now(UTC).replace(second=0, microsecond=0)
-        if now == last_update_scan:
-            return
-        last_update_scan = now
-        due = scene_updates.due(now)
-        if not due:
-            return
-        active = {str(UUID(binding.id)): binding for binding in bindings()}
-        for schedule in due:
-            if binding := active.get(schedule["campaign"]):
-                try:
-                    with scene_update_source(binding) as players:
-                        if players:
-                            scene_updates.scan_campaign(players, schedule, now.date().isoformat())
-                except (
-                    WorkflowError,
-                    OSError,
-                    sqlite3.Error,
-                    sa.exc.SQLAlchemyError,
-                    RuntimeError,
+        for binding in bindings():
+            try:
+                with runtime_lock:
+                    campaign = runtimes.get(binding.id)
+                path = (
+                    campaign.setup.records.path
+                    if campaign
+                    else managed_campaign_sandbox(binding) / "activity-records.sqlite3"
+                )
+                identity = str(UUID(binding.id))
+                if campaign or scene_updates.dormant_rolls_pending(
+                    identity,
+                    path,
+                    managed_campaign_sandbox(binding) / "missions.sqlite3",
                 ):
-                    discord_log.warning("Daily scene updates could not be checked for a campaign.")
+                    with scene_notification_source(binding) as players:
+                        if players:
+                            scene_updates.observe_rolls(players)
+                scene_updates.scan(identity, path)
+            except (OSError, sqlite3.Error, sa.exc.SQLAlchemyError, RuntimeError):
+                discord_log.warning("Scene notifications could not be checked for a campaign.")
 
     def ledger_sequence(store):
         with store.engine.connect() as connection:
@@ -1277,7 +1281,7 @@ def serve(
     def scan_interactions():
         from campaign_inbox import pending_interactions
 
-        scan_scene_updates()
+        scan_scene_notifications()
         with runtime_lock:
             active = tuple(campaign for campaign in runtimes.values() if not campaign.retired)
         for campaign in active:
@@ -1305,9 +1309,11 @@ def serve(
 
         _, kind, identity, recipient = item
         if kind == SCENE_UPDATE:
+            return False
+        if kind in SCENE_NOTICES:
             if scene_updates is None or binding not in bindings():
                 return False
-            with scene_update_source(binding) as players:
+            with scene_notification_source(binding) as players:
                 return scene_updates.pending(players, item) if players else False
         with runtime_lock:
             active = runtimes.get(binding.id)
@@ -1386,6 +1392,8 @@ def serve(
                 # In role-bound mode admission is dynamic. Only the configured Handler is pre-bound.
                 players = PlayerSetup(managed.store, gm, gm, gm, bound_roster=True)
                 players.enable_activity_records()
+                if scene_updates:
+                    scene_updates.attach(players)
                 players.enable_scene_plays(extra_channels=(PRIVATE_BATTLEFIELD_CHANNEL,))
                 players.bot_enrollment.reconcile()
                 arena = PrivateBattlefield(managed, players)
@@ -1474,10 +1482,19 @@ def serve(
             if inbox_notices is None:
                 return receipt
             try:
-                getattr(inbox_notices, kind)(source, actor, receipt)
-                token = inbox_notices.sender_receipt(
-                    source.store.campaign_id, actor.user_id, kind, receipt["id"]
-                )
+                campaign, record = source.store.campaign_id, receipt["id"]
+                if kind == "introduction":
+                    # The new opening's brief is already captured with its audience.
+                    if (
+                        not scene_updates
+                        or (entry := source.records.introduction_brief_entry(record)) is None
+                    ):
+                        return receipt
+                    scene_updates.scan(campaign, source.records.path)
+                    kind, record = SCENE_ACTIVITY, scene_updates.record(record, entry)
+                else:
+                    getattr(inbox_notices, kind)(source, actor, receipt)
+                token = inbox_notices.sender_receipt(campaign, actor.user_id, kind, record)
                 if token:
                     return receipt | {"dm_receipt": token}
             except (WorkflowError, sa.exc.SQLAlchemyError, sqlite3.Error, OSError):
@@ -2696,7 +2713,7 @@ def serve(
                 else:
                     self.send_json(
                         HTTPStatus.FORBIDDEN,
-                        {"error": "The facilitator can configure daily scene updates."},
+                        {"error": "The facilitator can configure scene notifications."},
                     )
             elif campaign is not None and campaign.managed and path == SCENE_WORK_PATH:
                 try:
@@ -3253,7 +3270,7 @@ def serve(
                             or not isinstance(character, str)
                             or str(UUID(character)) != character
                         ):
-                            raise ValueError("Choose a scene and an AI Pilot.")
+                            raise ValueError("Choose a scene and an eligible character.")
                         portrayals = ScenePortrayal(
                             setup, SCENE, relay_allowed=not director_room("relay")
                         )
@@ -3279,7 +3296,7 @@ def serve(
                         if path == FACILITATORS_PATH
                         else "Use the fields from the current AI pilot’s Play form."
                         if path == IMPERSONATE_PLAY_PATH
-                        else "Choose a scene and an AI Pilot."
+                        else "Choose a scene and an eligible character."
                     )
                     self.send_json(HTTPStatus.BAD_REQUEST, {"error": message})
                 except WorkflowError as error:
@@ -3290,20 +3307,19 @@ def serve(
                     if not self.can_manage_scene_updates(setup, session[1]):
                         self.send_json(
                             HTTPStatus.FORBIDDEN,
-                            {"error": "The facilitator can configure daily scene updates."},
+                            {"error": "The facilitator can configure scene notifications."},
                         )
                         return
-                    data = self.read_object(256, {"revision", "enabled", "minimum", "send_time"})
-                    result = scene_updates.save(
-                        setup.store.campaign_id, data, setup.records.dialogue_position()
-                    )
+                    data = self.read_object(256, {"revision", "enabled"})
+                    result = scene_updates.save(setup.store.campaign_id, data)
+                    scene_updates.observe_rolls(setup)
                     self.send_json(HTTPStatus.OK, result)
                 except WorkflowError as error:
                     self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
                 except (TypeError, ValueError):
                     self.send_json(
                         HTTPStatus.BAD_REQUEST,
-                        {"error": "Use a minimum of one message and a valid UTC send time."},
+                        {"error": "Use the current scene notification setting."},
                     )
                 return
             if campaign.managed and path in (

@@ -1,8 +1,10 @@
 """Run the managed opening through real Activity endpoints with a synthetic Handler model."""
 
 import json
+import sqlite3
+from contextlib import closing
 from http import HTTPStatus
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from p2_scene import FACILITATOR_HANDLER_READ
 from test_campaign_role_access import CONFIG, request, role_activity
@@ -63,6 +65,7 @@ def test_setup_progress_follows_sheet_attachments_and_the_manual_introduction(tm
         progress = request(host, route, facilitator)["setup_progress"]
         assert not progress["group_filed"] and progress["plan"] == "unfiled"
         prepare_handler_campaign(host, facilitator, pilot, query)
+        file_handler(host, facilitator, query)
         state = request(host, route, facilitator)
         progress = state["setup_progress"]
         assert (
@@ -92,6 +95,71 @@ def test_setup_progress_follows_sheet_attachments_and_the_manual_introduction(tm
         outside_view = request(host, route, outside)
         assert outside_view["setup_progress"]["introduction"] == "open"
         assert not outside_view.get("introduction_room")
+        room = filed["room"]
+        impersonation = "/api/activity/impersonate"
+        picker = impersonation + query + "&room=" + room
+        (handler,) = request(host, picker, facilitator)["characters"]
+        assert handler["name"] == "Mara" and handler["kind"] == "AI Handler"
+        post = {"room": room, "character": handler["id"], "text": "Power down and report in."}
+        request(host, picker, pilot, status=HTTPStatus.FORBIDDEN)
+        request(host, impersonation + query, pilot, post, HTTPStatus.CONFLICT)
+        roster_path = "/api/activity/facilitators" + query
+        roster = request(host, roster_path, facilitator)
+        request(
+            host,
+            roster_path,
+            facilitator,
+            {"revision": roster["revision"], "members": [CONFIG.other_user_id]},
+        )
+        assert request(host, SETUP + query, outside)["can_impersonate"]
+        assert (
+            "approved group" in request(host, picker, outside, status=HTTPStatus.FORBIDDEN)["error"]
+        )
+        request(host, impersonation + query, outside, post, HTTPStatus.CONFLICT)
+        # Approved group access alone is insufficient when the scene roster changes.
+        campaign = UUID(query.removeprefix("?campaign=")).hex
+        path = (
+            tmp_path
+            / "role-runtime"
+            / "playtest-campaigns"
+            / f"activity-{campaign}"
+            / "activity-records.sqlite3"
+        )
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute(
+                "DELETE FROM participants WHERE room = ? AND actor = ?",
+                (room, CONFIG.handler_user_id),
+            )
+        assert (
+            "Enter this room"
+            in request(host, picker, facilitator, status=HTTPStatus.FORBIDDEN)["error"]
+        )
+        request(host, impersonation + query, facilitator, post, HTTPStatus.CONFLICT)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("INSERT INTO participants VALUES (?, ?)", (room, CONFIG.handler_user_id))
+        at = str(uuid4())
+        filed_speech = request(host, impersonation + query, facilitator, post, key=at)
+        assert request(host, impersonation + query, facilitator, post, key=at) == filed_speech
+        _, speech = request(host, f"/api/rooms/{room}/transcript" + query, pilot)["entries"]
+        assert speech["id"] == filed_speech["entry"] and speech["portrayed_by"] == "BOT ZERO"
+        assert speech["callsign"] == "Mara" and speech["body"] == post["text"]
+        request(
+            host,
+            impersonation + "/plays" + query + "&room=" + room + "&character=" + handler["id"],
+            facilitator,
+            status=HTTPStatus.FORBIDDEN,
+        )
+        controller = ZERO + "-handler-control" + query
+        current = request(host, route, facilitator)["handler_controller"]
+        request(
+            host,
+            controller,
+            facilitator,
+            {"revision": current["revision"], "controller": CONFIG.handler_user_id},
+        )
+        human = request(host, picker, facilitator)
+        assert human["characters"] == [] and "player Handler" in human["handler_unavailable"]
+        request(host, impersonation + query, facilitator, post, HTTPStatus.CONFLICT)
         state = request(host, route, facilitator)
         assert state["intro_advance_blocker"] and state["setup_progress"]["introduction"] == "open"
         request(host, SETUP + "/room-end" + query, facilitator, {"room": filed["room"]})
@@ -202,7 +270,7 @@ def test_handler_draft_and_day_approval_with_private_scene_and_dm_queue(tmp_path
             assert brief["callsign"] == "Mara" and brief["body"] == text
         delivery = request(host, "/api/dm-receipts/" + filed["dm_receipt"] + query, facilitator)
         recipients = delivery["recipients"]
-        assert len(recipients) == 2 and all(row["status"] == "queued" for row in recipients)
+        assert len(recipients) == 1 and recipients[0]["status"] == "queued"
         request(
             host, SETUP + "/enter-scene" + query, pilot, {"room": identity}, HTTPStatus.CONFLICT
         )

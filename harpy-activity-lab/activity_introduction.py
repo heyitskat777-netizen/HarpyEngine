@@ -221,7 +221,7 @@ class ActivityIntroduction:
         if not saved or saved["id"] != identity:
             raise WorkflowError("This draft is out of date. Review the current opening record.")
 
-    def _file(self, viewer, *, location=None):
+    def _file(self, viewer, *, location=None, announce=False):
         campaign = self.store.campaign_id
         with self.store.engine.connect() as c:
             c.exec_driver_sql("BEGIN")
@@ -273,6 +273,8 @@ class ActivityIntroduction:
                 record.location or location or "Foundation briefing room",
                 record.audience,
                 entries,
+                announce=announce,
+                connection=c,
             )
             return {"room": room, "notice_recipients": recipients}
 
@@ -362,7 +364,7 @@ class ActivityIntroduction:
                 if draft
                 else None,
             )
-            return receipt | self._file(viewer)
+            return receipt | self._file(viewer, announce=True)
         if route == "session-zero-post":
             with self.store.engine.connect() as c:
                 record = opening(c, self.store.campaign_id)

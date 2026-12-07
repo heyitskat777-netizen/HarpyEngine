@@ -21,7 +21,10 @@ logger = logging.getLogger("harpy_activity.discord")
 DELIVERY_WINDOW = 120
 CLEANUP_INTERVAL = 30
 SCENE_UPDATE = "scene_update"
-PERSISTENT_NOTICES = ("communication", SCENE_UPDATE)
+SCENE_ACTIVITY = "scene_activity"
+SCENE_REMINDER = "scene_reminder"
+SCENE_NOTICES = (SCENE_ACTIVITY, SCENE_REMINDER)
+PERSISTENT_NOTICES = ("communication", SCENE_UPDATE, *SCENE_NOTICES)
 NOTICES = {
     "bond": "A pilot filed a starting Bond proposal for your response.",
     "live_bond": "A pilot filed a Bond change for your response.",
@@ -36,7 +39,8 @@ NOTICES = {
     "handler_relationship": "The Handler filed a starting relationship for your response.",
     "off_duty": "An Off-Duty assignment needs your response.",
     "battlefield": "Battlefield is waiting on your turn or review.",
-    SCENE_UPDATE: "Daily scene update.",
+    SCENE_ACTIVITY: "New activity in one of your scenes.",
+    SCENE_REMINDER: "One of your scenes is still waiting on your response.",
 }
 DESTINATIONS = {
     "play": "Open HarpyEngine to review the choice in the scene or on the Battlefield.",
@@ -45,7 +49,6 @@ DESTINATIONS = {
     "mission_review": "Open the Missions tab in HarpyEngine.",
     "communication": "Open Comms in HarpyEngine to read it.",
     "introduction": "Open Scenes in HarpyEngine and select Cadre introduction.",
-    SCENE_UPDATE: "Open Shift Handover in HarpyEngine to catch up.",
 }
 
 
@@ -60,12 +63,6 @@ class NoticeReady:
     sender: str | None = None
 
 
-@dataclass(frozen=True)
-class SceneUpdateReady:
-    messages: int
-    scenes: int
-
-
 def communication_notice_cutoff():
     return int(time()) - DELIVERY_WINDOW
 
@@ -76,8 +73,9 @@ def notice_label(label):
 
 
 class InboxNotices:
-    def __init__(self, path):
+    def __init__(self, path, *, clock=None):
         self.path = path
+        self.clock = clock or time
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("""CREATE TABLE IF NOT EXISTS notices (
                 campaign TEXT NOT NULL, kind TEXT NOT NULL, record TEXT NOT NULL,
@@ -92,6 +90,8 @@ class InboxNotices:
             for column in ("outcome", "dm_channel", "dm_message", "cleanup_outcome"):
                 if column not in columns:
                     db.execute(f"ALTER TABLE notices ADD COLUMN {column} TEXT")
+            if "first_attempt" not in columns:
+                db.execute("ALTER TABLE notices ADD COLUMN first_attempt REAL")
             db.execute("""CREATE TABLE IF NOT EXISTS notice_receipts (
                 id TEXT PRIMARY KEY, campaign TEXT NOT NULL, sender TEXT NOT NULL,
                 kind TEXT NOT NULL, record TEXT NOT NULL,
@@ -100,7 +100,7 @@ class InboxNotices:
 
     def sync(self, campaign, items):
         """Record the first snapshot silently, then file newly assigned work."""
-        stamp = time()
+        stamp = self.clock()
         campaign = str(campaign)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -134,7 +134,7 @@ class InboxNotices:
             self.file_in_transaction(db, campaign, kind, record, recipients)
 
     def file_in_transaction(self, db, campaign, kind, record, recipients):
-        stamp = time()
+        stamp = self.clock()
         db.executemany(
             """INSERT OR IGNORE INTO notices
                (campaign, kind, record, recipient, created, next_attempt)
@@ -147,20 +147,22 @@ class InboxNotices:
         )
 
     def claim(self):
-        stamp = time()
+        stamp = self.clock()
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             item = db.execute(
                 """SELECT campaign, kind, record, recipient FROM notices
-                   WHERE finished=0 AND created>=? AND next_attempt<=?
+                   WHERE finished=0 AND next_attempt<=?
+                     AND CASE WHEN kind IN (?, ?) THEN coalesce(first_attempt, ?)
+                              ELSE created END >= ?
                    ORDER BY created LIMIT 1""",
-                (stamp - DELIVERY_WINDOW, stamp),
+                (stamp, *SCENE_NOTICES, stamp, stamp - DELIVERY_WINDOW),
             ).fetchone()
             if item:
                 db.execute(
-                    """UPDATE notices SET next_attempt=?
+                    """UPDATE notices SET next_attempt=?, first_attempt=coalesce(first_attempt, ?)
                        WHERE (campaign, kind, record, recipient)=(?, ?, ?, ?)""",
-                    (stamp + 30, *item),
+                    (stamp + 30, stamp, *item),
                 )
             return item
 
@@ -170,18 +172,25 @@ class InboxNotices:
                 """UPDATE notices SET finished=1, outcome=?, dm_channel=?, dm_message=?,
                        next_attempt=?
                    WHERE (campaign, kind, record, recipient)=(?, ?, ?, ?) AND finished=0""",
-                (outcome, dm.channel if dm else None, dm.message if dm else None, time(), *item),
+                (
+                    outcome,
+                    dm.channel if dm else None,
+                    dm.message if dm else None,
+                    self.clock(),
+                    *item,
+                ),
             )
 
     def claim_cleanup(self):
-        stamp = time()
+        stamp = self.clock()
+        persistent = ", ".join("?" for _ in PERSISTENT_NOTICES)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
-                """SELECT campaign, kind, record, recipient, dm_channel, dm_message
+                f"""SELECT campaign, kind, record, recipient, dm_channel, dm_message
                    FROM notices
                    WHERE outcome='sent' AND dm_message IS NOT NULL AND dm_channel IS NOT NULL
-                       AND kind NOT IN (?, ?)
+                       AND kind NOT IN ({persistent})
                        AND cleanup_outcome IS NULL AND next_attempt<=?
                    ORDER BY next_attempt, created LIMIT 1""",
                 (*PERSISTENT_NOTICES, stamp),
@@ -228,25 +237,32 @@ class InboxNotices:
     def read_receipt(self, campaign, sender, identity):
         with closing(sqlite3.connect(self.path)) as db:
             rows = db.execute(
-                """SELECT n.recipient, n.created, n.next_attempt, n.finished, n.outcome
+                """SELECT n.recipient,
+                       CASE WHEN n.kind IN (?, ?) THEN n.first_attempt ELSE n.created END,
+                       n.next_attempt, n.finished, n.outcome
                    FROM notice_receipts r JOIN notices n
                    ON (n.campaign, n.kind, n.record)=(r.campaign, r.kind, r.record)
                    WHERE (r.id, r.campaign, r.sender)=(?, ?, ?)
                    ORDER BY n.recipient""",
-                (identity, str(campaign), str(sender)),
+                (*SCENE_NOTICES, identity, str(campaign), str(sender)),
             ).fetchall()
-        now = time()
+        now = self.clock()
         return [
             (
                 recipient,
                 outcome
                 or (
                     "unconfirmed"
-                    if finished or (created < now - DELIVERY_WINDOW and next_attempt <= now)
+                    if finished
+                    or (
+                        first_attempt is not None
+                        and first_attempt < now - DELIVERY_WINDOW
+                        and next_attempt <= now
+                    )
                     else "queued"
                 ),
             )
-            for recipient, created, next_attempt, finished, outcome in rows
+            for recipient, first_attempt, next_attempt, finished, outcome in rows
         ]
 
     def recent_receipts(self, campaign, sender):
@@ -494,6 +510,8 @@ async def notice_binding(bot, registry, campaign):
 
 async def send_notice(bot, registry, item, pending):
     campaign, kind, _, recipient = item
+    if kind == SCENE_UPDATE:
+        return "skipped"  # Legacy queued digests must not send alongside individual scene DMs.
     binding = await notice_binding(bot, registry, campaign)
     if binding is None:
         return "unavailable"
@@ -518,18 +536,20 @@ async def send_notice(bot, registry, item, pending):
         if kind == "communication" and isinstance(still_pending, NoticeReady):
             if sender := notice_label(still_pending.sender or ""):
                 reason = f"{sender} sent you a communication."
-        if kind == SCENE_UPDATE:
-            # A pilot may read or lose access to the scene during the Discord lookup.
-            ready = await asyncio.to_thread(pending, binding, item)
-            if ready is None:
+        if kind in SCENE_NOTICES:
+            # A response, role or scene can change during the Discord lookup.
+            current = await asyncio.to_thread(pending, binding, item)
+            if current is None:
                 return None
-            if not isinstance(ready, SceneUpdateReady) or ready.messages < 1:
+            if not current:
                 return "skipped"
-            messages = f"{ready.messages} unread " + (
-                "message" if ready.messages == 1 else "messages"
-            )
-            scenes = f"{ready.scenes} active " + ("scene" if ready.scenes == 1 else "scenes")
-            reason = f"{reason} {messages} across {scenes}."
+            destination = "Open Scenes in HarpyEngine to catch up."
+            if channel := binding.channel_id:
+                destination = (
+                    "Open HarpyEngine from the "
+                    f"[campaign channel](https://discord.com/channels/{guild_id}/{channel}) "
+                    "and check Scenes."
+                )
         message = await member.send(
             f"**{notice_label(binding.name)}** — {reason} {destination}",
             allowed_mentions=discord.AllowedMentions.none(),
