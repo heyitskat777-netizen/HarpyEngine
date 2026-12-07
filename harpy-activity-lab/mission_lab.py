@@ -1257,8 +1257,17 @@ def serve(
                     if campaign
                     else managed_campaign_sandbox(binding) / "activity-records.sqlite3"
                 )
-                scene_updates.scan(str(UUID(binding.id)), path)
-            except (OSError, sqlite3.Error):
+                identity = str(UUID(binding.id))
+                if campaign or scene_updates.dormant_rolls_pending(
+                    identity,
+                    path,
+                    managed_campaign_sandbox(binding) / "missions.sqlite3",
+                ):
+                    with scene_notification_source(binding) as players:
+                        if players:
+                            scene_updates.observe_rolls(players)
+                scene_updates.scan(identity, path)
+            except (OSError, sqlite3.Error, sa.exc.SQLAlchemyError, RuntimeError):
                 discord_log.warning("Scene notifications could not be checked for a campaign.")
 
     def ledger_sequence(store):
@@ -3303,6 +3312,7 @@ def serve(
                         return
                     data = self.read_object(256, {"revision", "enabled"})
                     result = scene_updates.save(setup.store.campaign_id, data)
+                    scene_updates.observe_rolls(setup)
                     self.send_json(HTTPStatus.OK, result)
                 except WorkflowError as error:
                     self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})

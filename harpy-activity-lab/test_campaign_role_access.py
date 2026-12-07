@@ -241,8 +241,9 @@ if inbox:
     bot_token = 'synthetic-bot-token'
 if scene_dms:
     import campaign_bot
-    from test_scene_notifications import offline_delivery
+    from test_scene_notifications import fixture_protected_rooms, offline_delivery
 
+    fixture_protected_rooms(runtime)
     campaign_bot.serve_commands = offline_delivery(runtime)
     bot_token = 'synthetic-bot-token'
 from activity_ai_trial import ActivityAIHost, ActivityAITrial

@@ -181,8 +181,13 @@ class ActivityRecords:
                 );
                 CREATE TABLE IF NOT EXISTS scene_awaiting_reply (
                     room TEXT NOT NULL, recipient TEXT NOT NULL, entry INTEGER NOT NULL,
-                    revision INTEGER NOT NULL, PRIMARY KEY (room, recipient)
+                    revision INTEGER NOT NULL, source TEXT NOT NULL DEFAULT 'dialogue',
+                    PRIMARY KEY (room, recipient)
                 ) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS scene_roll_cursor (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    revision INTEGER NOT NULL, through INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS private_messages (
                     id INTEGER PRIMARY KEY, sender TEXT NOT NULL, recipient TEXT NOT NULL,
                     callsign TEXT NOT NULL, body TEXT NOT NULL, created INTEGER NOT NULL,
@@ -209,6 +214,13 @@ class ActivityRecords:
                 db.execute("ALTER TABLE dialogue ADD COLUMN author_character TEXT")
             if "portrayal_json" not in dialogue_columns:
                 db.execute("ALTER TABLE dialogue ADD COLUMN portrayal_json TEXT")
+            if not any(
+                row[1] == "source" for row in db.execute("PRAGMA table_info(scene_awaiting_reply)")
+            ):
+                db.execute(
+                    "ALTER TABLE scene_awaiting_reply ADD COLUMN source TEXT NOT NULL "
+                    "DEFAULT 'dialogue'"
+                )
             if not any(
                 row[1] == "pilots_json" for row in db.execute("PRAGMA table_info(scene_archives)")
             ):

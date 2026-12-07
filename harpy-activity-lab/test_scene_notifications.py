@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 
 import discord
 import pytest
+from activity_maintenance import Gate
 from campaign_inbox import (
     DELIVERY_WINDOW,
     SCENE_ACTIVITY,
@@ -19,7 +20,9 @@ from campaign_inbox import (
     SCENE_REMINDER,
     SCENE_UPDATE,
     InboxNotices,
+    deliver_notices,
     deliver_one,
+    scan_notices,
     send_notice,
 )
 from scene_notifications import REMINDER_DELAY
@@ -38,6 +41,40 @@ def write_record(path, data):
     staging = path.with_suffix(".pending")
     staging.write_text(json.dumps(data), encoding="utf-8")
     staging.replace(path)
+
+
+def fixture_protected_rooms(runtime):
+    """Supply a synthetic protected audience. The native worker still files the roll."""
+    import sqlalchemy as sa
+
+    from girlframe.database import tables
+    from girlframe.services import m3_scene_requisitions
+
+    native_audience = m3_scene_requisitions.audience
+    fixture = runtime / "protected-test-room.json"
+
+    def audience(c, store, scene):
+        if fixture.is_file() and store.policy.sandbox.is_relative_to(runtime):
+            config = json.loads(fixture.read_bytes())
+            if config["campaign"] == store.campaign_id:
+                scenes = tables.m2["m2_scenes"]
+                channel = c.scalar(
+                    sa.select(scenes.c.channel_id).where(
+                        scenes.c.campaign_id == store.campaign_id,
+                        scenes.c.id == scene,
+                    )
+                )
+                with closing(
+                    sqlite3.connect(store.policy.sandbox / "activity-records.sqlite3")
+                ) as db:
+                    if db.execute(
+                        "SELECT 1 FROM room_channels WHERE room = ? AND channel = ?",
+                        (config["room"], channel),
+                    ).fetchone():
+                        return int(LEAD), int(PILOT)
+        return native_audience(c, store, scene)
+
+    m3_scene_requisitions.audience = audience
 
 
 def offline_delivery(runtime):
@@ -431,3 +468,158 @@ def test_unknown_ack_retries_same_nonce_and_only_one_poller_claims(tmp_path):
     assert notices.claim()[2] == "room:2"
     now += DELIVERY_WINDOW + 1
     assert duplicate.claim() is None
+
+
+def test_scene_roll_receipts_alert_public_audience_and_count_visible_replies(tmp_path):
+    from test_handler_scene_choices import wait_for
+
+    opts = dict(
+        bot_handler=True,
+        session_zero_setup=True,
+        scene_dms=True,
+        rolls=[(4, 4)],
+    )
+    with role_activity(tmp_path, **opts) as host:
+        lead, pilot, outside, query = setup_campaign(host)
+        activity = SETUP + query
+
+        def roll_keep(room, context):
+            for viewer in (lead, pilot):
+                request(host, SETUP + "/enter-scene" + query, viewer, {"room": room})
+            profile = request(host, activity + "&scene=" + room, lead)
+            keep = profile["active_scene"]["keep"]
+            form = {
+                "room": room,
+                "context": context,
+                "confirmed": True,
+                "character_revision": keep["character_revision"],
+            }
+            key = str(uuid4())
+            started = request(host, SETUP + "/keep-start" + query, lead, form, key=key)
+            transcript = f"/api/rooms/{room}/transcript" + query
+            receipt = wait_for(
+                lambda: request(host, transcript, pilot)["receipts"],
+                lambda row: row["id"] == started["action_id"] and row["roll"] is not None,
+            )
+            assert request(host, SETUP + "/keep-start" + query, lead, form, key=key) == started
+            return receipt, transcript
+
+        settings = SETTINGS + query
+        disabled = request(host, settings, lead, {"revision": 0, "enabled": False})
+        prior = open_room(host, query, pilot, "Earlier drill", second=(lead, LEAD))
+        roll_keep(prior, "This public roll happened while scene alerts were paused.")
+        request(host, settings, lead, disabled | {"enabled": True})
+        assert dispatch(tmp_path, NOW) == []
+
+        room = open_room(host, query, pilot, "Public relay drill", second=(lead, LEAD))
+        first = post(host, query, pilot, room, "Can you handle the feedback?")
+        (question,) = dispatch(tmp_path, NOW)
+        assert question["to"] == LEAD and question["record"] == f"{room}:{first}"
+        receipt, transcript = roll_keep(room, "I keep calm through the feedback.")
+        assert receipt["state"] != "complete"
+        request(host, transcript, outside, status=HTTPStatus.FORBIDDEN)
+        (notice,) = dispatch(tmp_path, NOW + 1)
+        assert notice["kind"] == SCENE_ACTIVITY and notice["to"] == PILOT
+        assert notice["record"].startswith(f"{room}:roll:")
+        assert all(text not in notice["body"] for text in ("keep calm", "Keep Your Head", "4 + 4"))
+        (own_choice,) = receipt["pending"]
+        assert own_choice["kind"] == "tag_window"
+        request(
+            host,
+            SETUP + "/keep-choice" + query,
+            pilot,
+            {
+                "room": room,
+                "id": own_choice["id"],
+                "role": "pilot",
+                "revision": own_choice["revision"],
+                "answer": {"options": ["pass"]},
+            },
+        )
+        assert dispatch(tmp_path, NOW + 2) == []
+
+        protected = open_room(host, query, pilot, "Protected room", second=(lead, LEAD))
+        first_private = post(host, query, pilot, protected, "Please check in.")
+        (original,) = dispatch(tmp_path, NOW + 3)
+        assert original["to"] == LEAD and original["record"] == f"{protected}:{first_private}"
+        runtime = tmp_path / "role-runtime"
+        campaign = str(UUID(query.removeprefix("?campaign=")))
+        write_record(
+            runtime / "protected-test-room.json", {"campaign": campaign, "room": protected}
+        )
+        private, _ = roll_keep(protected, "This roll is filed to a protected audience.")
+        with closing(
+            sqlite3.connect(
+                runtime
+                / "playtest-campaigns"
+                / f"activity-{UUID(campaign).hex}"
+                / "missions.sqlite3"
+            )
+        ) as db:
+            recipients = db.execute(
+                """SELECT json_extract(body_json, '$.private_recipient') FROM m2_outbox
+                   WHERE action_id = ? AND json_extract(body_json, '$.kind') = 'receipt'""",
+                (private["id"],),
+            ).fetchall()
+        assert {str(uid) for (uid,) in recipients} == {LEAD, PILOT}
+        assert dispatch(tmp_path, NOW + 4) == []
+
+    with role_activity(tmp_path, **opts) as host:
+        # The public Play answered the first scene. The protected receipt did not.
+        assert dispatch(tmp_path, NOW + REMINDER_DELAY) == []
+        (reminder,) = dispatch(tmp_path, NOW + REMINDER_DELAY + 1)
+        assert reminder["kind"] == SCENE_REMINDER and reminder["to"] == PILOT
+        assert reminder["record"] == notice["record"]
+        (reminder,) = dispatch(tmp_path, NOW + REMINDER_DELAY + 3)
+        assert reminder["kind"] == SCENE_REMINDER and reminder["to"] == LEAD
+        assert reminder["record"] == original["record"]
+        assert dispatch(tmp_path, NOW + 2 * REMINDER_DELAY) == []
+
+
+def test_reserved_maintenance_blocks_scene_scans_and_discord_claims(tmp_path):
+    clock = [100.0]
+    gate = Gate(tmp_path / "gate.sqlite3", clock=lambda: clock[0])
+    base, target = "a" * 40, "b" * 40
+    epoch = gate.start(base, 123, None)
+    gate.heartbeat(epoch)
+    gate.confirm_empty()
+    clock[0] += 2
+    reservation = gate.reserve(target, 1, current=base)
+    assert reservation
+    notices = InboxNotices(tmp_path / "outbox.sqlite3", clock=lambda: clock[0])
+    notices.file(CAMPAIGN, SCENE_ACTIVITY, "room:roll:1", [SECOND])
+
+    async def check():
+        entered = asyncio.Event()
+        checks = 0
+
+        @contextmanager
+        def guarded():
+            nonlocal checks
+            with gate.work(defer=True) as allowed:
+                yield allowed
+            checks += 1
+            if checks == 2:
+                entered.set()
+
+        async def ready():
+            pass
+
+        def unexpected(*args):
+            pytest.fail("Maintenance should block both reading for alerts and sending.")
+
+        bot = SimpleNamespace(wait_until_ready=ready)
+        jobs = [
+            asyncio.create_task(scan_notices(bot, unexpected, guarded)),
+            asyncio.create_task(deliver_notices(bot, None, notices, unexpected, guarded)),
+        ]
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=3)
+        finally:
+            for job in jobs:
+                job.cancel()
+            await asyncio.gather(*jobs, return_exceptions=True)
+
+    asyncio.run(check())
+    with closing(sqlite3.connect(notices.path)) as db:
+        assert db.execute("SELECT first_attempt, outcome FROM notices").fetchone() == (None, None)

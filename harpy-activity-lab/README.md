@@ -195,7 +195,9 @@ Open **Safety** in the Activity header or **Campaign safety** in the enrollment 
 Discord DM notifications use the bot's own Discord requests. Before sending a queued notice, the bot checks that the recipient still holds the campaign role. Checking the Activity Inbox uses the signed-in Activity session.
 The bot records the Discord message reference for pending Inbox decisions and clears that reminder once the decision closes. The Activity keeps the underlying Inbox and delivery records.
 
-For scene dialogue, eligible human participants receive one Discord alert for a new unanswered exchange and one reminder 24 hours after delivery if they still have not replied in that scene. Reading the transcript or posting elsewhere leaves that reminder pending. The alerts link to the bound campaign channel and omit the scene text. Facilitators can pause delivery from **Facilitator → Scene notifications**. Existing campaign opt-outs carry over, and earlier posts are excluded.
+Scene dialogue, a newly filed Cadre brief, and public native roll receipts in a scene transcript can start one Discord alert for each eligible human participant. A same-scene transmission or public roll filed by that participant clears their reminder. If they have not replied 24 hours after delivery, they receive one reminder. Reading the transcript and posting elsewhere leave it pending.
+
+Alerts link to the bound campaign channel and omit scene text. Facilitators can pause delivery from **Facilitator → Scene notifications**. Existing campaign opt-outs carry over, and activity from before activation is excluded. Private receipts and pending choices retain their existing access and Inbox handling.
 
 In the **Cadre introduction**, a facilitator who belongs to the approved group and has joined the room can use **Impersonate** to file dialogue for the current AI Handler. The transcript shows the Handler's name and credits the facilitator who filed the line.
 

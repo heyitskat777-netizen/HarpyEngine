@@ -103,6 +103,7 @@ SCENE_PLAYS = (
     REJECT_TAG,
     *OFF_DUTY_PLAYS,
 )
+TRANSCRIPT_PLAYS = (PLAY, DISOBEY, *SCENE_PLAYS)
 SCENE_CHOICES = frozenset(
     {
         *TAG_DECISIONS,
@@ -138,6 +139,13 @@ SCENE_CHOICES = frozenset(
     }
 )
 BENEATH_CHILDREN = (PLAY, DEFEAT)
+
+
+def play_filing_operator(key):
+    if key and key.startswith(PLAY_PORTRAYAL_PREFIX):
+        actor = key.removeprefix(PLAY_PORTRAYAL_PREFIX).partition(":")[0]
+        return int(actor) if actor.isascii() and actor.isdecimal() else None
+    return None
 
 
 def pilot_keep_choice(action, choice):
@@ -735,9 +743,7 @@ class ScenePlays:
                     .where(
                         table.c.campaign_id == self.game.store.campaign_id,
                         table.c.channel_id.in_(rooms),
-                        sa.func.json_extract(table.c.body_json, "$.play").in_(
-                            (PLAY, DISOBEY, *SCENE_PLAYS)
-                        ),
+                        sa.func.json_extract(table.c.body_json, "$.play").in_(TRANSCRIPT_PLAYS),
                         sa.select(1)
                         .select_from(participants)
                         .where(participants.c.value == viewer.user_id)
@@ -818,11 +824,10 @@ class ScenePlays:
                     continue
                 pilot = state.sheets.get(row["actor_id"])
                 operator = {}
-                if (key := row["filed_key"] or "").startswith(PLAY_PORTRAYAL_PREFIX):
-                    operator_id = key.removeprefix(PLAY_PORTRAYAL_PREFIX).partition(":")[0]
-                    sheet = state.sheets.get(operator_id)
+                if (operator_id := play_filing_operator(row["filed_key"])) is not None:
+                    sheet = state.sheets.get(str(operator_id))
                     operator["filed_by"] = (
-                        sheet.callsign if sheet else "Facilitator · " + operator_id[-4:]
+                        sheet.callsign if sheet else "Facilitator · " + str(operator_id)[-4:]
                     )
                 receipts.append(
                     {
