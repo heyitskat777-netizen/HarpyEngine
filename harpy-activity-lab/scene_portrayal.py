@@ -1,10 +1,12 @@
-"""Scene-scoped facilitator controls for active AI Pilots."""
+"""Scene-scoped facilitator controls for AI Pilots and introductory Handler dialogue."""
 
 import sqlite3
 from contextlib import closing
 
 import sqlalchemy as sa
+from activity_artwork import current_handler_subject
 from activity_facilitators import may_facilitate
+from activity_introduction import handler_name
 from activity_records import RELAY
 from activity_scene_work import checked_text
 from handler_control import HandlerControl
@@ -13,6 +15,7 @@ from scene_plays import PLAY_PORTRAYAL_PREFIX
 from girlframe.database import tables as t
 from girlframe.engine.ai_pilot_intake import AI_PILOT_ROLE
 from girlframe.engine.m3_actor_state import ActorRef
+from girlframe.engine.m3_handler_consequences import active_handler
 from girlframe.services.campaign_difficulty import opening
 from girlframe.services.m2_state import load_state
 from girlframe.services.onboarding import WorkflowError
@@ -83,6 +86,10 @@ class ScenePortrayal:
             if not record or record.scene != introduction or viewer.user_id not in record.audience:
                 raise WorkflowError("This introduction is private to its approved group.")
             self.records.require_member(db, viewer, room)
+            native = self.game.scene(c, record.channel, check_slot=False)
+            if native["id"] != introduction:
+                raise WorkflowError("This introduction is no longer open for impersonation.")
+            return name, native
         native = self.game.scene(c, channel, check_slot=False) if channel is not None else None
         return name, native
 
@@ -102,22 +109,47 @@ class ScenePortrayal:
                 pilots[actor.token] = sheet
         return pilots
 
+    def _intro_handler(self, c, db, room, state):
+        if not self.records._is_introduction(db, room):
+            return None, None
+        record = opening(c, self.store.campaign_id)
+        bot = self.store.policy.application_id
+        if record is None:
+            return None, "The introduction has no active AI Handler."
+        if (
+            record.handler != bot
+            or state.handler != bot
+            or record.handler_control == "player"
+            or HandlerControl(self.store).human_control(c)
+        ):
+            return None, "The player Handler files their own transmissions."
+        handler = active_handler(state)
+        if handler is None:
+            return None, "The introduction has no active AI Handler."
+        return {
+            "id": handler.token,
+            "name": handler_name(state, bot, bot),
+            "kind": "AI Handler",
+        }, None
+
     def view(self, viewer, room):
         with self.store.engine.connect() as c, closing(sqlite3.connect(self.records.path)) as db:
             self._authorize(c, viewer)
             name, _ = self._scope(c, db, viewer, room)
             state = load_state(c, self.store.campaign_id)
             pilots = self._pilots(c, state)
+            handler, handler_unavailable = self._intro_handler(c, db, room, state)
         return {
             "room": room,
             "name": name,
-            "characters": [
+            "characters": ([handler] if handler else [])
+            + [
                 {"id": identity, "name": sheet.callsign, "kind": "AI Pilot"}
                 for identity, sheet in sorted(
                     pilots.items(), key=lambda row: row[1].callsign.casefold()
                 )
             ],
-        }
+        } | ({"handler_unavailable": handler_unavailable} if handler_unavailable else {})
 
     def _play_room(self, c, db, viewer, room, handler_mode):
         self._authorize(c, viewer)
@@ -238,7 +270,14 @@ class ScenePortrayal:
             if native is not None:
                 self.game.scene_unpaused(c, native["id"])
             state = load_state(c, self.store.campaign_id)
-            pilot = self._pilot(c, state, actor)
+            handler, _ = self._intro_handler(c, db, room, state)
+            if handler and handler["id"] == actor:
+                name = handler["name"]
+                character = current_handler_subject(state, self.store.policy.application_id)
+                character = character or "handler"
+            else:
+                pilot = self._pilot(c, state, actor)
+                name, character = pilot.callsign, pilot.character_id
             previous = db.execute(
                 """SELECT rowid, room, actor, body, json_extract(portrayal_json, '$.character')
                    FROM dialogue WHERE request_key = ?""",
@@ -256,9 +295,11 @@ class ScenePortrayal:
                 db,
                 viewer.user_id,
                 key,
-                pilot.callsign,
+                name,
                 room,
                 text,
-                pilot.character_id,
+                character,
                 portrayal={"by": by, "character": actor},
+                response=False,
+                connection=c,
             )

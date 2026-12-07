@@ -2925,6 +2925,10 @@ async function mainTest() {
       if (facilitatorImpersonationCheck) {
         const actor = randomUUID();
         const reserve = randomUUID();
+        const cadre = "f0100d0c00000001";
+        const handlerActor = randomUUID();
+        let playerHandler = false;
+        let handlerTransmission;
         const members = [discordUsers.other, discordUsers.handler];
         await page.route(/\/api\/player-setup(?:\?.*)?$/, async route => {
           const input = route.request();
@@ -2940,15 +2944,28 @@ async function mainTest() {
               id:"relay", name:"Relay operations", joined:true, can_post:true,
               handler_joined:true, handler_present:true, kind:"relay",
               location:"hangar", location_name:"Hangar Deck",
+            },{
+              id:cadre, name:"Cadre introduction", joined:true, can_post:false,
+              kind:"introduction", location:"briefing", location_name:"Foundation briefing room",
             }]},
           }});
         });
         await page.route(/\/api\/activity\/impersonate(?:\?.*)?$/, route => {
           if (route.request().method() === "POST") {
-            assert.deepEqual(route.request().postDataJSON(), {room:"relay", character:actor, text:"Hold position at the relay."});
+            const post = route.request().postDataJSON();
+            if (post.room === cadre) {
+              assert.deepEqual(post, {room:cadre, character:handlerActor, text:"Keep the service door clear."});
+              handlerTransmission = post.text;
+              return route.fulfill({json:{entry:2}});
+            }
+            assert.deepEqual(post, {room:"relay", character:actor, text:"Hold position at the relay."});
             return route.fulfill({json:{entry:1}});
           }
-          assert.equal(new URL(route.request().url()).searchParams.get("room"), "relay");
+          const room = new URL(route.request().url()).searchParams.get("room");
+          if (room === cadre) return route.fulfill({json:playerHandler
+            ? {characters:[], handler_unavailable:"The player Handler files their own transmissions."}
+            : {characters:[{id:handlerActor, name:"Mara", kind:"AI Handler"}]}});
+          assert.equal(room, "relay");
           return route.fulfill({json:{
             characters:[
               {id:actor, name:"RELAY TEST", kind:"AI Pilot"},
@@ -2958,6 +2975,11 @@ async function mainTest() {
             ],
           }});
         });
+        await page.route(url => url.pathname === "/api/rooms/" + cadre + "/transcript", route =>
+          route.fulfill({json:{entries:handlerTransmission ? [{
+            id:2, callsign:"Mara", body:handlerTransmission, created:1_790_000_000,
+            portrayed_by:"RELAY ONE",
+          }] : [], receipts:[], cast:[]}}));
         let filedPlay = false;
         await page.route(url => url.pathname === "/api/activity/impersonate/plays", route => {
           if (route.request().method() === "POST") {
@@ -3047,6 +3069,31 @@ async function mainTest() {
         await selected.press("Escape");
         await play.waitFor({state:"hidden"});
         assert.equal(await ownDraft.inputValue(), "My own open scene draft.");
+        await view.locator("#back").click();
+        await view.getByRole("button", {name:"Open Cadre introduction", exact:true}).click();
+        assert.equal(await playAs.isVisible(), false);
+        assert.equal(await ownDraft.count(), 0);
+        await impersonate.click();
+        const aiCharacter = transmission.getByLabel("AI character", {exact:true});
+        assert.equal(await aiCharacter.inputValue(), handlerActor);
+        assert.equal(await aiCharacter.locator("option:checked").textContent(), "Mara · AI Handler");
+        for (const width of [320, 1440]) {
+          await page.setViewportSize({width,height:740});
+          await activity.waitForFunction(expected => innerWidth === expected, width);
+          assert(await transmission.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth + 1));
+          assert(await file.isVisible());
+        }
+        await transmission.getByLabel("Dialogue or narration", {exact:true}).fill("Keep the service door clear.");
+        await file.click();
+        await transmission.waitFor({state:"hidden"});
+        await view.getByText("Keep the service door clear.", {exact:true}).waitFor();
+        await view.getByText("Mara", {exact:true}).waitFor();
+        await view.getByText(/Portrayed by RELAY ONE/i).waitFor();
+        playerHandler = true;
+        await impersonate.click();
+        await transmission.getByText("The player Handler files their own transmissions.").waitFor();
+        assert.equal(await file.count(), 0);
+        await transmission.getByRole("button", {name:"Close impersonate", exact:true}).click();
         await folders.getByRole("button", {name:"Campaign Setup", exact:true}).click();
         await view.getByRole("button", {name:"Manage facilitators", exact:true}).click();
         const roster = view.getByRole("dialog", {name:"Campaign facilitators", exact:true});
@@ -3060,7 +3107,7 @@ async function mainTest() {
         }
         await roster.getByRole("button", {name:"Save facilitators", exact:true}).click();
         await roster.getByText("Facilitator roster filed.", {exact:true}).waitFor();
-        console.log("Emulated Discord verified in-scene AI dialogue and Play impersonation and the facilitator roster at mobile and desktop widths.");
+        console.log("Emulated Discord verified Cadre AI Handler dialogue, ordinary AI Pilot dialogue and Plays, and the facilitator roster at mobile and desktop widths.");
         return;
       }
       const viewer = discordUsers.invited;

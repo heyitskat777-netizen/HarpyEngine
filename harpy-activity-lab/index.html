@@ -247,7 +247,7 @@
             <button id="facilitator-ai-review" type="button" hidden>Review Handler and Director Plays</button>
             <button id="facilitator-handler-setup" type="button" aria-haspopup="dialog" hidden>Handler character sheet</button>
             <button data-scene-work type="button" aria-haspopup="dialog">Scene briefs and Handler replies</button>
-            <button id="facilitator-scene-updates" type="button" aria-haspopup="dialog" hidden>Daily scene updates</button>
+            <button id="facilitator-scene-updates" type="button" aria-haspopup="dialog" hidden>Scene notifications</button>
             <button id="facilitator-dossiers-link" type="button">Campaign dossiers</button>
           </div>
         </section>
@@ -1127,19 +1127,26 @@ async function openScenePortrayal(room, opener, plays = false) {
   scene.append(sceneLabel, reviewElement("dd", room.name));
   contents.append(scene);
   try {
-    const {characters} = await activityFetch(path + query).then(responseData);
+    const {characters, handler_unavailable} = await activityFetch(path + query).then(responseData);
     if (!dialog.open) return;
-    const pilots = characters.filter(item => item.kind === "AI Pilot");
-    if (!pilots.length) {
+    const cast = characters.filter(item => item.kind === "AI Pilot" ||
+      (!plays && item.kind === "AI Handler"));
+    if (!plays && handler_unavailable) {
+      contents.append(reviewElement("p", handler_unavailable, "record-caption"));
+    }
+    if (!cast.length) {
       feedback.textContent = "No active AI pilots are available.";
       return;
     }
+    const handler = cast.find(item => item.kind === "AI Handler");
+    const label = handler ? "AI character" : "AI Pilot";
     const form = reviewElement(plays ? "div" : "form");
-    const character = reviewField(form, "AI Pilot", reviewElement("select"));
-    character.setAttribute("aria-label", "AI Pilot");
+    const character = reviewField(form, label, reviewElement("select"));
+    character.setAttribute("aria-label", label);
     character.parentElement.className = "field";
     character.required = true;
-    reviewOptions(character, [["", "Choose an AI Pilot"], ...pilots.map(({id, name}) => [id, name])]);
+    reviewOptions(character, [["", "Choose " + (handler ? "a character" : "an AI Pilot")],
+      ...cast.map(({id, name, kind}) => [id, kind === "AI Handler" ? name + " · " + kind : name])]);
     contents.append(form);
     feedback.textContent = "";
     character.focus();
@@ -1157,18 +1164,23 @@ async function openScenePortrayal(room, opener, plays = false) {
       room:room.id, character:character.value, text:message.value,
     }), feedback, () => {
       dialog.close();
-      const status = opener.closest("form")?.querySelector(".scene-composer-status");
+      const status = opener.closest(".scene-composer")?.querySelector(".scene-composer-status");
       if (status) status.textContent = "Scene transmission filed.";
       refreshScene().catch(() => {});
     });
     submit.disabled = true;
     submit.className = "primary";
-    character.addEventListener("change", () => {
+    const selectCharacter = () => {
       message.value = "";
       message.disabled = !character.value;
       submit.disabled = !character.value;
       if (character.value) draftScope(form, "scene-portrayal", room.id, character.value);
-    });
+    };
+    character.addEventListener("change", selectCharacter);
+    if (handler && cast.length === 1) {
+      character.value = handler.id;
+      selectCharacter();
+    }
   } catch (error) {
     if (dialog.open) feedback.textContent = error.message;
   }
@@ -1303,76 +1315,43 @@ function scenePortrayalPlays(path, room, dialog, contents, character, feedback) 
 const sceneUpdateSettings = "/api/activity/scene-updates";
 
 async function openSceneUpdates(opener) {
-  const {dialog, contents, feedback} = reviewDialog("Daily scene updates", opener);
+  const {dialog, contents, feedback} = reviewDialog("Scene notifications", opener);
   contents.className = "terminal-panel facilitator-review-panel";
   const scope = currentPlayer.mailbox;
   const current = () => dialog.open && currentPlayer?.mailbox === scope;
   try {
     let policy = await responseData(await activityFetch(sceneUpdateSettings));
     if (!current()) return;
-    const form = draftScope(reviewElement("form"),"daily-scene-updates");
+    const form = reviewElement("form");
     form.className = "terminal-form";
-    const enabledLabel = reviewElement("label", "Send daily updates by Discord DM");
+    const enabledLabel = reviewElement("label", "Send scene alerts and reminders by Discord DM");
     const enabled = reviewElement("input");
     enabled.type = "checkbox";
     enabled.checked = policy.enabled;
     enabledLabel.prepend(enabled, " ");
-    const minimumLabel = reviewElement("label", "Minimum unread messages");
-    minimumLabel.className = "field";
-    const minimum = reviewElement("input");
-    minimum.type = "number";
-    minimum.min = "1";
-    minimum.max = "2147483647";
-    minimum.required = true;
-    minimum.value = policy.minimum;
-    minimumLabel.append(minimum);
-    const timeLabel = reviewElement("label", "Daily send time (UTC)");
-    timeLabel.className = "field";
-    const time = reviewElement("input");
-    time.type = "time";
-    time.required = true;
-    time.value = policy.send_time;
-    timeLabel.append(time);
-    const preview = reviewElement("p", "", "record-caption");
-    const showLocalTime = () => {
-      if (!time.value) {
-        preview.textContent = "";
-        return;
-      }
-      const now = new Date();
-      const local = new Date(now);
-      const [hour, minute] = time.value.split(":").map(Number);
-      local.setUTCHours(hour, minute, 0, 0);
-      if (local < now) local.setUTCDate(local.getUTCDate() + 1);
-      preview.textContent = "Your local time · " + local.toLocaleTimeString(undefined,
-        {hour:"numeric", minute:"2-digit", timeZoneName:"short"});
-    };
-    time.addEventListener("input", showLocalTime);
-    showLocalTime();
     const actions = reviewElement("div");
     actions.className = "actions terminal-actions";
-    const save = reviewElement("button", "Save update schedule");
+    const save = reviewElement("button", "File notification settings");
     save.type = "submit";
     save.className = "primary";
     actions.append(save);
     form.append(
-      reviewElement("p", "Pilots receive one summary of unread messages in their active scenes when they meet the minimum."),
-      enabledLabel, minimumLabel, timeLabel, preview, actions
+      reviewElement("p", "Participants receive an alert when there is new activity in their scene, and one reminder after 24 hours if they have not responded there."),
+      enabledLabel, actions
     );
-    contents.append(reviewTerminalLine("Scene dispatch", "DAILY UPDATES"), form);
+    contents.append(reviewTerminalLine("Scene dispatch", "FACILITATOR CLEARANCE"), form);
     feedback.textContent = "";
     form.addEventListener("submit", async event => {
       event.preventDefault();
       if (save.disabled || !current()) return;
-      const data = {revision:policy.revision, enabled:enabled.checked,
-        minimum:minimum.valueAsNumber, send_time:time.value};
+      const data = {revision:policy.revision, enabled:enabled.checked};
       for (const control of form.elements) control.disabled = true;
       feedback.textContent = "";
       try {
         policy = await responseData(await activityFetch(sceneUpdateSettings, {
           method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data),
         }));
-        if (current()) feedback.textContent = policy.enabled ? "Schedule filed." : "Daily updates off.";
+        if (current()) feedback.textContent = policy.enabled ? "Scene notifications on." : "Scene notifications paused.";
       } catch (error) {
         if (current()) feedback.textContent = error.message;
       } finally {
@@ -2389,7 +2368,7 @@ const dmDelivery = document.getElementById("dm-delivery");
 const dmDeliveryRecords = document.getElementById("dm-delivery-records");
 const dmSubjects = {
   bond:"Starting Bond", live_bond:"Bond update", mission:"Mission dispatch", scene_invite:"Scene invitation",
-  introduction:"Cadre introduction",
+  introduction:"Cadre introduction", scene_activity:"Scene dispatch",
   communication:"Private transmission",
 };
 const dmStates = {queued:"Queued", skipped:"Skipped", unavailable:"Unavailable", unconfirmed:"Unconfirmed"};

@@ -141,6 +141,7 @@ def role_activity(
     introduction_ai=False,
     bond_ai=False,
     scene_ai=False,
+    scene_dms=False,
 ):
     candidate = Path(__file__).resolve().parent
     runtime = tmp_path / "role-runtime"
@@ -156,7 +157,7 @@ from pathlib import Path
 candidate, runtime = map(Path, sys.argv[1:3])
 tester = sys.argv[3]
 (bot_mode, decisions, inbox, local, rolls, session_zero_setup,
- introduction_ai, bond_ai, scene_ai) = sys.argv[4:]
+ introduction_ai, bond_ai, scene_ai, scene_dms) = sys.argv[4:]
 sys.argv = [str(candidate / 'mission_lab.py')]
 sys.path.insert(0, str(candidate))
 import mission_lab as mission
@@ -237,6 +238,12 @@ if inbox:
         return nullcontext()
 
     campaign_bot.serve_commands = offline_commands
+    bot_token = 'synthetic-bot-token'
+if scene_dms:
+    import campaign_bot
+    from test_scene_notifications import offline_delivery
+
+    campaign_bot.serve_commands = offline_delivery(runtime)
     bot_token = 'synthetic-bot-token'
 from activity_ai_trial import ActivityAIHost, ActivityAITrial
 from activity_ai_budget import ActivityAIBudget
@@ -326,6 +333,7 @@ mission.serve(service, 0, True, DiscordSessions(config, provider),
             "introduction-ai" if introduction_ai else "",
             "bond-ai" if bond_ai else "",
             "scene-ai" if scene_ai else "",
+            "scene-dms" if scene_dms else "",
         ],
         cwd=candidate,
         stdin=subprocess.PIPE,
