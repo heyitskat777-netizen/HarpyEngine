@@ -2,13 +2,17 @@
 
 import asyncio
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from http import HTTPStatus
+from threading import Barrier, Event
 from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.request import Request, urlopen
 
+import campaign_bot
+import discord
 import discord_session as oauth
 import pytest
 from campaign_bot import SetupBot
@@ -65,19 +69,291 @@ def test_active_views_reuse_discord_membership_until_role_recheck(monkeypatch):
         current = sessions.resolve(handle, fresh=True)
         assert sessions.guild_session(current, str(GUILD)).role_ids == {ROLE_A}
         assert sessions.campaigns(current, bindings) == list(bindings)
+    second = launch()
     assert checks == [str(GUILD), str(GUILD_B)]
 
-    clock[0] += oauth.MEMBERSHIP_CACHE_SECONDS + 1
+    clock[0] += 120
     roles[str(GUILD)] = []
-    with pytest.raises(oauth.SignInError) as deferred:
-        sessions.guild_session(sessions.resolve(handle), str(GUILD), background=True)
-    assert deferred.value.status == HTTPStatus.NO_CONTENT
-    assert deferred.value.retry_after == 39
+    for auth in (handle, second):
+        with pytest.raises(oauth.SignInError) as deferred:
+            sessions.guild_session(sessions.resolve(auth), str(GUILD), background=True)
+        assert deferred.value.status == HTTPStatus.NO_CONTENT
+        assert deferred.value.retry_after == oauth.MEMBERSHIP_CACHE_SECONDS
     assert checks == [str(GUILD), str(GUILD_B)]
+
     assert sessions.campaigns(sessions.resolve(handle), bindings) == [bindings[-1]]
+    assert sessions.campaigns(sessions.resolve(second), bindings, background=True) == [bindings[-1]]
     assert checks == [str(GUILD), str(GUILD_B)] * 2
     launch()
-    assert checks == [str(GUILD), str(GUILD_B)] * 3
+    assert checks == [str(GUILD), str(GUILD_B)] * 2
+
+
+def test_concurrent_views_share_one_expired_membership_check(monkeypatch):
+    monkeypatch.setattr(oauth, "monotonic", lambda: 100.0)
+    started = Event()
+    release = Event()
+    ready = Barrier(2)
+    checks = []
+
+    def provider(path, *, token):
+        checks.append((path, token))
+        started.set()
+        assert release.wait(5)
+        return {"roles": [ROLE_A]}
+
+    sessions = DiscordSessions(replace(CONFIG, multi_server=True), provider)
+    first = oauth.VerifiedSession(
+        "campaign_member",
+        CONFIG.invited_user_id,
+        120.0,
+        frozenset(),
+        "first",
+        eligible_guilds=frozenset({str(GUILD)}),
+    )
+    second = replace(first, oauth_token="second")
+
+    def check(view):
+        ready.wait(timeout=5)
+        return sessions.guild_session(view, str(GUILD)).role_ids
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first_result, second_result = (pool.submit(check, view) for view in (first, second))
+        try:
+            assert started.wait(5)
+            with pytest.raises(oauth.SignInError) as deferred:
+                sessions.guild_session(second, str(GUILD), background=True)
+            assert deferred.value.status == HTTPStatus.NO_CONTENT
+        finally:
+            release.set()
+        assert first_result.result() == second_result.result() == {ROLE_A}
+    assert len(checks) == 1
+
+    # A current proof still cannot admit an expired session, a different guild or another account.
+    for view, guild, status in (
+        (replace(first, expires=99), str(GUILD), HTTPStatus.UNAUTHORIZED),
+        (first, str(GUILD_B), HTTPStatus.FORBIDDEN),
+        (replace(first, discord_id=CONFIG.other_user_id), str(GUILD), HTTPStatus.NO_CONTENT),
+    ):
+        with pytest.raises(oauth.SignInError) as refused:
+            sessions.guild_session(view, guild, background=True)
+        assert refused.value.status == status
+    assert len(checks) == 1
+
+
+def test_gateway_role_cache_follows_each_signed_in_session(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(oauth, "monotonic", lambda: clock[0])
+    request_log = []
+    roles = [ROLE_A]
+
+    def provider(path, *, token):
+        request_log.append(path)
+        return {"roles": list(roles)}
+
+    sessions = DiscordSessions(replace(CONFIG, multi_server=True), provider)
+    guild = str(GUILD)
+    sessions.membership_gateway_ready([guild])
+    first = oauth.VerifiedSession(
+        "campaign_member",
+        CONFIG.invited_user_id,
+        400.0,
+        frozenset(),
+        "first",
+        eligible_guilds=frozenset({guild}),
+    )
+    second = replace(first, expires=750.0, oauth_token="second")
+
+    assert sessions.guild_session(first, guild).role_ids == {ROLE_A}
+    clock[0] = 300.0
+    assert sessions.guild_session(second, guild).role_ids == {ROLE_A}
+
+    clock[0] = 401.0
+    with pytest.raises(oauth.SignInError) as expired:
+        sessions.guild_session(first, guild)
+    assert expired.value.status == HTTPStatus.UNAUTHORIZED
+    clock[0] = 749.0
+    assert sessions.guild_session(second, guild, background=True).role_ids == {ROLE_A}
+    assert len(request_log) == 1
+
+    clock[0] = 750.0
+    next_session = replace(second, expires=800.0, oauth_token="third")
+    with pytest.raises(oauth.SignInError) as deferred:
+        sessions.guild_session(next_session, guild, background=True)
+    assert deferred.value.status == HTTPStatus.NO_CONTENT
+    assert len(request_log) == 1
+    assert sessions.guild_session(next_session, guild).role_ids == {ROLE_A}
+
+    roles.clear()
+    assert not sessions.guild_session(next_session, guild, force=True).role_ids
+    assert len(request_log) == 3
+
+
+def test_bot_member_events_invalidate_only_their_account_and_guild(monkeypatch, tmp_path):
+    now = [100.0]
+    monkeypatch.setattr(oauth, "monotonic", lambda: now[0])
+    checks = []
+    roles = {str(GUILD): [ROLE_A], str(GUILD_B): [ROLE_B]}
+
+    def provider(path, *, token):
+        guild = path.split("/")[-2]
+        checks.append((guild, token))
+        return {"roles": roles[guild]}
+
+    sessions = DiscordSessions(replace(CONFIG, multi_server=True), provider)
+    pilot = oauth.VerifiedSession(
+        "campaign_member",
+        CONFIG.invited_user_id,
+        500.0,
+        frozenset(),
+        "pilot",
+        eligible_guilds=frozenset(roles),
+    )
+    other = replace(pilot, discord_id=CONFIG.other_user_id, oauth_token="other")
+    guilds = [SimpleNamespace(id=guild, unavailable=False) for guild in (GUILD, GUILD_B)]
+    bot = SetupBot(
+        APP,
+        GUILD,
+        CampaignRegistry(tmp_path / "registry.sqlite3"),
+        multi_server=True,
+        membership=sessions,
+    )
+    assert bot.intents.members and not bot.intents.message_content
+    assert bot.get_guild(GUILD) is None  # The test member is absent from the library cache.
+    monkeypatch.setattr(SetupBot, "guilds", property(lambda _: guilds))
+    monkeypatch.setattr(discord.Client, "dispatch", lambda *_: None)
+    bot.dispatch("ready")
+
+    def role_event(kind, guild, user):
+        # Roles on event payloads are never used to grant Activity access.
+        bot.dispatch(
+            "socket_raw_receive",
+            json.dumps(
+                {
+                    "op": 0,
+                    "t": kind,
+                    "d": {"guild_id": str(guild), "user": {"id": user}, "roles": [ROLE_A]},
+                }
+            ),
+        )
+
+    assert sessions.guild_session(pilot, str(GUILD)).role_ids == {ROLE_A}
+    assert sessions.guild_session(other, str(GUILD)).role_ids == {ROLE_A}
+    assert sessions.guild_session(pilot, str(GUILD_B)).role_ids == {ROLE_B}
+    now[0] += 180
+    assert sessions.guild_session(pilot, str(GUILD), background=True).role_ids == {ROLE_A}
+    assert len(checks) == 3
+
+    roles[str(GUILD)] = []
+    role_event("GUILD_MEMBER_UPDATE", GUILD, pilot.discord_id)
+    with pytest.raises(oauth.SignInError) as deferred:
+        sessions.guild_session(pilot, str(GUILD), background=True)
+    assert deferred.value.status == HTTPStatus.NO_CONTENT
+    assert sessions.guild_session(other, str(GUILD), background=True).role_ids == {ROLE_A}
+    assert sessions.guild_session(pilot, str(GUILD_B), background=True).role_ids == {ROLE_B}
+    assert len(checks) == 3
+    assert not sessions.guild_session(pilot, str(GUILD)).role_ids
+
+    role_event("GUILD_MEMBER_REMOVE", GUILD, other.discord_id)
+    assert not sessions.guild_session(other, str(GUILD)).role_ids
+    bot.dispatch("guild_unavailable", guilds[1])
+    with pytest.raises(oauth.SignInError):
+        sessions.guild_session(pilot, str(GUILD_B), background=True)
+    assert sessions.guild_session(pilot, str(GUILD_B)).role_ids == {ROLE_B}
+    now[0] += 21
+    with pytest.raises(oauth.SignInError):
+        sessions.guild_session(pilot, str(GUILD_B), background=True)
+
+    bot.dispatch("disconnect")
+    roles[str(GUILD)] = [ROLE_A]
+    assert sessions.guild_session(pilot, str(GUILD)).role_ids == {ROLE_A}
+    now[0] += 21
+    with pytest.raises(oauth.SignInError) as expired:
+        sessions.guild_session(pilot, str(GUILD), background=True)
+    assert expired.value.status == HTTPStatus.NO_CONTENT
+
+    # Proof gathered during the gap cannot acquire the longer lifetime after resume.
+    assert sessions.guild_session(pilot, str(GUILD)).role_ids == {ROLE_A}
+    bot.dispatch("resumed")
+    roles[str(GUILD)] = []
+    with pytest.raises(oauth.SignInError):
+        sessions.guild_session(pilot, str(GUILD), background=True)
+    assert not sessions.guild_session(pilot, str(GUILD)).role_ids
+
+
+def test_member_event_discards_in_flight_membership_response(monkeypatch):
+    monkeypatch.setattr(oauth, "monotonic", lambda: 100.0)
+    started = Event()
+    release = Event()
+    calls = []
+
+    def provider(path, *, token):
+        calls.append(path)
+        if len(calls) == 1:
+            started.set()
+            assert release.wait(5)
+            return {"roles": [ROLE_A]}
+        return {"roles": []}
+
+    sessions = DiscordSessions(replace(CONFIG, multi_server=True), provider)
+    pilot = oauth.VerifiedSession(
+        "campaign_member",
+        CONFIG.invited_user_id,
+        500.0,
+        frozenset(),
+        "pilot",
+        eligible_guilds=frozenset({str(GUILD)}),
+    )
+    sessions.membership_gateway_ready([str(GUILD)])
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        stale = pool.submit(sessions.guild_session, pilot, str(GUILD))
+        try:
+            assert started.wait(5)
+            sessions.invalidate_membership(str(GUILD), pilot.discord_id)
+        finally:
+            release.set()
+        with pytest.raises(oauth.SignInError) as changed:
+            stale.result()
+    assert changed.value.status == HTTPStatus.SERVICE_UNAVAILABLE
+    with pytest.raises(oauth.SignInError) as deferred:
+        sessions.guild_session(pilot, str(GUILD), background=True)
+    assert deferred.value.status == HTTPStatus.NO_CONTENT
+    assert not sessions.guild_session(pilot, str(GUILD)).role_ids
+    assert len(calls) == 2
+
+
+def test_command_listener_falls_back_when_discord_declines_member_intent(monkeypatch):
+    restored = Event()
+    observers = []
+    sessions = SimpleNamespace(membership_gateway_ready=lambda guilds: None)
+    config = replace(CONFIG, multi_server=True, member_events=True)
+
+    class OfflineBot:
+        def __init__(self, *args, membership=None, **kwargs):
+            self.membership = membership
+            observers.append(membership)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def start(self, _token):
+            if self.membership is not None:
+                raise discord.PrivilegedIntentsRequired(None)
+            restored.set()
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(campaign_bot, "SetupBot", OfflineBot)
+    with campaign_bot.serve_commands(
+        config,
+        None,
+        "synthetic-only",
+        None,
+        membership=sessions,
+    ):
+        assert restored.wait(5)
+    assert observers == [sessions, None]
 
 
 @pytest.mark.parametrize("home", (GUILD, None), ids=("existing-home", "new-host"))
@@ -296,9 +572,39 @@ def test_two_guild_activity_isolation_and_owned_dm_metadata(tmp_path, monkeypatc
         wait_delivery(withheld, "unavailable")
         assert (tmp_path / "offline-multi-dms.jsonl").read_text().splitlines() == messages
 
+        # Both draft methods defer with expired membership, including older clients
+        # that send no background header. A user action revalidates the original draft.
+        drafts = "/api/activity/text-drafts?campaign=" + south.id
+        field = '["pilot","scene-portrayal","synthetic-room","transmission"]'
+        original = {"fields": {field: {"revision": 0, "value": "First draft"}}}
+        saved_draft = request(host, drafts, dual_in_dm, original)
+        edit = {"fields": {field: {"revision": 1, "value": "Edited while deferred"}}}
+        clock = tmp_path / "offline-multi-clock"
+        clock.write_text("121")
+        for data in (None, json.dumps(edit).encode()):
+            autosave = Request(
+                host["origin"] + drafts,
+                data=data,
+                headers={
+                    "Authorization": "Bearer " + dual_in_dm,
+                    "Origin": host["discord_activity_origin"],
+                    "Content-Type": "application/json",
+                },
+            )
+            with urlopen(autosave, timeout=10) as response:
+                assert response.status == HTTPStatus.NO_CONTENT
+                assert response.headers["Retry-After"] == str(oauth.MEMBERSHIP_CACHE_SECONDS)
+                assert response.read() == b""
+        request(host, path + south.id, dual_in_dm)
+        assert request(host, drafts, dual_in_dm) == saved_draft
+        assert request(host, drafts, dual_in_dm, edit)["fields"][field] == {
+            "revision": 2,
+            "value": "Edited while deferred",
+        }
+
         roster[str(GUILD_B)][CONFIG.other_user_id]["roles"] = [ROLE_A]
         save_roles()
-        (tmp_path / "offline-multi-clock").write_text("21")
+        clock.write_text("242")
         for background_route in ("/api/player-setup", "/api/presence", "/api/dm-receipts"):
             background = Request(
                 host["origin"] + background_route + "?campaign=" + south.id,
@@ -309,17 +615,19 @@ def test_two_guild_activity_isolation_and_owned_dm_metadata(tmp_path, monkeypatc
             )
             with urlopen(background, timeout=10) as response:
                 assert response.status == HTTPStatus.NO_CONTENT
-                assert response.headers["Retry-After"] == "39"
+                assert response.headers["Retry-After"] == str(oauth.MEMBERSHIP_CACHE_SECONDS)
                 assert response.read() == b""
         # Interactive posting rechecks Discord now and rejects the revoked role,
         # even while optional background refresh is deferred.
-        request(
+        denied = request(
             host,
             "/api/player-setup/room-post?campaign=" + south.id,
             dual_in_dm,
             {"target": "relay", "text": "This must not be written."},
             status=HTTPStatus.FORBIDDEN,
         )
+        assert denied["campaign_role_required"]
+        assert "reauthenticate" not in denied
         assert [row["id"] for row in request(host, "/api/campaigns", dual_in_dm)["campaigns"]] == [
             north.id
         ]
@@ -329,6 +637,18 @@ def test_two_guild_activity_isolation_and_owned_dm_metadata(tmp_path, monkeypatc
             north.id
         ]
         request(host, path + south.id, refreshed, status=HTTPStatus.FORBIDDEN)
+
+        roster[str(GUILD_B)][CONFIG.other_user_id]["roles"] = [ROLE_B]
+        save_roles()
+        clock.write_text("363")
+        assert {row["id"] for row in request(host, "/api/campaigns", dual_in_dm)["campaigns"]} == {
+            north.id,
+            south.id,
+        }
+        assert request(host, drafts, dual_in_dm)["fields"][field] == {
+            "revision": 2,
+            "value": "Edited while deferred",
+        }
 
     # Reopening the same store and replaying the original command keeps the DM receipt.
     for uid in (CONFIG.other_user_id, CONFIG.handler_user_id):

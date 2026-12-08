@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import json
 import logging
 import os
 import sqlite3
@@ -412,8 +413,17 @@ class SetupBot(discord.Client):
         list_commands=False,
         multi_server=False,
         activity_work=None,
+        membership=None,
     ):
-        super().__init__(intents=discord.Intents(guilds=True), application_id=application_id)
+        super().__init__(
+            intents=discord.Intents(guilds=True, members=membership is not None),
+            application_id=application_id,
+            member_cache_flags=discord.MemberCacheFlags.none(),
+            chunk_guilds_at_startup=False,
+            enable_debug_events=membership is not None,
+        )
+        self.membership = membership
+        self.member_stream_ready = False
         self.activity_id = application_id
         self.target = discord.Object(id=guild_id) if guild_id is not None else None
         self.registry = registry
@@ -434,6 +444,37 @@ class SetupBot(discord.Client):
         if not multi_server:
             self.tree.add_command(self.command, guild=self.target)
         self.tree.add_command(self.discord_setup, guild=None if multi_server else self.target)
+
+    def dispatch(self, event, /, *args, **kwargs):
+        if self.membership is not None:
+            # discord.py's normal member_update event requires a cached member.
+            # Use the raw event for invalidation without loading a server roster.
+            if event == "socket_raw_receive":
+                payload = json.loads(args[0])
+                kind = payload.get("t")
+                if kind in {"GUILD_MEMBER_ADD", "GUILD_MEMBER_UPDATE", "GUILD_MEMBER_REMOVE"}:
+                    data = payload["d"]
+                    self.membership.invalidate_membership(data["guild_id"], data["user"]["id"])
+                elif kind == "GUILD_ROLE_DELETE":
+                    self.membership.invalidate_membership(payload["d"]["guild_id"])
+            elif event in {"ready", "resumed"}:
+                self.member_stream_ready = True
+                self.membership.membership_gateway_ready(
+                    str(guild.id) for guild in self.guilds if guild.unavailable is not True
+                )
+            elif event == "disconnect":
+                self.member_stream_ready = False
+                self.membership.membership_gateway_ready(())
+            elif self.member_stream_ready and event in {
+                "guild_available",
+                "guild_join",
+                "guild_unavailable",
+                "guild_remove",
+            }:
+                self.membership.membership_guild_available(
+                    str(args[0].id), event in {"guild_available", "guild_join"}
+                )
+        super().dispatch(event, *args, **kwargs)
 
     async def setup_hook(self):
         info = await self.application_info()
@@ -525,10 +566,12 @@ def serve_commands(
     notice_pending=None,
     scan_interactions=None,
     activity_work=None,
+    membership=None,
 ):
     stopping = Future()
 
     async def listen():
+        observer = membership
         stopped = asyncio.wrap_future(stopping)
         while not stopped.done():
             try:
@@ -541,6 +584,7 @@ def serve_commands(
                     retire_legacy=retire_legacy,
                     **({"activity_work": activity_work} if activity_work else {}),
                     **({"multi_server": True} if config.multi_server else {}),
+                    **({"membership": observer} if observer else {}),
                 ) as bot:
                     gateway = asyncio.create_task(bot.start(token))
                     workers = []
@@ -568,7 +612,16 @@ def serve_commands(
                         for task in (gateway, *workers):
                             task.cancel()
                         await asyncio.gather(gateway, *workers, return_exceptions=True)
+                        if observer is not None:
+                            observer.membership_gateway_ready(())
                 return
+            except discord.PrivilegedIntentsRequired:
+                if observer is None:
+                    raise
+                logger.warning(
+                    "Server Members Intent unavailable. Using on-demand membership checks."
+                )
+                observer = None
             except (discord.LoginFailure, RuntimeError):
                 logger.error("Private Activity command credential failed validation.")
                 return

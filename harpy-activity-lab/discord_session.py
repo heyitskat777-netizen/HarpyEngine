@@ -5,6 +5,8 @@ import logging
 import math
 import re
 import secrets
+from concurrent.futures import Future
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from http import HTTPStatus
@@ -17,10 +19,10 @@ from urllib.request import Request, urlopen
 SCOPES = frozenset({"identify", "guilds.members.read"})
 GUILDS_PATH = "/users/@me/guilds?limit=200"
 MEMBERSHIP_CACHE_SECONDS = 20
-BACKGROUND_MEMBERSHIP_SECONDS = 60
 logger = logging.getLogger("harpy_activity.discord")
 _provider_cooldowns = {}
 _provider_lock = Lock()
+activity_action = ContextVar("discord_activity_action", default="other")
 
 
 @dataclass(frozen=True)
@@ -34,6 +36,7 @@ class DiscordConfig:
     handler_user_id: str | None = None
     tester_role_ids: frozenset[str] = frozenset()
     multi_server: bool = False
+    member_events: bool = False
 
     @property
     def origin(self) -> str:
@@ -100,7 +103,14 @@ class DiscordConfig:
             for role in roles
         ):
             raise ValueError("Use individual Girl or Frame role IDs from the private test server.")
-        return cls(**values, allow_dm=allow_dm, tester_role_ids=roles, multi_server=multi_server)
+        return cls(
+            **values,
+            allow_dm=allow_dm,
+            tester_role_ids=roles,
+            multi_server=multi_server,
+            member_events=multi_server
+            and environ.get("GIRLFRAME_ACTIVITY_DISCORD_MEMBER_EVENTS") == "1",
+        )
 
 
 class SignInError(Exception):
@@ -108,6 +118,16 @@ class SignInError(Exception):
         super().__init__(message)
         self.status = status
         self.retry_after = retry_after
+
+
+class CampaignRoleRequired(SignInError):
+    def __init__(self, message="Your Discord role does not grant access to this campaign."):
+        super().__init__(HTTPStatus.FORBIDDEN, message)
+
+
+def deferred_membership():
+    # Background requests use current proof or wait for a deliberate Activity action.
+    return SignInError(HTTPStatus.NO_CONTENT, "", retry_after=MEMBERSHIP_CACHE_SECONDS)
 
 
 def relay_limited(delay):
@@ -143,7 +163,18 @@ def discord_request(path, *, token=None, form=None):
         deadline = max(
             _provider_cooldowns.get(key, 0) for key in ("*", global_scope, route, auth_route)
         )
+    operation = {
+        "/oauth2/token": "token exchange",
+        "/users/@me": "identity",
+        GUILDS_PATH: "server directory",
+    }.get(path, "membership")
     if deadline > now:
+        logger.warning(
+            "Discord %s deferred by existing cooldown (action=%s, retry=%ss)",
+            operation,
+            activity_action.get(),
+            math.ceil(deadline - now),
+        )
         raise relay_limited(deadline - now)
     headers = {"User-Agent": "GIRLFRAME Activity Lab (Discord OAuth)"}
     if token:
@@ -152,11 +183,6 @@ def discord_request(path, *, token=None, form=None):
     if body is not None:
         headers["Content-Type"] = "application/x-www-form-urlencoded"
     request = Request(f"https://discord.com/api/v10{path}", data=body, headers=headers)
-    operation = {
-        "/oauth2/token": "token exchange",
-        "/users/@me": "identity",
-        GUILDS_PATH: "server directory",
-    }.get(path, "membership")
     # A Discord authorization code is single-use. Retry only provider reads.
     attempts = 1 if form is not None else 3
     for attempt in range(attempts):
@@ -194,8 +220,9 @@ def discord_request(path, *, token=None, form=None):
                 elif rate_scope not in ("user", "shared"):
                     rate_scope = "unspecified"
                 logger.warning(
-                    "Discord %s returned HTTP 429 (scope=%s, retry=%ss)",
+                    "Discord %s returned HTTP 429 (action=%s, scope=%s, retry=%ss)",
                     operation,
+                    activity_action.get(),
                     rate_scope,
                     math.ceil(delay),
                 )
@@ -222,6 +249,13 @@ def discord_request(path, *, token=None, form=None):
     )
 
 
+@dataclass
+class GuildMembership:
+    roles: frozenset[str]
+    nickname: str | None
+    expires: float
+
+
 @dataclass(frozen=True)
 class VerifiedSession:
     role: str
@@ -235,9 +269,6 @@ class VerifiedSession:
     account_name: str | None = field(default=None, compare=False)
     eligible_guilds: frozenset[str] = frozenset()
     guild_labels: dict[str, str | None] = field(default_factory=dict, repr=False, compare=False)
-    guild_memberships: dict[str, tuple[frozenset[str], str | None, float]] = field(
-        default_factory=dict, repr=False, compare=False
-    )
 
 
 def _display_name(*candidates):
@@ -261,6 +292,9 @@ class DiscordSessions:
         self.challenges: dict[str, float] = {}
         self.sessions: dict[str, VerifiedSession] = {}
         self.lock = Lock()
+        self.guild_memberships: dict[tuple[str, str], GuildMembership] = {}
+        self.guild_membership_checks: dict[tuple[str, str], Future[GuildMembership | None]] = {}
+        self.membership_gateway_guilds: set[str] = set()
         self.managed_roles = lambda: frozenset()
         self.managed_bindings = lambda: ()
         self.campaign_roles_only = False
@@ -426,47 +460,114 @@ class DiscordSessions:
         )
         return verified, _display_name(member.get("nick"))
 
+    def _discard_membership(self, key):
+        self.guild_memberships.pop(key, None)
+        check = self.guild_membership_checks.get(key)
+        if check is not None and not check.done():
+            check.set_result(None)  # Any REST result still in flight predates the invalidation.
+
+    def invalidate_membership(self, guild_id, discord_id=None):
+        with self.lock:
+            if discord_id is not None:
+                self._discard_membership((guild_id, discord_id))
+            else:
+                for key in self.guild_memberships.keys() | self.guild_membership_checks.keys():
+                    if key[0] == guild_id:
+                        self._discard_membership(key)
+
+    def membership_gateway_ready(self, guild_ids):
+        # Validity never spans a gap, including REST checks started during reconnect.
+        with self.lock:
+            self.membership_gateway_guilds = set(guild_ids)
+            for key in self.guild_memberships.keys() | self.guild_membership_checks.keys():
+                self._discard_membership(key)
+
+    def membership_guild_available(self, guild_id, available):
+        with self.lock:
+            if available:
+                self.membership_gateway_guilds.add(guild_id)
+            else:
+                self.membership_gateway_guilds.discard(guild_id)
+            for key in self.guild_memberships.keys() | self.guild_membership_checks.keys():
+                if key[0] == guild_id:
+                    self._discard_membership(key)
+
     def guild_session(self, session, guild_id, *, force=False, background=False):
         """Project roles in exactly one verified guild. Never union them for authorization."""
         if not self.config.multi_server:
             return session
         if guild_id not in session.eligible_guilds:
-            raise SignInError(HTTPStatus.FORBIDDEN, "This launch does not grant server access.")
-        with session.membership_lock:
+            raise CampaignRoleRequired("This launch does not grant server access.")
+        if not session.oauth_token or session.expires <= monotonic():
+            raise SignInError(HTTPStatus.UNAUTHORIZED, "Sign in to the Activity.")
+        key = guild_id, session.discord_id
+        with self.lock:
             now = monotonic()
-            if not session.oauth_token or session.expires <= now:
-                raise SignInError(HTTPStatus.UNAUTHORIZED, "Sign in to the Activity.")
-            saved = session.guild_memberships.get(guild_id)
-            age = now - saved[2] if saved else math.inf
-            if (
-                background
-                and not force
-                and MEMBERSHIP_CACHE_SECONDS <= age < BACKGROUND_MEMBERSHIP_SECONDS
-            ):
-                # The last proof has expired. Leave the screen in place without serving
-                # protected data or spending a Discord request ahead of a player action.
-                raise SignInError(
-                    HTTPStatus.NO_CONTENT,
-                    "",
-                    retry_after=math.ceil(BACKGROUND_MEMBERSHIP_SECONDS - age),
-                )
-            if force or age >= MEMBERSHIP_CACHE_SECONDS:
+            saved = self.guild_memberships.get(key)
+            if force or saved is None or saved.expires <= now:
+                if background and not force:
+                    raise deferred_membership()
+                saved = None
+                check = self.guild_membership_checks.get(key)
+                owner = check is None
+                if owner:
+                    check = self.guild_membership_checks[key] = Future()
+                    self.guild_memberships = {
+                        subject: proof
+                        for subject, proof in self.guild_memberships.items()
+                        if proof.expires > now
+                    }
+        if saved is None:
+            if owner:
                 try:
-                    roles, nickname = self._discord_membership(
-                        session.discord_id, session.oauth_token, guild_id
-                    )
-                except SignInError as error:
-                    if error.status != HTTPStatus.FORBIDDEN:
-                        raise
-                    roles, nickname = frozenset(), None
-                saved = session.guild_memberships[guild_id] = (roles, nickname, monotonic())
-            if session.expires <= monotonic():
+                    try:
+                        roles, nickname = self._discord_membership(
+                            session.discord_id, session.oauth_token, guild_id
+                        )
+                    except SignInError as error:
+                        if error.status != HTTPStatus.FORBIDDEN:
+                            raise
+                        roles, nickname = frozenset(), None
+                    with self.lock:
+                        if not check.done():
+                            expires = (
+                                session.expires
+                                if roles and guild_id in self.membership_gateway_guilds
+                                else monotonic() + MEMBERSHIP_CACHE_SECONDS
+                            )
+                            saved = GuildMembership(roles, nickname, expires)
+                            self.guild_memberships[key] = saved
+                            check.set_result(saved)
+                except BaseException as error:
+                    with self.lock:
+                        if not check.done():
+                            check.set_exception(error)
+                finally:
+                    with self.lock:
+                        del self.guild_membership_checks[key]
+            saved = check.result()
+        with self.lock:
+            now = monotonic()
+            if session.expires <= now:
                 raise SignInError(HTTPStatus.UNAUTHORIZED, "Sign in to the Activity.")
-            return replace(
-                session, role_ids=saved[0], display_name=saved[1] or session.account_name
-            )
+            if (
+                saved is None
+                or saved.expires <= now
+                or self.guild_memberships.get(key) is not saved
+            ):
+                if background:
+                    raise deferred_membership()
+                raise SignInError(
+                    HTTPStatus.SERVICE_UNAVAILABLE, "Discord membership changed. Retry the action."
+                )
+            if saved.roles and guild_id in self.membership_gateway_guilds:
+                # A later signed-in view can reuse the same proof through its own expiry.
+                saved.expires = max(saved.expires, session.expires)
+        return replace(
+            session, role_ids=saved.roles, display_name=saved.nickname or session.account_name
+        )
 
-    def campaigns(self, session, bindings):
+    def campaigns(self, session, bindings, *, background=False):
         if not self.config.multi_server:
             return [binding for binding in bindings if binding.role_id in session.role_ids]
         guilds = {}
@@ -476,13 +577,13 @@ class DiscordSessions:
             if guild_id not in session.eligible_guilds:
                 continue
             if guild_id not in guilds:
-                guilds[guild_id] = self.guild_session(session, guild_id)
+                guilds[guild_id] = self.guild_session(session, guild_id, background=background)
             if binding.role_id in guilds[guild_id].role_ids:
                 permitted.append(binding)
         return permitted
 
     def resolve(
-        self, authorization: str, *, fresh: bool = False, force: bool = False
+        self, authorization: str, *, fresh: bool = False, force: bool = False, background=False
     ) -> VerifiedSession:
         scheme, _, handle = authorization.partition(" ")
         with self.lock:
@@ -498,6 +599,8 @@ class DiscordSessions:
                     raise SignInError(HTTPStatus.UNAUTHORIZED, "Sign in to the Activity.")
                 if not force and now - session.membership_checked_at < MEMBERSHIP_CACHE_SECONDS:
                     return session
+                if background and not force:
+                    raise deferred_membership()
                 if session.oauth_token is None:
                     raise SignInError(
                         HTTPStatus.UNAUTHORIZED, "Sign in to refresh campaign clearance."

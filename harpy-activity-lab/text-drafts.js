@@ -114,9 +114,10 @@ function persist(state, key, edit, expectedStamp) {
 }
 
 function plan(state, delay = 750) {
-  if (state !== current || state.syncing) return;
+  if (state !== current || state.syncing || state.awaitingAccess) return;
   clearTimeout(state.timer);
-  state.timer = setTimeout(() => synchronize(state), delay);
+  state.timer = setTimeout(() => synchronize(state),
+    Math.max(delay, (state.retryAt ?? 0) - Date.now()));
 }
 
 function change(binding, value) {
@@ -194,14 +195,29 @@ function synchronizeStatus(state) {
   }
 }
 
+export function resumeTextDrafts() {
+  if (!current) return;
+  current.accessVersion++;
+  if (current.awaitingAccess) {
+    current.awaitingAccess = false;
+    plan(current,0);
+  }
+}
+
 async function synchronize(state) {
-  if (state !== current || state.syncing) return;
+  if (state !== current || state.syncing || state.awaitingAccess) return;
   state.syncing = true;
+  state.retryAt = 0;
+  const accessVersion = state.accessVersion;
   let failed = false;
   try {
     if (!state.loaded) {
       const data = await request();
       if (state !== current) return;
+      if (data === null) {
+        state.awaitingAccess = accessVersion === state.accessVersion;
+        return;
+      }
       for (const [key,entry] of Object.entries(data.fields)) takeServer(state,key,entry);
       state.loaded = true;
       fill(document.body);
@@ -211,11 +227,16 @@ async function synchronize(state) {
       const sent = Object.fromEntries(Object.keys(fields).map(key => [key,state.fields.get(key)]));
       const data = await request(fields);
       if (state !== current) return;
+      if (data === null) {
+        state.awaitingAccess = accessVersion === state.accessVersion;
+        return;
+      }
       for (const [key,entry] of Object.entries(data.fields)) takeServer(state,key,entry,sent[key]);
     }
     state.failures = 0;
-  } catch {
-    failed = true;
+  } catch (error) {
+    if (error.retryAfter) state.retryAt = Date.now() + error.retryAfter;
+    else failed = true;
   } finally {
     state.syncing = false;
     if (state === current) {
@@ -240,7 +261,7 @@ export function identifyDrafts(mailbox, perspective) {
     document.querySelectorAll(".text-draft-status").forEach(status => status.remove());
   }
   current = mailbox ? {
-    mailbox, perspective, fields:new Map(), failures:0,
+    mailbox, perspective, fields:new Map(), failures:0, accessVersion:0,
     prefix:"foundation-text-draft:" + mailbox + ":",
   } : undefined;
   if (!current) return;

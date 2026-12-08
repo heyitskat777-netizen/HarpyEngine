@@ -155,7 +155,7 @@ def test_pending_bond_access_retry_and_restart(tmp_path):
                 },
                 status=HTTPStatus.FORBIDDEN,
             )
-            assert denied["reauthenticate"] is True
+            assert "reauthenticate" not in denied
         relay(tmp_path, 2200, revoked=True)
         expired = request(
             host, path + "/bond-decision" + query, first, withdraw, HTTPStatus.UNAUTHORIZED
