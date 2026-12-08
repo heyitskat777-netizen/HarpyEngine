@@ -18,6 +18,7 @@ from urllib.request import Request, urlopen
 SCOPES = frozenset({"identify", "guilds.members.read"})
 GUILDS_PATH = "/users/@me/guilds?limit=200"
 MEMBERSHIP_CACHE_SECONDS = 20
+GATEWAY_MEMBERSHIP_CACHE_SECONDS = 120
 logger = logging.getLogger("harpy_activity.discord")
 _provider_cooldowns = {}
 _provider_lock = Lock()
@@ -34,6 +35,7 @@ class DiscordConfig:
     handler_user_id: str | None = None
     tester_role_ids: frozenset[str] = frozenset()
     multi_server: bool = False
+    member_events: bool = False
 
     @property
     def origin(self) -> str:
@@ -100,7 +102,14 @@ class DiscordConfig:
             for role in roles
         ):
             raise ValueError("Use individual Girl or Frame role IDs from the private test server.")
-        return cls(**values, allow_dm=allow_dm, tester_role_ids=roles, multi_server=multi_server)
+        return cls(
+            **values,
+            allow_dm=allow_dm,
+            tester_role_ids=roles,
+            multi_server=multi_server,
+            member_events=multi_server
+            and environ.get("GIRLFRAME_ACTIVITY_DISCORD_MEMBER_EVENTS") == "1",
+        )
 
 
 class SignInError(Exception):
@@ -265,6 +274,7 @@ class DiscordSessions:
         self.lock = Lock()
         self.guild_memberships: dict[tuple[str, str], tuple[frozenset[str], str | None, float]] = {}
         self.guild_membership_checks: dict[tuple[str, str], Future] = {}
+        self.membership_gateway_guilds: set[str] = set()
         self.managed_roles = lambda: frozenset()
         self.managed_bindings = lambda: ()
         self.campaign_roles_only = False
@@ -430,6 +440,46 @@ class DiscordSessions:
         )
         return verified, _display_name(member.get("nick"))
 
+    def _discard_membership(self, key):
+        self.guild_memberships.pop(key, None)
+        check = self.guild_membership_checks.get(key)
+        if check is not None and not check.done():
+            check.set_result(None)  # Any REST result still in flight predates the invalidation.
+
+    def invalidate_membership(self, guild_id, discord_id=None):
+        with self.lock:
+            if discord_id is not None:
+                self._discard_membership((guild_id, discord_id))
+            else:
+                for key in self.guild_memberships.keys() | self.guild_membership_checks.keys():
+                    if key[0] == guild_id:
+                        self._discard_membership(key)
+
+    def membership_gateway_ready(self, guild_ids):
+        # Validity never spans a gap, including REST checks started during reconnect.
+        with self.lock:
+            self.membership_gateway_guilds = set(guild_ids)
+            for key in self.guild_memberships.keys() | self.guild_membership_checks.keys():
+                self._discard_membership(key)
+
+    def membership_guild_available(self, guild_id, available):
+        with self.lock:
+            if available:
+                self.membership_gateway_guilds.add(guild_id)
+            else:
+                self.membership_gateway_guilds.discard(guild_id)
+            for key in self.guild_memberships.keys() | self.guild_membership_checks.keys():
+                if key[0] == guild_id:
+                    self._discard_membership(key)
+
+    def _membership_is_current(self, key, proof, now):
+        lifetime = (
+            GATEWAY_MEMBERSHIP_CACHE_SECONDS
+            if key[0] in self.membership_gateway_guilds
+            else MEMBERSHIP_CACHE_SECONDS
+        )
+        return proof is not None and now - proof[2] < lifetime
+
     def guild_session(self, session, guild_id, *, force=False, background=False):
         """Project roles in exactly one verified guild. Never union them for authorization."""
         if not self.config.multi_server:
@@ -442,7 +492,7 @@ class DiscordSessions:
         with self.lock:
             now = monotonic()
             saved = self.guild_memberships.get(key)
-            if force or saved is None or now - saved[2] >= MEMBERSHIP_CACHE_SECONDS:
+            if force or not self._membership_is_current(key, saved, now):
                 if background and not force:
                     raise deferred_membership()
                 saved = None
@@ -453,7 +503,7 @@ class DiscordSessions:
                     self.guild_memberships = {
                         subject: proof
                         for subject, proof in self.guild_memberships.items()
-                        if now - proof[2] < MEMBERSHIP_CACHE_SECONDS
+                        if self._membership_is_current(subject, proof, now)
                     }
         if saved is None:
             if owner:
@@ -468,16 +518,26 @@ class DiscordSessions:
                         roles, nickname = frozenset(), None
                     saved = roles, nickname, monotonic()
                     with self.lock:
-                        self.guild_memberships[key] = saved
-                    check.set_result(saved)
+                        if not check.done():
+                            self.guild_memberships[key] = saved
+                            check.set_result(saved)
                 except BaseException as error:
-                    check.set_exception(error)
+                    with self.lock:
+                        if not check.done():
+                            check.set_exception(error)
                 finally:
                     with self.lock:
                         del self.guild_membership_checks[key]
             saved = check.result()
-        if session.expires <= monotonic():
-            raise SignInError(HTTPStatus.UNAUTHORIZED, "Sign in to the Activity.")
+        with self.lock:
+            if session.expires <= monotonic():
+                raise SignInError(HTTPStatus.UNAUTHORIZED, "Sign in to the Activity.")
+            if saved is None or self.guild_memberships.get(key) is not saved:
+                if background:
+                    raise deferred_membership()
+                raise SignInError(
+                    HTTPStatus.SERVICE_UNAVAILABLE, "Discord membership changed. Retry the action."
+                )
         return replace(session, role_ids=saved[0], display_name=saved[1] or session.account_name)
 
     def campaigns(self, session, bindings, *, background=False):

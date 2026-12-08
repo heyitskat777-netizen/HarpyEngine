@@ -4296,6 +4296,7 @@ def serve(
                 notice_pending=notice_pending,
                 scan_interactions=scan_interactions,
                 **({"activity_work": guarded_work} if maintenance else {}),
+                **({"membership": discord} if discord.config.member_events else {}),
             )
         try:
             with commands:

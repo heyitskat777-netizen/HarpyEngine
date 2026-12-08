@@ -223,6 +223,15 @@ its saved delivery references. New servers don't need launcher changes, and a ne
 multi-server installation without a home guild can leave the ID unset. Existing
 campaign bindings, separate campaign databases and campaign UUIDs are unchanged.
 Without `--multi-server`, command registration and sign-in remain single-server.
+
+For bot-driven role changes, enable **Server Members Intent** in the Discord
+Developer Portal and set `GIRLFRAME_ACTIVITY_DISCORD_MEMBER_EVENTS=1` for the
+managed Activity process. While the bot has a current Gateway connection for a
+server, the Activity can reuse a verified membership result for up to two minutes.
+Member changes clear that person's result, and role deletion clears the server's
+results. A disconnect clears the results and restores on-demand checks with the
+20-second cache. If Discord rejects the intent, the bot reconnects without it
+and the Activity uses on-demand checks.
 Multi-server registration does not bulk sync or retire guild commands.
 
 A launch from a guild only lists campaigns in that guild. A private launch
