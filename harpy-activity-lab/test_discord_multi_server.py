@@ -140,6 +140,54 @@ def test_concurrent_views_share_one_expired_membership_check(monkeypatch):
     assert len(checks) == 1
 
 
+def test_gateway_role_cache_follows_each_signed_in_session(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(oauth, "monotonic", lambda: clock[0])
+    request_log = []
+    roles = [ROLE_A]
+
+    def provider(path, *, token):
+        request_log.append(path)
+        return {"roles": list(roles)}
+
+    sessions = DiscordSessions(replace(CONFIG, multi_server=True), provider)
+    guild = str(GUILD)
+    sessions.membership_gateway_ready([guild])
+    first = oauth.VerifiedSession(
+        "campaign_member",
+        CONFIG.invited_user_id,
+        400.0,
+        frozenset(),
+        "first",
+        eligible_guilds=frozenset({guild}),
+    )
+    second = replace(first, expires=750.0, oauth_token="second")
+
+    assert sessions.guild_session(first, guild).role_ids == {ROLE_A}
+    clock[0] = 300.0
+    assert sessions.guild_session(second, guild).role_ids == {ROLE_A}
+
+    clock[0] = 401.0
+    with pytest.raises(oauth.SignInError) as expired:
+        sessions.guild_session(first, guild)
+    assert expired.value.status == HTTPStatus.UNAUTHORIZED
+    clock[0] = 749.0
+    assert sessions.guild_session(second, guild, background=True).role_ids == {ROLE_A}
+    assert len(request_log) == 1
+
+    clock[0] = 750.0
+    next_session = replace(second, expires=800.0, oauth_token="third")
+    with pytest.raises(oauth.SignInError) as deferred:
+        sessions.guild_session(next_session, guild, background=True)
+    assert deferred.value.status == HTTPStatus.NO_CONTENT
+    assert len(request_log) == 1
+    assert sessions.guild_session(next_session, guild).role_ids == {ROLE_A}
+
+    roles.clear()
+    assert not sessions.guild_session(next_session, guild, force=True).role_ids
+    assert len(request_log) == 3
+
+
 def test_bot_member_events_invalidate_only_their_account_and_guild(monkeypatch, tmp_path):
     now = [100.0]
     monkeypatch.setattr(oauth, "monotonic", lambda: now[0])
@@ -191,7 +239,7 @@ def test_bot_member_events_invalidate_only_their_account_and_guild(monkeypatch, 
     assert sessions.guild_session(pilot, str(GUILD)).role_ids == {ROLE_A}
     assert sessions.guild_session(other, str(GUILD)).role_ids == {ROLE_A}
     assert sessions.guild_session(pilot, str(GUILD_B)).role_ids == {ROLE_B}
-    now[0] += 21
+    now[0] += 180
     assert sessions.guild_session(pilot, str(GUILD), background=True).role_ids == {ROLE_A}
     assert len(checks) == 3
 

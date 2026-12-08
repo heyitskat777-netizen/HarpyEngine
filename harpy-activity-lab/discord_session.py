@@ -19,7 +19,6 @@ from urllib.request import Request, urlopen
 SCOPES = frozenset({"identify", "guilds.members.read"})
 GUILDS_PATH = "/users/@me/guilds?limit=200"
 MEMBERSHIP_CACHE_SECONDS = 20
-GATEWAY_MEMBERSHIP_CACHE_SECONDS = 120
 logger = logging.getLogger("harpy_activity.discord")
 _provider_cooldowns = {}
 _provider_lock = Lock()
@@ -250,6 +249,13 @@ def discord_request(path, *, token=None, form=None):
     )
 
 
+@dataclass
+class GuildMembership:
+    roles: frozenset[str]
+    nickname: str | None
+    expires: float
+
+
 @dataclass(frozen=True)
 class VerifiedSession:
     role: str
@@ -286,8 +292,8 @@ class DiscordSessions:
         self.challenges: dict[str, float] = {}
         self.sessions: dict[str, VerifiedSession] = {}
         self.lock = Lock()
-        self.guild_memberships: dict[tuple[str, str], tuple[frozenset[str], str | None, float]] = {}
-        self.guild_membership_checks: dict[tuple[str, str], Future] = {}
+        self.guild_memberships: dict[tuple[str, str], GuildMembership] = {}
+        self.guild_membership_checks: dict[tuple[str, str], Future[GuildMembership | None]] = {}
         self.membership_gateway_guilds: set[str] = set()
         self.managed_roles = lambda: frozenset()
         self.managed_bindings = lambda: ()
@@ -486,14 +492,6 @@ class DiscordSessions:
                 if key[0] == guild_id:
                     self._discard_membership(key)
 
-    def _membership_is_current(self, key, proof, now):
-        lifetime = (
-            GATEWAY_MEMBERSHIP_CACHE_SECONDS
-            if key[0] in self.membership_gateway_guilds
-            else MEMBERSHIP_CACHE_SECONDS
-        )
-        return proof is not None and now - proof[2] < lifetime
-
     def guild_session(self, session, guild_id, *, force=False, background=False):
         """Project roles in exactly one verified guild. Never union them for authorization."""
         if not self.config.multi_server:
@@ -506,7 +504,7 @@ class DiscordSessions:
         with self.lock:
             now = monotonic()
             saved = self.guild_memberships.get(key)
-            if force or not self._membership_is_current(key, saved, now):
+            if force or saved is None or saved.expires <= now:
                 if background and not force:
                     raise deferred_membership()
                 saved = None
@@ -517,7 +515,7 @@ class DiscordSessions:
                     self.guild_memberships = {
                         subject: proof
                         for subject, proof in self.guild_memberships.items()
-                        if self._membership_is_current(subject, proof, now)
+                        if proof.expires > now
                     }
         if saved is None:
             if owner:
@@ -530,9 +528,14 @@ class DiscordSessions:
                         if error.status != HTTPStatus.FORBIDDEN:
                             raise
                         roles, nickname = frozenset(), None
-                    saved = roles, nickname, monotonic()
                     with self.lock:
                         if not check.done():
+                            expires = (
+                                session.expires
+                                if roles and guild_id in self.membership_gateway_guilds
+                                else monotonic() + MEMBERSHIP_CACHE_SECONDS
+                            )
+                            saved = GuildMembership(roles, nickname, expires)
                             self.guild_memberships[key] = saved
                             check.set_result(saved)
                 except BaseException as error:
@@ -544,15 +547,25 @@ class DiscordSessions:
                         del self.guild_membership_checks[key]
             saved = check.result()
         with self.lock:
-            if session.expires <= monotonic():
+            now = monotonic()
+            if session.expires <= now:
                 raise SignInError(HTTPStatus.UNAUTHORIZED, "Sign in to the Activity.")
-            if saved is None or self.guild_memberships.get(key) is not saved:
+            if (
+                saved is None
+                or saved.expires <= now
+                or self.guild_memberships.get(key) is not saved
+            ):
                 if background:
                     raise deferred_membership()
                 raise SignInError(
                     HTTPStatus.SERVICE_UNAVAILABLE, "Discord membership changed. Retry the action."
                 )
-        return replace(session, role_ids=saved[0], display_name=saved[1] or session.account_name)
+            if saved.roles and guild_id in self.membership_gateway_guilds:
+                # A later signed-in view can reuse the same proof through its own expiry.
+                saved.expires = max(saved.expires, session.expires)
+        return replace(
+            session, role_ids=saved.roles, display_name=saved.nickname or session.account_name
+        )
 
     def campaigns(self, session, bindings, *, background=False):
         if not self.config.multi_server:

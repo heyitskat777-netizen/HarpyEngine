@@ -227,11 +227,12 @@ Without `--multi-server`, command registration and sign-in remain single-server.
 For bot-driven role changes, enable **Server Members Intent** in the Discord
 Developer Portal and set `GIRLFRAME_ACTIVITY_DISCORD_MEMBER_EVENTS=1` for the
 managed Activity process. While the bot has a current Gateway connection for a
-server, the Activity can reuse a verified membership result for up to two minutes.
-Member changes clear that person's result, and role deletion clears the server's
-results. A disconnect clears the results and restores on-demand checks with the
-20-second cache. If Discord rejects the intent, the bot reconnects without it
-and the Activity uses on-demand checks.
+server, the Activity reuses a verified membership result through the signed-in
+session's expiry. The session lasts up to one hour. Member changes clear that
+person's result, and role deletion clears the server's results. A disconnect
+clears the results and restores on-demand checks with the 20-second cache. If
+Discord rejects the intent, the bot reconnects without it and the Activity uses
+on-demand checks.
 
 Before enabling member events on the live host, rehearse in a disposable
 campaign with a test pilot in desktop and mobile Activity views. Type a draft,
