@@ -6,6 +6,7 @@ import math
 import re
 import secrets
 from concurrent.futures import Future
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from http import HTTPStatus
@@ -22,6 +23,7 @@ GATEWAY_MEMBERSHIP_CACHE_SECONDS = 120
 logger = logging.getLogger("harpy_activity.discord")
 _provider_cooldowns = {}
 _provider_lock = Lock()
+activity_action = ContextVar("discord_activity_action", default="other")
 
 
 @dataclass(frozen=True)
@@ -119,6 +121,11 @@ class SignInError(Exception):
         self.retry_after = retry_after
 
 
+class CampaignRoleRequired(SignInError):
+    def __init__(self, message="Your Discord role does not grant access to this campaign."):
+        super().__init__(HTTPStatus.FORBIDDEN, message)
+
+
 def deferred_membership():
     # Background requests use current proof or wait for a deliberate Activity action.
     return SignInError(HTTPStatus.NO_CONTENT, "", retry_after=MEMBERSHIP_CACHE_SECONDS)
@@ -157,7 +164,18 @@ def discord_request(path, *, token=None, form=None):
         deadline = max(
             _provider_cooldowns.get(key, 0) for key in ("*", global_scope, route, auth_route)
         )
+    operation = {
+        "/oauth2/token": "token exchange",
+        "/users/@me": "identity",
+        GUILDS_PATH: "server directory",
+    }.get(path, "membership")
     if deadline > now:
+        logger.warning(
+            "Discord %s deferred by existing cooldown (action=%s, retry=%ss)",
+            operation,
+            activity_action.get(),
+            math.ceil(deadline - now),
+        )
         raise relay_limited(deadline - now)
     headers = {"User-Agent": "GIRLFRAME Activity Lab (Discord OAuth)"}
     if token:
@@ -166,11 +184,6 @@ def discord_request(path, *, token=None, form=None):
     if body is not None:
         headers["Content-Type"] = "application/x-www-form-urlencoded"
     request = Request(f"https://discord.com/api/v10{path}", data=body, headers=headers)
-    operation = {
-        "/oauth2/token": "token exchange",
-        "/users/@me": "identity",
-        GUILDS_PATH: "server directory",
-    }.get(path, "membership")
     # A Discord authorization code is single-use. Retry only provider reads.
     attempts = 1 if form is not None else 3
     for attempt in range(attempts):
@@ -208,8 +221,9 @@ def discord_request(path, *, token=None, form=None):
                 elif rate_scope not in ("user", "shared"):
                     rate_scope = "unspecified"
                 logger.warning(
-                    "Discord %s returned HTTP 429 (scope=%s, retry=%ss)",
+                    "Discord %s returned HTTP 429 (action=%s, scope=%s, retry=%ss)",
                     operation,
+                    activity_action.get(),
                     rate_scope,
                     math.ceil(delay),
                 )
@@ -485,7 +499,7 @@ class DiscordSessions:
         if not self.config.multi_server:
             return session
         if guild_id not in session.eligible_guilds:
-            raise SignInError(HTTPStatus.FORBIDDEN, "This launch does not grant server access.")
+            raise CampaignRoleRequired("This launch does not grant server access.")
         if not session.oauth_token or session.expires <= monotonic():
             raise SignInError(HTTPStatus.UNAUTHORIZED, "Sign in to the Activity.")
         key = guild_id, session.discord_id

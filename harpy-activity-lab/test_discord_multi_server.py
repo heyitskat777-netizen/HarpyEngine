@@ -571,13 +571,15 @@ def test_two_guild_activity_isolation_and_owned_dm_metadata(tmp_path, monkeypatc
                 assert response.read() == b""
         # Interactive posting rechecks Discord now and rejects the revoked role,
         # even while optional background refresh is deferred.
-        request(
+        denied = request(
             host,
             "/api/player-setup/room-post?campaign=" + south.id,
             dual_in_dm,
             {"target": "relay", "text": "This must not be written."},
             status=HTTPStatus.FORBIDDEN,
         )
+        assert denied["campaign_role_required"]
+        assert "reauthenticate" not in denied
         assert [row["id"] for row in request(host, "/api/campaigns", dual_in_dm)["campaigns"]] == [
             north.id
         ]
@@ -587,6 +589,18 @@ def test_two_guild_activity_isolation_and_owned_dm_metadata(tmp_path, monkeypatc
             north.id
         ]
         request(host, path + south.id, refreshed, status=HTTPStatus.FORBIDDEN)
+
+        roster[str(GUILD_B)][CONFIG.other_user_id]["roles"] = [ROLE_B]
+        save_roles()
+        clock.write_text("363")
+        assert {row["id"] for row in request(host, "/api/campaigns", dual_in_dm)["campaigns"]} == {
+            north.id,
+            south.id,
+        }
+        assert request(host, drafts, dual_in_dm)["fields"][field] == {
+            "revision": 2,
+            "value": "Edited while deferred",
+        }
 
     # Reopening the same store and replaying the original command keeps the DM receipt.
     for uid in (CONFIG.other_user_id, CONFIG.handler_user_id):

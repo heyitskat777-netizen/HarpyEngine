@@ -15,7 +15,7 @@ from test_campaign_role_access import CONFIG, TESTER, request, role_activity
 from test_handler_pilot_view import login
 
 
-def test_rate_limit_honors_body_and_blocks_repeated_provider_reads(monkeypatch):
+def test_rate_limit_honors_body_and_blocks_repeated_provider_reads(monkeypatch, caplog):
     clock = [100.0]
     calls = []
     oauth._provider_cooldowns.clear()
@@ -37,12 +37,24 @@ def test_rate_limit_honors_body_and_blocks_repeated_provider_reads(monkeypatch):
         )
 
     monkeypatch.setattr(oauth, "urlopen", provider)
-    with pytest.raises(oauth.SignInError) as error:
-        oauth.discord_request("/users/@me/guilds/g/member", token="synthetic")
+    action = oauth.activity_action.set("file-transmission")
+    try:
+        with pytest.raises(oauth.SignInError) as error:
+            oauth.discord_request("/users/@me/guilds/g/member", token="synthetic")
+    finally:
+        oauth.activity_action.reset(action)
     assert error.value.status == 429 and "30 seconds" in str(error.value)
     assert error.value.retry_after == 30
-    with pytest.raises(oauth.SignInError):
-        oauth.discord_request("/users/@me", token="synthetic")
+    action = oauth.activity_action.set("campaign-selection")
+    try:
+        with pytest.raises(oauth.SignInError):
+            oauth.discord_request("/users/@me", token="synthetic")
+    finally:
+        oauth.activity_action.reset(action)
+    assert "returned HTTP 429 (action=file-transmission, scope=global" in caplog.text
+    assert "deferred by existing cooldown (action=campaign-selection" in caplog.text
+    assert "/users/@me" not in caplog.text
+    assert "synthetic" not in caplog.text
     assert len(calls) == 1
     assert oauth.discord_request("/users/@me", token="separate-offline-user") == {"roles": []}
     clock[0] += 31

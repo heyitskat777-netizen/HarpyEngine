@@ -27,7 +27,13 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 
 from activity_paths import ACTIVITY_ROOT, RUNTIME, engine_root
-from discord_session import DiscordConfig, DiscordSessions, SignInError
+from discord_session import (
+    CampaignRoleRequired,
+    DiscordConfig,
+    DiscordSessions,
+    SignInError,
+    activity_action,
+)
 
 HERE = ACTIVITY_ROOT
 ENGINE = engine_root(
@@ -1707,10 +1713,7 @@ def serve(
             if binding is not None:
                 identity = discord.guild_session(identity, binding.guild_id, background=background)
             if binding is None or binding.role_id not in identity.role_ids:
-                raise SignInError(
-                    HTTPStatus.FORBIDDEN,
-                    "Your Discord role does not grant access to this campaign.",
-                )
+                raise CampaignRoleRequired()
             runtime = managed_runtime(binding)
             viewer = GuildViewer(int(identity.discord_id), int(binding.guild_id), True, False)
             if runtime.resetting:
@@ -1965,7 +1968,7 @@ def serve(
                 identity.discord_id != str(viewer.user_id)
                 or binding.role_id not in identity.role_ids
             ):
-                raise SignInError(HTTPStatus.FORBIDDEN, "The campaign role is required.")
+                raise CampaignRoleRequired()
             job_id = uuid4().hex
             job = {
                 "owner": identity.discord_id,
@@ -2251,12 +2254,10 @@ def serve(
             if error.status == HTTPStatus.NO_CONTENT:
                 self.send_payload(error.status, b"", Retry_After=str(error.retry_after))
                 return
-            reauthenticate = discord is not None and error.status in (
-                HTTPStatus.UNAUTHORIZED,
-                HTTPStatus.FORBIDDEN,
-            )
             payload = {"error": str(error)}
-            if reauthenticate:
+            if isinstance(error, CampaignRoleRequired):
+                payload["campaign_role_required"] = True
+            elif discord is not None and error.status == HTTPStatus.UNAUTHORIZED:
                 payload["reauthenticate"] = True
             if error.retry_after is None:
                 self.send_json(error.status, payload)
@@ -2268,6 +2269,22 @@ def serve(
                 )
 
         def maintenance_request(self, handler):
+            path = urlsplit(self.path).path
+            action = {
+                "/api/discord/challenge": "sign-in",
+                "/api/discord/session": "sign-in",
+                "/api/campaigns": "campaign-selection",
+                TEXT_DRAFT_PATH: "draft-sync",
+                IMPERSONATE_PATH: "file-transmission"
+                if self.command == "POST"
+                else "scene-impersonation",
+                IMPERSONATE_PLAY_PATH: "impersonated-play",
+                "/api/player-setup/room-post": "file-transmission",
+                "/api/player-setup": "scene-refresh",
+                "/api/dm-receipts": "delivery-receipts",
+                "/api/presence": "presence-refresh",
+            }.get(path, "campaign-request")
+            context = activity_action.set(action)
             try:
                 with maintenance.work() if maintenance else nullcontext():
                     handler()
@@ -2278,6 +2295,8 @@ def serve(
                     HTTPStatus.SERVICE_UNAVAILABLE,
                     {"error": "The Activity is unavailable for maintenance. Reopen later."},
                 )
+            finally:
+                activity_action.reset(context)
 
         def do_GET(self):
             self.maintenance_request(self.get_request)

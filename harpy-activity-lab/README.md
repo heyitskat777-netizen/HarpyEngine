@@ -232,6 +232,16 @@ Member changes clear that person's result, and role deletion clears the server's
 results. A disconnect clears the results and restores on-demand checks with the
 20-second cache. If Discord rejects the intent, the bot reconnects without it
 and the Activity uses on-demand checks.
+
+Before enabling member events on the live host, rehearse in a disposable
+campaign with a test pilot in desktop and mobile Activity views. Type a draft,
+remove the pilot's campaign role, and trigger a campaign request. Both views
+should close the campaign and offer the authorized campaign picker. Restore the
+role, select Recheck campaign access, and reopen the campaign to verify the
+local draft. Repeat with the bot disconnected to exercise on-demand role checks.
+Host warnings identify the Activity action and distinguish a fresh Discord HTTP
+429 from an existing cooldown.
+
 Multi-server registration does not bulk sync or retire guild commands.
 
 A launch from a guild only lists campaigns in that guild. A private launch

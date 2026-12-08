@@ -15,6 +15,14 @@
   * { box-sizing: border-box; }
   body { margin:0; }
   [hidden] { display:none !important; }
+  :root[data-campaign-role-required] body > :not(#campaign-access-recovery, #auth-dialog) {
+    display:none !important;
+  }
+  #campaign-access-recovery {
+    width:min(calc(100% - 24px), 32rem);
+    margin:64px auto 20px;
+    border:1px solid var(--line);
+  }
   :root[data-theme="dark"] { color-scheme:dark; }
   :root[data-theme="light"] { color-scheme:light; }
   h1 { margin:0 0 3px; font-size:26px; }
@@ -428,6 +436,21 @@
   <div class="record-heading"><h2 id="invite-title"></h2><form method="dialog"><button aria-label="Close invitation">×</button></form></div>
   <div id="invite-content"></div>
 </dialog>
+<main id="campaign-access-recovery" class="terminal-panel" hidden aria-labelledby="campaign-access-heading">
+  <div class="terminal-line"><span>Foundation / Campaign access</span><span class="terminal-state">CLEARANCE REQUIRED</span></div>
+  <h1 id="campaign-access-heading" tabindex="-1">Campaign role required</h1>
+  <p id="campaign-access-feedback" class="terminal-feedback" role="status"></p>
+  <form id="campaign-access-form">
+    <label id="campaign-access-field" class="field" hidden>
+      Campaign
+      <select id="campaign-access-select" required></select>
+    </label>
+    <div class="actions terminal-actions">
+      <button id="campaign-access-open" type="submit" class="primary" hidden>Open campaign file</button>
+      <button id="campaign-access-recheck" type="button">Recheck campaign access</button>
+    </div>
+  </form>
+</main>
 <dialog id="auth-dialog" class="activity-dialog terminal-dialog" aria-labelledby="auth-title">
   <header class="record-heading"><h2 id="auth-title">Foundation access terminal</h2><form method="dialog"><button aria-label="Close sign-in">×</button></form></header>
   <div class="terminal-panel">
@@ -642,6 +665,7 @@ returnToPilot.addEventListener("click", () => switchWorkspaceRole());
 window.addEventListener("campaign-setup-changed", () => refresh().catch(error => { status.textContent = error.message; }));
 let campaignSwitcher = false;
 let campaignId = new URL(location.href).searchParams.get("campaign") ?? "default";
+const campaignRecovery = document.getElementById("campaign-access-recovery");
 const safetyButton = document.getElementById("campaign-safety");
 const safetyDialog = document.getElementById("campaign-safety-dialog");
 const safetyStatus = document.getElementById("campaign-safety-status");
@@ -2302,6 +2326,8 @@ const relayRetryMessage = delay =>
 
 async function activityFetch(path, {background = false, draftConfirm, ...options} = {}) {
   const target = new URL(path, location.origin);
+  const needsCampaign = !/^\/api\/(?:activity\/(?:config|presence)$|campaigns$|discord\/)/.test(target.pathname);
+  if (needsCampaign && !campaignRecovery.hidden) throw new Error("Campaign role required.");
   const writesWorkspace = options.method === "POST" && target.pathname !== "/api/activity/presence"
     && target.pathname !== textDraftPath
     && !target.pathname.startsWith("/api/discord/");
@@ -2347,6 +2373,14 @@ async function activityFetch(path, {background = false, draftConfirm, ...options
     for (let attempt = 0; ; attempt++) {
       try {
         const response = await fetch(target, {...options, headers, cache:"no-store"});
+        if (needsCampaign && !campaignRecovery.hidden) {
+          await response.body?.cancel();
+          throw new Error("Campaign role required.");
+        }
+        if (response.status === 403 && needsCampaign && handle && handle === session && campaign === campaignId) {
+          const denial = await response.clone().json().catch(() => null);
+          if (denial?.campaign_role_required) lockCampaignAccess();
+        }
         if (response.status === 429) {
           const delay = Number(response.headers.get("Retry-After"));
           if (Number.isFinite(delay) && delay > 0) {
@@ -3577,8 +3611,59 @@ function chooseDmCampaign(campaigns) {
   });
 }
 
+const campaignAccessFeedback = document.getElementById("campaign-access-feedback");
+const campaignAccessField = document.getElementById("campaign-access-field");
+const campaignAccessSelect = document.getElementById("campaign-access-select");
+const campaignAccessOpen = document.getElementById("campaign-access-open");
+const campaignAccessRecheck = document.getElementById("campaign-access-recheck");
+
+function showRecoveryCampaigns(campaigns) {
+  campaignAccessSelect.replaceChildren(...campaigns.map(campaignOption));
+  campaignAccessField.hidden = campaignAccessOpen.hidden = campaigns.length === 0;
+  campaignAccessFeedback.textContent = campaigns.length
+    ? "Select a campaign you have clearance to open."
+    : "After your campaign role is restored, recheck access here.";
+}
+
+async function recheckCampaignAccess() {
+  if (campaignRecovery.hidden || campaignAccessRecheck.disabled || !session) return;
+  campaignAccessRecheck.disabled = true;
+  campaignAccessOpen.disabled = true;
+  campaignAccessFeedback.textContent = "Checking campaign roles…";
+  try {
+    const result = await activityFetch("/api/campaigns").then(responseData);
+    if (result.discord_user_id !== discordUserId) throw new Error("Present credentials again.");
+    showRecoveryCampaigns(result.campaigns);
+  } catch (error) {
+    showRecoveryCampaigns([]);
+    campaignAccessFeedback.textContent = error.message;
+  } finally {
+    campaignAccessRecheck.disabled = false;
+    campaignAccessOpen.disabled = false;
+  }
+}
+
+function lockCampaignAccess(campaigns) {
+  if (!campaignRecovery.hidden) return;
+  document.documentElement.dataset.campaignRoleRequired = "";
+  campaignRecovery.hidden = false;
+  identifyDrafts(null);
+  for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+  document.getElementById("campaign-access-heading").focus();
+  if (campaigns) showRecoveryCampaigns(campaigns);
+  else recheckCampaignAccess();
+}
+
+campaignAccessRecheck.addEventListener("click", recheckCampaignAccess);
+document.getElementById("campaign-access-form").addEventListener("submit", event => {
+  event.preventDefault();
+  if (campaignAccessSelect.value && !campaignAccessOpen.disabled) {
+    switchCampaign(campaignAccessSelect.value, {reopen:true});
+  }
+});
+
 async function selectAvailableCampaign(expectedUser, channelId, inDm = false) {
-  if (!campaignSwitcher) return;
+  if (!campaignSwitcher) return true;
   const channel = channelId ? "?channel=" + encodeURIComponent(channelId) : "";
   const {campaigns, discord_user_id:owner, preferred} = await responseData(await activityFetch("/api/campaigns" + channel));
   if (owner !== expectedUser) throw new Error("Present credentials again to verify this campaign assignment.");
@@ -3593,7 +3678,10 @@ async function selectAvailableCampaign(expectedUser, channelId, inDm = false) {
     }
   }
   const selected = campaigns.find(item => item.id === initial) ?? campaigns[0];
-  if (!selected) throw new Error("Your duty group has no clearance for these campaign files.");
+  if (!selected) {
+    lockCampaignAccess([]);
+    return false;
+  }
   if (campaignId !== selected.id) identifyDrafts(null);
   campaignId = selected.id;
   history.replaceState(history.state, "", campaignUrl(campaignId));
@@ -3602,10 +3690,11 @@ async function selectAvailableCampaign(expectedUser, channelId, inDm = false) {
   switcher.replaceChildren(...campaigns.map(campaignOption));
   switcher.value = campaignId;
   switcher.hidden = campaigns.length < 2;
+  return true;
 }
 
-function switchCampaign(next) {
-  if (next === campaignId) return;
+function switchCampaign(next, {reopen = false} = {}) {
+  if (!reopen && next === campaignId) return;
   // Transfer only the short-lived Activity handle. The new document consumes it once.
   try {
     sessionStorage.setItem(switchKey, JSON.stringify({
@@ -3636,7 +3725,7 @@ async function restoreCampaignSwitch() {
   discordUserId = transfer.discordUserId;
   trackAuthenticatedView(session);
   try {
-    await selectAvailableCampaign(discordUserId);
+    if (!(await selectAvailableCampaign(discordUserId))) return true;
   } catch {
     session = null;
     discordUserId = undefined;
@@ -3692,7 +3781,7 @@ async function connectDiscord(clientId, allowDm, multiServer) {
       discordUserId = authorized.discord_user_id;
       try {
         step = "Campaign selection";
-        await selectAvailableCampaign(discordUserId, sdk.channelId, guildId === null);
+        if (!(await selectAvailableCampaign(discordUserId, sdk.channelId, guildId === null))) return;
       } catch (error) {
         session = null;
         discordUserId = undefined;
