@@ -501,11 +501,16 @@
 <script type="module">
 import {popupAction, popupContext, recordStatus, renderDraftDialog} from "/popup-ui.js";
 import {intakeUI} from "/intake-ui.js";
-import {draftReceipt, draftScope, identifyDrafts, installTextDrafts} from "/text-drafts.js";
+import {draftReceipt, draftScope, identifyDrafts, installTextDrafts, resumeTextDrafts} from "/text-drafts.js";
 const textDraftPath = "/api/activity/text-drafts";
-installTextDrafts(async fields => responseData(await activityFetch(textDraftPath, fields ? {
-  method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({fields}),
-} : {})));
+installTextDrafts(async fields => {
+  const response = await activityFetch(textDraftPath, {
+    background:true,
+    ...(fields ? {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({fields})} : {}),
+  });
+  return response.status === 204 ? null : responseData(response);
+});
 const status = document.getElementById("status");
 const retryActivity = document.getElementById("retry-activity");
 retryActivity.addEventListener("click", () => location.reload());
@@ -2113,8 +2118,10 @@ function saveReview(form, label, path, values, feedback, filed) {
   submit.type = "submit";
   let previous;
   let key;
+  let retryTimer;
   form.addEventListener("submit", async event => {
     event.preventDefault();
+    clearTimeout(retryTimer);
     const body = JSON.stringify(values());
     if (body !== previous) key = crypto.randomUUID();
     previous = body;
@@ -2127,6 +2134,17 @@ function saveReview(form, label, path, values, feedback, filed) {
       refreshFacilitatorReviews().catch(() => {});
     } catch (error) {
       feedback.textContent = error.message;
+      if (error.retryAfter) {
+        const retryAt = Date.now() + error.retryAfter;
+        const dialog = form.closest("dialog");
+        const update = () => {
+          if (!form.isConnected || (dialog && !dialog.open)) return;
+          const delay = Math.max(0, retryAt - Date.now());
+          feedback.textContent = delay ? relayRetryMessage(delay) : "Ready to retry.";
+          if (delay) retryTimer = setTimeout(update, Math.min(delay,1000));
+        };
+        update();
+      }
     } finally {
       submit.disabled = false;
     }
@@ -2273,21 +2291,22 @@ themeToggle.addEventListener("click", () => {
   try { localStorage.setItem("foundation-theme", theme); } catch {}
 });
 
-let relayCooldownUntil = 0;
-const relayDelay = () => Math.max(0, relayCooldownUntil - Date.now());
-const retryDelay = response => (Number(response.headers.get("Retry-After")) || 1) * 1000;
+const relayCooldowns = new Map();
+const retryDelay = response => {
+  const seconds = Number(response.headers.get("Retry-After"));
+  return (Number.isFinite(seconds) && seconds > 0 ? seconds : 1) * 1000;
+};
+const relayRetryMessage = delay =>
+  "The identity relay is rate-limiting this connection. Retry in " +
+  Math.ceil(delay / 1000) + " seconds.";
 
 async function activityFetch(path, {background = false, draftConfirm, ...options} = {}) {
   const target = new URL(path, location.origin);
-  const needsRelay = /^\/api\/(?:discord\/|activity\/(?:ai-|start-fresh|scene-updates$)|campaign-opening\/(?:session-zero|facilitator-))/.test(target.pathname);
   const writesWorkspace = options.method === "POST" && target.pathname !== "/api/activity/presence"
     && target.pathname !== textDraftPath
     && !target.pathname.startsWith("/api/discord/");
   if (writesWorkspace && switchingRole) {
     throw new Error("Wait for the role change before filing new work.");
-  }
-  if (options.method === "POST" && needsRelay && relayDelay()) {
-    throw new Error(`The identity relay is rate-limiting this connection. Retry in ${Math.ceil(relayDelay() / 1000)} seconds.`);
   }
   const headers = new Headers(options.headers);
   if (background) headers.set("X-Harpy-Background", "1");
@@ -2306,6 +2325,18 @@ async function activityFetch(path, {background = false, draftConfirm, ...options
   if (campaignId !== "default" && !/^\/api\/(?:activity\/config|campaigns|discord\/)/.test(path)) {
     target.searchParams.set("campaign", campaignId);
   }
+  const campaign = campaignId;
+  const cooldown = JSON.stringify([handle, options.method ?? "GET", target.pathname, target.search]);
+  const now = Date.now();
+  for (const [key, deadline] of relayCooldowns) {
+    if (deadline <= now) relayCooldowns.delete(key);
+  }
+  if (relayCooldowns.has(cooldown)) {
+    const seconds = Math.ceil((relayCooldowns.get(cooldown) - now) / 1000);
+    return new Response(JSON.stringify({
+      error:relayRetryMessage(seconds * 1000),
+    }), {status:429, headers:{"Content-Type":"application/json", "Retry-After":String(seconds)}});
+  }
   const retries = !options.method || path === "/api/discord/challenge" ? 2 : 0;
   const confirmDraft = writesWorkspace ? draftConfirm ?? draftReceipt(options.body) : undefined;
   if (writesWorkspace) {
@@ -2319,7 +2350,8 @@ async function activityFetch(path, {background = false, draftConfirm, ...options
         if (response.status === 429) {
           const delay = Number(response.headers.get("Retry-After"));
           if (Number.isFinite(delay) && delay > 0) {
-            relayCooldownUntil = Math.max(relayCooldownUntil, Date.now() + delay * 1000);
+            const deadline = Date.now() + delay * 1000;
+            relayCooldowns.set(cooldown, Math.max(relayCooldowns.get(cooldown) ?? 0, deadline));
           }
         }
         if (attempt === retries || ![502, 503, 504].includes(response.status)) {
@@ -2328,6 +2360,10 @@ async function activityFetch(path, {background = false, draftConfirm, ...options
             const receipt = await response.clone().json().catch(() => null);
             if (receipt && !receipt.error) confirmDraft();
           }
+          if (response.ok && response.status !== 204 && handle && handle === session &&
+              campaign === campaignId && target.searchParams.get("campaign") === campaign &&
+              target.pathname !== textDraftPath &&
+              target.pathname !== "/api/activity/presence") resumeTextDrafts();
           return response;
         }
         await response.body?.cancel();
@@ -2359,6 +2395,7 @@ async function responseData(response) {
     }
     const error = new Error(typeof data?.error === "string" ? data.error.replace(/\bDiscord\b/g,"identity relay") : details);
     if (Array.isArray(data?.fields)) error.fields = data.fields;
+    if (response.status === 429) error.retryAfter = retryDelay(response);
     throw error;
   }
   return data;
@@ -2380,7 +2417,7 @@ function updateDmDeliveryVisibility() {
     || !dmDeliveryRecords.childElementCount;
 }
 
-async function refreshDmDelivery({background = false} = {}) {
+async function refreshDmDelivery({background = true} = {}) {
   clearTimeout(dmDeliveryPoll);
   const request = ++dmDeliveryRequest;
   const mailbox = currentPlayer?.mailbox;
@@ -2393,16 +2430,12 @@ async function refreshDmDelivery({background = false} = {}) {
   }
   const schedule = delay => {
     if (active()) dmDeliveryPoll = setTimeout(
-      () => refreshDmDelivery({background:true}), Math.max(delay, relayDelay()),
+      () => refreshDmDelivery({background:true}), delay,
     );
   };
-  if (background && relayDelay()) {
-    schedule(relayDelay());
-    return;
-  }
   try {
     const response = await activityFetch("/api/dm-receipts?view=delivery", {background});
-    if (response.status === 204) {
+    if (response.status === 204 || response.status === 429) {
       schedule(retryDelay(response));
       return;
     }
@@ -2719,7 +2752,7 @@ async function refreshScene({roleChange = false, room, background = false} = {})
     || pilotMode !== pilotPerspective || operatorMode !== operatorPerspective || request < sceneRefreshApplied;
   const response = await playerSetupRequest(room ?? selection.room, background);
   if (stale()) return null;
-  if (response.status === 204) {
+  if (response.status === 204 || (background && response.status === 429)) {
     scheduleSceneCheck(retryDelay(response));
     return null;
   }
@@ -3042,13 +3075,11 @@ function scheduleSceneCheck(delay = 700) {
   playPoll = setTimeout(() => {
     if (selection !== ui.playSelection()) return;
     if (document.visibilityState !== "visible") return scheduleSceneCheck();
-    if (relayDelay()) return scheduleSceneCheck(relayDelay());
     refreshScene({background:true}).catch(() => {
       if (selection !== ui.playSelection()) return;
-      if (relayDelay()) scheduleSceneCheck(relayDelay());
-      else status.textContent = "Synchronize terminal to recover the current Play.";
+      status.textContent = "Synchronize terminal to recover the current Play.";
     });
-  }, Math.max(delay, relayDelay()));
+  }, delay);
 }
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && deferredSceneCheck !== null
@@ -3058,7 +3089,7 @@ document.addEventListener("visibilitychange", () => {
 let presencePending = false;
 async function refreshPresence() {
   const mailbox = currentPlayer?.mailbox;
-  if (!mailbox || document.visibilityState !== "visible" || presencePending || relayDelay()) return;
+  if (!mailbox || document.visibilityState !== "visible" || presencePending) return;
   presencePending = true;
   try {
     const response = await activityFetch("/api/presence", {background:true});

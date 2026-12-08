@@ -1633,16 +1633,21 @@ def serve(
                 if selected != DEFAULT_CAMPAIGN:
                     raise SignInError(HTTPStatus.FORBIDDEN, "Campaign unavailable.")
                 return default
+            path = urlsplit(self.path).path
+            background = path == TEXT_DRAFT_PATH or (
+                self.command == "GET"
+                and path in ("/api/presence", "/api/player-setup", "/api/dm-receipts")
+                and self.headers.get("X-Harpy-Background") == "1"
+            )
             identity = discord.resolve(self.headers.get("Authorization", ""))
             if selected == DEFAULT_CAMPAIGN and discord.campaign_roles_only:
-                permitted = discord.campaigns(identity, bindings())
+                permitted = discord.campaigns(identity, bindings(), background=background)
                 if len(permitted) != 1:
                     raise SignInError(
                         HTTPStatus.CONFLICT,
                         "Select a campaign before opening its records.",
                     )
                 selected = permitted[0].id
-            path = urlsplit(self.path).path
             scene_route = DIRECTOR_ROUTE.fullmatch(path)
             private_review = {
                 "timeline",
@@ -1690,7 +1695,9 @@ def serve(
                 or parse_qs(query).get("perspective") == ["handler"]
                 or FACILITATOR_ROUTE.fullmatch(path)
             ):
-                identity = discord.resolve(self.headers.get("Authorization", ""), fresh=True)
+                identity = discord.resolve(
+                    self.headers.get("Authorization", ""), fresh=True, background=background
+                )
             if selected == DEFAULT_CAMPAIGN:
                 self.selected_session = self.session()
                 if identity.role == "role_tester":
@@ -1698,11 +1705,6 @@ def serve(
                 return default
             binding = next((item for item in bindings() if item.id == selected), None)
             if binding is not None:
-                background = (
-                    self.command == "GET"
-                    and path in ("/api/presence", "/api/player-setup", "/api/dm-receipts")
-                    and self.headers.get("X-Harpy-Background") == "1"
-                )
                 identity = discord.guild_session(identity, binding.guild_id, background=background)
             if binding is None or binding.role_id not in identity.role_ids:
                 raise SignInError(

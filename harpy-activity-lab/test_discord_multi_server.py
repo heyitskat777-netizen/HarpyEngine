@@ -2,8 +2,10 @@
 
 import asyncio
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from http import HTTPStatus
+from threading import Barrier, Event
 from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -65,19 +67,75 @@ def test_active_views_reuse_discord_membership_until_role_recheck(monkeypatch):
         current = sessions.resolve(handle, fresh=True)
         assert sessions.guild_session(current, str(GUILD)).role_ids == {ROLE_A}
         assert sessions.campaigns(current, bindings) == list(bindings)
+    second = launch()
     assert checks == [str(GUILD), str(GUILD_B)]
 
-    clock[0] += oauth.MEMBERSHIP_CACHE_SECONDS + 1
+    clock[0] += 120
     roles[str(GUILD)] = []
-    with pytest.raises(oauth.SignInError) as deferred:
-        sessions.guild_session(sessions.resolve(handle), str(GUILD), background=True)
-    assert deferred.value.status == HTTPStatus.NO_CONTENT
-    assert deferred.value.retry_after == 39
+    for auth in (handle, second):
+        with pytest.raises(oauth.SignInError) as deferred:
+            sessions.guild_session(sessions.resolve(auth), str(GUILD), background=True)
+        assert deferred.value.status == HTTPStatus.NO_CONTENT
+        assert deferred.value.retry_after == oauth.MEMBERSHIP_CACHE_SECONDS
     assert checks == [str(GUILD), str(GUILD_B)]
+
     assert sessions.campaigns(sessions.resolve(handle), bindings) == [bindings[-1]]
+    assert sessions.campaigns(sessions.resolve(second), bindings, background=True) == [bindings[-1]]
     assert checks == [str(GUILD), str(GUILD_B)] * 2
     launch()
-    assert checks == [str(GUILD), str(GUILD_B)] * 3
+    assert checks == [str(GUILD), str(GUILD_B)] * 2
+
+
+def test_concurrent_views_share_one_expired_membership_check(monkeypatch):
+    monkeypatch.setattr(oauth, "monotonic", lambda: 100.0)
+    started = Event()
+    release = Event()
+    ready = Barrier(2)
+    checks = []
+
+    def provider(path, *, token):
+        checks.append((path, token))
+        started.set()
+        assert release.wait(5)
+        return {"roles": [ROLE_A]}
+
+    sessions = DiscordSessions(replace(CONFIG, multi_server=True), provider)
+    first = oauth.VerifiedSession(
+        "campaign_member",
+        CONFIG.invited_user_id,
+        120.0,
+        frozenset(),
+        "first",
+        eligible_guilds=frozenset({str(GUILD)}),
+    )
+    second = replace(first, oauth_token="second")
+
+    def check(view):
+        ready.wait(timeout=5)
+        return sessions.guild_session(view, str(GUILD)).role_ids
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first_result, second_result = (pool.submit(check, view) for view in (first, second))
+        try:
+            assert started.wait(5)
+            with pytest.raises(oauth.SignInError) as deferred:
+                sessions.guild_session(second, str(GUILD), background=True)
+            assert deferred.value.status == HTTPStatus.NO_CONTENT
+        finally:
+            release.set()
+        assert first_result.result() == second_result.result() == {ROLE_A}
+    assert len(checks) == 1
+
+    # A current proof still cannot admit an expired session, a different guild or another account.
+    for view, guild, status in (
+        (replace(first, expires=99), str(GUILD), HTTPStatus.UNAUTHORIZED),
+        (first, str(GUILD_B), HTTPStatus.FORBIDDEN),
+        (replace(first, discord_id=CONFIG.other_user_id), str(GUILD), HTTPStatus.NO_CONTENT),
+    ):
+        with pytest.raises(oauth.SignInError) as refused:
+            sessions.guild_session(view, guild, background=True)
+        assert refused.value.status == status
+    assert len(checks) == 1
 
 
 @pytest.mark.parametrize("home", (GUILD, None), ids=("existing-home", "new-host"))
@@ -296,9 +354,39 @@ def test_two_guild_activity_isolation_and_owned_dm_metadata(tmp_path, monkeypatc
         wait_delivery(withheld, "unavailable")
         assert (tmp_path / "offline-multi-dms.jsonl").read_text().splitlines() == messages
 
+        # Both draft methods defer with expired membership, including older clients
+        # that send no background header. A user action revalidates the original draft.
+        drafts = "/api/activity/text-drafts?campaign=" + south.id
+        field = '["pilot","scene-portrayal","synthetic-room","transmission"]'
+        original = {"fields": {field: {"revision": 0, "value": "First draft"}}}
+        saved_draft = request(host, drafts, dual_in_dm, original)
+        edit = {"fields": {field: {"revision": 1, "value": "Edited while deferred"}}}
+        clock = tmp_path / "offline-multi-clock"
+        clock.write_text("121")
+        for data in (None, json.dumps(edit).encode()):
+            autosave = Request(
+                host["origin"] + drafts,
+                data=data,
+                headers={
+                    "Authorization": "Bearer " + dual_in_dm,
+                    "Origin": host["discord_activity_origin"],
+                    "Content-Type": "application/json",
+                },
+            )
+            with urlopen(autosave, timeout=10) as response:
+                assert response.status == HTTPStatus.NO_CONTENT
+                assert response.headers["Retry-After"] == str(oauth.MEMBERSHIP_CACHE_SECONDS)
+                assert response.read() == b""
+        request(host, path + south.id, dual_in_dm)
+        assert request(host, drafts, dual_in_dm) == saved_draft
+        assert request(host, drafts, dual_in_dm, edit)["fields"][field] == {
+            "revision": 2,
+            "value": "Edited while deferred",
+        }
+
         roster[str(GUILD_B)][CONFIG.other_user_id]["roles"] = [ROLE_A]
         save_roles()
-        (tmp_path / "offline-multi-clock").write_text("21")
+        clock.write_text("242")
         for background_route in ("/api/player-setup", "/api/presence", "/api/dm-receipts"):
             background = Request(
                 host["origin"] + background_route + "?campaign=" + south.id,
@@ -309,7 +397,7 @@ def test_two_guild_activity_isolation_and_owned_dm_metadata(tmp_path, monkeypatc
             )
             with urlopen(background, timeout=10) as response:
                 assert response.status == HTTPStatus.NO_CONTENT
-                assert response.headers["Retry-After"] == "39"
+                assert response.headers["Retry-After"] == str(oauth.MEMBERSHIP_CACHE_SECONDS)
                 assert response.read() == b""
         # Interactive posting rechecks Discord now and rejects the revoked role,
         # even while optional background refresh is deferred.
