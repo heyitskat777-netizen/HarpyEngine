@@ -153,22 +153,24 @@
           <div id="room-actions" class="actions scene-room-tools"></div>
         </header>
         <div class="scene-room-content">
-          <div class="scene-room-reference">
-            <div id="room-artwork"></div>
+          <div id="scene-composer-host"></div>
+          <aside class="scene-room-reference" aria-label="Scene details" tabindex="0">
+            <dl id="scene-room-location" class="record-register" hidden></dl>
             <section id="present-pilots" class="scene-personnel" aria-labelledby="present-pilots-title" hidden>
               <h3 id="present-pilots-title">Present Pilots</h3>
               <ul id="present-pilot-list" class="records"></ul>
             </section>
+            <section id="scene-opening-brief" class="scene-opening-brief" aria-labelledby="scene-opening-title" hidden></section>
+            <div id="room-artwork"></div>
             <section id="scene-cast" class="scene-personnel" aria-labelledby="scene-cast-title" hidden>
               <h3 id="scene-cast-title">Scene Cast</h3>
               <ul id="scene-cast-list" class="records"></ul>
             </section>
-          </div>
+          </aside>
           <div class="scene-room-work">
             <p id="scene-intel-status" class="terminal-feedback" role="status"></p>
             <p id="scene-direct-feedback" class="terminal-feedback" role="status" hidden></p>
             <div id="scene-assigned-controls" class="assigned-work actions"></div>
-            <div id="scene-composer-host"></div>
             <div id="scene-command-rail" role="group" aria-label="Scene Play commands" hidden></div>
             <section id="room-dialogue" class="transcript" aria-label="Scene dialogue" hidden></section>
           </div>
@@ -867,7 +869,11 @@ function sizeInbox() {
   const top = Math.max(0, Math.ceil(activityHeader.getBoundingClientRect().bottom));
   inbox.style.setProperty("--inbox-top", top + "px");
 }
-const inboxLayout = new ResizeObserver(sizeInbox);
+const headerLayout = new ResizeObserver(([entry]) => {
+  document.documentElement.style.setProperty("--activity-header-height", entry.borderBoxSize[0].blockSize + "px");
+  sizeInbox();
+});
+headerLayout.observe(activityHeader, {box:"border-box"});
 document.getElementById("scene-action-refresh").addEventListener("click", () => {
   refreshScene().catch(error => {
     const feedback = document.getElementById("scene-action-feedback");
@@ -896,13 +902,11 @@ function openInbox(open) {
   inboxToggle.setAttribute("aria-expanded", String(open));
   if (open) {
     sizeInbox();
-    inboxLayout.observe(activityHeader);
     window.addEventListener("scroll", sizeInbox, {passive:true});
     spool.opened();
     refreshCoreMail().catch(() => {});
     refreshSpecialistMail().catch(() => {});
   } else {
-    inboxLayout.disconnect();
     window.removeEventListener("scroll", sizeInbox);
   }
   refreshDmDelivery();

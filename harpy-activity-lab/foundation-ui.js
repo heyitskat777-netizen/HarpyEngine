@@ -328,6 +328,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
   let transcriptArchived = false;
   let transcriptFetch = 0;
   let transcriptSnapshot;
+  let updateSceneComposer;
   let handlerSources = [];
   let sceneCast = [];
   let transcriptTarget;
@@ -346,7 +347,9 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
 
   function sceneDraft(id) {
     const key = player.perspective + ":" + id;
-    if (!sceneDrafts.has(key)) sceneDrafts.set(key,{text:"",intent:null,pending:false});
+    if (!sceneDrafts.has(key)) sceneDrafts.set(key,{
+      text:"", version:0, intent:null, pending:false, filed:false, collapsed:false, feedback:"",
+    });
     return sceneDrafts.get(key);
   }
 
@@ -1301,9 +1304,173 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     archiveSearch.oninput();
   }
 
+  function renderSceneComposer(room) {
+    const composer = document.getElementById("scene-composer-host");
+    const introduction = room.kind === "introduction";
+    const handler = player.stage === "handler";
+    const roomId = room.id;
+    updateSceneComposer = undefined;
+    composer.replaceChildren();
+    if (room.archived_at != null || (handler && !introduction && !room.can_post)) return;
+
+    const status = element("p", undefined, "scene-composer-status");
+    status.setAttribute("role", "status");
+    const portray = dialogButton("Impersonate", () => roleActions.impersonate(room, portray));
+    portray.dataset.sceneImpersonation = "dialogue";
+    const actions = element("div", undefined, "scene-compose-actions");
+    if (introduction && !room.can_post) {
+      const portrayalOnly = element("div", undefined, "scene-composer");
+      portrayalOnly.dataset.portrayalOnly = "";
+      actions.append(portray);
+      portrayalOnly.append(actions, status);
+      composer.append(portrayalOnly);
+      return;
+    }
+
+    const scope = workspace;
+    const perspective = player.perspective;
+    const draft = sceneDraft(roomId);
+    const form = draftScope(element("form", undefined, "scene-composer"), "scene-composer", roomId);
+    form.dataset.draftAction = "transmit";
+    const identity = handler ? (player.callsign === "Handler" ? "Handler" : player.callsign + " · Handler")
+      : player.callsign + " · Pilot";
+    const bar = element("div", undefined, "scene-composer-bar");
+    bar.append(element("p", "Acting as " + identity, "eyebrow"), actions);
+
+    const fields = element("div", undefined, "scene-composer-fields");
+    fields.id = "scene-composer-fields";
+    const label = element("label", "Dialogue or narration", "field");
+    const input = element("textarea");
+    input.maxLength = 1200;
+    input.required = true;
+    input.rows = 2;
+    input.placeholder = "Record words or actions…";
+    input.value = draft.text;
+    label.append(input);
+    const mode = element("select");
+    mode.id = "director-fictional-channel";
+    mode.hidden = true;
+    mode.setAttribute("aria-label", "What can the Handler hear?");
+    for (const [value, text] of [["scene", "Narration for review"], ["comms", "Public scene speech"]]) {
+      const option = element("option", text);
+      option.value = value;
+      mode.append(option);
+    }
+    fields.append(label, mode);
+
+    const share = dialogButton("Share Intel", () => openShareIntel(selectedRoom()));
+    share.id = "compose-share-intel";
+    share.hidden = true;
+    actions.append(share);
+    if (!handler && room.joined && (introduction || room.handler_present)) {
+      const ask = dialogButton("Ask Handler", () => roleActions.askHandler(roomId, handlerSources, ask));
+      actions.append(ask);
+    }
+    const playAs = dialogButton("Impersonate (Plays)", () => roleActions.impersonate(room, playAs, true));
+    playAs.dataset.sceneImpersonation = "plays";
+    actions.append(portray, playAs);
+
+    const submit = element("button", undefined, "primary");
+    submit.type = "submit";
+    submit.setAttribute("aria-live", "polite");
+    const toggle = button("", () => {
+      if (fields.contains(document.activeElement) || document.activeElement === submit) {
+        toggle.focus({preventScroll:true});
+      }
+      draft.collapsed = !draft.collapsed;
+      updateControls();
+    });
+    toggle.setAttribute("aria-controls", fields.id);
+    actions.append(submit, toggle);
+    form.append(bar, status, fields);
+    composer.append(form);
+
+    function updateControls() {
+      const valid = Boolean(input.value.trim());
+      const fileLabel = handler ? "File as Handler"
+        : selectedRoom()?.joined || draft.filed ? "File transmission" : "Join and transmit";
+      toggle.setAttribute("aria-expanded", String(!draft.collapsed));
+      toggle.textContent = draft.collapsed ? "Open composer" : "Collapse composer";
+      fields.hidden = submit.hidden = draft.collapsed;
+      submit.disabled = draft.pending || !valid;
+      submit.textContent = draft.pending ? "Filing…" : draft.filed && !valid ? "Transmission filed" : fileLabel;
+      status.textContent = draft.feedback;
+    }
+
+    // The same draft may have a new form if the pilot left and reopened the scene while filing.
+    updateSceneComposer = (owner, cleared = false) => {
+      if (owner !== draft || !form.isConnected) return;
+      if (cleared) input.value = draft.text;
+      updateControls();
+    };
+    updateControls();
+
+    input.addEventListener("input", () => {
+      draft.text = input.value;
+      draft.version++;
+      draft.feedback = "";
+      updateControls();
+    });
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (draft.pending || draft.collapsed || form.hidden || !input.value.trim()) return;
+      const command = /^\/play(?:[ \t]+([^\r\n]+))?$/i.exec(input.value.trim());
+      if (command && !introduction && !handler) {
+        discardTextDraft(input);
+        input.value = draft.text = draft.feedback = "";
+        updateControls();
+        openRoomPlays(roomId, command[1]);
+        return;
+      }
+      const payload = {target:roomId,text:input.value};
+      if (mode.dataset.revision) {
+        payload.fictional_channel = mode.value;
+        payload.scene_revision = Number(mode.dataset.revision);
+      }
+      const version = draft.version;
+      const intent = JSON.stringify(payload);
+      if (draft.intent?.payload !== intent) draft.intent = {payload:intent,key:crypto.randomUUID()};
+      draft.pending = true;
+      draft.feedback = "";
+      if (document.activeElement === submit) toggle.focus({preventScroll:true});
+      updateControls();
+
+      let filed = false;
+      let cleared = false;
+      try {
+        if (handler) await roleActions.transmitHandler(roomId, payload.text, draft.intent.key);
+        else await send("room-post", payload, draft.intent.key);
+        filed = draft.filed = true;
+        if (draft.version === version && draft.text === payload.text) {
+          draft.text = "";
+          cleared = true;
+        }
+        draft.intent = null;
+      } catch (error) {
+        draft.feedback = error.message;
+      } finally {
+        draft.pending = false;
+        updateSceneComposer?.(draft, cleared);
+      }
+      if (!filed || workspace !== scope || player.perspective !== perspective) return;
+
+      // A failed read after a successful write is a refresh failure, never a filing failure.
+      try {
+        if (transcriptRoom === roomId) document.getElementById("dialogue-entries").scrollTop = 0;
+        await refreshPlayer();
+      } catch (error) {
+        if (!draft.pending && draft.version === version) {
+          draft.feedback = "Scene refresh failed. " + error.message;
+          updateSceneComposer?.(draft);
+        }
+      }
+    });
+  }
+
   function renderTranscript(room) {
     const panel = document.getElementById("room-dialogue");
     const composer = document.getElementById("scene-composer-host");
+    const opening = document.getElementById("scene-opening-brief");
     const introduction = room?.kind === "introduction";
     const handler = player.stage === "handler";
     const visible = (room?.joined || room?.id === "relay") &&
@@ -1314,7 +1481,10 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       transcriptRoom = undefined;
       sceneCast = [];
       handlerSources = [];
+      updateSceneComposer = undefined;
       composer.replaceChildren();
+      opening.hidden = true;
+      opening.replaceChildren();
       return;
     }
     const roomId = room.id;
@@ -1329,107 +1499,11 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       scenePlayFeedback.hidden = true;
       const history = element("ol", undefined, "records");
       history.id = "dialogue-entries";
-      const opening = element("section", undefined, "scene-opening-brief");
-      opening.id = "scene-opening-brief";
       opening.hidden = true;
-      const form = draftScope(element("form", undefined, "scene-composer"),"scene-composer",roomId);
-      form.dataset.draftAction = "transmit";
-      const identity = handler ? (player.callsign === "Handler" ? "Handler" : player.callsign + " · Handler")
-        : player.callsign + " · Pilot";
-      const label = element("label", "Dialogue or narration", "field");
-      const input = element("textarea");
-      input.maxLength = 1200;
-      input.required = true;
-      input.rows = 2;
-      input.placeholder = "Record words or actions…";
-      const draft = sceneDraft(roomId);
-      input.value = draft.text;
-      input.addEventListener("input",() => { draft.text = input.value; });
-      const mode = element("select");
-      mode.id = "director-fictional-channel";
-      mode.hidden = true;
-      mode.setAttribute("aria-label", "What can the Handler hear?");
-      for (const [value, text] of [["scene", "Narration for review"], ["comms", "Public scene speech"]]) {
-        const option = element("option", text);
-        option.value = value;
-        mode.append(option);
-      }
-      label.append(input);
-      const submit = element("button", handler ? "File as Handler" : room.joined ? "File transmission" : "Join and transmit", "primary");
-      submit.type = "submit";
-      const status = element("p", undefined, "scene-composer-status");
-      status.setAttribute("role", "status");
-      const actions = element("div", undefined, "scene-compose-actions");
-      const share = dialogButton("Share Intel", () => openShareIntel(selectedRoom()));
-      share.id = "compose-share-intel";
-      share.hidden = true;
-      actions.append(status, share);
-      if (!handler && room.joined && !archived && (introduction || room.handler_present)) {
-        const ask = dialogButton("Ask Handler", () => roleActions.askHandler(roomId, handlerSources, ask));
-        actions.append(ask);
-      }
-      const portray = dialogButton("Impersonate", () => roleActions.impersonate(room, portray));
-      const playAs = dialogButton("Impersonate (Plays)", () => roleActions.impersonate(room, playAs, true));
-      portray.dataset.sceneImpersonation = "dialogue";
-      playAs.dataset.sceneImpersonation = "plays";
-      actions.append(portray, playAs);
-      actions.append(submit);
-      form.append(element("p", "Acting as " + identity, "eyebrow"), label, mode, actions);
-      submit.disabled = draft.pending;
-      form.addEventListener("submit", async event => {
-        event.preventDefault();
-        if (draft.pending) return;
-        const command = /^\/play(?:[ \t]+([^\r\n]+))?$/i.exec(input.value.trim());
-        if (command && !introduction && !handler) {
-          discardTextDraft(input);
-          input.value = "";
-          draft.text = "";
-          status.textContent = "";
-          openRoomPlays(roomId, command[1]);
-          return;
-        }
-        const directorRevision = mode.dataset.revision;
-        const payload = {target:roomId,text:input.value};
-        if (directorRevision) {
-          payload.fictional_channel = mode.value;
-          payload.scene_revision = Number(directorRevision);
-        }
-        const text = payload.text;
-        const intent = JSON.stringify(payload);
-        if (draft.intent?.payload !== intent) draft.intent = {payload:intent,key:crypto.randomUUID()};
-        draft.pending = true;
-        submit.disabled = true;
-        try {
-          if (handler) await roleActions.transmitHandler(roomId, text, draft.intent.key);
-          else await send("room-post", payload, draft.intent.key);
-          if (draft.text === text) draft.text = "";
-          if (input.value === text) input.value = "";
-          draft.intent = null;
-          status.textContent = "Transmission filed.";
-          submit.textContent = handler ? "File as Handler" : "File transmission";
-          await refreshPlayer();
-          if (transcriptRoom === roomId) await refreshTranscript(roomId, true);
-        } catch (error) {
-          status.textContent = error.message;
-        } finally {
-          draft.pending = false;
-          const current = composer.querySelector(".scene-composer button[type=submit]");
-          if (transcriptRoom === roomId && current) current.disabled = false;
-          submit.disabled = false;
-        }
-      });
-      if (archived || (handler && !introduction && !room.can_post)) {
-        composer.replaceChildren();
-      } else if (introduction && !room.can_post) {
-        const portrayalOnly = element("div", undefined, "scene-composer");
-        portrayalOnly.dataset.portrayalOnly = "";
-        actions.replaceChildren(status, portray);
-        portrayalOnly.append(actions);
-        composer.replaceChildren(portrayalOnly);
-      } else {
-        composer.replaceChildren(form);
-      }
-      panel.replaceChildren(opening, element("h3", "Scene transcript"), history);
+      opening.replaceChildren();
+      opening.parentElement.scrollTop = 0;
+      renderSceneComposer(room);
+      panel.replaceChildren(element("h3", "Scene transcript"), history);
     }
     for (const control of composer.querySelectorAll("[data-scene-impersonation]")) {
       control.hidden = !player.can_impersonate || !room.joined || archived ||
@@ -1437,24 +1511,28 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     }
     const portrayalOnly = composer.querySelector("[data-portrayal-only]");
     if (portrayalOnly) portrayalOnly.hidden = !player.can_impersonate || !room.joined || archived;
-    refreshTranscript(roomId, isNew).catch(() => {
-      if (transcriptRoom !== roomId) return;
+    const refresh = refreshTranscript(roomId, isNew);
+    const request = transcriptFetch;
+    refresh.catch(() => {
+      if (request !== transcriptFetch || transcriptRoom !== roomId) return;
       transcriptSnapshot = undefined;
+      opening.hidden = true;
+      opening.replaceChildren();
       document.getElementById("dialogue-entries").replaceChildren(
         element("li", room.joined ? "Refresh records to retrieve the transmission log." : "Transmit to register participation and retrieve this log.")
       );
     });
   }
 
-  function focusTranscriptReceipt(room, history) {
+  function focusTranscriptReceipt(room) {
     if (transcriptTarget?.room !== room) return;
     const {entry, receipt} = transcriptTarget;
-    const target = history.parentElement.querySelector(entry != null
+    const target = roomPane.querySelector(entry != null
       ? `[data-dialogue-entry="${CSS.escape(String(entry))}"]`
       : `[data-scene-receipt="${CSS.escape(receipt)}"]`);
     transcriptTarget = undefined;
     if (target) {
-      history.parentElement.querySelector(".transcript-target")?.classList.remove("transcript-target");
+      roomPane.querySelector(".transcript-target")?.classList.remove("transcript-target");
       target.classList.add("transcript-target");
       if (!document.querySelector("dialog[open]")) target.focus({preventScroll:true});
       target.scrollIntoView({block:"nearest"});
@@ -1482,7 +1560,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const reviewLinks = (player.handler_review_links ?? []).filter(link => link.room === roomId);
     const snapshot = JSON.stringify([entries, receipts, cast, director, handlerChoices, reviewLinks, brief, reply_sources]);
     if (snapshot === transcriptSnapshot) {
-      focusTranscriptReceipt(roomId, history);
+      focusTranscriptReceipt(roomId);
       return;
     }
     transcriptSnapshot = snapshot;
@@ -1516,7 +1594,9 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     opening.hidden = !brief.length;
     const pinned = element("ol", undefined, "records");
     pinned.append(...brief.map(entry => entryRow(entry).row));
-    opening.replaceChildren(...(brief.length ? [element("h3", "Opening brief"), pinned] : []));
+    const title = element("h3", "Opening brief");
+    title.id = "scene-opening-title";
+    opening.replaceChildren(...(brief.length ? [title, pinned] : []));
     handlerSources = entries.filter(entry => reply_sources.includes(entry.id)).reverse();
     const rows = entries.filter(entry => !pinnedIds.has(entry.id)).map(entryRow);
     for (const receipt of receipts) {
@@ -1533,7 +1613,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const position = restoreScroll?.view === view ? restoreScroll : undefined;
     history.scrollTop = position?.transcriptTop ?? (followLatest ? 0 : scrollTop);
     if (position) restoreViewport("scenes");
-    focusTranscriptReceipt(roomId, history);
+    focusTranscriptReceipt(roomId);
   }
 
   function transcriptHeading(label, date) {
@@ -1692,6 +1772,9 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     }
     renderSceneArtwork(room);
     document.getElementById("room-name").textContent = room?.name ?? "";
+    renderRecordMetadata(document.getElementById("scene-room-location"), {
+      room:true, location:room && locationName(player.directory, room),
+    });
     renderTranscript(room);
     renderScenePersonnel(room);
     const hasComposer = room?.joined && room.kind !== "introduction" &&
@@ -1777,7 +1860,6 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     if (hasWork) owners.add(player.callsign);
     renderRecordMetadata(document.getElementById("room-record"), {
       room:true,
-      location:locationName(player.directory, room),
       state:room.archived_at != null ? "Archived · Read-only" : activeScene?.safety?.paused ? "Safety pause"
         : assigned ? "Your response" : activeScene?.locked ? "Play in progress" : activeScene ? "Scene active"
         : room.joined ? "Joined" : room.kind === "lobby" ? "Invitation required" : "Join required",
