@@ -2865,7 +2865,8 @@ async function verifyTextDrafts(browser, server) {
   const following = filed();
   await send.click();
   assert.equal((await following).status(),200);
-  await fresh.view.locator(".scene-composer-status").getByText("Transmission filed.",{exact:true}).waitFor();
+  await fresh.view.getByRole("button",{name:"Transmission filed",exact:true}).waitFor();
+  assert(await send.isDisabled());
   await syncValue(fresh,null);
   assert.equal(await room(fresh).inputValue(),"");
   const transcript = await api(fresh,"/api/rooms/relay/transcript");

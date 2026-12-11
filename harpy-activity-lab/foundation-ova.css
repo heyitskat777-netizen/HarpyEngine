@@ -100,6 +100,13 @@ button.play-card small { display: none; }
   border-width: 1px;
   border-inline-start: 3px solid var(--key);
 }
+.scene-room-heading > h2 { margin-inline-end: auto; }
+.scene-room-heading .record-register {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  order: 0;
+}
 .record-register dd { font-weight: 600; }
 .deck {
   min-height: clamp(155px, 26vw, 315px);
@@ -134,28 +141,68 @@ button.play-card small { display: none; }
   background: color-mix(in srgb,var(--key) 12%,var(--panel));
   margin-block: 6px 10px;
 }
-#scene-composer-host:empty { display:none; }
+#scene-composer-host:not(:has(.scene-composer:not([hidden]))) { display: none; }
 .scene-composer {
-  grid-template-columns: minmax(0,1fr);
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
   padding: 9px;
   border: 1px solid var(--line);
   background: var(--panel);
 }
-.scene-compose-actions { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
-.scene-compose-actions .scene-composer-status { margin-inline-end: auto; }
-.scene-composer textarea { background: var(--screen); color: var(--ink); }
-.scene-room-work { min-inline-size: 0; }
-@media (min-width: 840px) {
-  .scene-room-content:has(#room-artwork > *, #present-pilots:not([hidden]), #scene-cast:not([hidden])) {
-    display: grid;
-    grid-template-columns: minmax(0, 1.8fr) minmax(0,1fr);
-    gap: 14px;
-  }
-  .scene-room-content > .scene-room-reference { grid-area: 1 / 2; min-inline-size: 0; }
-  .scene-room-content > .scene-room-work { grid-area: 1 / 1; }
+.scene-composer-bar, .scene-compose-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
+.scene-composer-bar > .eyebrow { margin: 0; margin-inline-end: auto; }
+.scene-compose-actions { justify-content: flex-end; }
+.scene-composer > .text-draft-status { order: 1; margin: 0; }
+.scene-composer-fields { display: grid; gap: 6px; }
+.scene-composer textarea { background: var(--screen); color: var(--ink); }
+.scene-room-content {
+  --scene-sticky-top: calc(var(--activity-header-height, 0px) + 8px);
+  display: grid;
+  gap: 9px;
+  margin-block-start: 9px;
+}
+.scene-room-work, .scene-room-reference { min-inline-size: 0; }
+.scene-room-reference { display: grid; align-content: start; gap: 8px; }
+.scene-room-reference:focus-visible { outline: 2px solid var(--key); outline-offset: -2px; }
+.scene-room-reference .scene-opening-brief { margin-block: 0; }
+#room-artwork:empty { display: none; }
+@media (min-width: 840px) {
+  :root:not([data-discord-mobile]) .scene-room-content {
+    grid-template: "composer reference" auto "work reference" 1fr / minmax(0, 1.8fr) minmax(0, 1fr);
+    gap: 0 14px;
+    align-items: start;
+  }
+  :root:not([data-discord-mobile]) .scene-room-content > #scene-composer-host { grid-area: composer; }
+  :root:not([data-discord-mobile]) .scene-room-content > .scene-room-reference { grid-area: reference; }
+  :root:not([data-discord-mobile]) .scene-room-content > .scene-room-work { grid-area: work; }
+}
+@media (min-width: 840px) and (min-height: 460px) {
+  :root:not([data-discord-mobile]) .scene-room-content > :is(#scene-composer-host, .scene-room-reference) {
+    position: sticky;
+    top: var(--scene-sticky-top);
+  }
+  :root:not([data-discord-mobile]) #scene-composer-host { z-index: 2; }
+  :root:not([data-discord-mobile]) .scene-room-reference {
+    /* Leave room for the Scene card and workspace padding below the rail. */
+    max-block-size: calc(100dvh - var(--scene-sticky-top) - var(--activity-safe-bottom) - 40px);
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+  :root:not([data-discord-mobile]) .scene-composer textarea { max-block-size: clamp(72px, 30dvh, 260px); }
+}
+@media (max-width: 839px) {
+  #room-dialogue > #dialogue-entries { max-height: none; overflow: visible; }
+  .scene-composer button { min-block-size: 44px; }
+  .scene-composer textarea { font-size: 16px; }
+}
+:root[data-discord-mobile] #room-dialogue > #dialogue-entries { max-height: none; overflow: visible; }
 #room-dialogue .dialogue-entry { background: var(--panel); }
-#dialogue-entries .transcript-target {
+.scene-room-content .transcript-target {
   outline: 1px solid var(--key);
   outline-offset: -1px;
   background: color-mix(in srgb,var(--key) 12%,var(--panel));
