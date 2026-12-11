@@ -441,9 +441,17 @@ class P2Scene:
     def timeline(self, viewer: GuildViewer, scene: str) -> dict[str, Any]:
         timeline = self.session.timeline(viewer, scene)
         if self.session.observer.reviewed_activity_trial:
+            from girlframe.services.activity_human_floor import composer_projection
+
             with self.session.store.engine.connect() as c:
+                c.exec_driver_sql("BEGIN")
                 state = load_state(c, self.session.store.campaign_id)
+                row = self.session.observer._scene(c, scene, viewer, allow_closed=True)
+                targets, addresses = composer_projection(c, self.session.observer, row, viewer)
+            if targets:
+                timeline["human_address_targets"] = targets
             for entry in timeline["entries"]:
+                entry.update(addresses.get((entry["id"], entry.get("revision")), {}))
                 actor = entry["actor"]
                 sheet = state.sheets.get(actor["entity"])
                 if (
