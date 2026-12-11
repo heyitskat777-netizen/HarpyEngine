@@ -10,6 +10,7 @@ from sqlalchemy import Connection
 from girlframe.ai.activity_batch import FictionBeat
 from girlframe.ai.conversation import RULES_IN_PROSE
 from girlframe.ai.director import KnowledgeReference
+from girlframe.ai.observation import SceneTurn
 from girlframe.database import tables as t
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.engine.m3_janus import can_speak
@@ -99,6 +100,31 @@ class NpcDeliveryService:
 
             if actor not in DirectorDossierService(self.context).activity_pilots(c, scene):
                 raise WorkflowError("AI_PILOT_UNAVAILABLE: recover the approved AI Pilot.")
+        return self._plan(
+            c,
+            scene,
+            row,
+            actor,
+            packet["source_id"],
+            proposal,
+            recipients,
+            check_heard=bool(packet.get("activity_pilot") or alternate),
+            alternate=bool(alternate),
+        ) | {"actor": packet["actor"]}
+
+    def _plan(
+        self,
+        c: Connection,
+        scene: str,
+        row: dict[str, Any],
+        actor: ActorRef,
+        source_id: str,
+        proposal: dict[str, Any],
+        recipients: tuple[ActorRef, ...],
+        *,
+        check_heard: bool,
+        alternate: bool = False,
+    ) -> dict[str, Any]:
         actual = {view.ref: view.controller for view in self.knowledge._actor_views(c, row)}
         roles = (actor, *recipients)
         intended = {
@@ -116,9 +142,9 @@ class NpcDeliveryService:
         if intended and set(recipients) != intended:
             raise WorkflowError("AI_PILOT_AUDIENCE: review the intended listeners or reject.")
         self._shared_refs(c, scene, roles, tuple(proposal["cited_references"]))
-        origin = self.knowledge._source(c, scene, packet["source_id"])
+        origin = self.knowledge._source(c, scene, source_id)
         fiction = proposal.get("fiction")
-        if packet.get("activity_pilot") or alternate:
+        if check_heard:
             if any(
                 RULES_IN_PROSE.search(text)
                 for text in (proposal["text"], (fiction or {}).get("own_action") or "")
@@ -172,7 +198,7 @@ class NpcDeliveryService:
                     citations=tuple(proposal["cited_references"]),
                 )
         return {
-            "actor": packet["actor"],
+            "actor": actor.model_dump(mode="json"),
             "recipients": [ref.model_dump(mode="json") for ref in recipients],
             "controllers": {ref.token: actual[ref] for ref in roles},
             "consent": self.observer._state(c, scene).consent_generation,
@@ -263,51 +289,9 @@ class NpcDeliveryService:
                 ActorRef.model_validate(plan["actor"]),
                 tuple(ActorRef.model_validate(x) for x in plan["recipients"]),
             )
-            episode = heard_episode(
-                ActorRef.model_validate(plan["actor"]), plan["source"], plan["source_revision"]
+            return self._save_delivery(
+                c, scene, identity, plan, proposal["text"], tuple(proposal["cited_references"])
             )
-            if self._record(c, scene, episode):
-                raise WorkflowError(
-                    "REACTION_ADDRESSED: dialogue was already delivered for this turn."
-                )
-            if len(self.context._active(c, scene)) >= 100:
-                raise WorkflowError("CONTEXT_LIMIT: retire references before delivering dialogue.")
-            ref = KnowledgeReference(
-                id=str(uuid4()),
-                source_id=identity,
-                source_revision=1,
-                order=len(self.context._references(c, scene)) + 1,
-                known_by=tuple(sorted(plan["controllers"])),
-                dependencies=tuple(proposal["cited_references"]),
-                reported_by=ActorRef.model_validate(plan["actor"]),
-                classification="reported_claim",
-                text=_reported_claim(proposal["text"], plan.get("fiction", {})),
-            )
-            reactions._save(
-                c,
-                scene,
-                identity,
-                "npc_delivery",
-                reference=ref.id,
-                ordinal=next_contribution_ordinal(c, self.store.campaign_id, scene),
-                after_sequence=self.observer._state(c, scene).sequence,
-                delivered_at=float(self.store.clock()),
-                text=proposal["text"],
-                dependencies=proposal["cited_references"],
-                **plan,
-            )
-            reactions._save(c, scene, episode, "npc_delivered_episode", delivery=identity)
-            c.execute(
-                t.director_context["knowledge"]
-                .insert()
-                .values(
-                    campaign_id=self.store.campaign_id,
-                    scene_id=scene,
-                    id=ref.id,
-                    body_json=ref.model_dump_json(),
-                )
-            )
-            return {"id": identity, "reference": ref.id, "effects_applied": False}
 
         def authorize(c: Connection) -> None:
             approved(c)
@@ -320,6 +304,118 @@ class NpcDeliveryService:
             operation,
             authorize=authorize,
         )
+
+    def deliver_pilot(
+        self,
+        c: Connection,
+        scene: str,
+        identity: str,
+        actor: ActorRef,
+        enrollment: str,
+        turn: SceneTurn,
+        text: str,
+        recipient: ActorRef,
+    ) -> str:
+        """Persist one communication inside the worker's guarded native transaction."""
+        from girlframe.services.activity_dialogue import current_turn
+        from girlframe.services.confirmed_ai_pilots import native_ai_portrayals
+        from girlframe.services.m2_state import load_state
+        from girlframe.services.m3_sentinel import require_communication
+
+        row = self._scope(c, scene)
+        self.observer.game.unpaused(c)
+        self.observer.game.scene_unpaused(c, scene)
+        proof = native_ai_portrayals(c, self.store).get(actor)
+        source = current_turn(c, self.store.campaign_id, scene, turn)
+        if (
+            proof is None
+            or proof.confirmation != enrollment
+            or source is None
+            or source.actor != recipient
+            or actor == recipient
+            or source.fictional_channel != "comms"
+            or source.gm_addressed
+            or not self.knowledge.heard(c, scene, source.source_id, actor)
+        ):
+            raise WorkflowError("PILOT_DELIVERY: recover the original scoped cue.")
+        channel = int(row["channel_id"])
+        lock = self.observer.game.lock(c, channel)
+        if self.observer.game.scene(c, channel)["id"] != scene or (
+            lock and lock["state"] != "released"
+        ):
+            raise WorkflowError("PILOT_DELIVERY: keep the original native floor.")
+        canon = load_state(c, self.store.campaign_id)
+        try:
+            can_speak(canon, actor)
+        except ValueError as error:
+            raise WorkflowError(str(error)) from None
+        require_communication(c, self.store.campaign_id, canon, actor, (recipient,))
+        plan = self._plan(
+            c,
+            scene,
+            row,
+            actor,
+            source.source_id,
+            {"kind": "DIALOGUE", "text": text, "cited_references": ()},
+            (recipient,),
+            check_heard=True,
+        )
+        self._record_authority(c, scene, plan)
+        self._save_delivery(c, scene, identity, plan, text, ())
+        return identity
+
+    def _save_delivery(
+        self,
+        c: Connection,
+        scene: str,
+        identity: str,
+        plan: dict[str, Any],
+        text: str,
+        citations: tuple[str, ...],
+    ) -> dict[str, Any]:
+        actor = ActorRef.model_validate(plan["actor"])
+        episode = heard_episode(actor, plan["source"], plan["source_revision"])
+        if self._record(c, scene, episode):
+            raise WorkflowError("REACTION_ADDRESSED: dialogue was already delivered for this turn.")
+        if len(self.context._active(c, scene)) >= 100:
+            raise WorkflowError("CONTEXT_LIMIT: retire references before delivering dialogue.")
+        ref = KnowledgeReference(
+            id=str(uuid4()),
+            source_id=identity,
+            source_revision=1,
+            order=len(self.context._references(c, scene)) + 1,
+            known_by=tuple(sorted(plan["controllers"])),
+            dependencies=citations,
+            reported_by=actor,
+            classification="reported_claim",
+            text=_reported_claim(text, plan.get("fiction", {})),
+        )
+        reactions = DirectorReactionService(self.context)
+        reactions._save(
+            c,
+            scene,
+            identity,
+            "npc_delivery",
+            reference=ref.id,
+            ordinal=next_contribution_ordinal(c, self.store.campaign_id, scene),
+            after_sequence=self.observer._state(c, scene).sequence,
+            delivered_at=float(self.store.clock()),
+            text=text,
+            dependencies=citations,
+            **plan,
+        )
+        reactions._save(c, scene, episode, "npc_delivered_episode", delivery=identity)
+        c.execute(
+            t.director_context["knowledge"]
+            .insert()
+            .values(
+                campaign_id=self.store.campaign_id,
+                scene_id=scene,
+                id=ref.id,
+                body_json=ref.model_dump_json(),
+            )
+        )
+        return {"id": identity, "reference": ref.id, "effects_applied": False}
 
     def validate_reference(
         self, c: Connection, scene: str, ref: KnowledgeReference, *, allow_closed: bool

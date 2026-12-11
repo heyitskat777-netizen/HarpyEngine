@@ -642,6 +642,31 @@ class DirectorObservationService:
                 fictional_channel=command.fictional_channel,
                 covers_turn=command.covers_turn,
             )
+            if command.reserve_point_for is not None or command.point_answer is not None:
+                from girlframe.services.activity_human_floor import record_answer, record_request
+
+                if command.reserve_point_for is not None:
+                    record_request(
+                        c,
+                        self,
+                        scene,
+                        state,
+                        viewer,
+                        observation,
+                        command.reserve_point_for,
+                        command.command_key,
+                    )
+                if command.point_answer is not None:
+                    record_answer(
+                        c,
+                        self,
+                        scene,
+                        state,
+                        viewer,
+                        observation,
+                        command.point_answer,
+                        command.command_key,
+                    )
             return self._append(c, scene_id, state, observation).model_dump(mode="json")
 
         semantic = command.model_dump(
