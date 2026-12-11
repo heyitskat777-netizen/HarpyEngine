@@ -3,8 +3,10 @@
 import json
 import logging
 import math
+import os
 import re
 import secrets
+import sqlite3
 from concurrent.futures import Future
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -481,6 +483,105 @@ class DiscordSessions:
             self.membership_gateway_guilds = set(guild_ids)
             for key in self.guild_memberships.keys() | self.guild_membership_checks.keys():
                 self._discard_membership(key)
+
+    def report_member_gateway(self, gate, *, token, nonce, epoch, guarded_guilds):
+        """Refresh an armed local receipt from the same state that selects the cache TTL."""
+        if not all(re.fullmatch(r"[0-9a-f]{32}", value or "") for value in (token, nonce, epoch)):
+            return
+        try:
+            with gate.transaction() as db:
+                if (
+                    db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' "
+                        "AND name='operator_member_gateway_v1'"
+                    ).fetchone()
+                    is None
+                ):
+                    return  # Unarmed ordinary launch. Never create a diagnostic table here.
+                request = db.execute(
+                    "SELECT * FROM operator_member_gateway_v1 WHERE token=? AND nonce=?",
+                    (token, nonce),
+                ).fetchone()
+                if request is None:
+                    return
+                now = gate.clock()
+                armed, expires = request["armed_at"], request["expires_at"]
+                if not (
+                    type(armed) in (int, float)
+                    and type(expires) in (int, float)
+                    and 0 < expires - armed <= 150
+                    and armed <= now < expires
+                ):
+                    return
+                host = db.execute(
+                    "SELECT sha,pid,epoch,ready,reservation FROM host WHERE id=1"
+                ).fetchone()
+                identity = (request["sha"], os.getpid(), epoch)
+                op = db.execute(
+                    "SELECT phase,backup_digest,target FROM operator_cutover WHERE token=?",
+                    (token,),
+                ).fetchone()
+                if (
+                    host is None
+                    or tuple(host[:3]) != identity
+                    or host["ready"] is None
+                    or not 0 <= now - host["ready"] <= 4
+                    or op is None
+                    or (op["backup_digest"], op["target"]) != (request["seal"], request["sha"])
+                ):
+                    return
+                if request["sample_nonce"] is not None and (
+                    request["sample_nonce"],
+                    request["sample_pid"],
+                    request["sample_epoch"],
+                ) != (nonce, os.getpid(), epoch):
+                    return
+                if host["reservation"] == token and op["phase"] == "sealed":
+                    phase = "held"
+                elif host["reservation"] is None and op["phase"] in ("applied", "rolled-back"):
+                    opened = db.execute(
+                        "SELECT sha,pid,epoch,result FROM operator_reopen_check WHERE token=?",
+                        (token,),
+                    ).fetchone()
+                    if (
+                        not opened
+                        or tuple(opened[:3]) != identity
+                        or opened["result"]
+                        not in (
+                            "pending",
+                            "verified",
+                        )
+                    ):
+                        return
+                    phase = "open"
+                else:
+                    return
+                with self.lock:
+                    configured = self.config.multi_server and self.config.member_events
+                    ready = bool(
+                        configured
+                        and guarded_guilds
+                        and guarded_guilds <= self.membership_gateway_guilds
+                    )
+                    db.execute(
+                        "UPDATE operator_member_gateway_v1 SET sample_nonce=?,sample_pid=?,"
+                        "sample_epoch=?,sampled_at=?,sample_phase=?,configured=?,ready=? "
+                        "WHERE token=? AND nonce=?",
+                        (
+                            nonce,
+                            os.getpid(),
+                            epoch,
+                            now,
+                            phase,
+                            int(configured),
+                            int(ready),
+                            token,
+                            nonce,
+                        ),
+                    )
+        except (OSError, TypeError, ValueError, sqlite3.Error):
+            # Diagnostic absence fails the operator's check, not ordinary service health.
+            return
 
     def membership_guild_available(self, guild_id, available):
         with self.lock:

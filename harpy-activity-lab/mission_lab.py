@@ -868,6 +868,7 @@ def serve(
     p2_shadow_readiness=False,
     maintenance: Gate | None = None,
     participant_lookup=None,
+    membership_guilds=frozenset(),
 ) -> None:
     def guarded_work():
         return maintenance.work(defer=True) if maintenance else nullcontext(True)
@@ -4221,6 +4222,7 @@ def serve(
         presence_stop = None
         if maintenance:
             reservation = os.environ.get("HARPY_ACTIVITY_RESERVATION")
+            member_nonce = os.environ.get("HARPY_ACTIVITY_MEMBER_GATEWAY_PROOF")
             epoch = maintenance.start(
                 os.environ["HARPY_ACTIVITY_BUILD_SHA"],
                 os.getpid(),
@@ -4241,6 +4243,14 @@ def serve(
                 if monotonic() - last_heartbeat >= 2:
                     maintenance.heartbeat(epoch)
                     last_heartbeat = monotonic()
+                    if reservation and member_nonce and discord:
+                        discord.report_member_gateway(
+                            maintenance,
+                            token=reservation,
+                            nonce=member_nonce,
+                            epoch=epoch,
+                            guarded_guilds=membership_guilds,
+                        )
                     if not ai_startup_checked and reservation and discord and catalog:
                         ai_startup_checked = True
                         from activity_held_ai_readiness import report_startup
@@ -4464,6 +4474,7 @@ if __name__ == "__main__":
         if args.bound_roster
         else open_campaign(campaign)
     )
+    guarded_bindings = ()
     if maintenance:
         guarded_bindings = (
             campaign_registry.bindings(
@@ -4495,6 +4506,7 @@ if __name__ == "__main__":
             p2_shadow_readiness=args.p2_shadow_readiness,
             campaign_bot_token=bot_token,
             maintenance=maintenance,
+            membership_guilds=frozenset(item.guild_id for item in guarded_bindings),
             retire_legacy_commands=os.environ.get("GIRLFRAME_ACTIVITY_RETIRE_LEGACY_COMMANDS")
             == "1",
         )
