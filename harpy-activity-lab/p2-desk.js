@@ -5235,34 +5235,69 @@ export function mountActivityAITrial(parent, activityFetch, openNativePlay) {
     reload.type = "button";
     const text = textArea(form, "In-character dialogue", "", 1000);
     const [channelLabel, channel] = choiceField("Audience", [["comms", "Scene comms"], ["scene", "Scene"], ["private", "Private note"]], "comms");
+    const [reserveLabel, reserve] = choiceField("Ask a Pilot to take point", []);
+    const correctionNote = element("p", "Saving replaces this request with dialogue only. Send a new request to ask again.");
+    correctionNote.hidden = true;
+    reserve.firstChild.textContent = "Dialogue only";
     const send = element("button", "Send scene dialogue");
     const cancel = element("button", "Cancel correction");
     cancel.type = "button";
     cancel.hidden = true;
     note.setAttribute("role", "status");
-    form.append(channelLabel, send, cancel);
+    form.hidden = true;
+    form.append(channelLabel, reserveLabel, correctionNote, send, cancel);
     room.append(element("h3", selection.label), reload, note, transcript, form);
     workspace.append(room);
     let correction;
-    let pending;
+    let sceneRevision;
+    let targets = [];
+    let loading = 0;
+    const pending = new WeakMap();
+
+    function updateReservation() {
+      correctionNote.hidden = !correction?.reserve_point_for;
+      reserveLabel.hidden = !!correction || channel.value !== "comms" || !targets.length;
+      if (reserveLabel.hidden) reserve.value = "";
+    }
+    channel.addEventListener("change", updateReservation);
 
     function clear() {
       correction = undefined;
-      pending = undefined;
+      pending.delete(form);
+      reserve.value = "";
       text.value = "";
       draftScope(form,"reviewed-scene-composer",selection.id);
       channel.value = "comms";
       channel.disabled = false;
+      updateReservation();
       cancel.hidden = true;
       send.textContent = "Send scene dialogue";
     }
 
+    function pointReply(entry) {
+      const reply = draftScope(element("form"), "point-reply", selection.id, entry.id, entry.revision);
+      const [label, answer] = choiceField("Take point?", [["accept", "Accept"], ["refuse", "Refuse"]]);
+      answer.required = true;
+      reply.append(label);
+      const dialogue = textArea(reply, "In-character reply on scene comms", "", 1000);
+      reply.append(element("button", "Send my answer"));
+      reply.addEventListener("submit", event => {
+        event.preventDefault();
+        if (answer.value) submit(reply, dialogue, {
+          fictional_channel: "comms", covers_turn: {source_id: entry.id, revision: entry.revision},
+          point_answer: answer.value,
+        });
+      });
+      return reply;
+    }
+
     async function load() {
-      const state = await activityAIRequest(activityFetch, root + "status");
-      if (generation !== visit) return;
-      form.hidden = !(state.consented && state.mode === "shadow");
+      const request = ++loading;
+      form.hidden = true;
       transcript.replaceChildren();
-      if (form.hidden) {
+      const state = await activityAIRequest(activityFetch, root + "status");
+      if (generation !== visit || request !== loading) return;
+      if (!state.consented || state.mode !== "shadow") {
         note.textContent = state.attendance_consent
           ? "Handler review is on hold."
           : "Scene dialogue opens when observation is enabled and every human participant consents.";
@@ -5270,23 +5305,37 @@ export function mountActivityAITrial(parent, activityFetch, openNativePlay) {
       }
       note.textContent = state.phase === "ready" ? "A batch is ready for private review." : "";
       const view = await activityAIRequest(activityFetch, root + "timeline");
-      if (generation !== visit) return;
+      if (generation !== visit || request !== loading) return;
+      sceneRevision = state.scene_revision;
+      targets = selection.speaker === "pilot" ? view.human_address_targets ?? [] : [];
+      reserve.replaceChildren(reserve.firstChild);
+      targets.forEach(({label}, index) => reserve.append(new Option(label, String(index))));
+      updateReservation();
+      form.hidden = false;
       for (const entry of view.entries) {
         const speaker = entry.speaker ?? ({gm:"GM", handler:"Handler", pilot:"Pilot", npc:"NPC",
           external_pilot:"Harpy", gorgon:"Gorgon"}[entry.actor.kind]);
         const item = element("li");
         item.append(element("strong", speaker), element("p", entry.text));
         if (entry.action) item.append(element("p", entry.action));
+        if (selection.speaker === "pilot" && entry.channel === "comms" && entry.may_answer_point === true) {
+          item.append(pointReply(entry));
+        }
         if (entry.own_input) {
+          const ref = entry.reserve_point_for;
+          const recipient = ref && targets.find(({actor}) =>
+            actor.entity === ref.entity && actor.incarnation === ref.incarnation);
+          if (recipient) item.append(element("p", "Asked " + recipient.label + " to take point."));
           const edit = element("button", "Correct my dialogue");
           edit.type = "button";
           edit.addEventListener("click", () => {
             correction = entry;
-            pending = undefined;
+            pending.delete(form);
             text.value = entry.text;
             draftScope(form,"reviewed-scene-correction",selection.id,entry.id);
             channel.value = entry.channel;
             channel.disabled = true;
+            updateReservation();
             cancel.hidden = false;
             send.textContent = "Save correction";
             text.focus();
@@ -5299,33 +5348,45 @@ export function mountActivityAITrial(parent, activityFetch, openNativePlay) {
 
     cancel.addEventListener("click", clear);
     reload.addEventListener("click", () => load().catch(error => { note.textContent = error.message; }));
-    form.addEventListener("submit", async event => {
+    form.addEventListener("submit", event => {
       event.preventDefault();
-      if (!text.value.trim()) return;
-      send.disabled = true;
+      const target = !correction && channel.value === "comms" && targets[reserve.value]?.actor;
+      submit(form, text, {
+        fictional_channel: channel.value,
+        ...(correction ? {source_id: correction.id, expected_source_revision: correction.revision} : {}),
+        ...(target ? {reserve_point_for: target} : {}),
+      });
+    });
+
+    async function submit(composer, dialogue, fields) {
+      if (room.inert || form.hidden || !room.contains(composer) || !dialogue.value.trim()) return;
+      room.inert = true;
       try {
-        const turn = {
-          speaker: selection.speaker, text: text.value.trim(), fictional_channel: channel.value,
-          ...(correction ? {source_id: correction.id, expected_source_revision: correction.revision} : {}),
-        };
+        const turn = {speaker: selection.speaker, text: dialogue.value.trim(), ...fields};
         const signature = JSON.stringify(turn);
-        const draftConfirm = draftReceipt(signature,form);
-        if (pending?.signature !== signature) {
-          const state = await activityAIRequest(activityFetch, root + "status");
-          pending = {signature, key: crypto.randomUUID(), body: {...turn, expected_scene_revision: state.scene_revision}};
+        const draftConfirm = draftReceipt(signature, composer);
+        let request = pending.get(composer);
+        if (request?.signature !== signature) {
+          // Keep decisions bound to the scene that offered the choice.
+          const revision = turn.reserve_point_for || turn.point_answer
+            ? sceneRevision : (await activityAIRequest(activityFetch, root + "status")).scene_revision;
+          request = {signature, key: crypto.randomUUID(), body: {...turn, expected_scene_revision: revision}};
+          pending.set(composer, request);
         }
         if (generation !== visit) return;
-        await activityAIRequest(activityFetch, root + "input", {method: "POST", headers: {"Content-Type": "application/json", "Idempotency-Key": pending.key},
-          body: JSON.stringify(pending.body), draftConfirm});
-        clear();
+        await activityAIRequest(activityFetch, root + "input", {method: "POST", headers: {"Content-Type": "application/json", "Idempotency-Key": request.key},
+          body: JSON.stringify(request.body), draftConfirm});
+        if (generation !== visit) return;
+        if (composer === form) clear();
         await load();
       } catch (error) {
-        if (error.httpStatus === 409) pending = undefined;
-        note.textContent = error.message;
+        if (error.httpStatus === 409) pending.delete(composer);
+        note.textContent = error.httpStatus === 409 && (fields.point_answer || fields.reserve_point_for)
+          ? "Refresh scene dialogue to check the current choice. " + error.message : error.message;
       } finally {
-        send.disabled = false;
+        room.inert = false;
       }
-    });
+    }
     await load();
   }
 
