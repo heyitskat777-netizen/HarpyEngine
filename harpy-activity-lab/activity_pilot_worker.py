@@ -174,7 +174,9 @@ class PilotRunner:
         viewer = self.viewer()
         if self.advance(viewer):
             return
-        claimed = self.q.claim()
+        with self.stop.commit():
+            self.check_running()
+            claimed = self.q.claim()
         if claimed is None:
             return
         ident, cue = claimed
@@ -339,6 +341,24 @@ class PilotRunner:
         assert menu is not None
         answer = select(self.binding, menu)
         if answer.choice == "WAIT":
+            # The attempt alone cannot distinguish a lost reply from a deliberate
+            # WAIT. Keep the original card pending and preserve its no-retry fence.
+            with self.stop.commit(), self.store.transaction() as c:
+                authority(c)
+                self.game.authorize(c, viewer, game=False)
+                self.q.save(
+                    c,
+                    menu.scope_key + ":outcome",
+                    {
+                        "record_type": "activity_pilot_choice_outcome",
+                        "decision": "WAIT",
+                        "actor": self.binding.actor.model_dump(mode="json"),
+                        "action": action,
+                        "stage": menu.stage,
+                        "card": step[0],
+                        "revision": step[1],
+                    },
+                )
             return True
         typed = ChoiceAnswer(options=("pass",) if answer.choice == "PASS" else answer.questions)
         with self.stop.commit():

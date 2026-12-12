@@ -247,7 +247,33 @@ class PilotQueue:
             if cue is None:
                 return None
             ident = self.identity(cue.epoch, cue.turn)
-            if self.find(c, ident) is not None:
+            prior = self.find(c, ident)
+            if prior is not None:
+                # A new comms burst invalidates the previous chooser's exact Cue in
+                # require(). Never reissue it or infer whether a delivery succeeded.
+                # Retire only this source, under the same writer lock as claim().
+                # Pre-upgrade claims lack a burst; fence them only behind later input.
+                observed = prior.get("observed_through", cue.sequence)
+                if (
+                    type(observed) is int
+                    and cue.sequence <= observed < cue.burst
+                    and prior.get("record_type") == RECORD
+                    and prior.get("state") == "claimed"
+                    and prior.get("binding") == cue.epoch.binding
+                    and prior.get("actor") == self.actor.model_dump(mode="json")
+                    and prior.get("turn") == cue.turn.model_dump(mode="json")
+                    and self.find(c, ident + ":outcome") is None
+                ):
+                    self.save(
+                        c,
+                        ident + ":held",
+                        prior
+                        | {
+                            "state": "held",
+                            "reason": "newer_input_without_outcome",
+                            "frontier": cue.sequence,
+                        },
+                    )
                 return None
             self.save(
                 c,
@@ -256,6 +282,7 @@ class PilotQueue:
                     "record_type": RECORD,
                     "binding": cue.epoch.binding,
                     "state": "claimed",
+                    "observed_through": cue.burst,
                     "actor": self.actor.model_dump(mode="json"),
                     "turn": cue.turn.model_dump(mode="json"),
                 },
