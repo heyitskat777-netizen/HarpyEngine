@@ -870,6 +870,7 @@ def serve(
     participant_lookup=None,
     pilot_worker_enabled=False,
     pilot_worker_resolver=None,
+    pilot_slots=None,
 ) -> None:
     def guarded_work():
         return maintenance.work(defer=True) if maintenance else nullcontext(True)
@@ -1111,7 +1112,12 @@ def serve(
     ai_provider_parsed = False
     if discord and catalog:
         try:
-            ai_host = ActivityAIHost.from_environment(RUNTIME / "activity-ai-usage.sqlite3")
+            from activity_ai_roles import managed_host
+
+            ai_host = managed_host(
+                RUNTIME / "activity-ai-usage.sqlite3",
+                pilot_slots if pilot_worker_enabled and campaign_roles_only and pilot_slots else {},
+            )
             ai_provider_parsed = True
         except ValueError:
             print(
@@ -1134,7 +1140,11 @@ def serve(
             with runtime_lock:
                 active = tuple(runtimes.values())
             for runtime in active:
-                if runtime.ai_trial is None or runtime.reviewed_director is None:
+                if (
+                    runtime.ai_trial is None
+                    or not runtime.ai_trial.bonds_enabled
+                    or runtime.reviewed_director is None
+                ):
                     continue
                 with guarded_work() as allowed:
                     if not allowed or stopped.is_set():
@@ -2150,6 +2160,7 @@ def serve(
                 identity,
                 lambda packet: trial.generate_bond_reply(bonds.store, packet, AIBondReply),
                 context=director.session.context,
+                guard=lambda c: trial.authorize(c, "bonds"),
             )
 
         def admit(self, runtime, viewer, *, legacy=False):
@@ -4130,8 +4141,24 @@ def serve(
                             receipt = self.ai_bond_response(campaign, session[1], identity, key)
                             receipt["id"] = identity
                         else:
+                            room_cue = None
+                            if (
+                                step == "room-post"
+                                and campaign.managed
+                                and pilot_worker_enabled
+                                and pilot_worker_resolver is not None
+                                and self.handler_operator is None
+                            ):
+                                from activity_pilot_room import capture
+
+                                room_cue = partial(capture, campaign, pilot_worker_resolver)
                             receipt = setup.perform(
-                                session[1], key, step, data, pilot_mode=pilot_mode
+                                session[1],
+                                key,
+                                step,
+                                data,
+                                pilot_mode=pilot_mode,
+                                room_cue=room_cue,
                             )
                         if bound_roster and step in (
                             "profile",
@@ -4298,9 +4325,19 @@ def serve(
             workers.append(default.worker)
         if battlefield and not isinstance(battlefield, PrivateBattlefield):
             workers.append(battlefield.start_worker(activity_work=guarded_work))
-        if ai_host.campaigns:
+        if any(trial.bonds_enabled for trial in ai_host.campaigns.values()):
+            # Reopen separately authorized Bonds campaigns even before anyone signs in.
+            for binding in bindings():
+                trial = ai_host.for_campaign(binding.id)
+                if trial and trial.bonds_enabled:
+                    try:
+                        managed_runtime(binding)
+                    except SignInError:
+                        discord_log.warning("An approved Bonds campaign could not open.")
             stopped = Event()
-            worker = Thread(target=ai_bond_work, args=(stopped,), daemon=True)
+            worker = Thread(
+                target=ai_bond_work, args=(stopped,), daemon=True, name="activity-bonds"
+            )
             worker.start()
             workers.append((stopped, worker))
         commands = nullcontext()
@@ -4322,7 +4359,13 @@ def serve(
         try:
             with commands:
                 if pilot_worker_enabled:
-                    if pilot_worker_resolver is None:
+                    if pilot_slots and campaign_roles_only and catalog:
+                        from activity_pilot_dispatch import start_managed_pilots
+
+                        pilot_worker_resolver = start_managed_pilots(
+                            pilot_slots, ai_host, bindings, managed_runtime, guarded_work, workers
+                        )
+                    elif pilot_worker_resolver is None:
                         logging.getLogger(__name__).warning(
                             "Activity Pilot worker remains off: no qualified Pilot chooser."
                         )
@@ -4359,7 +4402,10 @@ def serve(
                 diagnostics.close()
 
 
-if __name__ == "__main__":
+def main():
+    from activity_pilot_dispatch import take_providers
+
+    pilot_slots = take_providers(os.environ)
     parser = argparse.ArgumentParser()
     parser.add_argument("--campaign")
     parser.add_argument("--discord", action="store_true")
@@ -4522,8 +4568,13 @@ if __name__ == "__main__":
             p2_fixture=args.p2_fixture,
             p2_shadow_readiness=args.p2_shadow_readiness,
             pilot_worker_enabled=args.pilot_worker,
+            pilot_slots=pilot_slots,
             campaign_bot_token=bot_token,
             maintenance=maintenance,
             retire_legacy_commands=os.environ.get("GIRLFRAME_ACTIVITY_RETIRE_LEGACY_COMMANDS")
             == "1",
         )
+
+
+if __name__ == "__main__":
+    main()

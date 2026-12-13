@@ -1990,7 +1990,7 @@ class PlayerSetup:
             validate_selection(kind, selection)
         return self.records.select_artwork(viewer, kind, subject, selection, previous)
 
-    def perform(self, viewer, key, step, data, *, pilot_mode=False):
+    def perform(self, viewer, key, step, data, *, pilot_mode=False, room_cue=None):
         if step == "character-direction":
             return self.direction.save(viewer, key, DirectionEdit.model_validate(data))
         if step == "npc-bond" and self.bound_roster:
@@ -2119,6 +2119,7 @@ class PlayerSetup:
                 data["target"],
                 data["text"],
                 character=pilot.get("character_id"),
+                room_cue=room_cue,
             )
         if self.records and step in ("scene-invite", "scene-invite-decision"):
             if step == "scene-invite":

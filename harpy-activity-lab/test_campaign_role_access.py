@@ -306,12 +306,19 @@ if introduction_ai or bond_ai or scene_ai:
             super().__init__(**options, post=opening_model)
 
     activity_ai_trial.ReviewedResponses = OfflineReplies
-    trial = ActivityAITrial(service.store.campaign_id, None, 'synthetic-handler', 'offline-key',
+    class FixtureTrial(ActivityAITrial):
+        bonds_enabled = bool(bond_ai)
+
+        def authorize(self, c, role):
+            assert role == 'bonds' and self.bonds_enabled
+
+    trial = FixtureTrial(service.store.campaign_id, None, 'synthetic-handler', 'offline-key',
                             pilot_model='synthetic-pilot' if bond_ai else None,
                             director_model='synthetic-director' if scene_ai else None,
                             budget=ActivityAIBudget(runtime / 'test-ai-usage.sqlite3', 30))
     trials[trial.campaign] = trial
-mission.ActivityAIHost.from_environment = classmethod(lambda cls, _path: ActivityAIHost(trials))
+import activity_ai_roles
+activity_ai_roles.managed_host = lambda _path, _slots: ActivityAIHost(trials)
 mission.serve(service, 0, True, DiscordSessions(config, provider),
               bound_roster=True, campaign_registry=catalog, campaign_roles_only=True,
               campaign_bot_token=bot_token)

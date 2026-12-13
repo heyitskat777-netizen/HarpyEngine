@@ -175,6 +175,13 @@ class ActivityRecords:
                     body TEXT NOT NULL, request_key TEXT NOT NULL UNIQUE, created INTEGER NOT NULL,
                     author_character TEXT, portrayal_json TEXT
                 );
+                CREATE TABLE IF NOT EXISTS pilot_room_cues (
+                    source TEXT PRIMARY KEY, campaign TEXT NOT NULL, scene TEXT NOT NULL,
+                    room TEXT NOT NULL, pilot TEXT NOT NULL, stamp TEXT NOT NULL,
+                    accepted REAL NOT NULL, state TEXT NOT NULL, through TEXT, reply INTEGER
+                );
+                CREATE INDEX IF NOT EXISTS pilot_room_pending
+                    ON pilot_room_cues (campaign, scene, pilot, state);
                 CREATE TABLE IF NOT EXISTS scene_reads (
                     actor INTEGER NOT NULL, room TEXT NOT NULL, through INTEGER NOT NULL,
                     PRIMARY KEY (actor, room)
@@ -797,6 +804,7 @@ class ActivityRecords:
         text,
         *,
         character,
+        room_cue=None,
         reviewed_channel=None,
         handler_id=None,
     ):
@@ -823,7 +831,7 @@ class ActivityRecords:
                     raise WorkflowError("This dialogue request already has a different result.")
                 return {"entry": previous[0]}
             self.require_open(db, target)
-            return self._append_dialogue(
+            receipt = self._append_dialogue(
                 db,
                 viewer.user_id,
                 key,
@@ -832,6 +840,9 @@ class ActivityRecords:
                 text.strip(),
                 character,
             )
+            if room_cue is not None:
+                room_cue(db, viewer, target, key)
+            return receipt
 
     def private_updates(self, participant, aliases=()):
         recipients = tuple(dict.fromkeys((participant, *aliases)))

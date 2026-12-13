@@ -52,6 +52,7 @@ class ActivityAIBonds:
         self.commit_lock = commit_lock
 
     def _policy(self, c):
+        self.trial.authorize(c, "bonds")
         observer = self.director.session.observer
         selected = self.trial.model_selection(c)
         policy = observer._activity_policy(c)

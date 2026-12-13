@@ -342,6 +342,18 @@ def test_actual_held_app_reads_canonical_scope_and_keeps_http_closed(tmp_path, m
         "HARPY_ACTIVITY_GATE": str(gate.path),
         "HARPY_ACTIVITY_RESERVATION": hold.key,
         "GIRLFRAME_ACTIVITY_AI_CAMPAIGN": campaign,
+        "OPENAI_PROJECT_ID": "proj_synthetic",
+        "GIRLFRAME_ACTIVITY_AI_ROLES_" + UUID(campaign).hex.upper(): json.dumps(
+            {
+                "version": 1,
+                "campaign": campaign,
+                "roles": ["bonds"],
+                "project": "proj_synthetic",
+                "model": "synthetic-pilot",
+                "revision": 1,
+                "policy_revision": 1,
+            }
+        ),
         "OPENAI_API_KEY": "synthetic-offline-fixture",
     }
     with (tmp_path / "fixture-stderr.log").open("wb") as stderr:

@@ -367,6 +367,13 @@ def test_soft_turn_fifo_and_restart(monkeypatch, native):
         offered = []
 
         def wait(menu):
+            # The resolved answer is human-owned. Only visible words reach the Pilot.
+            owner = PLAYER if not offered else OTHER
+            author = current_ref(state(cold.game), owner.user_id)
+            assert menu.observed_speech.speaker_id == author.token
+            assert menu.observed_speech.display == state(cold.game).sheets[author.entity].callsign
+            assert menu.observed_speech.text == menu.heard
+            assert "point_answer" not in menu.model_dump_json()
             offered.append(menu.heard)
             return reply(menu, "WAIT")
 
@@ -606,48 +613,201 @@ def test_ordinary_pilot_room_and_stop(monkeypatch, native):
         cold.store.engine.dispose()
 
 
-def test_room_without_cue_outcome_is_held_not_reissued(monkeypatch, native):
+@pytest.mark.parametrize("change", ["stop", "consent"])
+def test_room_authority_after_intent(monkeypatch, native, change):
+    from contextlib import contextmanager
+
+    from activity_pilot_worker import WorkerStop
+
+    turn = native.post("pilot-test-guard-room", "Time for a watch?")
+    native.idle()
+    rule = RoomOffer(turn, "Quiet watch")
+    q = PilotQueue(native.context, native.scene, native.actor)
+    calls = []
+    changed = Event()
+    original = WorkerStop.commit
+
+    def choose(menu):
+        calls.append(menu.scope_key)
+        return reply(menu, "OPEN")
+
+    @contextmanager
+    def change_between_commits(stop):
+        with original(stop):
+            yield
+        if calls and not changed.is_set():
+            with native.store.engine.connect() as c:
+                if not q.find(c, calls[0] + ":open-intent"):
+                    return
+            if change == "stop":
+                SceneSafety(native.store).change(
+                    OTHER, "pilot-room-stop-now", 900, native.scene, pause=True
+                )
+            else:
+                native.context.observations.set_consent(
+                    OTHER, "pilot-room-withdraw", native.scene, 1, consent=False
+                )
+            changed.set()
+
+    def observe(ticks, _):
+        assert_event(changed)
+        boundary = len(ticks)
+        await_effect(lambda: len(ticks) >= boundary + 2)
+
+    monkeypatch.setattr(WorkerStop, "commit", change_between_commits)
+    mount(monkeypatch, native, observe, choose, room=rule)
+    assert len(calls) == 1 and not finished(native, "OPEN")
+    with closing(sqlite3.connect(native.store.policy.sandbox / "activity-records.sqlite3")) as db:
+        assert db.execute("SELECT count(*) FROM rooms").fetchone() == (0,)
+
+
+@pytest.mark.parametrize(
+    "window",
+    [
+        "before",
+        "after",
+        "newer_input",
+        "stop",
+        "other_offer",
+        "wrong_revision",
+        "foreign_campaign",
+        "invitation",
+        "wrong_owner",
+        "wrong_request",
+        "wrong_name",
+        "extra_participant",
+        "handler",
+    ],
+)
+def test_room_recovery_never_reissues(monkeypatch, native, window):
+    from activity_records import ActivityRecords
+
     turn = native.post("pilot-test-lost", "Is there room for a quiet watch?")
     native.idle()
     rule = RoomOffer(turn, "Quiet watch")
-    calls = []
-    committed = []
+    calls, writes, committed = [], [], []
+    interrupted = Event()
+    create = ActivityRecords.create_room
 
     def choose(menu):
         calls.append(menu.scope_key)
         return reply(menu, "OPEN" if menu.room_name else "WAIT")
 
+    def record_write(records, viewer, key, *args, **kwargs):
+        writes.append(key)
+        if window == "before":
+            interrupted.set()
+            raise WorkflowError("Synthetic interruption before room commit.")
+        result = create(records, viewer, key, *args, **kwargs)
+        committed.append(result["room"])
+        return result
+
     def interrupt(_queue, _c, _ident, _cue, _row, kind, **details):
-        assert kind == "OPEN"
-        committed.append(details["room"])
-        raise WorkflowError("Synthetic stop after room commit and before queue outcome.")
+        assert kind == "OPEN" and committed == [details["room"]]
+        interrupted.set()
+        raise WorkflowError("Synthetic interruption after room commit, before cue outcome.")
 
-    def observe(ticks, setups):
-        await_effect(lambda: len(ticks) >= 3)
-        with closing(sqlite3.connect(setups[-1].records.path)) as db:
-            assert db.execute("SELECT id, request_key FROM rooms").fetchall() == [
-                (committed[0], calls[0])
-            ]
-
+    monkeypatch.setattr(ActivityRecords, "create_room", record_write)
     with monkeypatch.context() as fault:
         fault.setattr(PilotQueue, "finish", interrupt)
-        mount(fault, native, observe, choose, room=rule)
+        mount(fault, native, lambda *_: assert_event(interrupted), choose, room=rule)
     (first,) = calls
+    (request,) = writes
+    assert not finished(native, "OPEN")
+    path = native.store.policy.sandbox / "activity-records.sqlite3"
+
+    def snapshot(db):
+        return tuple(
+            db.execute("SELECT * FROM " + table).fetchall()
+            for table in ("rooms", "participants", "room_handlers", "invitations", "scene_invites")
+        )
+
+    with closing(sqlite3.connect(path)) as db, db:
+        assert db.execute("SELECT id, request_key FROM rooms").fetchall() == [
+            (room, request) for room in committed
+        ]
+        # Simulate inconsistent evidence only in the interrupted fixture.
+        if window == "wrong_owner":
+            db.execute("UPDATE rooms SET owner=?", (PLAYER.user_id,))
+        elif window == "wrong_request":
+            db.execute("UPDATE rooms SET request_key=?", (first,))
+        elif window == "wrong_name":
+            db.execute("UPDATE rooms SET name='Other watch'")
+        elif window == "extra_participant":
+            db.execute("INSERT INTO participants VALUES (?,?)", (committed[0], PLAYER.user_id))
+        elif window == "foreign_campaign":
+            from types import SimpleNamespace
+
+            from activity_pilot_open import open_intent
+
+            q = PilotQueue(native.context, native.scene, native.actor)
+            with native.store.engine.connect() as c:
+                cue, claim = q.head(c), q.find(c, first)
+                nonce = q.find(c, first + ":open-intent")["nonce"]
+            other = SimpleNamespace(scene=q.scene, store=SimpleNamespace(campaign_id=str(uuid4())))
+            foreign = open_intent(other, first, cue, claim, rule.name, nonce)
+            assert foreign["request_key"] != request
+            db.execute("UPDATE rooms SET request_key=?", (foreign["request_key"],))
+        elif window == "invitation":
+            db.execute(
+                "INSERT INTO invitations VALUES (?, ?, ?, ?, ?, ?)",
+                ("code", PLAYER.user_id, committed[0], 300, "invite", int(native.actor.entity)),
+            )
+        elif window == "handler":
+            db.execute("INSERT INTO room_handlers(room) VALUES (?)", (committed[0],))
+        original = snapshot(db)
+
+    if window == "stop":
+        safety = SceneSafety(native.store)
+        safety.change(OTHER, "pilot-room-stop", 900, native.scene, pause=True)
+        safety.change(OTHER, "pilot-room-resume", 900, native.scene, pause=False)
+    if window == "wrong_revision":
+        rule = replace(rule, turn=turn.model_copy(update={"revision": turn.revision + 1}))
+    if window == "other_offer":
+        rule = replace(rule, name="Other watch")
+
+    def inspect(ticks, _):
+        await_effect(lambda: len(ticks) >= 4)
+
+    native.store.engine.dispose()
     cold = native.reopened()
     try:
-        mount(monkeypatch, cold, observe, choose, room=rule)
-        assert calls == [first]
+        if window != "newer_input":
+            mount(monkeypatch, cold, inspect, choose, room=rule)
+            assert calls == [first] and writes == [request]
+            assert len(finished(cold, "OPEN")) == int(window == "after")
         later = cold.post("pilot-test-independent", "I have finished my shift.", who=PLAYER)
         cold.idle()
-        mount(monkeypatch, cold, observe, choose, room=rule)
+        mount(monkeypatch, cold, inspect, choose, room=rule)
         assert len(calls) == 2 and calls[1] != first
         assert [r["turn"] for r in finished(cold, "WAIT")] == [later.model_dump(mode="json")]
-        queue = PilotQueue(cold.context, cold.scene, cold.actor)
-        with cold.store.engine.connect() as c:
-            assert queue.find(c, first + ":outcome") is None
-            assert queue.find(c, first + ":held")["state"] == "held"
     finally:
         cold.store.engine.dispose()
+
+    replay = cold.reopened()
+    try:
+        mount(monkeypatch, replay, inspect, choose, room=rule)
+        assert len(calls) == 2 and writes == [request]
+        assert len(finished(replay, "WAIT")) == 1 and replay.dice.calls == 0
+        queue = PilotQueue(replay.context, replay.scene, replay.actor)
+        with replay.store.engine.connect() as c:
+            outcome = queue.find(c, first + ":outcome")
+            held = queue.find(c, first + ":held")
+            claim = queue.find(c, first)
+            assert request != first
+            if window in ("after", "newer_input"):
+                assert held is None and outcome["decision"] == "OPEN"
+                assert outcome["recovered"] and outcome["room"] == committed[0]
+                assert outcome["request_key"] == request
+                assert outcome["turn"] == turn.model_dump(mode="json")
+                assert outcome["actor"] == native.actor.model_dump(mode="json")
+                assert outcome["initiative_burst"] == claim["observed_through"]
+            else:
+                assert outcome is None and held["state"] == "held"
+        with closing(sqlite3.connect(path)) as db:
+            assert snapshot(db) == original
+    finally:
+        replay.store.engine.dispose()
 
 
 def assert_event(event):

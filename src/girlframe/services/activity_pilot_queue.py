@@ -1,6 +1,7 @@
 """Current, native-owned opportunities for the bounded Activity Pilot worker."""
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -241,7 +242,12 @@ class PilotQueue:
             enrolled.profile.voice,
         )
 
-    def claim(self) -> tuple[str, Cue] | None:
+    def claim(
+        self,
+        *,
+        recover_open: Callable[[Connection, str, Cue, dict[str, Any], dict[str, Any]], bool]
+        | None = None,
+    ) -> tuple[str, Cue] | None:
         with self.store.transaction() as c:
             cue = self.head(c, closure=True)
             if cue is None:
@@ -256,14 +262,22 @@ class PilotQueue:
                 observed = prior.get("observed_through", cue.sequence)
                 if (
                     type(observed) is int
-                    and cue.sequence <= observed < cue.burst
+                    and cue.sequence <= observed <= cue.burst
+                    and (recover_open is not None or observed < cue.burst)
                     and prior.get("record_type") == RECORD
                     and prior.get("state") == "claimed"
                     and prior.get("binding") == cue.epoch.binding
                     and prior.get("actor") == self.actor.model_dump(mode="json")
                     and prior.get("turn") == cue.turn.model_dump(mode="json")
                     and self.find(c, ident + ":outcome") is None
+                    and self.find(c, ident + ":held") is None
                 ):
+                    if recover_open is not None and "observed_through" in prior:
+                        intent = self.find(c, ident + ":open-intent")
+                        if intent and recover_open(c, ident, cue, prior, intent):
+                            return None
+                    if observed == cue.burst:
+                        return None
                     self.save(
                         c,
                         ident + ":held",

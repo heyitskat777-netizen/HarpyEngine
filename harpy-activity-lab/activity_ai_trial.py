@@ -4,7 +4,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from os import environ
 from pathlib import Path
 from threading import Lock
@@ -73,12 +73,14 @@ class ActivityAITrial:
     campaign: str
     facilitator: int | None
     handler_model: str
-    key: str = field(repr=False)
+    key: str | None = field(repr=False)
     attempts: int = 30
     pilot_model: str | None = None
     director_model: str | None = None
     output_tokens: int = 700
     budget: ActivityAIBudget = field(kw_only=True, repr=False, compare=False)
+    # A qualified Pilot exchange never grants general generation authority.
+    pilot_exchange: Callable | None = field(default=None, kw_only=True, repr=False, compare=False)
     _clients: dict[tuple[str, int], OpenAIResponses] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
@@ -98,7 +100,18 @@ class ActivityAITrial:
 
     _active_limits: dict[str, int] = field(default_factory=dict, init=False, repr=False)
 
+    # A general-purpose client never implies permission to schedule autonomous Bonds.
+    bonds_enabled = False
+
     def _reserve(self, model: str, output_tokens: int) -> None:
+        if self.pilot_exchange is not None:
+            raise ModelUnavailable("This host has no general generation authority.")
+        self._reserve_checked(model, output_tokens, pilot=False)
+
+    def reserve_pilot(self, model: str, output_tokens: int) -> None:
+        self._reserve_checked(model, output_tokens, pilot=True)
+
+    def _reserve_checked(self, model: str, output_tokens: int, *, pilot: bool) -> None:
         # The Activity serializes policy/settings changes and AI work per campaign.
         # Recheck here as well before any delayed batch can reach the provider.
         try:
@@ -109,7 +122,8 @@ class ActivityAITrial:
             raise ModelUnavailable("AI assistance is off for this campaign.")
         with self._lock:
             if (
-                model not in self._models.values()
+                (pilot and model != self._models.get("pilot"))
+                or model not in self._models.values()
                 or output_tokens != self._active_limits["output_tokens"]
             ):
                 raise ModelUnavailable("Campaign AI settings changed. Review again.")
@@ -326,6 +340,18 @@ def parse_limits(values):
 class ActivityAIHost:
     campaigns: Mapping[str, ActivityAITrial]
 
+    def only_pilots(self, slots, exchange):
+        # Subtract from the legacy allowlist. Never grant a campaign via a slot alone.
+        if not slots or not callable(exchange):
+            return ActivityAIHost({})
+        return ActivityAIHost(
+            {
+                k: replace(trial, pilot_exchange=exchange)
+                for k, trial in self.campaigns.items()
+                if k in slots
+            }
+        )
+
     def for_campaign(self, campaign: str) -> ActivityAITrial | None:
         return self.campaigns.get(str(UUID(campaign)))
 
@@ -333,11 +359,23 @@ class ActivityAIHost:
     def from_environment(
         cls, usage_path: Path, env: Mapping[str, str] = environ
     ) -> "ActivityAIHost":
-        """The legacy nomination and defaults belong only to the original campaign."""
+        configurations = cls.configuration(usage_path, env)
+        if not configurations:
+            return cls({})
+        key = env.get("OPENAI_API_KEY", "").strip()
+        if not key or any(x in key for x in "\r\n"):
+            raise ValueError("Supply a server API key.")
+        return cls(
+            {k: ActivityAITrial(**options, key=key) for k, options in configurations.items()}
+        )
+
+    @staticmethod
+    def configuration(usage_path, env):
+        """Read native nominations and limits independently of generation credentials."""
         listed = env.get("GIRLFRAME_ACTIVITY_AI_CAMPAIGNS", "").strip()
         nominated = env.get("GIRLFRAME_ACTIVITY_AI_CAMPAIGN", "").strip()
         if not listed and not nominated:
-            return cls({})
+            return {}
         legacy = str(UUID(nominated)) if nominated else None
         eligible = {str(UUID(value.strip())) for value in listed.split(",")} if listed else set()
         if legacy:
@@ -349,9 +387,6 @@ class ActivityAIHost:
         tokens = int(env.get("GIRLFRAME_ACTIVITY_AI_OUTPUT_TOKENS", "700"))
         ModelLimits(attempts=legacy_attempts, output_tokens=tokens)
         ModelLimits(attempts=host_attempts, output_tokens=700)
-        key = env.get("OPENAI_API_KEY", "").strip()
-        if not key or any(x in key for x in "\r\n"):
-            raise ValueError("Supply a server API key.")
         facilitator = None
         models = {}
         if legacy:
@@ -371,19 +406,18 @@ class ActivityAIHost:
             budget = ActivityAIBudget(usage_path, host_attempts)
         except sqlite3.Error:
             raise ValueError("The Activity AI usage ledger could not be opened.") from None
-        return cls(
-            {
-                campaign: ActivityAITrial(
-                    campaign,
-                    facilitator if campaign == legacy else None,
-                    models["handler"] if campaign == legacy else DEFAULT_HANDLER_MODEL,
-                    key,
-                    legacy_attempts if campaign == legacy else 30,
-                    models["pilot"] if campaign == legacy else None,
-                    (models["director"] or models["handler"]) if campaign == legacy else None,
-                    tokens if campaign == legacy else 700,
-                    budget=budget,
-                )
-                for campaign in eligible
-            }
-        )
+        return {
+            campaign: dict(
+                campaign=campaign,
+                facilitator=facilitator if campaign == legacy else None,
+                handler_model=models["handler"] if campaign == legacy else DEFAULT_HANDLER_MODEL,
+                attempts=legacy_attempts if campaign == legacy else 30,
+                pilot_model=models["pilot"] if campaign == legacy else None,
+                director_model=(models["director"] or models["handler"])
+                if campaign == legacy
+                else None,
+                output_tokens=tokens if campaign == legacy else 700,
+                budget=budget,
+            )
+            for campaign in eligible
+        }
