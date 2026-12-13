@@ -874,19 +874,37 @@ def serve(
     private_beta_launch=None,
 ) -> None:
     if private_beta_launch is not None and (
-        not (discord and bound_roster and campaign_roles_only and campaign_registry
-             and campaign_bot_token and maintenance)
-        or inbox_dms or pilot_worker_enabled or pilot_worker_resolver or pilot_slots
-        or retire_legacy_commands or director or rehearsal_origin or p2_fixture or p2_shadow_readiness
-        or discord.config.allow_dm or discord.config.multi_server or discord.config.member_events
+        not (
+            discord
+            and bound_roster
+            and campaign_roles_only
+            and campaign_registry
+            and campaign_bot_token
+            and maintenance
+        )
+        or inbox_dms
+        or pilot_worker_enabled
+        or pilot_worker_resolver
+        or pilot_slots
+        or retire_legacy_commands
+        or director
+        or rehearsal_origin
+        or p2_fixture
+        or p2_shadow_readiness
+        or discord.config.allow_dm
+        or discord.config.multi_server
+        or discord.config.member_events
         or (discord.config.client_id, discord.config.guild_id)
         != (private_beta_launch.scope.app, private_beta_launch.scope.guild)
     ):
-        raise ValueError("Private beta launch requires a held single-guild Activity with inference off.")
+        raise ValueError(
+            "Private beta launch requires a held single-guild Activity with inference off."
+        )
 
     private_views = None
     if private_beta_launch is not None:
         from activity_private_beta_launch import PrivateBetaViews, ScopeError
+
         private_views = PrivateBetaViews()
 
     def guarded_work():
@@ -1571,15 +1589,26 @@ def serve(
 
         def presence_principal(self, authorization=None):
             if discord:
-                auth = self.headers.get("Authorization", "") if authorization is None else authorization
-                identity = discord.resolve(
-                    auth, fresh=True, background=self.headers.get("X-Harpy-Background") == "1"
-                ) if private_views else discord.resolve(auth)
+                auth = (
+                    self.headers.get("Authorization", "")
+                    if authorization is None
+                    else authorization
+                )
+                identity = (
+                    discord.resolve(
+                        auth, fresh=True, background=self.headers.get("X-Harpy-Background") == "1"
+                    )
+                    if private_views
+                    else discord.resolve(auth)
+                )
                 if private_views and (
                     private_beta_launch.scope.role not in identity.role_ids
                     or not private_beta_launch.binding_matches(bindings())
                 ):
-                    raise SignInError(HTTPStatus.FORBIDDEN, "This Activity view is outside the private beta roster.")
+                    raise SignInError(
+                        HTTPStatus.FORBIDDEN,
+                        "This Activity view is outside the private beta roster.",
+                    )
                 # Deployment-wide, not scoped to the selected guild/campaign.
                 return sha256(
                     f"{discord.config.client_id}:{identity.discord_id}".encode()
@@ -1589,13 +1618,24 @@ def serve(
         def private_presence_view(self, principal, *, admit=False, depart=False):
             try:
                 if admit:
-                    private_views.admit(maintenance, self.headers.get(HEADER),
-                                        self.headers.get(DISCORD_HEADER), principal)
+                    private_views.admit(
+                        maintenance,
+                        self.headers.get(HEADER),
+                        self.headers.get(DISCORD_HEADER),
+                        principal,
+                    )
                 else:
-                    private_views.refresh(maintenance, self.headers.get(HEADER),
-                                          self.headers.get(DISCORD_HEADER), principal, depart=depart)
+                    private_views.refresh(
+                        maintenance,
+                        self.headers.get(HEADER),
+                        self.headers.get(DISCORD_HEADER),
+                        principal,
+                        depart=depart,
+                    )
             except ScopeError:
-                raise SignInError(HTTPStatus.FORBIDDEN, "This Activity view is not admitted.") from None
+                raise SignInError(
+                    HTTPStatus.FORBIDDEN, "This Activity view is not admitted."
+                ) from None
 
         def track_view(self, *, provisional=False):
             if maintenance is None or (private_views and provisional):
@@ -1632,7 +1672,9 @@ def serve(
             if not private_views:
                 document = self.headers.get(HEADER)
                 if action == "heartbeat":
-                    maintenance.enter(document, principal, instance=self.headers.get(DISCORD_HEADER))
+                    maintenance.enter(
+                        document, principal, instance=self.headers.get(DISCORD_HEADER)
+                    )
                 else:
                     maintenance.refresh_view(document, principal, depart=True)
             self.send_json(HTTPStatus.OK, {"active": action == "heartbeat"})
@@ -2286,9 +2328,13 @@ def serve(
                     raise ValueError
                 if private_views:
                     try:
-                        private_views.ids(self.headers.get(HEADER), self.headers.get(DISCORD_HEADER))
+                        private_views.ids(
+                            self.headers.get(HEADER), self.headers.get(DISCORD_HEADER)
+                        )
                     except ScopeError:
-                        raise SignInError(HTTPStatus.FORBIDDEN, "This Activity view is not admitted.") from None
+                        raise SignInError(
+                            HTTPStatus.FORBIDDEN, "This Activity view is not admitted."
+                        ) from None
                 result = discord.exchange(**request)
                 if private_views:
                     principal = self.presence_principal("Bearer " + result["session"])
@@ -4465,8 +4511,12 @@ def main():
     parser.add_argument("--multi-server", action="store_true")
     parser.add_argument("--inbox-dms", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--port", type=int, default=8799)
-    parser.add_argument("--private-beta-launch", type=Path, metavar="PRIVATE_PROFILE",
-                        help="Adopt the existing guild launch command without registering commands.")
+    parser.add_argument(
+        "--private-beta-launch",
+        type=Path,
+        metavar="PRIVATE_PROFILE",
+        help="Adopt the existing guild launch command without registering commands.",
+    )
     parser.add_argument("--audit", action="store_true")
     parser.add_argument("--p2-trial", metavar="NAME")
     parser.add_argument("--rehearsal-origin", metavar="HTTPS_ORIGIN")
@@ -4588,15 +4638,29 @@ def main():
     if args.private_beta_launch is not None:
         from activity_private_beta_launch import PrivateBetaLaunch, ScopeError
 
-        if not (args.discord and args.bound_roster and not args.inbox_dms
-                and maintenance and bot_token and not args.allow_dm and not args.multi_server
-                and not args.pilot_worker and not pilot_slots and not args.audit
-                and os.environ.get("GIRLFRAME_ACTIVITY_RETIRE_LEGACY_COMMANDS") != "1"):
-            parser.error("Private beta launch requires a verified single-guild release with inference off.")
+        if not (
+            args.discord
+            and args.bound_roster
+            and not args.inbox_dms
+            and maintenance
+            and bot_token
+            and not args.allow_dm
+            and not args.multi_server
+            and not args.pilot_worker
+            and not pilot_slots
+            and not args.audit
+            and os.environ.get("GIRLFRAME_ACTIVITY_RETIRE_LEGACY_COMMANDS") != "1"
+        ):
+            parser.error(
+                "Private beta launch requires a verified single-guild release with inference off."
+            )
         try:
             private_beta_launch = PrivateBetaLaunch.load(
-                args.private_beta_launch.absolute(), runtime=RUNTIME,
-                build=os.environ["HARPY_ACTIVITY_BUILD_SHA"], config=discord.config, port=args.port,
+                args.private_beta_launch.absolute(),
+                runtime=RUNTIME,
+                build=os.environ["HARPY_ACTIVITY_BUILD_SHA"],
+                config=discord.config,
+                port=args.port,
                 default_port=parser.get_default("port"),
             )
             if not private_beta_launch.binding_matches(registered):

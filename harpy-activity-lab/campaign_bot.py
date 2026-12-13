@@ -217,8 +217,9 @@ class HandlerTransferView(discord.ui.View):
             self.stop()
 
 
-def setup_command(registry, provision, *, global_launch=None, activity_work=None,
-                  private_beta_launch=None):
+def setup_command(
+    registry, provision, *, global_launch=None, activity_work=None, private_beta_launch=None
+):
     contexts = {}
     if global_launch is not None:
         allow_dm, user_installs = global_launch
@@ -449,8 +450,12 @@ class SetupBot(discord.Client):
         self.retire_legacy = retire_legacy
         self.list_commands = list_commands
         self.tree = app_commands.CommandTree(self, fallback_to_global=private_beta_launch is None)
-        self.command = setup_command(registry, provision, activity_work=activity_work,
-                                     private_beta_launch=private_beta_launch)
+        self.command = setup_command(
+            registry,
+            provision,
+            activity_work=activity_work,
+            private_beta_launch=private_beta_launch,
+        )
         if private_beta_launch is not None:
             for command in self.command.commands:
                 if command.name != "launch":
@@ -468,7 +473,11 @@ class SetupBot(discord.Client):
         self.tree.add_command(self.discord_setup, guild=None if multi_server else self.target)
 
     def dispatch(self, event, /, *args, **kwargs):
-        if self.private_beta_launch is not None and event in ("disconnect", "guild_join", "guild_remove"):
+        if self.private_beta_launch is not None and event in (
+            "disconnect",
+            "guild_join",
+            "guild_remove",
+        ):
             self.private_beta_launch.reset(self)
         if self.membership is not None:
             # discord.py's normal member_update event requires a cached member.

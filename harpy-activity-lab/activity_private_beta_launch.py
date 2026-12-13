@@ -3,22 +3,21 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import closing
-from dataclasses import dataclass
 import hashlib
 import json
-from pathlib import Path
 import re
 import socket
 import sqlite3
 import stat
 import time
-from types import SimpleNamespace
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
 from threading import Lock
-from activity_maintenance import INSTANCE, DISCORD_INSTANCE
+from types import SimpleNamespace
 
 import discord
-
+from activity_maintenance import DISCORD_INSTANCE, INSTANCE
 
 SNOW = re.compile(r"[1-9][0-9]{16,19}")
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -83,15 +82,25 @@ class Scope:
     candidate: str
 
     def validate(self):
-        _require(all(_match(SNOW, x) for x in (
-            self.app, self.guild, self.channel, self.owner, self.role, self.command
-        )))
-        _require(len({self.app, self.guild, self.channel, self.owner, self.role, self.command}) == 6)
+        _require(
+            all(
+                _match(SNOW, x)
+                for x in (self.app, self.guild, self.channel, self.owner, self.role, self.command)
+            )
+        )
+        _require(
+            len({self.app, self.guild, self.channel, self.owner, self.role, self.command}) == 6
+        )
         _require(_match(HOST, self.host) and _match(SHA, self.candidate))
 
     def policy_identity(self):
-        return dict(app=self.app, guild=self.guild, channel=self.channel,
-                    host=self.host, candidate=self.candidate)
+        return dict(
+            app=self.app,
+            guild=self.guild,
+            channel=self.channel,
+            host=self.host,
+            candidate=self.candidate,
+        )
 
 
 @dataclass(frozen=True)
@@ -111,8 +120,14 @@ class Paths:
     def parse(cls, values):
         _require(type(values) is dict and set(values) == set(cls.__dataclass_fields__))
         _require(all(_match(BASENAME, name) for name in values.values()))
-        _require(not any(re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])",
-                                      name.split(".", 1)[0], re.IGNORECASE) for name in values.values()))
+        _require(
+            not any(
+                re.fullmatch(
+                    r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])", name.split(".", 1)[0], re.IGNORECASE
+                )
+                for name in values.values()
+            )
+        )
         _require(len({name.casefold() for name in values.values()}) == len(values))
         _require(_match(re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}"), values["run_prefix"]))
         return cls(**values)
@@ -126,9 +141,11 @@ class Reservations:
 
     def __init__(self, path: Path):
         self.path = _unredirected(path)
-        with closing(sqlite3.connect(path, timeout=.2)) as db, db:
-            db.execute("CREATE TABLE IF NOT EXISTS reservations "
-                       "(event TEXT PRIMARY KEY, window TEXT UNIQUE, t INTEGER NOT NULL)")
+        with closing(sqlite3.connect(path, timeout=0.2)) as db, db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS reservations "
+                "(event TEXT PRIMARY KEY, window TEXT UNIQUE, t INTEGER NOT NULL)"
+            )
 
     def claim(self, event, window, now):
         event = str(event)
@@ -140,13 +157,16 @@ class Reservations:
         digest = hashlib.sha256(("harpy-beta:" + event).encode()).hexdigest()
         try:
             _unredirected(self.path)
-            with closing(sqlite3.connect(self.path, timeout=.2)) as db, db:
+            with closing(sqlite3.connect(self.path, timeout=0.2)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
-                if db.execute("SELECT 1 FROM reservations WHERE t >= ? LIMIT 1",
-                              (int(now) - 8,)).fetchone():
+                if db.execute(
+                    "SELECT 1 FROM reservations WHERE t >= ? LIMIT 1", (int(now) - 8,)
+                ).fetchone():
                     return False
-                db.execute("INSERT INTO reservations(event,window,t) VALUES (?,?,?)",
-                           (digest, window, int(now)))
+                db.execute(
+                    "INSERT INTO reservations(event,window,t) VALUES (?,?,?)",
+                    (digest, window, int(now)),
+                )
         except (OSError, ScopeError, sqlite3.Error):
             return False
         return True
@@ -195,8 +215,10 @@ class PrivateBetaViews:
             for expired in [key for key, value in self.bound.items() if now - value[2] > 3600]:
                 self.bound.pop(expired)
             existing = self.bound.get(document)
-            _require((existing is not None and existing[:2] == (principal, instance))
-                     or (existing is None and len(self.bound) < 256))
+            _require(
+                (existing is not None and existing[:2] == (principal, instance))
+                or (existing is None and len(self.bound) < 256)
+            )
             gate.enter(document, principal, instance=instance)
             self.bound[document] = (principal, instance, now)
 
@@ -231,16 +253,26 @@ class PrivateBetaLaunch:
         self.reservations = Reservations(self.directory / self.paths.journal)
 
     @classmethod
-    def load(cls, document: Path, *, runtime: Path, build: str, config, port: int, default_port: int):
+    def load(
+        cls, document: Path, *, runtime: Path, build: str, config, port: int, default_port: int
+    ):
         document = _unredirected(document)
         value = _json(document)
         scope_fields = set(Scope.__dataclass_fields__)
-        _require(set(value) == scope_fields | {"deployment", "machine", "runtime", "edge", "port", "paths"})
-        _require(value["deployment"] == "private-beta"
-                 and value["machine"] == socket.gethostname().upper()
-                 and type(value["port"]) is int and value["port"] == port and 1024 < port <= 65535
-                 and port != default_port and value["runtime"] == str(_unredirected(runtime))
-                 and value["candidate"] == build)
+        _require(
+            set(value)
+            == scope_fields | {"deployment", "machine", "runtime", "edge", "port", "paths"}
+        )
+        _require(
+            value["deployment"] == "private-beta"
+            and value["machine"] == socket.gethostname().upper()
+            and type(value["port"]) is int
+            and value["port"] == port
+            and 1024 < port <= 65535
+            and port != default_port
+            and value["runtime"] == str(_unredirected(runtime))
+            and value["candidate"] == build
+        )
         _require((config.client_id, config.guild_id) == (value["app"], value["guild"]))
         _require(not (config.multi_server or config.allow_dm or config.member_events))
         scope = Scope(**{key: value[key] for key in scope_fields})
@@ -255,37 +287,55 @@ class PrivateBetaLaunch:
         matched = [row for row in rows if row.get("name") == GROUP]
         _require(len(matched) == 1)
         row = matched[0]
-        _require(str(row.get("id")) == s.command and str(row.get("application_id")) == s.app
-                 and str(row.get("guild_id")) == s.guild and row.get("type") == 1
-                 and row.get("description") == GROUP_DESCRIPTION
-                 and row.get("integration_types") in (None, [0])
-                 and row.get("contexts") in (None, [0]))
+        _require(
+            str(row.get("id")) == s.command
+            and str(row.get("application_id")) == s.app
+            and str(row.get("guild_id")) == s.guild
+            and row.get("type") == 1
+            and row.get("description") == GROUP_DESCRIPTION
+            and row.get("integration_types") in (None, [0])
+            and row.get("contexts") in (None, [0])
+        )
         options = row.get("options")
         _require(isinstance(options, list) and len(options) == 1 and type(options[0]) is dict)
         launch = options[0]
-        _require(launch.get("name") == "launch" and launch.get("type") == 1
-                 and launch.get("description") == LAUNCH_DESCRIPTION
-                 and launch.get("options", []) == [])
+        _require(
+            launch.get("name") == "launch"
+            and launch.get("type") == 1
+            and launch.get("description") == LAUNCH_DESCRIPTION
+            and launch.get("options", []) == []
+        )
 
     @staticmethod
     async def readback(s, client, info):
         """Shared boot and credential preflight check; only metadata GETs."""
-        _require(str(info.id) == s.app and info.user_integration_config is None
-                 and not getattr(info, "interactions_endpoint_url", None))
+        _require(
+            str(info.id) == s.app
+            and info.user_integration_config is None
+            and not getattr(info, "interactions_endpoint_url", None)
+        )
         async with asyncio.timeout(20):
             guilds = [str(g.id) async for g in client.fetch_guilds(limit=2)]
             _require(guilds == [s.guild])
             guild = await client.fetch_guild(int(s.guild), with_counts=False)
             channel = await client.fetch_channel(int(s.channel))
-            _require((str(guild.id), str(guild.owner_id)) == (s.guild, s.owner)
-                     and (str(channel.id), str(getattr(getattr(channel, 'guild', None), 'id', None)))
-                     == (s.channel, s.guild) and channel.type is discord.ChannelType.text)
+            _require(
+                (str(guild.id), str(guild.owner_id)) == (s.guild, s.owner)
+                and (str(channel.id), str(getattr(getattr(channel, "guild", None), "id", None)))
+                == (s.channel, s.guild)
+                and channel.type is discord.ChannelType.text
+            )
             role = [r for r in await guild.fetch_roles() if str(r.id) == s.role]
             _require(len(role) == 1 and role[0].permissions.value == 0)
             owner = await guild.fetch_member(int(s.owner))
-            _require(str(owner.id) == s.owner and not owner.bot
-                     and any(str(r.id) == s.role for r in owner.roles))
-            PrivateBetaLaunch._check_registration(s, await client.http.get_guild_commands(int(s.app), int(s.guild)))
+            _require(
+                str(owner.id) == s.owner
+                and not owner.bot
+                and any(str(r.id) == s.role for r in owner.roles)
+            )
+            PrivateBetaLaunch._check_registration(
+                s, await client.http.get_guild_commands(int(s.app), int(s.guild))
+            )
 
     async def adopt(self, client, info):
         """Qualify installed metadata with GETs only and do not sync the tree."""
@@ -299,22 +349,35 @@ class PrivateBetaLaunch:
             s = self.scope
             a = _json(self.directory / self.paths.permit)
             identity = s.policy_identity()
-            _require(set(a) == identity.keys() | {
-                "mode", "folder", "nonce", "https_and_scope_verified", "private_app_enabled"
-            })
-            _require(all(a.get(k) == v for k, v in identity.items())
-                     and a["mode"] == "validation" and self.paths.matches_run(a["folder"])
-                     and _match(NONCE, a["nonce"]) and a["https_and_scope_verified"] is True
-                     and a["private_app_enabled"] is True)
+            _require(
+                set(a)
+                == identity.keys()
+                | {"mode", "folder", "nonce", "https_and_scope_verified", "private_app_enabled"}
+            )
+            _require(
+                all(a.get(k) == v for k, v in identity.items())
+                and a["mode"] == "validation"
+                and self.paths.matches_run(a["folder"])
+                and _match(NONCE, a["nonce"])
+                and a["https_and_scope_verified"] is True
+                and a["private_app_enabled"] is True
+            )
             run = _unredirected(self.edge / a["folder"])
             lock = _unredirected(self.edge / self.paths.edge_lock)
-            _require(lock.is_file() and not (run / self.paths.closed).exists()
-                     and not (run / self.paths.stop).exists())
+            _require(
+                lock.is_file()
+                and not (run / self.paths.closed).exists()
+                and not (run / self.paths.stop).exists()
+            )
             private = _json(run / self.paths.private_ready)
             ready = run / self.paths.public_ready
             identity = {"Host": s.host, "Candidate": s.candidate}
-            _require(private.get("Host") == s.host and private.get("Candidate") == s.candidate
-                     and private.get("RunNonce") == a["nonce"] and _json(ready) == identity)
+            _require(
+                private.get("Host") == s.host
+                and private.get("Candidate") == s.candidate
+                and private.get("RunNonce") == a["nonce"]
+                and _json(ready) == identity
+            )
             born = ready.stat().st_mtime
             # The bridge begins a monotonic cap before it creates this receipt.
             _require(0 <= self.clock() - born < WINDOW_SECONDS)
@@ -328,16 +391,27 @@ class PrivateBetaLaunch:
         data = interaction.data
         role = member.get_role(int(s.role)) if isinstance(member, discord.Member) else None
         return bool(
-            self.client is not None and interaction.client is self.client
+            self.client is not None
+            and interaction.client is self.client
             and [str(g.id) for g in self.client.guilds] == [s.guild]
             and interaction.type is discord.InteractionType.application_command
-            and (str(interaction.application_id), str(interaction.guild_id), str(interaction.channel_id))
+            and (
+                str(interaction.application_id),
+                str(interaction.guild_id),
+                str(interaction.channel_id),
+            )
             == (s.app, s.guild, s.channel)
-            and isinstance(member, discord.Member) and str(member.id) == s.owner and not member.bot
-            and role is not None and role.permissions.value == 0
-            and type(data) is dict and str(data.get("id")) == s.command
-            and data.get("name") == GROUP and data.get("type") == 1
-            and data.get("options") in (
+            and isinstance(member, discord.Member)
+            and str(member.id) == s.owner
+            and not member.bot
+            and role is not None
+            and role.permissions.value == 0
+            and type(data) is dict
+            and str(data.get("id")) == s.command
+            and data.get("name") == GROUP
+            and data.get("type") == 1
+            and data.get("options")
+            in (
                 [{"name": "launch", "type": 1}],
                 [{"name": "launch", "type": 1, "options": []}],
             )
@@ -346,8 +420,10 @@ class PrivateBetaLaunch:
     def binding_matches(self, bindings):
         s = self.scope
         return len(bindings) == 1 and (
-            bindings[0].application_id, bindings[0].guild_id,
-            bindings[0].channel_id, bindings[0].role_id
+            bindings[0].application_id,
+            bindings[0].guild_id,
+            bindings[0].channel_id,
+            bindings[0].role_id,
         ) == (s.app, s.guild, s.channel, s.role)
 
     async def forward(self, interaction, registry, native_launch):
@@ -359,20 +435,25 @@ class PrivateBetaLaunch:
             if lease is None:
                 return
             try:
-                bindings = await asyncio.wait_for(asyncio.to_thread(
-                    registry.bindings, self.scope.app, self.scope.guild
-                ), timeout=1)
+                bindings = await asyncio.wait_for(
+                    asyncio.to_thread(registry.bindings, self.scope.app, self.scope.guild),
+                    timeout=1,
+                )
             except (TimeoutError, sqlite3.Error, OSError):
                 return
+
             def current():
                 return self.interaction_matches(interaction) and self.permit() == lease
+
             if not self.binding_matches(bindings) or not current():
                 return
             if not self.reservations.claim(interaction.id, lease, self.clock()):
                 return
             proxy = SimpleNamespace(
-                user=interaction.user, guild_id=interaction.guild_id,
-                channel_id=interaction.channel_id, application_id=interaction.application_id,
+                user=interaction.user,
+                guild_id=interaction.guild_id,
+                channel_id=interaction.channel_id,
+                application_id=interaction.application_id,
                 response=LaunchOnlyResponse(interaction.response, current),
             )
             # A transport error/uncertain ACK leaves the reservation spent.
