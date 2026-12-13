@@ -217,7 +217,8 @@ class HandlerTransferView(discord.ui.View):
             self.stop()
 
 
-def setup_command(registry, provision, *, global_launch=None, activity_work=None):
+def setup_command(registry, provision, *, global_launch=None, activity_work=None,
+                  private_beta_launch=None):
     contexts = {}
     if global_launch is not None:
         allow_dm, user_installs = global_launch
@@ -333,8 +334,7 @@ def setup_command(registry, provision, *, global_launch=None, activity_work=None
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
-    @group.command(name="launch", description="Open the campaign bound to this channel")
-    async def launch(interaction: discord.Interaction):
+    async def launch_bound(interaction):
         member = interaction.user
         if interaction.guild_id is None and global_launch is not None and global_launch[0]:
             # Private launch has no guild; OAuth verifies each campaign before displaying it.
@@ -378,6 +378,13 @@ def setup_command(registry, provision, *, global_launch=None, activity_work=None
             return
         await launch_activity(interaction, activity_work)
 
+    @group.command(name="launch", description="Open the campaign bound to this channel")
+    async def launch(interaction: discord.Interaction):
+        if private_beta_launch is None:
+            await launch_bound(interaction)
+        else:
+            await private_beta_launch.forward(interaction, registry, launch_bound)
+
     return group
 
 
@@ -414,7 +421,15 @@ class SetupBot(discord.Client):
         multi_server=False,
         activity_work=None,
         membership=None,
+        private_beta_launch=None,
     ):
+        if private_beta_launch is not None:
+            scope = private_beta_launch.scope
+            if (str(application_id), str(guild_id)) != (scope.app, scope.guild) or (
+                allow_dm or retire_legacy or list_commands or multi_server or membership
+            ):
+                raise RuntimeError("Private Activity command scope did not qualify.")
+        self.private_beta_launch = private_beta_launch
         super().__init__(
             intents=discord.Intents(guilds=True, members=membership is not None),
             application_id=application_id,
@@ -433,8 +448,15 @@ class SetupBot(discord.Client):
         self.allow_dm = allow_dm
         self.retire_legacy = retire_legacy
         self.list_commands = list_commands
-        self.tree = app_commands.CommandTree(self)
-        self.command = setup_command(registry, provision, activity_work=activity_work)
+        self.tree = app_commands.CommandTree(self, fallback_to_global=private_beta_launch is None)
+        self.command = setup_command(registry, provision, activity_work=activity_work,
+                                     private_beta_launch=private_beta_launch)
+        if private_beta_launch is not None:
+            for command in self.command.commands:
+                if command.name != "launch":
+                    self.command.remove_command(command.name)
+            self.tree.add_command(self.command, guild=self.target)
+            return
         self.discord_setup = discord_setup_command(
             registry,
             self.activity_id,
@@ -446,6 +468,8 @@ class SetupBot(discord.Client):
         self.tree.add_command(self.discord_setup, guild=None if multi_server else self.target)
 
     def dispatch(self, event, /, *args, **kwargs):
+        if self.private_beta_launch is not None and event in ("disconnect", "guild_join", "guild_remove"):
+            self.private_beta_launch.reset(self)
         if self.membership is not None:
             # discord.py's normal member_update event requires a cached member.
             # Use the raw event for invalidation without loading a server roster.
@@ -480,6 +504,9 @@ class SetupBot(discord.Client):
         info = await self.application_info()
         if info.id != self.activity_id:
             raise RuntimeError("The bot token belongs to a different Discord application.")
+        if self.private_beta_launch is not None:
+            await self.private_beta_launch.adopt(self, info)
+            return
         if self.list_commands:
             from girlframe.discord_adapter.command_surface import is_retired_guild_slash
 
@@ -546,7 +573,22 @@ class SetupBot(discord.Client):
                 if removed:
                     logger.warning("Retired legacy guild commands: %s", ", ".join(removed))
 
+    async def _private_readback_after_reconnect(self):
+        if self.private_beta_launch is not None and self.private_beta_launch.client is not self:
+            try:
+                await self.private_beta_launch.adopt(self, await self.application_info())
+            except (discord.DiscordException, ClientError, OSError, RuntimeError, TimeoutError):
+                await self.close()
+
+    async def on_resumed(self):
+        await self._private_readback_after_reconnect()
+
     async def on_ready(self):
+        await self._private_readback_after_reconnect()
+        if self.private_beta_launch is not None:
+            if self.private_beta_launch.client is self:
+                logger.info("Private Activity command adopted; launches require a verified permit.")
+            return
         logger.warning("Private Activity command listener connected.")
         print(
             "Campaign setup is connected. Run /activity-campaign launch in the bound channel.",
@@ -567,7 +609,12 @@ def serve_commands(
     scan_interactions=None,
     activity_work=None,
     membership=None,
+    private_beta_launch=None,
 ):
+    if private_beta_launch is not None and (
+        inbox_notices is not None or membership is not None or not token
+    ):
+        raise RuntimeError("Private Activity command scope did not qualify.")
     stopping = Future()
 
     async def listen():
@@ -585,6 +632,7 @@ def serve_commands(
                     **({"activity_work": activity_work} if activity_work else {}),
                     **({"multi_server": True} if config.multi_server else {}),
                     **({"membership": observer} if observer else {}),
+                    **({"private_beta_launch": private_beta_launch} if private_beta_launch else {}),
                 ) as bot:
                     gateway = asyncio.create_task(bot.start(token))
                     workers = []
