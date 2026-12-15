@@ -868,6 +868,8 @@ def serve(
     p2_shadow_readiness=False,
     maintenance: Gate | None = None,
     participant_lookup=None,
+    pilot_worker_enabled=False,
+    pilot_worker_resolver=None,
 ) -> None:
     def guarded_work():
         return maintenance.work(defer=True) if maintenance else nullcontext(True)
@@ -4319,6 +4321,27 @@ def serve(
             )
         try:
             with commands:
+                if pilot_worker_enabled:
+                    if pilot_worker_resolver is None:
+                        logging.getLogger(__name__).warning(
+                            "Activity Pilot worker remains off: no qualified Pilot chooser."
+                        )
+                    else:
+                        from activity_pilot_worker import start_pilot_worker
+
+                        def pilot_runtimes():
+                            with runtime_lock:
+                                active = {
+                                    value.service.store.campaign_id: value
+                                    for value in runtimes.values()
+                                }
+                                if default is not None:
+                                    active.setdefault(default.service.store.campaign_id, default)
+                                return tuple(active.values())
+
+                        workers.append(
+                            start_pilot_worker(pilot_runtimes, pilot_worker_resolver, guarded_work)
+                        )
                 server.serve_forever()
         finally:
             if presence_stop:
@@ -4352,6 +4375,11 @@ if __name__ == "__main__":
     parser.add_argument("--stop-on-input-close", action="store_true")
     parser.add_argument("--p2-fixture", action="store_true")
     parser.add_argument("--p2-shadow-readiness", action="store_true")
+    parser.add_argument(
+        "--pilot-worker",
+        action="store_true",
+        help="Enable only with a qualified server-side Activity Pilot chooser",
+    )
     parser.add_argument("--verify-restored-runtime", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.verify_restored_runtime is not None:
@@ -4493,6 +4521,7 @@ if __name__ == "__main__":
             inbox_dms=args.inbox_dms,
             p2_fixture=args.p2_fixture,
             p2_shadow_readiness=args.p2_shadow_readiness,
+            pilot_worker_enabled=args.pilot_worker,
             campaign_bot_token=bot_token,
             maintenance=maintenance,
             retire_legacy_commands=os.environ.get("GIRLFRAME_ACTIVITY_RETIRE_LEGACY_COMMANDS")

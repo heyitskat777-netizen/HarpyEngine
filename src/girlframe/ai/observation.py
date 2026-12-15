@@ -40,6 +40,10 @@ class AppendSceneInput(Contract):
     source_id: str | None = Field(default=None, min_length=1, max_length=100)
     expected_source_revision: int = Field(default=0, ge=0)
     covers_turn: SceneTurn | None = Field(default=None, exclude_if=lambda value: value is None)
+    reserve_point_for: ActorRef | None = Field(default=None, exclude_if=lambda x: x is None)
+    point_answer: Literal["accept", "refuse"] | None = Field(
+        default=None, exclude_if=lambda x: x is None
+    )
 
     @model_validator(mode="after")
     def edit_revision(self) -> "AppendSceneInput":
@@ -47,6 +51,17 @@ class AppendSceneInput(Contract):
             raise ValueError("An edit requires its actual source and expected source revision")
         if self.source_id is not None and self.classification != "ic":
             raise ValueError("Classification changes require a future redaction workflow")
+        if self.reserve_point_for is not None and (
+            self.classification != "ic"
+            or self.speaker != "pilot"
+            or self.fictional_channel != "comms"
+            or self.covers_turn is not None
+        ):
+            raise ValueError("Ask a human Pilot to take point through authored in-character comms.")
+        if self.point_answer is not None and (
+            self.covers_turn is None or self.source_id is not None
+        ):
+            raise ValueError("Answer the exact human decision in a new owned reply.")
         if self.covers_turn and (
             self.classification != "ic"
             or self.speaker != "pilot"
