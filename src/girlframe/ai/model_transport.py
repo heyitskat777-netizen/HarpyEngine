@@ -86,11 +86,24 @@ class ModelLimits:
 class OpenAIResponses:
     """One configured client, with a process-local cap shared by its adapters."""
 
-    def __init__(self, *, model: str, api_key: str, limits: ModelLimits, post: Post = _https_post):
+    def __init__(
+        self,
+        *,
+        model: str,
+        api_key: str,
+        limits: ModelLimits,
+        post: Post = _https_post,
+        project: str | None = None,
+        service_tier: Literal["default"] | None = None,
+        require_exact_model: bool = False,
+    ):
         if not model.strip() or not api_key.strip() or any(x in api_key for x in "\r\n"):
             raise ValueError("Supply a model and a server-side credential.")
         self.model, self.limits = model, limits
         self._api_key, self._post = api_key, post
+        self._project = project
+        self._service_tier = service_tier
+        self._require_exact_model = require_exact_model
         self._attempts = 0
         self._input_tokens = self._output_tokens = self._known_usage_calls = 0
         self._last_status: CallStatus = "unused"
@@ -131,6 +144,7 @@ class OpenAIResponses:
             {
                 "model": self.model,
                 "store": False,
+                **({"service_tier": self._service_tier} if self._service_tier else {}),
                 "max_output_tokens": self.limits.output_tokens,
                 "text": {"format": {"type": "json_object"}},
                 "input": [
@@ -163,6 +177,7 @@ class OpenAIResponses:
             headers={
                 "Authorization": "Bearer " + self._api_key,
                 "Content-Type": "application/json",
+                **({"OpenAI-Project": self._project} if self._project else {}),
             },
         )
         # A timeout may still count with the provider. Reserve before sending.
@@ -192,6 +207,10 @@ class OpenAIResponses:
                 if response["status"] == "incomplete":
                     status = "incomplete"
                 raise ValueError("Incomplete response.")
+            if (self._require_exact_model and response.get("model") != self.model) or (
+                self._service_tier and response.get("service_tier") != self._service_tier
+            ):
+                raise ValueError("Unapproved model or service tier.")
             messages = [item for item in response["output"] if item["type"] == "message"]
             if len(messages) != 1 or messages[0]["role"] != "assistant":
                 raise ValueError("Missing assistant message.")

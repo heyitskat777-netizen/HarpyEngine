@@ -771,6 +771,7 @@ class ActivityCampaign:
     presence: dict[str, float] = field(default_factory=dict)
     discord_names: dict[str, str] = field(default_factory=dict)
     reviewed_director: P2Scene | None = None
+    pilot_comms: object | None = None
     ai_trial: ActivityAITrial | None = None
     managed: bool = False
     work_lock: RLock = field(default_factory=RLock)
@@ -870,6 +871,7 @@ def serve(
     participant_lookup=None,
     pilot_worker_enabled=False,
     pilot_worker_resolver=None,
+    live_sol_pilots=None,
 ) -> None:
     def guarded_work():
         return maintenance.work(defer=True) if maintenance else nullcontext(True)
@@ -1119,7 +1121,9 @@ def serve(
                 file=sys.stderr,
             )
 
-    def bind_ai(campaign):
+    def bind_ai(campaign, binding):
+        if live_sol_pilots is not None:
+            live_sol_pilots.attach(campaign, binding, SCENE)
         campaign.ai_trial = ai_host.for_campaign(campaign.service.store.campaign_id)
         if campaign.ai_trial:
             campaign.reviewed_director = campaign.ai_trial.adapter(
@@ -1170,7 +1174,7 @@ def serve(
                 default.managed = True
                 if scene_updates:
                     scene_updates.attach(default.setup)
-                bind_ai(default)
+                bind_ai(default, binding)
                 runtimes[binding.id] = default
     workers = []
     shutting_down = False
@@ -1410,7 +1414,7 @@ def serve(
                     from director_trial import campaign_training
 
                     runtime.training = campaign_training(managed, gm)
-                bind_ai(runtime)
+                bind_ai(runtime, binding)
                 runtime.worker = players.scene_plays.start_worker(
                     work_lock=runtime.work_lock, activity_work=guarded_work
                 )
@@ -3124,6 +3128,8 @@ def serve(
                             pilot_mode=pilot_mode,
                             acting_handler=acting_handler,
                         )
+                    if campaign.pilot_comms is not None:
+                        transcript = campaign.pilot_comms.transcript(viewer, match[1], transcript)
                     self.send_json(HTTPStatus.OK, transcript)
                 except SignInError as error:
                     self.send_json(error.status, {"error": str(error)})
@@ -3992,7 +3998,13 @@ def serve(
                     return
                 handler_steps.update(handler_plays | {"/api/player-setup/handler-punishment"})
             if campaign.managed:
-                handler_steps.update(("/api/player-setup/room-post", "/api/player-setup/room-end"))
+                handler_steps.update(
+                    (
+                        "/api/player-setup/room-post",
+                        "/api/player-setup/room-end",
+                        "/api/player-setup/pilot-comms-settings",
+                    )
+                )
             battle = BATTLEFIELD_ROUTE.fullmatch(path) if battlefield else None
             native = isinstance(battlefield, PrivateBattlefield)
             pilot_mode = self.in_pilot_workspace(request_path, setup, session[1])
@@ -4108,6 +4120,25 @@ def serve(
                                     "fictional_channel": data["fictional_channel"],
                                 },
                             )
+                        elif step == "pilot-comms-settings" and campaign.pilot_comms is not None:
+                            receipt = campaign.pilot_comms.configure(session[1], key, data)
+                        elif step == "room-post" and data.get("pilot_comms") is True:
+                            if (
+                                campaign.pilot_comms is None
+                                or data.keys()
+                                != {"target", "text", "pilot_comms", "scene_revision"}
+                                or not isinstance(data["target"], str)
+                                or not isinstance(data["text"], str)
+                                or type(data["scene_revision"]) is not int
+                            ):
+                                raise ValueError
+                            receipt = campaign.pilot_comms.post(
+                                session[1],
+                                key,
+                                data["target"],
+                                data["text"].strip(),
+                                data["scene_revision"],
+                            ).model_dump(mode="json")
                         elif (
                             campaign.managed
                             and step == "creation-choice"
@@ -4382,6 +4413,7 @@ if __name__ == "__main__":
     )
     parser.add_argument("--verify-restored-runtime", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    pilot_key = os.environ.pop("HARPY_ACTIVITY_LIVE_SOL_API_KEY", "")
     if args.verify_restored_runtime is not None:
         from activity_release import verify_install
 
@@ -4507,6 +4539,18 @@ if __name__ == "__main__":
         if service:
             databases.add(service.store.policy.sandbox / "missions.sqlite3")
         verify_activity_schemas(databases)
+    live_sol_pilots = None
+    if args.pilot_worker and maintenance and args.bound_roster and not args.audit:
+        from activity_live_sol import LiveSolPilots
+
+        try:
+            live_sol_pilots = LiveSolPilots.from_environment(
+                os.environ | {"HARPY_ACTIVITY_LIVE_SOL_API_KEY": pilot_key}, RUNTIME
+            )
+        except (ValueError, OSError, sqlite3.Error):
+            logging.getLogger(__name__).warning(
+                "Live Activity Pilot Sol enrollment is unavailable."
+            )
     if args.audit:
         print(json.dumps(audit(service)))
     else:
@@ -4522,6 +4566,8 @@ if __name__ == "__main__":
             p2_fixture=args.p2_fixture,
             p2_shadow_readiness=args.p2_shadow_readiness,
             pilot_worker_enabled=args.pilot_worker,
+            pilot_worker_resolver=live_sol_pilots,
+            live_sol_pilots=live_sol_pilots,
             campaign_bot_token=bot_token,
             maintenance=maintenance,
             retire_legacy_commands=os.environ.get("GIRLFRAME_ACTIVITY_RETIRE_LEGACY_COMMANDS")

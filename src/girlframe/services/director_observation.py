@@ -41,6 +41,8 @@ def _digest(value: Any) -> str:
 
 
 class DirectorObservationService:
+    reviewed_scope = "reviewed_activity_trial"
+
     def __init__(
         self,
         store: OnboardingStore,
@@ -238,7 +240,7 @@ class DirectorObservationService:
     def _consented(
         self, c: Connection, scene: dict[str, Any], state: SceneObservationState
     ) -> bool:
-        if self.reviewed_activity_trial and state.policy.scope != "reviewed_activity_trial":
+        if self.reviewed_activity_trial and state.policy.scope != self.reviewed_scope:
             return False
         attendance = self._attendance_consent(c, scene)
         if self.activity_shadow or state.activity_epoch is not None:
@@ -255,16 +257,7 @@ class DirectorObservationService:
             ):
                 return False
         people = {str(x) for x in scene["participants"]}
-        required = people
-        bot = self.store.policy.application_id
-        if (
-            self.reviewed_activity_trial
-            and str(bot) in people
-            and HandlerService(self.store).current(c)[1].handler_id == bot
-            and load_state(c, self.store.campaign_id).handler == bot
-        ):
-            # The service account stays in the audience but cannot give human consent.
-            required = people - {str(bot)}
+        required = self._required_consenters(c, people)
         active = set(
             c.scalars(
                 sa.select(t.members.c.user_id).where(
@@ -280,6 +273,17 @@ class DirectorObservationService:
             else all(state.consents.get(uid) == state.policy_revision for uid in required)
         )
         return bool(required) and people == active and consented and state.policy_revision > 0
+
+    def _required_consenters(self, c: Connection, people: set[str]) -> set[str]:
+        bot = self.store.policy.application_id
+        if (
+            self.reviewed_activity_trial
+            and str(bot) in people
+            and HandlerService(self.store).current(c)[1].handler_id == bot
+            and load_state(c, self.store.campaign_id).handler == bot
+        ):
+            return people - {str(bot)}
+        return people
 
     def _authorize_input(
         self, c: Connection, viewer: GuildViewer, scene_id: str, speaker: str
@@ -320,6 +324,17 @@ class DirectorObservationService:
             raise WorkflowError("ACTOR_UNAVAILABLE: use your actual current scene role.") from None
         return scene, state, ref
 
+    def _policy_for_scene(self, policy: ObservationPolicy) -> ObservationPolicy:
+        if self.reviewed_activity_trial:
+            return ObservationPolicy(
+                mode=policy.mode,
+                scope="reviewed_activity_trial",
+                retention_ref="reviewed-activity-trial-v1",
+            )
+        if policy.scope != "synthetic_only" or policy.retention_ref != "synthetic-fixture-v1":
+            raise WorkflowError("OBSERVATION_SCOPE: use the configured server mode.")
+        return policy
+
     def configure_scene(
         self,
         viewer: GuildViewer,
@@ -330,14 +345,7 @@ class DirectorObservationService:
     ) -> dict[str, Any]:
         """Configure the server's observation mode and refresh everyone's notice."""
         self._scope()
-        if self.reviewed_activity_trial:
-            policy = ObservationPolicy(
-                mode=policy.mode,
-                scope="reviewed_activity_trial",
-                retention_ref="reviewed-activity-trial-v1",
-            )
-        elif policy.scope != "synthetic_only" or policy.retention_ref != "synthetic-fixture-v1":
-            raise WorkflowError("OBSERVATION_SCOPE: use the configured server mode.")
+        policy = self._policy_for_scene(policy)
         policy = ObservationPolicy.model_validate_json(policy.model_dump_json())
 
         def authorize(c: Connection) -> None:
@@ -348,8 +356,18 @@ class DirectorObservationService:
             state = self._state(c, scene_id)
             if state.policy_revision != expected_policy_revision:
                 raise WorkflowError("STALE_POLICY: refresh observation settings.")
+            if (
+                state.policy_revision
+                and state.policy.scope != policy.scope
+                and "live_activity_pilots" in (state.policy.scope, policy.scope)
+            ):
+                raise WorkflowError(
+                    "OBSERVATION_SCOPE: retain the existing scene's consent policy."
+                )
             activity = {}
             consents: dict[str, int] = {}
+            if policy.scope == "live_activity_pilots":
+                consents = {uid: value for uid, value in state.consents.items() if value == 0}
             if self.activity_shadow or state.activity_epoch is not None:
                 campaign_policy = self._activity_policy(c)
                 if not self.activity_shadow or not campaign_policy["enabled"]:
@@ -425,6 +443,8 @@ class DirectorObservationService:
             state = self._state(c, scene_id)
             if state.policy_revision != expected_policy_revision or not state.policy_revision:
                 raise WorkflowError("STALE_POLICY: review the current observation notice.")
+            if self.reviewed_activity_trial and state.policy.scope != self.reviewed_scope:
+                raise WorkflowError("OBSERVATION_SCOPE: use the original scene consent controls.")
             if type(consent) is not bool:
                 raise WorkflowError("INVALID_CONSENT: choose an explicit boolean decision.")
             activity = {}

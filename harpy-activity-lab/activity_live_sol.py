@@ -1,0 +1,312 @@
+"""Production Sol chooser for the existing native Activity Pilot worker."""
+
+import re
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Literal
+from uuid import UUID
+
+import sqlalchemy as sa
+from activity_ai_budget import ActivityAIBudget
+from activity_ai_trial import ReviewedResponses
+from activity_pilot_worker import Menu, PilotBinding, Selection
+from p2_scene import ReviewedActivityObservation, activity_review_viewer
+from pydantic import Field
+
+from girlframe.ai.contracts import Contract
+from girlframe.ai.model_transport import ModelLimits, OpenAIResponses, Post
+from girlframe.ai.observation import AppendSceneInput, ObservationPolicy
+from girlframe.database import tables as t
+from girlframe.engine.ai_pilot_intake import is_ai_pilot_id
+from girlframe.services.confirmed_ai_pilots import native_ai_portrayals
+from girlframe.services.director_context import DirectorContextService
+from girlframe.services.director_session import DirectorSessionService
+from girlframe.services.m2_state import load_state
+from girlframe.services.onboarding import WorkflowError
+
+CAMPAIGN = "The Cost of Victory"
+MODEL = "gpt-6.2-sol"
+ENV = "HARPY_ACTIVITY_LIVE_SOL_"
+INSTRUCTIONS = (
+    "Portray only the assigned AI Pilot in a fictional tabletop session. Choose only an action "
+    "listed in choices. WAIT if it is unclear whether to act. For SAY, write only a short "
+    "in-character line to the speaker, using only the provided comms and voice. Do not invent "
+    "facts, outcomes, player choices, other characters' speech, or off-screen knowledge. "
+    "For ASK, use exactly the requested number of distinct listed questions. "
+    "For all other decisions leave text and questions empty."
+)
+
+
+class PilotDecision(Contract):
+    choice: Literal["WAIT", "SAY", "SENSORS", "PASS", "ASK"]
+    text: str = Field(default="", max_length=240)
+    questions: tuple[str, ...] = ()
+
+
+def choose(client: OpenAIResponses, menu: Menu) -> Selection:
+    packet: dict[str, object] = {
+        "stage": menu.stage,
+        "heard": menu.heard,
+        "choices": menu.choices,
+    }
+    if menu.voice:
+        packet["voice"] = menu.voice
+    if menu.questions:
+        packet.update(questions=menu.questions, count=menu.count)
+    result = client.generate(INSTRUCTIONS, packet, PilotDecision)
+    return Selection(scope_key=menu.scope_key, **result.model_dump())
+
+
+class PilotObservation(ReviewedActivityObservation):
+    reviewed_scope = "live_activity_pilots"
+
+    def _activity_event(self, *, reviewed=False):
+        return "activity.live_pilots_policy"
+
+    def _policy_for_scene(self, policy):
+        return ObservationPolicy(
+            mode=policy.mode, scope=self.reviewed_scope, retention_ref="live-activity-pilots-v1"
+        )
+
+    def _required_consenters(self, c, people):
+        owned_by_engine = {
+            actor.entity
+            for actor, proof in native_ai_portrayals(c, self.store).items()
+            if proof.controller is None
+        }
+        return super()._required_consenters(c, people) - owned_by_engine
+
+
+class PilotComms:
+    """Use only native, explicitly consented Pilot comms in the ordinary room composer."""
+
+    def __init__(
+        self, context: DirectorContextService, setup, relay_channel: int, pilot: int | None
+    ):
+        self.context, self.setup, self.relay_channel = context, setup, relay_channel
+        self.observer = context.observations
+        self.session = DirectorSessionService(context)
+        self.pilot = pilot
+
+    def roster(self, c):
+        return tuple(
+            actor
+            for actor, proof in native_ai_portrayals(c, self.context.store).items()
+            if proof.controller is None and (self.pilot is None or int(actor.entity) == self.pilot)
+        )
+
+    def scene(self, c, viewer, room):
+        if self.setup.records.introduction_source(room):
+            raise WorkflowError("Pilot comms require an ordinary scene.")
+        channel = (
+            self.relay_channel if room == "relay" else self.setup.records.play_room(viewer, room)[1]
+        )
+        if channel is None:
+            raise WorkflowError("Pilot comms require a bound scene.")
+        scene = self.setup.game.scene(c, channel, check_slot=False)
+        return self.observer._scene(c, scene["id"], viewer, participant_only=True)
+
+    def settings(self, c, viewer, row):
+        observer = self.observer
+        state = observer._state(c, row["id"])
+        policy = observer._activity_policy(c)
+        own_policy = state.policy.scope == observer.reviewed_scope
+        original_policy = state.policy_revision and not own_policy
+        if original_policy:
+            raise WorkflowError("This scene has its own observation policy.")
+        current = (
+            policy["enabled"]
+            and own_policy
+            and state.policy.mode == "shadow"
+            and state.activity_epoch == policy["revision"]
+            and state.activity_audience == tuple(sorted(row["participants"]))
+        )
+        reviewer = activity_review_viewer(observer, c, viewer)
+        return {
+            "manage": reviewer.activity_review,
+            "configured": current,
+            "running": policy["enabled"],
+            "campaign_revision": policy["revision"],
+            "revision": state.policy_revision,
+            "consent": state.consents.get(str(viewer.user_id)) == state.policy_revision,
+            "ready": bool(
+                current
+                and any(int(actor.entity) in row["participants"] for actor in self.roster(c))
+                and observer._consented(c, row, state)
+            ),
+        }
+
+    def configure(self, viewer, key, data):
+        if data.keys() != {"target", "action", "revision"} or (
+            not isinstance(data["target"], str) or type(data["revision"]) is not int
+        ):
+            raise ValueError
+        observer = self.observer
+        with self.context.store.engine.connect() as c:
+            row = self.scene(c, viewer, data["target"])
+            self.settings(c, viewer, row)
+            reviewer = activity_review_viewer(observer, c, viewer)
+        revision = data["revision"]
+        action = data["action"]
+        if action in ("enable", "prepare", "off"):
+            if not reviewer.activity_review:
+                raise WorkflowError("Only the campaign facilitator can manage Pilot comms.")
+            if action != "prepare":
+                return observer.configure_activity(reviewer, key, revision, action == "enable")
+            return observer.configure_scene(
+                reviewer, key, row["id"], revision, ObservationPolicy(mode="shadow")
+            )
+        if action in ("consent", "withdraw"):
+            return observer.set_consent(
+                viewer, key, row["id"], revision, consent=action == "consent"
+            )
+        raise ValueError
+
+    def post(self, viewer, key, room, text, revision):
+        with self.context.store.engine.connect() as c:
+            row = self.scene(c, viewer, room)
+            if not self.settings(c, viewer, row)["ready"]:
+                raise WorkflowError(
+                    "Pilot comms require current participant consent and an AI Pilot."
+                )
+        command = AppendSceneInput(
+            command_key=key,
+            expected_scene_revision=revision,
+            speaker="pilot",
+            text=text,
+            fictional_channel="comms",
+        )
+        return self.context.observations.append_scene_input(viewer, row["id"], command)
+
+    def transcript(self, viewer, room, transcript):
+        if transcript.get("archived_at") is not None:
+            return transcript
+        try:
+            with self.context.store.engine.connect() as c:
+                row = self.scene(c, viewer, room)
+                settings = self.settings(c, viewer, row)
+                transcript = transcript | {"pilot_settings": settings}
+                if not settings["ready"]:
+                    return transcript
+                state = load_state(c, self.context.store.campaign_id)
+            timeline = self.session.timeline(viewer, row["id"])
+        except WorkflowError:
+            return transcript
+        entries = list(transcript["entries"])
+        for entry in timeline["entries"]:
+            actor = entry["actor"]
+            if actor["kind"] != "pilot" or not (
+                entry.get("channel") == "comms"
+                or entry["id"].startswith("npc-delivery:activity-pilot:")
+            ):
+                continue
+            sheet = state.sheets.get(actor["entity"])
+            entries.append(
+                {
+                    "id": entry["id"],
+                    "callsign": (
+                        sheet.callsign
+                        if sheet and sheet.character_id == actor["incarnation"]
+                        else "Pilot"
+                    ),
+                    "body": entry["text"],
+                    "created": entry["created"],
+                }
+            )
+        entries.sort(key=lambda entry: entry["created"])
+        return transcript | {"entries": entries[-75:], "pilot_comms": timeline["revision"]}
+
+
+class LiveSolPilots:
+    """A server-only opt-in for one existing channel-bound campaign."""
+
+    def __init__(self, campaign: str, pilot: int | None, client: OpenAIResponses):
+        self.campaign = campaign
+        self.pilot = pilot
+        self.client = client
+
+    @classmethod
+    def from_environment(
+        cls, env: Mapping[str, str], runtime: Path, *, post: Post | None = None
+    ) -> "LiveSolPilots | None":
+        if all(ENV + suffix not in env for suffix in ("CAMPAIGN", "PROJECT", "PILOTS")):
+            return None
+        campaign = str(UUID(env.get(ENV + "CAMPAIGN", "")))
+        project = env.get(ENV + "PROJECT", "")
+        pilot = env.get(ENV + "PILOTS", "")
+        key = env.get(ENV + "API_KEY", "")
+        limit = env.get(ENV + "DAILY_ATTEMPTS", "")
+        if (
+            not re.fullmatch(r"proj_[A-Za-z0-9_-]{1,100}", project)
+            or not key
+            or not re.fullmatch(r"[1-9][0-9]{0,2}", limit)
+            or (
+                pilot != "all"
+                and (not re.fullmatch(r"[1-9][0-9]{0,19}", pilot) or not is_ai_pilot_id(int(pilot)))
+            )
+        ):
+            raise ValueError("The live Pilot Sol enrollment is incomplete.")
+        daily_attempts = int(limit)
+        budget = ActivityAIBudget(runtime / "activity-live-sol-usage.sqlite3", daily_attempts)
+        client = ReviewedResponses(
+            reserve=lambda _model, _tokens: budget.reserve(campaign, daily_attempts),
+            model=MODEL,
+            api_key=key,
+            limits=ModelLimits(attempts=daily_attempts, output_tokens=320, input_bytes=8192),
+            project=project,
+            service_tier="default",
+            require_exact_model=True,
+            **({"post": post} if post is not None else {}),
+        )
+        return cls(campaign, None if pilot == "all" else int(pilot), client)
+
+    def attach(self, runtime, binding, relay_channel: int) -> None:
+        store = runtime.setup.store
+        if (
+            runtime.managed
+            and store.managed_activity
+            and str(store.campaign_id) == str(UUID(binding.id)) == self.campaign
+            and binding.name == CAMPAIGN
+            and binding.channel_id is not None
+        ):
+            observer = PilotObservation(store, facilitator_id=None)
+            observer.game = runtime.setup.game
+            runtime.pilot_comms = PilotComms(
+                DirectorContextService(observer), runtime.setup, relay_channel, self.pilot
+            )
+
+    def __call__(self, runtime):
+        if runtime.pilot_comms is None:
+            return ()
+        context = runtime.pilot_comms.context
+        if str(context.store.campaign_id) != self.campaign:
+            return ()
+        scenes = t.m2["m2_scenes"]
+        with context.store.engine.connect() as c:
+            if not context.observations._activity_policy(c)["enabled"]:
+                return ()
+            actors = runtime.pilot_comms.roster(c)
+            if not actors:
+                return ()
+            ids = c.scalars(
+                sa.select(scenes.c.id)
+                .where(scenes.c.campaign_id == self.campaign, scenes.c.open.is_(True))
+                .order_by(scenes.c.id)
+            ).all()
+            bindings = []
+            for scene in ids:
+                try:
+                    row = context.observations._scene(c, scene)
+                except WorkflowError:
+                    continue
+                state = context.observations._state(c, scene)
+                if state.policy.mode == "shadow" and context.observations._consented(c, row, state):
+                    bindings.extend(
+                        PilotBinding(context, scene, actor, self.select)
+                        for actor in actors
+                        if int(actor.entity) in row["participants"]
+                    )
+        return tuple(bindings)
+
+    def select(self, menu: Menu) -> Selection:
+        return choose(self.client, menu)

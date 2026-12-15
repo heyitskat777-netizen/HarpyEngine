@@ -69,6 +69,7 @@ class PilotQueue:
             not self.store.managed_activity
             or self.actor.kind != "pilot"
             or enrolled is None
+            or enrolled.controller is not None
             or views.get(self.actor) != int(self.actor.entity)
             or state.policy.mode != "shadow"
             or state.activity_epoch is None

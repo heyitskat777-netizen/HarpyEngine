@@ -99,7 +99,7 @@ def native(ledger):
     return enrolled(ledger)
 
 
-def enrolled(ledger):
+def enrolled(ledger, *, observe=True):
     game, _, _, dice = setup_game(ledger)
     store = game.store
     zero = SessionZeroService(store)
@@ -179,10 +179,11 @@ def enrolled(ledger):
         facilitator_id=ADMIN.user_id,
     )
     obs.game = game
-    obs.configure_activity(ADMIN, "pilot-test-enable", 0, True)
-    obs.configure_scene(ADMIN, "pilot-test-policy", scene, 0, ObservationPolicy(mode="shadow"))
-    for who in (ADMIN, PLAYER, OTHER, pilot):
-        obs.set_consent(who, f"pilot-test-consent-{who.user_id}", scene, 1, consent=True)
+    if observe:
+        obs.configure_activity(ADMIN, "pilot-test-enable", 0, True)
+        obs.configure_scene(ADMIN, "pilot-test-policy", scene, 0, ObservationPolicy(mode="shadow"))
+        for who in (ADMIN, PLAYER, OTHER, pilot):
+            obs.set_consent(who, f"pilot-test-consent-{who.user_id}", scene, 1, consent=True)
     return Scene(DirectorContextService(obs), current_ref(state(game), uid), clock, scene, dice)
 
 
