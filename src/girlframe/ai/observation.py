@@ -12,10 +12,12 @@ from girlframe.engine.m3_actor_state import ActorRef
 
 class ObservationPolicy(Contract):
     mode: Literal["off", "shadow"] = "off"
-    scope: Literal["synthetic_only", "reviewed_activity_trial"] = "synthetic_only"
-    retention_ref: Literal["synthetic-fixture-v1", "reviewed-activity-trial-v1"] = (
-        "synthetic-fixture-v1"
+    scope: Literal["synthetic_only", "reviewed_activity_trial", "live_activity_pilots"] = (
+        "synthetic_only"
     )
+    retention_ref: Literal[
+        "synthetic-fixture-v1", "reviewed-activity-trial-v1", "live-activity-pilots-v1"
+    ] = "synthetic-fixture-v1"
     quiet_seconds: int = Field(default=120, ge=1, le=3600)
     batch_threshold: int = Field(default=20, ge=1, le=100)
     max_age_seconds: int = Field(default=600, ge=1, le=3600)

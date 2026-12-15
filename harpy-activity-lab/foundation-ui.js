@@ -1356,7 +1356,16 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       option.value = value;
       mode.append(option);
     }
-    fields.append(label, mode);
+    const pilotComms = element("input");
+    pilotComms.type = "checkbox";
+    pilotComms.id = "scene-pilot-comms";
+    const pilotCommsLabel = element("label", "Send as in-character comms to AI Pilots", "field");
+    pilotCommsLabel.prepend(pilotComms);
+    pilotCommsLabel.hidden = true;
+    const pilotSettings = element("div");
+    pilotSettings.id = "scene-pilot-comms-settings";
+    pilotSettings.hidden = true;
+    fields.append(label, mode, pilotCommsLabel, pilotSettings);
 
     const share = dialogButton("Share Intel", () => openShareIntel(selectedRoom()));
     share.id = "compose-share-intel";
@@ -1426,6 +1435,9 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       if (mode.dataset.revision) {
         payload.fictional_channel = mode.value;
         payload.scene_revision = Number(mode.dataset.revision);
+      } else if (pilotComms.checked && pilotComms.dataset.revision) {
+        payload.pilot_comms = true;
+        payload.scene_revision = Number(pilotComms.dataset.revision);
       }
       const version = draft.version;
       const intent = JSON.stringify(payload);
@@ -1444,6 +1456,10 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
         if (draft.version === version && draft.text === payload.text) {
           draft.text = "";
           cleared = true;
+        }
+        if (pilotComms.checked) {
+          pilotComms.checked = false;
+          pilotComms.onchange?.();
         }
         draft.intent = null;
       } catch (error) {
@@ -1541,7 +1557,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
 
   async function refreshTranscript(roomId, followLatest = false) {
     const request = ++transcriptFetch;
-    const {entries, receipts = [], cast = [], director, brief = [], reply_sources = []} = await readTranscript(roomId);
+    const {entries, receipts = [], cast = [], director, pilot_comms, pilot_settings, brief = [], reply_sources = []} = await readTranscript(roomId);
     if (request !== transcriptFetch || transcriptRoom !== roomId || view.folder !== "scenes") return;
     if (!document.hidden && !transcriptArchived && selectedRoom()?.joined) {
       handover.markRead(roomId, entries, receipts);
@@ -1556,14 +1572,59 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       composer.hidden = director?.open === false;
     }
     const handler = player.stage === "handler";
+    const pilotComms = document.getElementById("scene-pilot-comms");
+    if (pilotComms) {
+      const available = !handler && pilot_comms !== undefined;
+      pilotComms.closest("label").hidden = !available;
+      pilotComms.dataset.revision = available ? pilot_comms : "";
+      if (!available) pilotComms.checked = false;
+      pilotComms.closest("form").querySelector("textarea").maxLength =
+        director || pilotComms.checked ? 1000 : 1200;
+      pilotComms.onchange = () => {
+        pilotComms.closest("form").querySelector("textarea").maxLength =
+          pilotComms.checked ? 1000 : 1200;
+      };
+    }
     const handlerChoices = (player.handler_choices ?? []).filter(card => card.room === roomId);
     const reviewLinks = (player.handler_review_links ?? []).filter(link => link.room === roomId);
-    const snapshot = JSON.stringify([entries, receipts, cast, director, handlerChoices, reviewLinks, brief, reply_sources]);
+    const snapshot = JSON.stringify([entries, receipts, cast, director, pilot_settings, handlerChoices, reviewLinks, brief, reply_sources]);
     if (snapshot === transcriptSnapshot) {
       focusTranscriptReceipt(roomId);
       return;
     }
     transcriptSnapshot = snapshot;
+    const settingsPanel = document.getElementById("scene-pilot-comms-settings");
+    if (settingsPanel) {
+      settingsPanel.replaceChildren();
+      settingsPanel.hidden = !pilot_settings;
+      if (pilot_settings) {
+        const {manage, configured, running, campaign_revision, revision, consent} = pilot_settings;
+        const feedback = element("span");
+        feedback.setAttribute("role", "status");
+        function control(label, action, revision) {
+          const trigger = button(label, async () => {
+            trigger.disabled = true;
+            try {
+              await send("pilot-comms-settings", {target:roomId,action,revision}, crypto.randomUUID(), false);
+              await refreshTranscript(roomId);
+            } catch (error) {
+              feedback.textContent = error.message;
+            } finally {
+              trigger.disabled = false;
+            }
+          });
+          settingsPanel.append(trigger);
+        }
+        if (manage && !running) control("Enable AI Pilot comms", "enable", campaign_revision);
+        if (manage && running && !configured) control("Prepare this scene for AI Pilot comms", "prepare", revision);
+        if (configured) {
+          control(consent ? "Withdraw consent" : "Allow AI Pilot comms in this scene",
+            consent ? "withdraw" : "consent", revision);
+        }
+        if (manage && running) control("Turn off AI Pilot comms", "off", campaign_revision);
+        settingsPanel.append(feedback);
+      }
+    }
     sceneCast = cast;
     renderScenePersonnel(selectedRoom());
     const scrollTop = history.scrollTop;
