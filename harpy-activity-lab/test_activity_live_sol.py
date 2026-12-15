@@ -16,7 +16,12 @@ from test_ledger import ledger as ledger
 
 from girlframe.ai.model_transport import ModelBudgetExhausted, ModelInvalidResponse
 from girlframe.ai.observation import ObservationPolicy
+from girlframe.engine.ai_pilot_intake import ai_pilot_id
+from girlframe.services.ai_pilot_intake import AIPilotIntake
+from girlframe.services.confirmed_ai_pilots import native_ai_portrayals
+from girlframe.services.director_npc_delivery import NpcDeliveryService
 from girlframe.services.onboarding import WorkflowError
+from girlframe.services.session_zero import SessionZeroService
 
 
 def settings(path, campaign, pilot, post, *, limit=5):
@@ -72,7 +77,8 @@ def test_standard_model_boundary_is_private_and_budget_survives_restart(tmp_path
     menu = Menu(
         scope_key="local-id", stage="cue", heard="Our watch starts.", choices=("WAIT", "SAY")
     )
-    chooser = settings(tmp_path, campaign, "all", fake_post, limit=2)
+    pilot = str(ai_pilot_id(campaign, "Synthetic Pilot"))
+    chooser = settings(tmp_path, campaign, pilot, fake_post, limit=2)
     with pytest.raises(ModelInvalidResponse):
         chooser.select(menu)
     answer = chooser.select(menu)
@@ -80,14 +86,42 @@ def test_standard_model_boundary_is_private_and_budget_survives_restart(tmp_path
     assert (
         requests == [{"stage": "cue", "heard": "Our watch starts.", "choices": ["WAIT", "SAY"]}] * 2
     )
-    cold = settings(tmp_path, campaign, "all", fake_post, limit=2)
+    cold = settings(tmp_path, campaign, pilot, fake_post, limit=2)
     with pytest.raises(ModelBudgetExhausted):
         cold.select(menu)
     assert len(requests) == 2
     assert LiveSolPilots.from_environment({"OPENAI_API_KEY": "offline-legacy"}, tmp_path) is None
 
 
-def test_scoped_pilot_comms_uses_native_worker_and_survives_restart(tmp_path, ledger):
+def test_fixed_roster_excludes_a_later_native_enrollment(tmp_path, ledger):
+    native = enrolled(ledger, observe=False, extra_callsigns=("COBALT", "FLINT"))
+    campaign = native.store.campaign_id
+    intake = AIPilotIntake(SessionZeroService(native.store))
+    second = ai_pilot_id(campaign, "COBALT")
+    third = ai_pilot_id(campaign, "FLINT")
+    intake.register(ADMIN, "synthetic-roster-second", second)
+
+    def unused_provider(*_args):
+        pytest.fail("Roster selection must not contact the provider.")
+
+    selected = {native.actor.entity, str(second)}
+    live = settings(tmp_path, campaign, ",".join(sorted(selected)), unused_provider)
+    setup = PlayerSetup(native.store, ADMIN, PLAYER, OTHER, bound_roster=True)
+    runtime = SimpleNamespace(setup=setup, managed=True, pilot_comms=None)
+    binding = CampaignBinding(UUID(campaign).hex, "1", "2", "3", "4", CAMPAIGN, "5")
+    live.attach(runtime, binding, 900)
+    intake.register(ADMIN, "synthetic-roster-third", third)
+    with native.store.engine.connect() as c:
+        assert {a.entity for a in native_ai_portrayals(c, native.store)} == selected | {str(third)}
+        assert {a.entity for a in runtime.pilot_comms.roster(c)} == selected
+
+    for invalid in ("all", "", f"{second},{second}", "1", ",".join(map(str, range(16)))):
+        with pytest.raises(ValueError):
+            settings(tmp_path, campaign, invalid, unused_provider)
+
+
+@pytest.mark.parametrize("stop_action", ("off", "withdraw"))
+def test_scoped_pilot_comms_uses_native_worker_and_survives_restart(tmp_path, ledger, stop_action):
     from contextlib import nullcontext
 
     from activity_pilot_worker import start_pilot_worker
@@ -158,8 +192,30 @@ def test_scoped_pilot_comms_uses_native_worker_and_survives_restart(tmp_path, le
         ] == expected
         observer = runtime.pilot_comms.observer
         assert observer._activity_event() != cold.context.observations._activity_event()
-        observer.configure_activity(reviewer, "pilot-live-off", 1, False)
+        if stop_action == "off":
+            runtime.pilot_comms.configure(
+                reviewer, "pilot-live-off", {"target": "relay", "action": "off", "revision": 1}
+            )
+        else:
+            runtime.pilot_comms.configure(
+                OTHER,
+                "pilot-live-withdraw",
+                {"target": "relay", "action": "withdraw", "revision": 1},
+            )
         assert live(runtime) == ()
+        with pytest.raises(WorkflowError, match="current participant consent"):
+            runtime.pilot_comms.post(OTHER, "after-stop", "relay", "Blocked.", rev)
+        assert not runtime.pilot_comms.transcript(OTHER, "relay", shape)["pilot_settings"]["ready"]
+        for who in (OTHER, PLAYER):
+            assert (
+                runtime.pilot_comms.transcript(who, "relay", shape)["entries"] == shape["entries"]
+            )
+        (committed,) = finished(cold, "SAY")
+        with cold.store.engine.connect() as c:
+            delivery = NpcDeliveryService(runtime.pilot_comms.context)._record(
+                c, cold.scene, committed["delivery"]
+            )
+            assert delivery and delivery["text"] == "I will keep watch."
         assert len(calls) == 1
     finally:
         cold.store.engine.dispose()
@@ -184,7 +240,7 @@ def test_normal_room_http_accepts_explicit_pilot_comms(tmp_path, ledger, monkeyp
         calls.append(request)
         return reply()
 
-    live = settings(tmp_path, native.store.campaign_id, "all", fake_post)
+    live = settings(tmp_path, native.store.campaign_id, native.actor.entity, fake_post)
     binding = CampaignBinding(UUID(native.store.campaign_id).hex, "1", "2", "3", "4", CAMPAIGN, "5")
     observer = PilotObservation(native.store, facilitator_id=None)
     observer.game = native.game

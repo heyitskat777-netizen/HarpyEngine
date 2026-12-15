@@ -27,6 +27,7 @@ from girlframe.services.onboarding import WorkflowError
 CAMPAIGN = "The Cost of Victory"
 MODEL = "gpt-6.2-sol"
 ENV = "HARPY_ACTIVITY_LIVE_SOL_"
+MAX_PILOTS = 15  # Native campaign seat limit.
 INSTRUCTIONS = (
     "Portray only the assigned AI Pilot in a fictional tabletop session. Choose only an action "
     "listed in choices. WAIT if it is unclear whether to act. For SAY, write only a short "
@@ -81,18 +82,18 @@ class PilotComms:
     """Use only native, explicitly consented Pilot comms in the ordinary room composer."""
 
     def __init__(
-        self, context: DirectorContextService, setup, relay_channel: int, pilot: int | None
+        self, context: DirectorContextService, setup, relay_channel: int, pilots: frozenset[int]
     ):
         self.context, self.setup, self.relay_channel = context, setup, relay_channel
         self.observer = context.observations
         self.session = DirectorSessionService(context)
-        self.pilot = pilot
+        self.pilots = pilots
 
     def roster(self, c):
         return tuple(
             actor
             for actor, proof in native_ai_portrayals(c, self.context.store).items()
-            if proof.controller is None and (self.pilot is None or int(actor.entity) == self.pilot)
+            if proof.controller is None and int(actor.entity) in self.pilots
         )
 
     def scene(self, c, viewer, room):
@@ -220,9 +221,9 @@ class PilotComms:
 class LiveSolPilots:
     """A server-only opt-in for one existing channel-bound campaign."""
 
-    def __init__(self, campaign: str, pilot: int | None, client: OpenAIResponses):
+    def __init__(self, campaign: str, pilots: frozenset[int], client: OpenAIResponses):
         self.campaign = campaign
-        self.pilot = pilot
+        self.pilots = pilots
         self.client = client
 
     @classmethod
@@ -233,19 +234,20 @@ class LiveSolPilots:
             return None
         campaign = str(UUID(env.get(ENV + "CAMPAIGN", "")))
         project = env.get(ENV + "PROJECT", "")
-        pilot = env.get(ENV + "PILOTS", "")
+        pilot_ids = [value.strip() for value in env.get(ENV + "PILOTS", "").split(",", MAX_PILOTS)]
         key = env.get(ENV + "API_KEY", "")
         limit = env.get(ENV + "DAILY_ATTEMPTS", "")
         if (
             not re.fullmatch(r"proj_[A-Za-z0-9_-]{1,100}", project)
             or not key
             or not re.fullmatch(r"[1-9][0-9]{0,2}", limit)
-            or (
-                pilot != "all"
-                and (not re.fullmatch(r"[1-9][0-9]{0,19}", pilot) or not is_ai_pilot_id(int(pilot)))
-            )
+            or len(pilot_ids) > MAX_PILOTS
+            or any(not re.fullmatch(r"[1-9][0-9]{0,19}", value) for value in pilot_ids)
         ):
             raise ValueError("The live Pilot Sol enrollment is incomplete.")
+        pilots = frozenset(int(value) for value in pilot_ids)
+        if len(pilots) != len(pilot_ids) or any(not is_ai_pilot_id(pilot) for pilot in pilots):
+            raise ValueError("List distinct native AI Pilot IDs for this enrollment.")
         daily_attempts = int(limit)
         budget = ActivityAIBudget(runtime / "activity-live-sol-usage.sqlite3", daily_attempts)
         client = ReviewedResponses(
@@ -258,7 +260,7 @@ class LiveSolPilots:
             require_exact_model=True,
             **({"post": post} if post is not None else {}),
         )
-        return cls(campaign, None if pilot == "all" else int(pilot), client)
+        return cls(campaign, pilots, client)
 
     def attach(self, runtime, binding, relay_channel: int) -> None:
         store = runtime.setup.store
@@ -272,7 +274,7 @@ class LiveSolPilots:
             observer = PilotObservation(store, facilitator_id=None)
             observer.game = runtime.setup.game
             runtime.pilot_comms = PilotComms(
-                DirectorContextService(observer), runtime.setup, relay_channel, self.pilot
+                DirectorContextService(observer), runtime.setup, relay_channel, self.pilots
             )
 
     def __call__(self, runtime):

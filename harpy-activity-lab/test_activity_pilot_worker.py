@@ -99,7 +99,7 @@ def native(ledger):
     return enrolled(ledger)
 
 
-def enrolled(ledger, *, observe=True):
+def enrolled(ledger, *, observe=True, extra_callsigns=()):
     game, _, _, dice = setup_game(ledger)
     store = game.store
     zero = SessionZeroService(store)
@@ -117,13 +117,14 @@ def enrolled(ledger, *, observe=True):
             voice="Short factual reports.",
         ),
     )
+    seats = (seat, *(seat.model_copy(update={"callsign": name}) for name in extra_callsigns))
     zero.goals(
         ADMIN,
         "pilot-test-plan",
         zero.view(ADMIN)["revision"],
         "Keep the watch.",
         "normal",
-        CampaignSeats(player_count=players, ai_pilots=(seat,)),
+        CampaignSeats(player_count=players, ai_pilots=seats),
         facilitator=ADMIN.user_id,
     )
     zero.decide_plan(

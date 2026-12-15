@@ -3,7 +3,8 @@
 The ordinary verified Activity launcher can run the native Pilot worker for the
 existing, channel-bound campaign. The worker uses the current native roster,
 scene cast, and participant consent. Pilot comms have their own settings and Off
-switch. Ordinary room transmissions still use the existing composer and storage
+switch. Sol can reply, wait, or use the native Check Sensors workflow when the menu
+permits it. Ordinary room transmissions still use the existing composer and storage
 unless the sender explicitly selects AI Pilot comms.
 
 ## Enroll the production connection on MOTHDEN
@@ -34,8 +35,9 @@ in-character AI Pilot comms appears when current consent and an eligible AI Pilo
 are present. Use one existing AI Pilot for the first live check. Verify one
 native result and one visible Activity transcript entry for an authorized
 transmission and confirm that any human decisions remain with their owners.
-After the check, set `HARPY_ACTIVITY_LIVE_SOL_PILOTS=all` during the guarded
-restart to include other existing eligible AI Pilots.
+After the check, set `HARPY_ACTIVITY_LIVE_SOL_PILOTS` to a comma-separated list
+of the verified current AI Pilot IDs during the guarded restart. Future
+enrollments require an explicit change to that list.
 
 The facilitator can turn off AI Pilot comms. Campaign and scene Stop controls
 also gate native writes. An uncertain provider result leaves the original
