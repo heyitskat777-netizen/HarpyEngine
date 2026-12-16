@@ -510,7 +510,7 @@ def open_managed_campaign(binding: CampaignBinding, *, initialize=True) -> Missi
             or policy.application_id != int(binding.application_id)
             or not database.is_file()
         ):
-            raise RuntimeError("The registered campaignâ€™s storage binding is invalid.")
+            raise RuntimeError("The registered campaign’s storage binding is invalid.")
         policy = restore_windows_fixture_approval(policy, registry, registry_bytes)
         return MissionService(
             OnboardingStore(
@@ -784,7 +784,7 @@ class ActivityHTTPServer(ThreadingHTTPServer):
     request_queue_size = 32
 
 
-# Reviewed for the private Activity against official printed pp. 79â€“81 and 86â€“89.
+# Reviewed for the private Activity against official printed pp. 79–81 and 86–89.
 # This scope cannot certify the canonical registry or enable either entire Frame.
 ACTIVITY_SPECIALIST_RULES = frozenset(
     {
@@ -1810,13 +1810,13 @@ def serve(
 
             def label(user):
                 if user == str(control.bot):
-                    return "HarpyEngine Â· Bot"
+                    return "HarpyEngine · Bot"
                 person = people.get(user)
-                if person and not person["name"].startswith("Recruit Â· "):
-                    return person["name"] + " Â· Player"
+                if person and not person["name"].startswith("Recruit · "):
+                    return person["name"] + " · Player"
                 return (
                     names.get(user) or (person or {}).get("name") or "Unavailable player"
-                ) + " Â· Player"
+                ) + " · Player"
 
             return {
                 "revision": revision,
@@ -1899,12 +1899,12 @@ def serve(
             options = []
             for user in picker["options"]:
                 if user == app:
-                    label = "HarpyEngine Â· Bot"
+                    label = "HarpyEngine · Bot"
                 else:
                     name = names.get(user) or people.get(user)
                     if not name and user != picker["current"]:
                         continue
-                    label = (name or "Current Handler") + " Â· Player"
+                    label = (name or "Current Handler") + " · Player"
                 options.append({"id": user, "label": label})
             return picker | {"options": options} if len(options) > 1 else None
 
@@ -2146,7 +2146,7 @@ def serve(
         def ai_bond_response(self, campaign, viewer, identity, key):
             trial, director = campaign.ai_trial, campaign.reviewed_director
             if trial is None or director is None or not director.ai_enabled():
-                raise WorkflowError("The campaignâ€™s AI Pilot model is unavailable.")
+                raise WorkflowError("The campaign’s AI Pilot model is unavailable.")
             bonds = campaign.setup.live_bonds
             return bonds.recommend(
                 viewer,
@@ -2188,7 +2188,7 @@ def serve(
                 | (
                     {
                         "server": identity.guild_labels.get(item.guild_id)
-                        or f"Server â€¦{item.guild_id[-6:]}"
+                        or f"Server …{item.guild_id[-6:]}"
                     }
                     if discord.config.multi_server and identity.guild_labels
                     else {}
@@ -3323,7 +3323,7 @@ def serve(
                     message = (
                         "Choose current members."
                         if path == FACILITATORS_PATH
-                        else "Use the fields from the current AI pilotâ€™s Play form."
+                        else "Use the fields from the current AI pilot’s Play form."
                         if path == IMPERSONATE_PLAY_PATH
                         else "Choose a scene and an eligible character."
                     )
