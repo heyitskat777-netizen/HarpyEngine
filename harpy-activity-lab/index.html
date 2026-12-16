@@ -161,6 +161,7 @@
               <ul id="present-pilot-list" class="records"></ul>
             </section>
             <section id="scene-opening-brief" class="scene-opening-brief" aria-labelledby="scene-opening-title" hidden></section>
+            <section id="scene-handler-reply" class="scene-opening-brief" aria-label="Shared AI Handler reply" hidden></section>
             <div id="room-artwork"></div>
             <section id="scene-cast" class="scene-personnel" aria-labelledby="scene-cast-title" hidden>
               <h3 id="scene-cast-title">Scene Cast</h3>
@@ -256,6 +257,7 @@
             <button id="facilitator-plan-file" type="button" aria-haspopup="dialog">Campaign plan</button>
             <button id="facilitator-ai-review" type="button" hidden>Review Handler and Director Plays</button>
             <button id="facilitator-handler-setup" type="button" aria-haspopup="dialog" hidden>Handler character sheet</button>
+            <button id="facilitator-handler-activity" type="button" aria-haspopup="dialog" hidden>AI Handler</button>
             <button data-scene-work type="button" aria-haspopup="dialog">Scene briefs and Handler replies</button>
             <button id="facilitator-scene-updates" type="button" aria-haspopup="dialog" hidden>Scene notifications</button>
             <button id="facilitator-dossiers-link" type="button">Campaign dossiers</button>
@@ -859,6 +861,7 @@ const ui = foundationUI(sendRecord, readTranscript, open => {
     transmitHandler:(room, text, key) => sendHandlerTransmission({room,text}, key, true),
     openSceneWork,
     askHandler,
+    consentToSharedHandler,
     saveSceneRead,
     impersonate:openScenePortrayal,
   });
@@ -922,6 +925,8 @@ const facilitatorPlanFile = document.getElementById("facilitator-plan-file");
 const facilitatorAIReview = document.getElementById("facilitator-ai-review");
 const facilitatorSceneUpdates = document.getElementById("facilitator-scene-updates");
 const facilitatorHandlerSetup = document.getElementById("facilitator-handler-setup");
+const facilitatorHandlerActivity = document.getElementById("facilitator-handler-activity");
+facilitatorHandlerActivity.addEventListener("click", () => openHandlerActivity(facilitatorHandlerActivity));
 const handlerEnrollmentTrigger = document.getElementById("handler-enrollment-trigger");
 const handlerSpeech = document.getElementById("handler-speech");
 const campaignFacilitators = document.getElementById("campaign-facilitators");
@@ -1396,7 +1401,52 @@ async function openSceneUpdates(opener) {
   }
 }
 
+const handlerActivityRoute = "/api/activity/handler-activity";
 const sceneWorkRoute = "/api/activity/scene-work";
+
+async function writeHandlerActivity(path, data) {
+  return responseData(await activityFetch(path, {
+    method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data),
+  }));
+}
+
+function consentToSharedHandler(room, scope, consent) {
+  return writeHandlerActivity(handlerActivityRoute + "/" + encodeURIComponent(room), {scope, consent});
+}
+
+async function openHandlerActivity(opener) {
+  const {dialog, contents, feedback} = reviewDialog("AI Handler", opener);
+  contents.className = "terminal-panel facilitator-review-panel";
+  const mailbox = currentPlayer?.mailbox;
+  const current = () => dialog.open && currentPlayer?.mailbox === mailbox;
+  async function load() {
+    const policy = await responseData(await activityFetch(handlerActivityRoute));
+    if (!current()) return;
+    if (!policy.facilitator) throw new Error("AI Handler settings require the campaign facilitator.");
+    const toggle = reviewElement("button", policy.enabled ? "Stop AI Handler" : "Enable AI Handler");
+    toggle.type = "button";
+    toggle.className = "primary";
+    contents.replaceChildren(reviewElement("p", policy.enabled ? "AI Handler is enabled." : "AI Handler is off."), toggle);
+    toggle.onclick = async () => {
+      if (!current() || toggle.disabled) return;
+      toggle.disabled = true;
+      feedback.textContent = "";
+      try {
+        await writeHandlerActivity(handlerActivityRoute, {revision:policy.revision, enabled:!policy.enabled});
+        if (current()) await refreshScene();
+      } catch (error) {
+        if (current()) feedback.textContent = error.message;
+      } finally {
+        if (current()) {
+          await load().catch(error => { if (current()) feedback.textContent = error.message; });
+          toggle.disabled = false;
+        }
+      }
+    };
+  }
+  feedback.textContent = "";
+  await load().catch(error => { if (current()) feedback.textContent = error.message; });
+}
 const sceneCues = {question:"Question", report:"Report", orders:"Orders update", check_in:"Check-in"};
 const briefingVoices = {gm:"GM framing", handler:"Handler transmission"};
 for (const opener of document.querySelectorAll("[data-scene-work]")) {
@@ -1411,7 +1461,8 @@ async function sceneWorkWrite(operation, payload, key) {
   }));
 }
 
-function askHandler(room, sources, opener) {
+function askHandler(scene, sources, opener, latestSource) {
+  const room = scene.id;
   const {dialog, contents, feedback} = reviewDialog("Ask Handler", opener);
   contents.className = "terminal-panel facilitator-review-panel";
   const scope = currentPlayer.mailbox;
@@ -1435,18 +1486,42 @@ function askHandler(room, sources, opener) {
   text.maxLength = 1200;
   text.required = true;
   question.append(text);
-  source.addEventListener("change", () => { text.required = !source.value; });
+  const privateReply = reviewElement("input");
+  privateReply.type = "checkbox";
+  const consent = reviewElement("label", "Request a private AI Handler reply");
+  consent.className = "field";
+  const notice = reviewElement("p", "The AI Handler receives this question and selected transmission. Read the reply in your private Communications.");
+  privateReply.setAttribute("aria-describedby", "private-handler-notice");
+  notice.id = "private-handler-notice";
+  consent.prepend(privateReply);
+  const canRequestPrivate = () => currentPlayer?.handler_activity?.enabled &&
+    scene.kind === "lobby" && scene.archived_at == null && scene.handler_present &&
+    scene.pilot_ids?.length === 1 && cue.value === "question" && source.value &&
+    Number(source.value) === latestSource;
+  function changeSource() {
+    text.required = !source.value;
+    privateReply.checked = false;
+    privateReply.disabled = consent.hidden = notice.hidden = !canRequestPrivate();
+  }
+  source.addEventListener("change", changeSource);
+  cue.addEventListener("change", changeSource);
+  changeSource();
   const send = reviewElement("button", "Send to Handler");
   send.className = "primary";
   send.type = "submit";
-  form.append(label, link, question, send);
+  form.append(label, link, question, consent, notice, send);
   contents.append(reviewTerminalLine("Scene communications", "HANDLER"), form);
   feedback.textContent = "";
   let intent;
   form.addEventListener("submit", async event => {
     event.preventDefault();
-    if (send.disabled || currentPlayer.mailbox !== scope) return;
+    if (send.disabled || currentPlayer?.mailbox !== scope) return;
+    if (privateReply.checked && !canRequestPrivate()) {
+      feedback.textContent = "The private AI Handler option changed. Open the current scene and try again.";
+      return;
+    }
     const payload = {room, cue:cue.value, source:source.value ? Number(source.value) : null, text:text.value};
+    if (privateReply.checked) payload.allow_private_handler_reply = true;
     const signature = JSON.stringify(payload);
     if (intent?.signature !== signature) intent = {signature,key:crypto.randomUUID()};
     send.disabled = true;
@@ -1509,6 +1584,14 @@ async function openSceneWork(opener, selected) {
     if (item.request_ai && item.review) contents.append(reviewElement("p", "AI draft requested."));
     if (item.source) contents.append(reviewElement("blockquote", item.source.body));
     if (item.text) contents.append(reviewElement("p", item.text));
+    if (item.private_handler) {
+      const contact = currentPlayer.communications?.find(contact => contact.role === "Handler");
+      if (contact) contents.append(makeButton("Open private Handler communications", () => {
+        if (!current()) return;
+        dialog.close();
+        communications.open(contact);
+      }));
+    }
 
     const form = draftScope(reviewElement("form"),"scene-filing",item.id);
     const controls = [];
@@ -2732,7 +2815,17 @@ async function sendRecord(step, data, key = crypto.randomUUID(), refresh = true)
 }
 
 async function readTranscript(room) {
-  return responseData(await activityFetch(`/api/rooms/${encodeURIComponent(room)}/transcript`));
+  const resource = encodeURIComponent(room);
+  const scene = currentPlayer?.directory?.rooms.find(item => item.id === room);
+  const transcript = activityFetch(`/api/rooms/${resource}/transcript`).then(responseData);
+  if (!currentPlayer?.handler_activity?.enabled || !scene?.joined || scene.kind !== "lobby" ||
+      scene.archived_at != null || !scene.handler_present || (scene.pilot_ids?.length ?? 0) < 2) return transcript;
+  const [records, handlerReply] = await Promise.all([
+    transcript,
+    activityFetch(handlerActivityRoute + "/" + resource, {background:true}).then(async response =>
+      response.ok ? responseData(response) : null).catch(() => null),
+  ]);
+  return {...records, shared_handler:handlerReply};
 }
 
 async function saveSceneRead(room, through) {
@@ -2821,6 +2914,7 @@ async function refreshScene({roleChange = false, room, background = false} = {})
   identifyDrafts(player.workspace ?? player.mailbox,player.perspective);
   renderRoleControls();
   facilitatorHandlerSetup.hidden = !player.can_file_handler_sheet;
+  facilitatorHandlerActivity.hidden = !player.handler_activity?.facilitator;
   if (!player.can_file_handler_sheet || reviewContextChanged) {
     const sheetDialog = document.getElementById("facilitator-handler-sheet");
     if (sheetDialog?.open) sheetDialog.close();

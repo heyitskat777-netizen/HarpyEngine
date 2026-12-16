@@ -10,6 +10,7 @@ from dataclasses import replace
 from http import HTTPStatus
 from pathlib import Path
 from threading import Timer
+from time import time
 from uuid import UUID
 
 import activity_handler_launcher
@@ -21,7 +22,8 @@ from campaign_registry import CampaignBinding, CampaignRegistry
 from ordinary_handler_reply import CONSENT_FIELD, HandlerChoice, OrdinaryReplyPrompt
 from PIL import __file__ as pillow_file
 from test_activity_live_sol import reply
-from test_campaign_role_access import CONFIG, request
+from test_activity_scene_work import WORK, resolve, select_campaign
+from test_campaign_role_access import CONFIG, request, role_activity
 from test_facilitator_handler_sheet import SETUP
 from test_handler_pilot_view import login
 from test_managed_handler_scene import LINE, OPENING, consent, status
@@ -29,6 +31,7 @@ from test_managed_handler_scene import prepare as prepare_opening
 from test_ordinary_handler_reply import (
     ANSWER,
     ASK,
+    OPTIONS,
     POLICY,
     QUESTION,
     TEXT,
@@ -566,3 +569,106 @@ def test_chooser_accepts_native_character_limits_with_escaped_unicode(
     assert enrollment.choose(prompt) == HandlerChoice("WAIT")
     [size] = sizes
     assert 8192 < size <= 49_152
+
+
+@pytest.mark.skipif(
+    os.getenv("HARPY_ACTIVITY_HANDLER_BROWSER") != "1",
+    reason="Run the isolated browser smoke with HARPY_ACTIVITY_HANDLER_BROWSER=1.",
+)
+def test_browser_handler_controls_use_the_signed_installed_activity(
+    tmp_path, monkeypatch, verified_release
+):
+    runtime = tmp_path / "role-runtime"
+    rooms = {}
+    with role_activity(tmp_path, **OPTIONS) as host:
+        lead, pilot, query = select_campaign(host)
+        campaigns = request(host, "/api/campaigns", lead)["campaigns"]
+        campaign = query.removeprefix("?campaign=")
+        neighbor = next(row["id"] for row in campaigns if row["id"] != campaign)
+        for key, title in (("private", "Private calibration"), ("stop", "Private pause")):
+            created = request(
+                host,
+                SETUP + "/room-create" + query,
+                pilot,
+                {"name": title, "location": "Hangar Deck", "include_handler": True},
+            )
+            source = request(
+                host,
+                SETUP + "/room-post" + query,
+                pilot,
+                {"target": created["room"], "text": TEXT},
+            )
+            rooms[key] = {"title": title, "id": created["room"], "transmission": source["entry"]}
+        for key, title in (("shared", "Shared survey"), ("revoke", "Shared withdrawal")):
+            made = request(
+                host,
+                SETUP + "/room-create" + query,
+                pilot,
+                {
+                    "name": title,
+                    "location": "Hangar Deck",
+                    "include_handler": True,
+                    "recipients": [CONFIG.handler_user_id],
+                    "brief": {"texts": {"gm": OPENING}, "request_ai": False, "notes": ""},
+                },
+            )
+            filed = request(
+                host, WORK + "/resolve" + query, lead, resolve(made["work"], 0, {"gm": OPENING})
+            )
+            [invitation] = request(host, SETUP + query, lead)["scene_invites"]
+            request(
+                host,
+                SETUP + "/scene-invite-decision" + query,
+                lead,
+                {"id": invitation["id"], "decision": "accept"},
+            )
+            for actor in (lead, pilot):
+                request(host, SETUP + "/enter-scene" + query, actor, {"room": filed["room"]})
+            rooms[key] = {"title": title, "id": filed["room"]}
+
+    config = registered_config(runtime, query, monkeypatch)
+    now = int(time())
+    set_clock(runtime, now)
+    executable = Path(__file__).with_name("verify-handler-activity.cjs")
+    fixture = {
+        "runtime": str(runtime),
+        "campaign": campaign,
+        "otherCampaign": neighbor,
+        "guild": CONFIG.guild_id,
+        "application": CONFIG.client_id,
+        "users": {
+            "invited": CONFIG.invited_user_id,
+            "handler": CONFIG.handler_user_id,
+            "other": CONFIG.other_user_id,
+        },
+        "rooms": rooms,
+        "question": QUESTION,
+        "transmission": TEXT,
+        "privateLine": ANSWER,
+        "sharedLine": LINE,
+        "time": now,
+    }
+    path = runtime / "browser-fixture.json"
+
+    def browser(host, phase):
+        path.write_text(json.dumps(host | fixture), encoding="utf-8")
+        result = subprocess.run(
+            ["node", str(executable), str(path), phase],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=100,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    with launch(verified_release, runtime, config) as host:
+        browser(host, "play")
+        wait_for(
+            lambda: [row[1] for row in ledger(runtime)],
+            lambda seen: sorted(seen) == ["blocked", "committed"],
+        )
+        assert status(runtime, query, rooms["shared"]["id"])[0] == "committed"
+        assert status(runtime, query, rooms["revoke"]["id"])[0] == "blocked"
+    with launch(verified_release, runtime, config) as host:
+        browser(host, "rejoin")
+    assert len(calls(runtime)) == 2

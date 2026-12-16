@@ -3016,6 +3016,8 @@ def serve(
                             )
                             if self.handler_operator or native_handler:
                                 state = load_state(connection, setup.store.campaign_id)
+                        if campaign.ordinary_handler is not None:
+                            record["handler_activity"] = campaign.ordinary_handler.policy(account)
                         dual_role = native_handler and str(viewer.user_id) in state.sheets
                         record.update(
                             can_review_dossiers=can_facilitate,
