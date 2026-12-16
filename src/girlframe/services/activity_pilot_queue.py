@@ -282,7 +282,7 @@ class PilotQueue:
         ident: str,
         cue: Cue,
         row: dict[str, Any],
-        kind: Literal["SAY", "SENSORS", "WAIT", "OPEN"],
+        kind: Literal["SAY", "SENSORS", "WAIT", "OPEN", "KEEP", "ENGAGE", "FLIRT", "RECEIVE"],
         **details: Any,
     ) -> None:
         self.save(

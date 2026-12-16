@@ -4545,7 +4545,7 @@ if __name__ == "__main__":
 
         try:
             live_sol_pilots = LiveSolPilots.from_environment(
-                os.environ | {"HARPY_ACTIVITY_LIVE_SOL_API_KEY": pilot_key}, RUNTIME
+                os.environ | {"HARPY_ACTIVITY_LIVE_SOL_API_KEY": pilot_key}
             )
         except (ValueError, OSError, sqlite3.Error):
             logging.getLogger(__name__).warning(
