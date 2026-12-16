@@ -3,7 +3,9 @@
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from threading import Lock
+from time import monotonic, time
 from typing import Literal, TypeVar
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -71,27 +73,56 @@ class ModelLimits:
     input_bytes: int = 262_144
 
     def __post_init__(self) -> None:
-        if (
-            type(self.attempts) is not int
-            or not 1 <= self.attempts <= 1000
-            or type(self.output_tokens) is not int
-            or not 128 <= self.output_tokens <= 8000
-            or type(self.input_bytes) is not int
-            or not 1024 <= self.input_bytes <= 1_048_576
-            or not 1 <= self.timeout_seconds <= 60
-        ):
-            raise ValueError("Supply explicit bounded model limits.")
+        if type(self.attempts) is not int or not 1 <= self.attempts <= 1000:
+            raise ValueError("Supply an explicit bounded attempt limit.")
+        _validate_bounds(self.output_tokens, self.input_bytes, self.timeout_seconds)
+
+
+@dataclass(frozen=True)
+class ProjectModelLimits:
+    """Per-request bounds for the trusted, provider-project-limited Pilot transport."""
+
+    output_tokens: int
+    timeout_seconds: float = 20
+    input_bytes: int = 262_144
+
+    def __post_init__(self) -> None:
+        _validate_bounds(self.output_tokens, self.input_bytes, self.timeout_seconds)
+
+
+def _validate_bounds(output_tokens: int, input_bytes: int, timeout_seconds: float) -> None:
+    if (
+        type(output_tokens) is not int
+        or not 128 <= output_tokens <= 8000
+        or type(input_bytes) is not int
+        or not 1024 <= input_bytes <= 1_048_576
+        or not 1 <= timeout_seconds <= 60
+    ):
+        raise ValueError("Supply explicit bounded model request parameters.")
+
+
+def _backoff_seconds(header: str | None) -> float:
+    if header:
+        try:
+            if header.isascii() and header.isdecimal():
+                return max(1.0, float(header))
+            until = parsedate_to_datetime(header)
+            if until.tzinfo is not None:
+                return max(1.0, until.timestamp() - time())
+        except (ValueError, OverflowError, OSError):
+            pass
+    return 30.0
 
 
 class OpenAIResponses:
-    """One configured client, with a process-local cap shared by its adapters."""
+    """One configured client, using an explicit local cap or provider project limits."""
 
     def __init__(
         self,
         *,
         model: str,
         api_key: str,
-        limits: ModelLimits,
+        limits: ModelLimits | ProjectModelLimits,
         post: Post = _https_post,
         project: str | None = None,
         service_tier: Literal["default"] | None = None,
@@ -99,12 +130,15 @@ class OpenAIResponses:
     ):
         if not model.strip() or not api_key.strip() or any(x in api_key for x in "\r\n"):
             raise ValueError("Supply a model and a server-side credential.")
+        if isinstance(limits, ProjectModelLimits) and not project:
+            raise ValueError("Project-limited requests need an explicit provider project.")
         self.model, self.limits = model, limits
         self._api_key, self._post = api_key, post
         self._project = project
         self._service_tier = service_tier
         self._require_exact_model = require_exact_model
         self._attempts = 0
+        self._backoff_until = 0.0
         self._input_tokens = self._output_tokens = self._known_usage_calls = 0
         self._last_status: CallStatus = "unused"
         self._lock = Lock()
@@ -113,7 +147,9 @@ class OpenAIResponses:
         with self._lock:
             return {
                 "attempts": self._attempts,
-                "attempt_limit": self.limits.attempts,
+                "attempt_limit": (
+                    self.limits.attempts if isinstance(self.limits, ModelLimits) else "project"
+                ),
                 "input_tokens": self._input_tokens,
                 "output_tokens": self._output_tokens,
                 "reported_usage_calls": self._known_usage_calls,
@@ -128,9 +164,15 @@ class OpenAIResponses:
                 self._input_tokens += usage[0]
                 self._output_tokens += usage[1]
 
+    def ready(self) -> bool:
+        with self._lock:
+            return monotonic() >= self._backoff_until
+
     def _reserve_attempt(self) -> None:
         with self._lock:
-            if self._attempts >= self.limits.attempts:
+            if monotonic() < self._backoff_until:
+                raise ModelUnavailable("The provider requested a delay.", status="rate_limit")
+            if isinstance(self.limits, ModelLimits) and self._attempts >= self.limits.attempts:
                 raise ModelBudgetExhausted("The configured model attempt budget is exhausted.")
             self._attempts += 1
 
@@ -233,6 +275,14 @@ class OpenAIResponses:
                 429: "rate_limit",
             }
             status = http_statuses.get(error.code, "unavailable")
+            retry_after = error.headers.get("Retry-After") if error.headers is not None else None
+            if isinstance(self.limits, ProjectModelLimits) and (
+                error.code == 429 or (error.code == 503 and retry_after)
+            ):
+                with self._lock:
+                    self._backoff_until = max(
+                        self._backoff_until, monotonic() + _backoff_seconds(retry_after)
+                    )
             error.close()
             raise ModelUnavailable(
                 "The model endpoint rejected the request.", status=status

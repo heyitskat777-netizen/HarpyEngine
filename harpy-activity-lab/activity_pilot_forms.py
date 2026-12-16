@@ -1,0 +1,136 @@
+"""Bounded projections of the Activity's existing owned Pilot response forms."""
+
+from girlframe.discord_adapter.m2_ui import answer_values, choice_fields
+from girlframe.services.native_form_fields import Field, selected_fields
+
+OWNED_FORMS = {
+    "actor_keep": "keep_your_head",
+    "actor_engage": "engage",
+    "actor_flirt": "flirt",
+    "actor_flirt_answer": "flirt",
+    "order_response": "receive_orders",
+    "actor_disobey": "disobey_orders",
+}
+
+
+def only_tag_pass(game, viewer, card):
+    """Require the native owned form to rule out every effectful Tag response."""
+    decision = game.decision(viewer, card["id"])
+    if (
+        decision.get("kind") != "tag_window"
+        or decision.get("actor") != viewer.user_id
+        or not decision.get("own")
+        or any(decision.get(key) != [] for key in ("tags", "gender_man_tags"))
+        or decision.get("consume_starvation") is not False
+    ):
+        return False
+    form = {field.key: field for field in choice_fields(decision)}
+    options = form.get("options")
+    return (
+        options is not None
+        and {value for value, _ in options.options} == {"pass", "tag"}
+        and form.keys() <= {"options", "denied", "number", "text"}
+        and not (form.get("denied") and form["denied"].options)
+    )
+
+
+def owned_form(game, viewer, card, play):
+    kind = card["kind"]
+    if kind == "order_disobey" and play == "receive_orders":
+        return (("text", "Describe the refusal", 1, 1, True, (), ()),)
+    if OWNED_FORMS.get(kind) != play:
+        return ()
+    decision = game.decision(viewer, card["id"])
+    result = decision["result"]
+    if kind == "actor_flirt_answer" and result.get("return_question") == "intimacy":
+        return ()
+    form = []
+    for field in choice_fields(decision):
+        key = field.key
+        # Leave consent, personal identity changes and variant-only powers to their owners.
+        if kind == "actor_disobey" and key in ("denied", "member"):
+            continue
+        if (key == "flag" and kind != "actor_disobey") or (
+            key == "denied" and kind == "actor_flirt"
+        ):
+            if field.required:
+                return ()
+            continue
+        if key not in (
+            "options",
+            "denied",
+            "text",
+            "fields.extra",
+            "fields.cute_uniform",
+            "flag",
+            "number",
+        ):
+            if kind != "actor_engage" or not key.startswith("fields."):
+                if field.required:
+                    return ()
+                continue
+        native = tuple(
+            value
+            for value, _ in field.options
+            if not (kind == "actor_flirt" and key == "options" and value == "intimacy")
+            and not (kind == "order_response" and key == "options" and value == "consume_follow")
+            and not (kind == "actor_disobey" and key == "options" and value != "tag_heat")
+            and not (kind == "actor_disobey" and key == "flag" and value != "yes")
+        )
+        if not field.paragraph and len(native) < field.minimum and field.required:
+            return ()
+        alias = kind == "actor_engage" and key != "options"
+        selectors = (
+            tuple(f"asset_{index}" for index in range(1, len(native) + 1)) if alias else native
+        )
+        if not native and not field.paragraph:
+            continue
+        form.append(
+            (
+                key,
+                field.label,
+                field.minimum if field.required else 0,
+                field.maximum,
+                field.paragraph,
+                selectors,
+                native,
+            )
+        )
+    return tuple(form)
+
+
+def project(form):
+    return tuple(
+        (key, label, minimum, maximum, narrative, selectors)
+        for key, label, minimum, maximum, narrative, selectors, _ in form
+    )
+
+
+def response(form, values):
+    fields = [
+        Field(
+            key,
+            label,
+            tuple((token, token) for token in selectors),
+            minimum,
+            maximum,
+            paragraph=narrative,
+            required=bool(minimum),
+        )
+        for key, label, minimum, maximum, narrative, selectors, _ in form
+    ]
+    # The same projector validates human submissions. Decode local asset aliases only afterwards.
+    picked = selected_fields(
+        fields,
+        {key: list(value) if isinstance(value, tuple) else value for key, value in values.items()},
+    )
+    translated = {
+        key: (
+            picked[key]
+            if narrative
+            else tuple(native[selectors.index(item)] for item in picked[key])
+        )
+        for key, _, _, _, narrative, selectors, native in form
+        if key in picked
+    }
+    return answer_values(translated)

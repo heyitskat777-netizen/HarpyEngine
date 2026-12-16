@@ -2,19 +2,15 @@
 
 import re
 from collections.abc import Mapping
-from pathlib import Path
-from typing import Literal
 from uuid import UUID
 
 import sqlalchemy as sa
-from activity_ai_budget import ActivityAIBudget
-from activity_ai_trial import ReviewedResponses
-from activity_pilot_worker import Menu, PilotBinding, Selection
+from activity_pilot_worker import Choice, FormValue, Menu, PilotBinding, Selection
 from p2_scene import ReviewedActivityObservation, activity_review_viewer
 from pydantic import Field
 
 from girlframe.ai.contracts import Contract
-from girlframe.ai.model_transport import ModelLimits, OpenAIResponses, Post
+from girlframe.ai.model_transport import OpenAIResponses, Post, ProjectModelLimits
 from girlframe.ai.observation import AppendSceneInput, ObservationPolicy
 from girlframe.database import tables as t
 from girlframe.engine.ai_pilot_intake import is_ai_pilot_id
@@ -34,14 +30,20 @@ INSTRUCTIONS = (
     "in-character line to the speaker, using only the provided comms and voice. Do not invent "
     "facts, outcomes, player choices, other characters' speech, or off-screen knowledge. "
     "For ASK, use exactly the requested number of distinct listed questions. "
-    "For all other decisions leave text and questions empty."
+    "For KEEP, ENGAGE or FLIRT, put the Pilot's short declaration of intent in text. "
+    "FLIRT is directed only to the speaker of the supplied cue. For ANSWER, fill only the "
+    "provided native fields in values, with arrays for selectors and text for narrative fields. "
+    "If Heat is offered, choose a listed amount, or omit it to use zero when legal. "
+    "WAIT when the offered choices cannot convey your intent. Leave unused fields empty."
 )
 
 
 class PilotDecision(Contract):
-    choice: Literal["WAIT", "SAY", "SENSORS", "PASS", "ASK"]
+    choice: Choice
     text: str = Field(default="", max_length=240)
     questions: tuple[str, ...] = ()
+    values: dict[str, FormValue] = Field(default_factory=dict, max_length=12)
+    heat: int | None = None
 
 
 def choose(client: OpenAIResponses, menu: Menu) -> Selection:
@@ -54,6 +56,21 @@ def choose(client: OpenAIResponses, menu: Menu) -> Selection:
         packet["voice"] = menu.voice
     if menu.questions:
         packet.update(questions=menu.questions, count=menu.count)
+    if menu.heat_options:
+        packet["heat_options"] = menu.heat_options
+    if menu.fields:
+        packet["play"] = menu.play
+        packet["fields"] = [
+            {
+                "key": key,
+                "label": label,
+                "min": low,
+                "max": high,
+                "narrative": narrative,
+                "options": options,
+            }
+            for key, label, low, high, narrative, options in menu.fields
+        ]
     result = client.generate(INSTRUCTIONS, packet, PilotDecision)
     return Selection(scope_key=menu.scope_key, **result.model_dump())
 
@@ -228,7 +245,7 @@ class LiveSolPilots:
 
     @classmethod
     def from_environment(
-        cls, env: Mapping[str, str], runtime: Path, *, post: Post | None = None
+        cls, env: Mapping[str, str], *, post: Post | None = None
     ) -> "LiveSolPilots | None":
         if all(ENV + suffix not in env for suffix in ("CAMPAIGN", "PROJECT", "PILOTS")):
             return None
@@ -236,11 +253,13 @@ class LiveSolPilots:
         project = env.get(ENV + "PROJECT", "")
         pilot_ids = [value.strip() for value in env.get(ENV + "PILOTS", "").split(",", MAX_PILOTS)]
         key = env.get(ENV + "API_KEY", "")
-        limit = env.get(ENV + "DAILY_ATTEMPTS", "")
+        if ENV + "DAILY_ATTEMPTS" in env:
+            raise ValueError(
+                "Use the reviewed project-limited Pilot launcher; the legacy cap is obsolete."
+            )
         if (
             not re.fullmatch(r"proj_[A-Za-z0-9_-]{1,100}", project)
             or not key
-            or not re.fullmatch(r"[1-9][0-9]{0,2}", limit)
             or len(pilot_ids) > MAX_PILOTS
             or any(not re.fullmatch(r"[1-9][0-9]{0,19}", value) for value in pilot_ids)
         ):
@@ -248,13 +267,10 @@ class LiveSolPilots:
         pilots = frozenset(int(value) for value in pilot_ids)
         if len(pilots) != len(pilot_ids) or any(not is_ai_pilot_id(pilot) for pilot in pilots):
             raise ValueError("List distinct native AI Pilot IDs for this enrollment.")
-        daily_attempts = int(limit)
-        budget = ActivityAIBudget(runtime / "activity-live-sol-usage.sqlite3", daily_attempts)
-        client = ReviewedResponses(
-            reserve=lambda _model, _tokens: budget.reserve(campaign, daily_attempts),
+        client = OpenAIResponses(
             model=MODEL,
             api_key=key,
-            limits=ModelLimits(attempts=daily_attempts, output_tokens=320, input_bytes=8192),
+            limits=ProjectModelLimits(output_tokens=320, input_bytes=8192),
             project=project,
             service_tier="default",
             require_exact_model=True,
@@ -304,7 +320,14 @@ class LiveSolPilots:
                 state = context.observations._state(c, scene)
                 if state.policy.mode == "shadow" and context.observations._consented(c, row, state):
                     bindings.extend(
-                        PilotBinding(context, scene, actor, self.select)
+                        PilotBinding(
+                            context,
+                            scene,
+                            actor,
+                            self.select,
+                            basic_plays=True,
+                            chooser_ready=self.client.ready,
+                        )
                         for actor in actors
                         if int(actor.entity) in row["participants"]
                     )
