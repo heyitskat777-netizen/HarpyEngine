@@ -875,26 +875,31 @@ class ActivityRecords:
         return row[0] if row else None
 
     def send_private(self, key, sender, contact, text):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            return self._send_private(db, key, sender, contact, text)
+
+    @staticmethod
+    def _send_private(db, key, sender, contact, text):
+        """The native Communications writer on an active Activity transaction."""
         if not isinstance(text, str) or not 1 <= len(text.strip()) <= 1200:
             raise WorkflowError("Enter a message of 1 to 1200 characters.")
         message = (sender["id"], contact, text.strip())
-        with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            previous = db.execute(
-                "SELECT id, sender, recipient, body FROM private_messages WHERE request_key = ?",
-                (key,),
-            ).fetchone()
-            if previous:
-                if previous[1:] != message:
-                    raise WorkflowError("This message request already has a different result.")
-                return {"entry": previous[0]}
-            result = db.execute(
-                """INSERT INTO private_messages (sender, recipient, body, callsign,
-                  created, request_key)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (*message, sender["label"], int(time()), key),
-            )
-            return {"entry": result.lastrowid}
+        previous = db.execute(
+            "SELECT id, sender, recipient, body FROM private_messages WHERE request_key = ?",
+            (key,),
+        ).fetchone()
+        if previous:
+            if previous[1:] != message:
+                raise WorkflowError("This message request already has a different result.")
+            return {"entry": previous[0]}
+        result = db.execute(
+            """INSERT INTO private_messages (sender, recipient, body, callsign,
+              created, request_key)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (*message, sender["label"], int(time()), key),
+        )
+        return {"entry": result.lastrowid}
 
     def intel_mail(self, character):
         with closing(sqlite3.connect(self.path)) as db:

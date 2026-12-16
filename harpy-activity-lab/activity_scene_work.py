@@ -21,6 +21,7 @@ VOICES = ("gm", "handler")
 CUES = {"question", "report", "orders", "check_in"}
 ROOM_ID = re.compile(r"[0-9a-f]{16}")
 WORK_ID = re.compile(r"[0-9a-f]{32}")
+PRIVATE_HANDLER_CONSENT = "allow_private_handler_reply"
 
 
 def checked_text(value, *, limit=1200, required=False):
@@ -80,7 +81,7 @@ class ActivitySceneWork:
             on_duty and row["kind"] == "reply" and self.handler_room(c, db, row["room"])
         )
 
-    def save_request(self, db, viewer, key, kind, payload, *, room=None):
+    def save_request(self, db, viewer, key, kind, payload, *, room=None, admit=None):
         body = json.dumps(payload, sort_keys=True)
         existing = db.execute("SELECT * FROM scene_work WHERE request_key = ?", (key,)).fetchone()
         if existing:
@@ -98,6 +99,8 @@ class ActivitySceneWork:
                VALUES (?, ?, ?, ?, ?, ?)""",
             (identity, key, viewer.user_id, room, kind, body),
         )
+        if admit is not None:
+            admit(identity)
         return {"work": identity}
 
     def request_opening(self, viewer, key, form, brief, recipients, include_handler):
@@ -129,7 +132,7 @@ class ActivitySceneWork:
         with self.write() as db:
             return self.save_request(db, viewer, key, "opening", payload)
 
-    def request_reply(self, viewer, key, data):
+    def request_reply(self, viewer, key, data, *, private_handler=None):
         if data.keys() != {"room", "source", "cue", "text"} or (
             not isinstance(data["room"], str) or not ROOM_ID.fullmatch(data["room"])
         ):
@@ -141,7 +144,10 @@ class ActivitySceneWork:
             raise ValueError("Choose a current transmission and a request type.")
         pilot = self.setup.check_room(viewer, room, posting=True)
         text = checked_text(data["text"], required=source is None)
-        with self.store.engine.connect() as c, self.write() as db:
+        canonical = (
+            self.store.transaction if private_handler is not None else self.store.engine.connect
+        )
+        with canonical() as c, self.write() as db:
             self.game.unpaused(c)
             self.records.require_open(db, room)
             self.records.require_member(db, viewer, room)
@@ -164,6 +170,20 @@ class ActivitySceneWork:
                 "callsign": pilot["callsign"],
                 "pilot": pilot.get("character_id"),
             }
+            if private_handler is not None:
+                if viewer.ai_pilot:
+                    raise WorkflowError("Only the human Pilot can consent to the private reply.")
+                # Kept in the original request hash, so replay cannot retroactively grant consent.
+                payload[PRIVATE_HANDLER_CONSENT] = True
+                return self.save_request(
+                    db,
+                    viewer,
+                    key,
+                    "reply",
+                    payload,
+                    room=room,
+                    admit=lambda identity: private_handler.admit(c, db, identity),
+                )
             return self.save_request(db, viewer, key, "reply", payload, room=room)
 
     def item(self, db, viewer, row, review):

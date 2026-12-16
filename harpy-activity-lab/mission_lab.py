@@ -91,7 +91,16 @@ from facilitator_dossiers import may_review, review_dossiers
 from handler_control import HandlerControl
 from handler_playbook import HANDLER_PLAY_STEPS
 from intake_work import IntakeWork
+from managed_handler_scene import ManagedHandlerScenes
 from mission_desk import MissionDesk
+from ordinary_handler_reply import (
+    CONSENT_FIELD as ORDINARY_HANDLER_CONSENT,
+)
+from ordinary_handler_reply import (
+    HandlerActivityEnrollment,
+    OrdinaryHandlerReplies,
+    start_handler_activity_worker,
+)
 from p2_scene import (
     FACILITATOR_HANDLER_READ,
     FACILITATOR_HANDLER_WRITES,
@@ -209,6 +218,8 @@ INITIAL_HANDLER_KEY = "activity-initial-handler:"
 HANDLER_CONTROL_PATH = SESSION_ZERO_PATH + "-handler-control"
 HANDLER_SPEECH_PATH = "/api/activity/handler-speech"
 SCENE_WORK_PATH = "/api/activity/scene-work"
+HANDLER_ACTIVITY_POLICY = "/api/activity/handler-activity"
+HANDLER_ACTIVITY_ROOM = re.compile(r"/api/activity/handler-activity/([0-9a-f]{16})")
 INTAKE_RULINGS_PATH = "/api/campaign-opening/intake-rulings"
 CORE_SETUP_PATH = "/api/campaign-opening/core-setup"
 CORE_REPLY_PATH = "/api/battlefield/core-reply"
@@ -772,6 +783,8 @@ class ActivityCampaign:
     discord_names: dict[str, str] = field(default_factory=dict)
     reviewed_director: P2Scene | None = None
     pilot_comms: object | None = None
+    ordinary_handler: OrdinaryHandlerReplies | None = None
+    shared_handler: ManagedHandlerScenes | None = None
     ai_trial: ActivityAITrial | None = None
     managed: bool = False
     work_lock: RLock = field(default_factory=RLock)
@@ -872,6 +885,7 @@ def serve(
     pilot_worker_enabled=False,
     pilot_worker_resolver=None,
     live_sol_pilots=None,
+    handler_activity: HandlerActivityEnrollment | None = None,
 ) -> None:
     def guarded_work():
         return maintenance.work(defer=True) if maintenance else nullcontext(True)
@@ -880,6 +894,15 @@ def serve(
         discord and bound_roster and campaign_roles_only and campaign_bot_token
     ):
         raise ValueError("An unbound Activity requires the managed Discord setup bot.")
+    if handler_activity is not None and (
+        discord is None
+        or not bound_roster
+        or not campaign_roles_only
+        or campaign_registry is None
+        or director is not None
+        or p2_fixture
+    ):
+        raise ValueError("Handler activity requires its registered managed Activity.")
     if director is not None:
         from director_trial import discord_trial_binding
 
@@ -1122,6 +1145,22 @@ def serve(
             )
 
     def bind_ai(campaign, binding):
+        if handler_activity is not None and handler_activity.matches(binding):
+
+            def handler_current():
+                return (
+                    not campaign.retired
+                    and not campaign.resetting
+                    and any(
+                        handler_activity.matches(candidate)
+                        for candidate in catalog.bindings(binding.application_id, binding.guild_id)
+                    )
+                )
+
+            campaign.ordinary_handler = OrdinaryHandlerReplies(
+                campaign.setup, handler_activity, handler_current
+            )
+            campaign.shared_handler = ManagedHandlerScenes(campaign.ordinary_handler)
         if live_sol_pilots is not None:
             live_sol_pilots.attach(campaign, binding, SCENE)
         campaign.ai_trial = ai_host.for_campaign(campaign.service.store.campaign_id)
@@ -1702,7 +1741,8 @@ def serve(
                 or session_zero
                 or path == INITIAL_HANDLER_PATH
                 or path.startswith("/api/campaign-opening/facilitator-")
-                or path in (HANDLER_CONTROL_PATH, HANDLER_SPEECH_PATH)
+                or path in (HANDLER_CONTROL_PATH, HANDLER_SPEECH_PATH, HANDLER_ACTIVITY_POLICY)
+                or HANDLER_ACTIVITY_ROOM.fullmatch(path)
                 or path in (SCENE_WORK_PATH + "/draft", SCENE_WORK_PATH + "/resolve")
                 or parse_qs(query).get("perspective") == ["handler"]
                 or FACILITATOR_ROUTE.fullmatch(path)
@@ -2750,6 +2790,26 @@ def serve(
                     self.send_access_error(error)
                 except WorkflowError as error:
                     self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
+            elif path == HANDLER_ACTIVITY_POLICY or (
+                shared_room := HANDLER_ACTIVITY_ROOM.fullmatch(path)
+            ):
+                if campaign.ordinary_handler is None:
+                    self.send_json(
+                        HTTPStatus.NOT_FOUND, {"error": "Handler activity is unavailable."}
+                    )
+                    return
+                try:
+                    _, viewer = self.session()
+                    value = (
+                        campaign.ordinary_handler.policy(viewer)
+                        if path == HANDLER_ACTIVITY_POLICY
+                        else campaign.shared_handler.view(viewer, shared_room[1])
+                    )
+                    self.send_json(HTTPStatus.OK, value)
+                except SignInError as error:
+                    self.send_access_error(error)
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
             elif path == "/api/activity/review-scenes":
                 try:
                     _, viewer = self.session()
@@ -3351,6 +3411,29 @@ def serve(
                         {"error": "Use the current scene notification setting."},
                     )
                 return
+            if path == HANDLER_ACTIVITY_POLICY or (
+                shared_room := HANDLER_ACTIVITY_ROOM.fullmatch(path)
+            ):
+                if campaign.ordinary_handler is None:
+                    self.send_json(
+                        HTTPStatus.NOT_FOUND, {"error": "Handler activity is unavailable."}
+                    )
+                    return
+                try:
+                    data = self.read_object(512)
+                    value = (
+                        campaign.ordinary_handler.configure(session[1], data)
+                        if path == HANDLER_ACTIVITY_POLICY
+                        else campaign.shared_handler.consent(session[1], shared_room[1], data)
+                    )
+                    self.send_json(HTTPStatus.OK, value)
+                except (TypeError, ValueError):
+                    self.send_json(
+                        HTTPStatus.BAD_REQUEST, {"error": "Use the current Handler setting."}
+                    )
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
+                return
             if campaign.managed and path in (
                 SCENE_WORK_PATH + "/ask",
                 SCENE_WORK_PATH + "/draft",
@@ -3364,7 +3447,16 @@ def serve(
                     data = self.read_object(16384)
                     operation = path.rsplit("/", 1)[-1]
                     if operation == "ask":
-                        result = setup.scene_work.request_reply(viewer, key, data)
+                        handler = None
+                        if ORDINARY_HANDLER_CONSENT in data:
+                            if data.pop(ORDINARY_HANDLER_CONSENT) is not True:
+                                raise ValueError("Opt in to the exact private Handler reply.")
+                            handler = campaign.ordinary_handler
+                            if handler is None:
+                                raise WorkflowError("Handler activity is unavailable.")
+                        result = setup.scene_work.request_reply(
+                            viewer, key, data, private_handler=handler
+                        )
                     else:
                         identity, revision = data.get("id"), data.get("revision")
                         if (
@@ -4352,6 +4444,13 @@ def serve(
             )
         try:
             with commands:
+                if handler_activity is not None:
+
+                    def handler_runtime():
+                        with runtime_lock:
+                            return runtimes.get(handler_activity.binding.id)
+
+                    workers.append(start_handler_activity_worker(handler_runtime, guarded_work))
                 if pilot_worker_enabled:
                     if pilot_worker_resolver is None:
                         logging.getLogger(__name__).warning(

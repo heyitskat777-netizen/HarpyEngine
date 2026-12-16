@@ -142,6 +142,7 @@ def role_activity(
     bond_ai=False,
     scene_ai=False,
     scene_dms=False,
+    ordinary_handler=None,
 ):
     candidate = Path(__file__).resolve().parent
     runtime = tmp_path / "role-runtime"
@@ -157,7 +158,7 @@ from pathlib import Path
 candidate, runtime = map(Path, sys.argv[1:3])
 tester = sys.argv[3]
 (bot_mode, decisions, inbox, local, rolls, session_zero_setup,
- introduction_ai, bond_ai, scene_ai, scene_dms) = sys.argv[4:]
+ introduction_ai, bond_ai, scene_ai, scene_dms, ordinary_handler) = sys.argv[4:]
 sys.argv = [str(candidate / 'mission_lab.py')]
 sys.path.insert(0, str(candidate))
 import mission_lab as mission
@@ -312,9 +313,64 @@ if introduction_ai or bond_ai or scene_ai:
                             budget=ActivityAIBudget(runtime / 'test-ai-usage.sqlite3', 30))
     trials[trial.campaign] = trial
 mission.ActivityAIHost.from_environment = classmethod(lambda cls, _path: ActivityAIHost(trials))
+handler_activity = None
+if ordinary_handler:
+    from threading import Event
+    from time import monotonic
+    from ordinary_handler_reply import HandlerActivityEnrollment, HandlerChoice, OpeningReplyPrompt
+    from girlframe.engine.m3_handler_consequences import active_handler
+    from girlframe.services.m2_state import load_state
+
+    with service.store.engine.connect() as c:
+        actor = active_handler(load_state(c, service.store.campaign_id))
+    assert actor is not None
+
+    def clock():
+        return float((runtime / 'ordinary-clock').read_text(encoding='utf-8'))
+
+    service.store.clock = clock
+    open_campaign = mission.open_managed_campaign
+
+    def open_with_clock(*args, **kwargs):
+        source = open_campaign(*args, **kwargs)
+        source.store.clock = clock
+        return source
+
+    mission.open_managed_campaign = open_with_clock
+
+    def choose(packet):
+        assert packet.actor == actor and packet.choices == ('SAY', 'WAIT')
+        if isinstance(packet, OpeningReplyPrompt):
+            assert packet.opening == 'The register is damp. Its tally is still unchecked.'
+            log_name, source = 'opening-calls', packet.source
+            line = 'Foundation can take an unchecked tally. Keep your signature pending.'
+        else:
+            assert packet.transmission == 'The inspection hatch is still open.'
+            assert packet.question == 'Can the Foundation log stay open?'
+            log_name, source = 'ordinary-reply-calls', packet.request
+            line = 'Foundation gets the open hatch on record. Leave your sign-off pending.'
+        with (runtime / log_name).open('a', encoding='utf-8') as log:
+            log.write(source + '\\n')
+        if ordinary_handler == 'hold':
+            deadline = monotonic() + 12
+            while not (runtime / 'ordinary-release').exists() and monotonic() < deadline:
+                Event().wait(0.025)
+            assert (runtime / 'ordinary-release').exists()
+        if ordinary_handler == 'wait':
+            return HandlerChoice('WAIT')
+        return HandlerChoice('SAY', line)
+
+    enrolled_actor = (
+        actor.model_copy(update={'incarnation': 'retired-fixture-handler'})
+        if ordinary_handler == 'wrong-enrollment' else actor
+    )
+    handler_activity = HandlerActivityEnrollment(
+        binding, enrolled_actor, int(CONFIG.handler_user_id), choose
+    )
+
 mission.serve(service, 0, True, DiscordSessions(config, provider),
               bound_roster=True, campaign_registry=catalog, campaign_roles_only=True,
-              campaign_bot_token=bot_token)
+              campaign_bot_token=bot_token, handler_activity=handler_activity)
 """
     child = subprocess.Popen(
         [
@@ -335,6 +391,7 @@ mission.serve(service, 0, True, DiscordSessions(config, provider),
             "bond-ai" if bond_ai else "",
             "scene-ai" if scene_ai else "",
             "scene-dms" if scene_dms else "",
+            ordinary_handler or "",
         ],
         cwd=candidate,
         stdin=subprocess.PIPE,
