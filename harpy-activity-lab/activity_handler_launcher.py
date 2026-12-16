@@ -1,0 +1,152 @@
+"""Load the ordinary Handler chooser from one private, reviewed enrollment."""
+
+import json
+from hashlib import sha256
+from pathlib import Path
+from typing import Literal
+from uuid import UUID
+
+from campaign_registry import CampaignRegistry
+from discord_session import DiscordConfig
+from ordinary_handler_reply import (
+    HandlerActivityEnrollment,
+    HandlerChoice,
+    OpeningReplyPrompt,
+    OrdinaryReplyPrompt,
+    binding_scope,
+)
+from pydantic import Field
+
+from girlframe.ai.contracts import Contract
+from girlframe.ai.model_transport import OpenAIResponses, ProjectModelLimits
+from girlframe.engine.identity import Snowflake
+from girlframe.engine.m3_actor_state import ActorRef
+
+CONFIG_ENV = "HARPY_ACTIVITY_HANDLER_SOL_CONFIG"
+KEY_ENV = "HARPY_ACTIVITY_HANDLER_SOL_API_KEY"
+MODEL = "gpt-6.2-sol"
+SERVICE_TIER = "default"
+MAX_CONFIG_BYTES = 4096
+INSTRUCTIONS = (
+    "Portray only the assigned Handler in a fictional tabletop session. Choose SAY or WAIT. "
+    "Use only the current opening or the consenting Pilot's transmission and question as "
+    "evidence. The portrayal notes guide voice and priorities. They do not establish facts "
+    "and are private. For SAY, give one short in-character line appropriate for these "
+    "recipients. Leave player choices open. Do not issue orders, apply rules or effects, "
+    "invent facts, speak for someone else, or disclose private notes. For WAIT, leave line empty."
+)
+
+
+class HandlerLaunchConfig(Contract):
+    format: Literal["handler-activity-v1"]
+    campaign_id: UUID = Field(strict=False)
+    application_id: Snowflake
+    guild_id: Snowflake
+    role_id: Snowflake
+    channel_id: Snowflake
+    handler_id: Snowflake
+    handler_incarnation: str = Field(min_length=1, max_length=100)
+    facilitator_id: Snowflake
+    project: str = Field(pattern=r"^proj_[A-Za-z0-9_-]{1,100}$")
+    credential_ref: str
+
+
+class HandlerDecision(Contract):
+    choice: Literal["SAY", "WAIT"]
+    line: str = Field(max_length=360)
+
+
+def _choose(
+    client: OpenAIResponses, prompt: OrdinaryReplyPrompt | OpeningReplyPrompt
+) -> HandlerChoice:
+    packet: dict[str, object] = {
+        "choices": prompt.choices,
+        "voice": prompt.voice,
+        "foundation_priority": prompt.foundation_priority,
+    }
+    if isinstance(prompt, OrdinaryReplyPrompt):
+        packet.update(transmission=prompt.transmission, question=prompt.question)
+    else:
+        packet["opening"] = prompt.opening
+    decision = client.generate(INSTRUCTIONS, packet, HandlerDecision)
+    return HandlerChoice(decision.choice, decision.line)
+
+
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("The Handler enrollment has duplicate fields.")
+    return fields
+
+
+def load_handler_activity(
+    path: Path,
+    *,
+    release: Path,
+    registry: CampaignRegistry,
+    discord: DiscordConfig,
+    key: str,
+    pilot_key: str,
+) -> HandlerActivityEnrollment:
+    """Require the existing active binding and a dedicated, process-injected secret."""
+    if not path.is_absolute():
+        raise ValueError("Handler enrollment needs an absolute private config path.")
+    path = path.resolve(strict=True)
+    if path.is_relative_to(release.resolve()) or not path.is_file():
+        raise ValueError("Keep the Handler enrollment outside the installed release.")
+    with path.open("rb") as stream:
+        data = stream.read(MAX_CONFIG_BYTES + 1)
+    if len(data) > MAX_CONFIG_BYTES:
+        raise ValueError("The Handler enrollment exceeds its size limit.")
+    fields = json.loads(data.decode("utf-8-sig"), object_pairs_hook=_unique_fields)
+    config = HandlerLaunchConfig.model_validate(fields)
+    if (
+        config.credential_ref != KEY_ENV
+        or not key
+        or not key.isascii()
+        or not key.isprintable()
+        or any(char.isspace() for char in key)
+        or key == pilot_key
+    ):
+        raise ValueError("Require the dedicated Handler project credential.")
+    guild = str(config.guild_id)
+    if discord.client_id != str(config.application_id) or (
+        discord.guild_id is not None and discord.guild_id != guild
+    ):
+        raise ValueError("The Handler enrollment does not match this Activity host.")
+    scope = (
+        str(config.campaign_id),
+        str(config.application_id),
+        guild,
+        str(config.role_id),
+        str(config.channel_id),
+        str(config.handler_id),
+    )
+    candidates = [
+        binding
+        for binding in registry.bindings(discord.client_id, guild)
+        if binding_scope(binding)[:6] == scope
+    ]
+    if len(candidates) != 1:
+        raise ValueError("Require one exact registered Handler campaign binding.")
+    client = OpenAIResponses(
+        model=MODEL,
+        api_key=key,
+        # Allow two 1,200-character native texts and two 400-character notes,
+        # including escaped Unicode in the nested Responses request.
+        limits=ProjectModelLimits(output_tokens=320, input_bytes=49_152),
+        project=config.project,
+        service_tier=SERVICE_TIER,
+        require_exact_model=True,
+    )
+    return HandlerActivityEnrollment(
+        candidates[0],
+        ActorRef(
+            kind="handler", entity=str(config.handler_id), incarnation=config.handler_incarnation
+        ),
+        config.facilitator_id,
+        lambda prompt: _choose(client, prompt),
+        provider_scope=sha256(
+            json.dumps([config.project, MODEL, SERVICE_TIER]).encode()
+        ).hexdigest(),
+    )

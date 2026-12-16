@@ -65,6 +65,9 @@ from activity_artwork import (
     handler_subject,
 )
 from activity_facilitators import CampaignFacilitators, may_facilitate
+from activity_handler_launcher import CONFIG_ENV as HANDLER_CONFIG_ENV
+from activity_handler_launcher import KEY_ENV as HANDLER_KEY_ENV
+from activity_handler_launcher import load_handler_activity
 from activity_introduction import INTRO_WRITES, ActivityIntroduction
 from activity_maintenance import (
     DISCORD_HEADER,
@@ -4513,6 +4516,7 @@ if __name__ == "__main__":
     parser.add_argument("--verify-restored-runtime", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     pilot_key = os.environ.pop("HARPY_ACTIVITY_LIVE_SOL_API_KEY", "")
+    handler_key = os.environ.pop(HANDLER_KEY_ENV, "")
     if args.verify_restored_runtime is not None:
         from activity_release import verify_install
 
@@ -4650,6 +4654,20 @@ if __name__ == "__main__":
             logging.getLogger(__name__).warning(
                 "Live Activity Pilot Sol enrollment is unavailable."
             )
+    handler_activity = None
+    handler_config = os.environ.get(HANDLER_CONFIG_ENV)
+    if handler_config and maintenance and campaign_registry and discord and not args.audit:
+        try:
+            handler_activity = load_handler_activity(
+                Path(handler_config),
+                release=HERE.parent,
+                registry=campaign_registry,
+                discord=discord.config,
+                key=handler_key,
+                pilot_key=pilot_key,
+            )
+        except (ValueError, OSError, sqlite3.Error):
+            logging.getLogger(__name__).warning("Activity Handler enrollment is unavailable.")
     if args.audit:
         print(json.dumps(audit(service)))
     else:
@@ -4667,6 +4685,7 @@ if __name__ == "__main__":
             pilot_worker_enabled=args.pilot_worker,
             pilot_worker_resolver=live_sol_pilots,
             live_sol_pilots=live_sol_pilots,
+            handler_activity=handler_activity,
             campaign_bot_token=bot_token,
             maintenance=maintenance,
             retire_legacy_commands=os.environ.get("GIRLFRAME_ACTIVITY_RETIRE_LEGACY_COMMANDS")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
@@ -79,6 +80,7 @@ class HandlerActivityEnrollment:
     actor: ActorRef
     facilitator: int
     choose: Callable[[OrdinaryReplyPrompt | OpeningReplyPrompt], HandlerChoice]
+    provider_scope: str | None = None
 
     def __post_init__(self):
         if (
@@ -105,8 +107,9 @@ class OrdinaryHandlerReplies:
         self.setup = setup
         self.store, self.game, self.work = setup.store, setup.game, setup.scene_work
         self.enrollment, self.current = enrollment, current
+        scope = binding_scope(enrollment.binding), enrollment.actor.token, enrollment.facilitator
         self.policy_scope = json.dumps(
-            [binding_scope(enrollment.binding), enrollment.actor.token, enrollment.facilitator]
+            scope if enrollment.provider_scope is None else (*scope, enrollment.provider_scope)
         )
         self.control = HandlerControl(self.store)
         if not self.store.managed_activity or self.store.campaign_id != str(
@@ -476,6 +479,10 @@ def start_handler_activity_worker(snapshot, activity_work, *, interval=1):
                         executor.apply(identity, packet, choice)
                 except Exception:
                     # A lost result leaves a consumed claim for operator review.
+                    if not stop.is_set():
+                        logging.getLogger(__name__).warning(
+                            "The Activity Handler worker stopped with an unconfirmed reply."
+                        )
                     return
 
     worker = Thread(target=run, daemon=True, name="activity-handler")
