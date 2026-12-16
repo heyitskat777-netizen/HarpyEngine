@@ -199,6 +199,11 @@ class ActivitySceneWork:
             "revision": row["revision"],
             "room": result.get("room", row["room"]),
             "owner": row["owner"] == viewer.user_id,
+            **(
+                {"private_handler": True}
+                if row["owner"] == viewer.user_id and payload.get(PRIVATE_HANDLER_CONSENT)
+                else {}
+            ),
             "status": result.get("status", "pending" if pending else "scene_closed"),
             "review": bool(review and pending),
             "title": payload["name"],

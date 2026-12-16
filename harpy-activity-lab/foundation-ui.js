@@ -330,6 +330,9 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
   let transcriptSnapshot;
   let updateSceneComposer;
   let handlerSources = [];
+  let latestHandlerSource;
+  let sharedHandlerChange;
+  const handlerReplyPanel = document.getElementById("scene-handler-reply");
   let sceneCast = [];
   let transcriptTarget;
   let pickerRevision = 0;
@@ -1372,7 +1375,9 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     share.hidden = true;
     actions.append(share);
     if (!handler && room.joined && (introduction || room.handler_present)) {
-      const ask = dialogButton("Ask Handler", () => roleActions.askHandler(roomId, handlerSources, ask));
+      const ask = dialogButton("Ask Handler", () => roleActions.askHandler(
+        selectedRoom(), handlerSources, ask, latestHandlerSource
+      ));
       actions.append(ask);
     }
     const playAs = dialogButton("Impersonate (Plays)", () => roleActions.impersonate(room, playAs, true));
@@ -1483,6 +1488,52 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     });
   }
 
+  function clearHandlerReply() {
+    handlerReplyPanel.hidden = true;
+    handlerReplyPanel.replaceChildren();
+  }
+
+  function renderHandlerReply(roomId, reply) {
+    if (sharedHandlerChange?.roomId === roomId && sharedHandlerChange.workspace === workspace) return;
+    clearHandlerReply();
+    if (!reply) return;
+    const feedback = element("p", undefined, "terminal-feedback");
+    feedback.setAttribute("role", "status");
+    const control = button(reply.consent ? "Withdraw AI Handler consent" : "Allow AI Handler reply in this scene", async () => {
+      if (!viewingScene(roomId) || !control.isConnected || control.disabled) return;
+      const change = {roomId, workspace};
+      sharedHandlerChange = change;
+      control.disabled = true;
+      if (reply.consent) handlerReplyPanel.querySelector(".dialogue-entry")?.remove();
+      const current = () => viewingScene(roomId) && workspace === change.workspace;
+      let errorMessage;
+      try {
+        await roleActions.consentToSharedHandler(roomId, reply.scope, !reply.consent);
+      } catch (error) {
+        errorMessage = error.message;
+      }
+      if (sharedHandlerChange === change) sharedHandlerChange = undefined;
+      if (!current()) return;
+      transcriptSnapshot = undefined;
+      try {
+        await refreshTranscript(roomId);
+        const result = handlerReplyPanel.querySelector("[role=status]");
+        if (errorMessage && current() && result) result.textContent = errorMessage;
+      } catch {
+        if (current()) clearHandlerReply();
+      }
+    });
+    handlerReplyPanel.append(element("h3", "Shared AI Handler reply"));
+    if (!reply.line) handlerReplyPanel.append(element("p", "Everyone in this scene must consent before the AI Handler can use the opening and reply here."));
+    handlerReplyPanel.append(control, feedback);
+    if (reply.line) {
+      const record = element("div", undefined, "dialogue-entry");
+      record.append(element("strong", reply.line.callsign), element("p", reply.line.line));
+      handlerReplyPanel.append(record);
+    }
+    handlerReplyPanel.hidden = false;
+  }
+
   function renderTranscript(room) {
     const panel = document.getElementById("room-dialogue");
     const composer = document.getElementById("scene-composer-host");
@@ -1497,6 +1548,8 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       transcriptRoom = undefined;
       sceneCast = [];
       handlerSources = [];
+      latestHandlerSource = undefined;
+      clearHandlerReply();
       updateSceneComposer = undefined;
       composer.replaceChildren();
       opening.hidden = true;
@@ -1511,6 +1564,8 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     if (isNew) {
       transcriptSnapshot = undefined;
       handlerSources = [];
+      latestHandlerSource = undefined;
+      clearHandlerReply();
       sceneCast = [];
       scenePlayFeedback.hidden = true;
       const history = element("ol", undefined, "records");
@@ -1527,11 +1582,15 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     }
     const portrayalOnly = composer.querySelector("[data-portrayal-only]");
     if (portrayalOnly) portrayalOnly.hidden = !player.can_impersonate || !room.joined || archived;
+    if (!player.handler_activity?.enabled) clearHandlerReply();
     const refresh = refreshTranscript(roomId, isNew);
     const request = transcriptFetch;
     refresh.catch(() => {
       if (request !== transcriptFetch || transcriptRoom !== roomId) return;
       transcriptSnapshot = undefined;
+      handlerSources = [];
+      latestHandlerSource = undefined;
+      clearHandlerReply();
       opening.hidden = true;
       opening.replaceChildren();
       document.getElementById("dialogue-entries").replaceChildren(
@@ -1557,7 +1616,8 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
 
   async function refreshTranscript(roomId, followLatest = false) {
     const request = ++transcriptFetch;
-    const {entries, receipts = [], cast = [], director, pilot_comms, pilot_settings, brief = [], reply_sources = []} = await readTranscript(roomId);
+    const {entries, receipts = [], cast = [], director, pilot_comms, pilot_settings, brief = [],
+      reply_sources = [], shared_handler} = await readTranscript(roomId);
     if (request !== transcriptFetch || transcriptRoom !== roomId || view.folder !== "scenes") return;
     if (!document.hidden && !transcriptArchived && selectedRoom()?.joined) {
       handover.markRead(roomId, entries, receipts);
@@ -1587,7 +1647,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     }
     const handlerChoices = (player.handler_choices ?? []).filter(card => card.room === roomId);
     const reviewLinks = (player.handler_review_links ?? []).filter(link => link.room === roomId);
-    const snapshot = JSON.stringify([entries, receipts, cast, director, pilot_settings, handlerChoices, reviewLinks, brief, reply_sources]);
+    const snapshot = JSON.stringify([entries, receipts, cast, director, pilot_settings, handlerChoices, reviewLinks, brief, reply_sources, shared_handler]);
     if (snapshot === transcriptSnapshot) {
       focusTranscriptReceipt(roomId);
       return;
@@ -1659,6 +1719,8 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     title.id = "scene-opening-title";
     opening.replaceChildren(...(brief.length ? [title, pinned] : []));
     handlerSources = entries.filter(entry => reply_sources.includes(entry.id)).reverse();
+    latestHandlerSource = entries.at(-1)?.id;
+    renderHandlerReply(roomId, shared_handler);
     const rows = entries.filter(entry => !pinnedIds.has(entry.id)).map(entryRow);
     for (const receipt of receipts) {
       const date = Date.parse(receipt.created);

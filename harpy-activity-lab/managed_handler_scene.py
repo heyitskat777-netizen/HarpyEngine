@@ -161,8 +161,15 @@ class ManagedHandlerScenes:
                    WHERE room=? AND scope=? AND status='committed'""",
                 (room, scope),
             ).fetchone()
+            consent = (
+                db.execute(
+                    "SELECT 1 FROM handler_opening_consents WHERE room=? AND actor=? AND scope=?",
+                    (room, viewer.user_id, scope),
+                ).fetchone()
+                is not None
+            )
             line = dict(turn) if turn and self._allowed(db, room, scope, audience) else None
-            return {"scope": token, "opening": source["id"], "line": line}
+            return {"scope": token, "opening": source["id"], "line": line, "consent": consent}
 
     def consent(self, viewer, room, data):
         if data.keys() != {"scope", "consent"} or type(data["consent"]) is not bool:
