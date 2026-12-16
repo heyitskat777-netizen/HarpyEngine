@@ -1,0 +1,26 @@
+# Standalone Activity Handler integration review
+
+Base `a266bd678b7e7609ab5ddf356c817f1a06d70c35` is the verified merge of Pilot PR #33. The local review candidate carries forward the private reply and consented shared SAY behavior from the earlier isolated fixture. Campaign identity, deployment profile and provider assignment belong in the restricted operator handoff.
+
+## Candidate behavior
+
+- A trusted server composition must supply the exact registry enrollment, activated Handler and qualified Facilitator. The managed Activity has no Handler automation by default. Once a trusted enrollment is present, the signed Facilitator must still enable Handler activity. Turning it off advances the policy revision and fences admitted work. A different enrollment or Handler incarnation starts at Off.
+- The original Pilot can ask for one private reply to an unchanged owned transmission. The existing Communications writer commits the private line and decision together. The original Pilot's question and the exact current room and role are rechecked before the write.
+- Shared SAY uses the stock Facilitator-filed GM opening in the ordinary Activity. Each current participant consents through their own authenticated seat. The final consent can admit one opportunity for that unchanged opening. The worker honors 120 seconds of quiet, exact actor and audience, the authorized opening receipt, newer human or Pilot comms, Stop, and withdrawal. The read endpoint serves the line only under the original scope and current consent. Shared lines use a scoped record whose audience is independent of later room membership.
+- The Handler path runs without a Director instance or reviewed model mount. It consumes no imported observation text. The engine's accepted-input audit event is a floor fence for the comms transport used by PR #33. Handler decisions are bounded to SAY and WAIT. Managed Brief still needs a typed intended recipient and qualified private receipt delivery.
+- The Activity server accepts a trusted in-process chooser for verification. The launcher has no live Handler provider composition. Verification uses scripted choices, synthetic accounts and localhost. No Discord delivery or generated portrayal is established by these tests.
+
+## Release readiness
+
+- [ ] Keep the independently verified campaign and current appointed Handler binding in the operator handoff. Verify the approved provider project is scoped to that campaign and this Handler use before providing credentials to the private launcher. Check access and scope through supported metadata. A Pilot binding, saved model name or reviewed observation policy supplies no Handler provider authorization.
+- [ ] Wire the separately reviewed provider composition with the default off. Prove the Facilitator's explicit opt-in and each current participant's shared-speech consent in the intended client. Preserve the Pilot's separate private request consent. The server APIs exist in this candidate. The consent and scoped shared-line presentation still need client integration.
+- [ ] Review the exact release with normal CI, revalidate the separate Handler UI applicability, and use the existing guarded deployment and rollback procedure only after separate approval. Preserve the private reply ledger and shared audience seals. Verify Off, Stop, human takeover and a delayed or lost result at the chosen boundaries before rollout.
+- [ ] Separately authorize one provider request for an eligible, low-stakes turn with a confirmed channel and minimal authorized inputs. Record the eligibility receipt, whether the model replied or waited, and the exact authorized delivery or lack of delivery across reopen. Confirm an unrelated viewer sees no line. Treat an ambiguous result as a consumed claim and review it before allowing another opportunity.
+
+## Verification
+
+The final focused run passed **32 tests in 300.39 seconds** on the verified merge base. Ruff lint and format checks passed on all eight touched Python files. The final upstream check still resolved main to `a266bd678b7e7609ab5ddf356c817f1a06d70c35`.
+
+- The signed private and shared tests cover default Off, Facilitator authority, another Handler enrollment, explicit audience consent, addressed delivery and private isolation, denied Brief input, duplicate claims, cold reopen, current floor, Stop, and withdrawal. The cross-lane case commits a human comms input through the engine ledger used by the Pilot path while the Handler chooser is outstanding.
+- Existing Pilot provider-boundary, native Plays and Activity HTTP tests ran, along with the existing two-voice reviewed opening. The separate Handler UI patch at `dfa28573463e8fbbdd65cf259cfcbaf57de13bd9` passed `git apply --check`. The dry check verifies patch applicability.
+- The suite ran `test_ordinary_handler_reply.py`, `test_managed_handler_scene.py`, `test_activity_live_sol.py` and `test_activity_scene_work.py::test_both_opening_voices_are_reviewed_and_filed_once` from `harpy-activity-lab/`. Reproduction requires the matching embedded SDK in a scratch Activity runtime, the offline test dependencies, and a disposable pytest base directory. Set the engine, Activity runtime and rules-registry paths to those scratch paths before running.
