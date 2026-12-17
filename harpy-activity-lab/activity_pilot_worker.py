@@ -3,10 +3,10 @@
 import json
 import logging
 from collections.abc import Callable, Iterable
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from threading import Event, Lock, Thread
-from typing import Literal
+from typing import Any, Literal
 
 import sqlalchemy as sa
 from activity_pilot_forms import only_tag_pass, owned_form, project, response
@@ -15,7 +15,7 @@ from battlefield_frame_work import available_heat
 from pydantic import Field
 
 from girlframe.ai.contracts import Contract
-from girlframe.ai.observation import SceneTurn
+from girlframe.ai.observation import Observation, SceneTurn
 from girlframe.database import tables as t
 from girlframe.engine.m2 import QUESTIONS, ChoiceAnswer, PlayInput
 from girlframe.engine.m3_actor_state import ActorRef
@@ -47,6 +47,7 @@ class Menu(Contract):
     voice: str = ""
     choices: tuple[str, ...]
     room_name: str | None = None
+    background: bool = False
     questions: tuple[str, ...] = ()
     count: int = 0
     play: str | None = None
@@ -83,6 +84,9 @@ class PilotBinding:
     room: RoomOffer | None = None
     basic_plays: bool = False
     chooser_ready: Callable[[], bool] = lambda: True
+    background: Callable[[sa.Connection, dict[str, Any], Observation], bool] | None = None
+    floor: Callable[[], AbstractContextManager[object]] = nullcontext
+    room_head: Callable[[], str | None] | None = None
 
 
 Resolver = Callable[[object], Iterable[PilotBinding]]
@@ -142,7 +146,9 @@ class PilotRunner:
         ):
             raise WorkflowError("PILOT_SCOPE: different Activity campaign.")
         self.setup, self.binding, self.current = setup, binding, current
-        self.q = PilotQueue(binding.context, binding.scene, binding.actor)
+        self.q = PilotQueue(
+            binding.context, binding.scene, binding.actor, background=binding.background
+        )
         self.stop = stop
         self.game = setup.game
         self.store = setup.store
@@ -258,6 +264,7 @@ class PilotRunner:
                 stage="cue",
                 heard=cue.heard,
                 voice=cue.voice,
+                background=self.binding.background is not None,
                 choices=tuple(choices),
                 room_name=name,
                 heat_options=heat if any(x in choices for x in ("KEEP", "ENGAGE", "FLIRT")) else (),
@@ -274,14 +281,15 @@ class PilotRunner:
         viewer = self.viewer()
         if self.advance(viewer) or not self.binding.chooser_ready():
             return
-        claimed = self.q.claim()
-        if claimed is None:
-            return
-        ident, cue = claimed
-        with self.store.engine.connect() as c:
-            c.exec_driver_sql("BEGIN")
-            self.q.require(c, ident, cue)
-            menu, channel, revision, order = self.menu(c, ident, cue, viewer)
+        with self.binding.floor():
+            claimed = self.q.claim()
+            if claimed is None:
+                return
+            ident, cue = claimed
+            with self.store.engine.connect() as c:
+                c.exec_driver_sql("BEGIN")
+                self.q.require(c, ident, cue)
+                menu, channel, revision, order = self.menu(c, ident, cue, viewer)
         self.check_running()
         answer = select(self.binding, menu)
 
@@ -308,7 +316,7 @@ class PilotRunner:
                     epoch=_digest(asdict(cue.epoch)),
                 )
 
-            with self.stop.commit():
+            with self.binding.floor(), self.stop.commit():
                 self.game.respond(
                     viewer,
                     ident,
@@ -335,7 +343,7 @@ class PilotRunner:
                     epoch=_digest(asdict(cue.epoch)),
                 )
 
-            with self.stop.commit(), self.store.source_guard(authority):
+            with self.binding.floor(), self.stop.commit(), self.store.source_guard(authority):
                 self.game.begin(
                     viewer,
                     ident,
@@ -354,7 +362,7 @@ class PilotRunner:
                     after_begin=save_action,
                 )
             return
-        with self.stop.commit(), self.store.transaction() as c:
+        with self.binding.floor(), self.stop.commit(), self.store.transaction() as c:
             receipt = authority(c)
             if answer.choice == "WAIT":
                 self.q.finish(c, ident, cue, receipt, "WAIT")
@@ -435,6 +443,8 @@ class PilotRunner:
                 (),
             )
         choices = self.game.pending(c, action["id"])
+        if self.binding.room_head and self.binding.room_head() != source.source_id:
+            return None
         for card in choices:
             if card["actor_id"] != str(viewer.user_id):
                 continue
@@ -498,7 +508,7 @@ class PilotRunner:
         return None
 
     def advance(self, viewer):
-        with self.stop.commit(), self.store.transaction() as c:
+        with self.binding.floor(), self.stop.commit(), self.store.transaction() as c:
             stage = self.stage(c, viewer)
             if stage is None:
                 return False
@@ -516,12 +526,12 @@ class PilotRunner:
                 raise WorkflowError("PILOT_STALE: the original owned stage changed.")
 
         if step == "roll":
-            with self.stop.commit(), self.store.source_guard(authority):
+            with self.binding.floor(), self.stop.commit(), self.store.source_guard(authority):
                 self.game.roll(viewer, "m2.confirmed_roll:" + action, action)
             return True
         if step[0] == "pass_tag":
             _, choice_id, revision, key = step
-            with self.stop.commit():
+            with self.binding.floor(), self.stop.commit():
                 self.game.respond(
                     viewer,
                     key,
@@ -556,7 +566,7 @@ class PilotRunner:
             def bind_child(c, child_id):
                 self.q.save(c, action + ":pilot-refusal", {"action": child_id})
 
-            with self.stop.commit(), self.store.source_guard(confirm):
+            with self.binding.floor(), self.stop.commit(), self.store.source_guard(confirm):
                 self.game.begin(
                     viewer,
                     menu.scope_key,
@@ -573,7 +583,7 @@ class PilotRunner:
                     after_begin=bind_child,
                 )
         else:
-            with self.stop.commit():
+            with self.binding.floor(), self.stop.commit():
                 self.game.respond(
                     viewer, menu.scope_key, step[0], step[1], typed, source_authorize=authority
                 )

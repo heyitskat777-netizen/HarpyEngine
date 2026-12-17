@@ -71,7 +71,13 @@ def choose(client: OpenAIResponses, menu: Menu) -> Selection:
             }
             for key, label, low, high, narrative, options in menu.fields
         ]
-    result = client.generate(INSTRUCTIONS, packet, PilotDecision)
+    instructions = INSTRUCTIONS
+    if menu.background:
+        instructions += (
+            " The supplied line is ordinary shared scene activity. Take one natural turn "
+            "only if the Pilot has something useful to add. WAIT is a valid turn."
+        )
+    result = client.generate(instructions, packet, PilotDecision)
     return Selection(scope_key=menu.scope_key, **result.model_dump())
 
 
@@ -238,16 +244,29 @@ class PilotComms:
 class LiveSolPilots:
     """A server-only opt-in for one existing channel-bound campaign."""
 
-    def __init__(self, campaign: str, pilots: frozenset[int], client: OpenAIResponses):
+    def __init__(
+        self,
+        campaign: str,
+        pilots: frozenset[int],
+        client: OpenAIResponses,
+        *,
+        background_enabled: bool = False,
+    ):
         self.campaign = campaign
         self.pilots = pilots
         self.client = client
+        self.background_enabled = background_enabled
 
     @classmethod
     def from_environment(
         cls, env: Mapping[str, str], *, post: Post | None = None
     ) -> "LiveSolPilots | None":
-        if all(ENV + suffix not in env for suffix in ("CAMPAIGN", "PROJECT", "PILOTS")):
+        background = env.get(ENV + "BACKGROUND", "0")
+        if background not in ("0", "1"):
+            raise ValueError("Choose an explicit 0 or 1 for the background Pilot feature.")
+        if background == "0" and all(
+            ENV + suffix not in env for suffix in ("CAMPAIGN", "PROJECT", "PILOTS")
+        ):
             return None
         campaign = str(UUID(env.get(ENV + "CAMPAIGN", "")))
         project = env.get(ENV + "PROJECT", "")
@@ -276,7 +295,7 @@ class LiveSolPilots:
             require_exact_model=True,
             **({"post": post} if post is not None else {}),
         )
-        return cls(campaign, pilots, client)
+        return cls(campaign, pilots, client, background_enabled=background == "1")
 
     def attach(self, runtime, binding, relay_channel: int) -> None:
         store = runtime.setup.store
@@ -292,18 +311,31 @@ class LiveSolPilots:
             runtime.pilot_comms = PilotComms(
                 DirectorContextService(observer), runtime.setup, relay_channel, self.pilots
             )
+            if self.background_enabled:
+                from activity_background_pilots import BackgroundObservation, BackgroundPilots
+
+                background = BackgroundObservation(store, facilitator_id=None)
+                background.game = runtime.setup.game
+                runtime.pilot_background = BackgroundPilots(
+                    DirectorContextService(background), runtime.setup, relay_channel, self.pilots
+                )
 
     def __call__(self, runtime):
-        if runtime.pilot_comms is None:
+        return self.bindings(runtime.pilot_comms) + self.bindings(
+            getattr(runtime, "pilot_background", None)
+        )
+
+    def bindings(self, mode):
+        if mode is None:
             return ()
-        context = runtime.pilot_comms.context
+        context = mode.context
         if str(context.store.campaign_id) != self.campaign:
             return ()
         scenes = t.m2["m2_scenes"]
         with context.store.engine.connect() as c:
             if not context.observations._activity_policy(c)["enabled"]:
                 return ()
-            actors = runtime.pilot_comms.roster(c)
+            actors = mode.roster(c)
             if not actors:
                 return ()
             ids = c.scalars(
@@ -319,6 +351,12 @@ class LiveSolPilots:
                     continue
                 state = context.observations._state(c, scene)
                 if state.policy.mode == "shadow" and context.observations._consented(c, row, state):
+                    background_bindings = getattr(mode, "background_bindings", None)
+                    if background_bindings is not None:
+                        bindings.extend(
+                            background_bindings(c, row, actors, self.select, self.client.ready)
+                        )
+                        continue
                     bindings.extend(
                         PilotBinding(
                             context,

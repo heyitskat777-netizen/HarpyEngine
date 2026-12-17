@@ -786,6 +786,7 @@ class ActivityCampaign:
     discord_names: dict[str, str] = field(default_factory=dict)
     reviewed_director: P2Scene | None = None
     pilot_comms: object | None = None
+    pilot_background: object | None = None
     ordinary_handler: OrdinaryHandlerReplies | None = None
     shared_handler: ManagedHandlerScenes | None = None
     ai_trial: ActivityAITrial | None = None
@@ -3195,6 +3196,10 @@ def serve(
                         )
                     if campaign.pilot_comms is not None:
                         transcript = campaign.pilot_comms.transcript(viewer, match[1], transcript)
+                    if campaign.pilot_background is not None:
+                        transcript = campaign.pilot_background.transcript(
+                            viewer, match[1], transcript
+                        )
                     self.send_json(HTTPStatus.OK, transcript)
                 except SignInError as error:
                     self.send_json(error.status, {"error": str(error)})
@@ -4219,6 +4224,12 @@ def serve(
                             )
                         elif step == "pilot-comms-settings" and campaign.pilot_comms is not None:
                             receipt = campaign.pilot_comms.configure(session[1], key, data)
+                        elif step == "pilot-background-settings":
+                            if campaign.pilot_background is None:
+                                raise WorkflowError(
+                                    "Background AI Pilots are unavailable in this campaign."
+                                )
+                            receipt = campaign.pilot_background.configure(session[1], key, data)
                         elif step == "room-post" and data.get("pilot_comms") is True:
                             if (
                                 campaign.pilot_comms is None
@@ -4236,6 +4247,10 @@ def serve(
                                 data["text"].strip(),
                                 data["scene_revision"],
                             ).model_dump(mode="json")
+                        elif step == "room-post" and campaign.pilot_background is not None:
+                            receipt = campaign.pilot_background.room_post(
+                                session[1], key, data, pilot_mode=pilot_mode
+                            )
                         elif (
                             campaign.managed
                             and step == "creation-choice"

@@ -1,6 +1,7 @@
 """Current, native-owned opportunities for the bounded Activity Pilot worker."""
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -12,7 +13,7 @@ from girlframe.database import tables as t
 from girlframe.engine.ai_pilot_intake import AI_PILOT_ID_MIN
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.services.activity_dialogue import floor_claims, has_delivered_reply
-from girlframe.services.activity_human_floor import point_closure, point_response
+from girlframe.services.activity_human_floor import has_pending_point, point_closure, point_response
 from girlframe.services.confirmed_ai_pilots import ConfirmedAIPilot, native_ai_portrayals
 from girlframe.services.director_context import DirectorContextService
 from girlframe.services.director_knowledge import DirectorKnowledgeService
@@ -22,6 +23,7 @@ from girlframe.services.scene_safety import EVENT
 
 RECORD = "activity_pilot_wake"
 ATTEMPT = "activity-pilot:"
+BACKGROUND_SOURCE = "activity-dialogue:"
 T = t.director_context["shadow"]
 INPUTS = t.director["inputs"]
 
@@ -52,8 +54,16 @@ class Cue:
 
 
 class PilotQueue:
-    def __init__(self, context: DirectorContextService, scene: str, actor: ActorRef) -> None:
+    def __init__(
+        self,
+        context: DirectorContextService,
+        scene: str,
+        actor: ActorRef,
+        *,
+        background: Callable[[Connection, dict[str, Any], Observation], bool] | None = None,
+    ) -> None:
         self.context, self.scene, self.actor = context, scene, actor
+        self.background = background
         self.observer, self.store = context.observations, context.store
         self.knowledge = DirectorKnowledgeService(context)
 
@@ -109,14 +119,18 @@ class PilotQueue:
             T.c.id.like(ATTEMPT + "%"),
             sa.func.json_extract(T.c.body_json, "$.record_type") == RECORD,
             sa.func.json_extract(T.c.body_json, "$.binding") == binding,
+            sa.func.coalesce(sa.func.json_extract(T.c.body_json, "$.background"), 0)
+            == int(self.background is not None),
         )
 
-    @staticmethod
-    def comms() -> tuple[sa.ColumnElement[bool], ...]:
+    def comms(self) -> tuple[sa.ColumnElement[bool], ...]:
         return (
             INPUTS.c.kind == "message",
             sa.func.json_extract(INPUTS.c.body_json, "$.fictional_channel") == "comms",
             sa.cast(INPUTS.c.owner_id, sa.BigInteger) < AI_PILOT_ID_MIN,
+            INPUTS.c.source_id.startswith(BACKGROUND_SOURCE)
+            if self.background is not None
+            else ~INPUTS.c.source_id.startswith(BACKGROUND_SOURCE),
         )
 
     def identity(self, epoch: Epoch, turn: SceneTurn) -> str:
@@ -161,12 +175,18 @@ class PilotQueue:
             self.observer._pending(self.scene, int(frontier), include_handled=True)
             .with_only_columns(INPUTS.c.body_json)
             .where(*self.comms())
-            .order_by(INPUTS.c.sequence)
+            .order_by(INPUTS.c.sequence.desc() if self.background else INPUTS.c.sequence)
             .limit(1)
         )
         if not raw:
             return None
         source = Observation.model_validate_json(raw)
+        if self.background and (
+            not self.background(c, row, source)
+            or self.store.clock() > source.accepted_at + st.policy.max_age_seconds
+            or has_pending_point(c, self.observer, row)
+        ):
+            return None
         turn = SceneTurn(source_id=source.source_id, revision=source.source_revision)
         ident = self.identity(epoch, turn)
 
@@ -198,6 +218,7 @@ class PilotQueue:
                         "frontier": source.sequence,
                         "turn": turn.model_dump(mode="json"),
                         "state": "human_closed",
+                        "background": self.background is not None,
                         "answer_event": decision.answer_event,
                     },
                 )
@@ -257,6 +278,8 @@ class PilotQueue:
                     "record_type": RECORD,
                     "binding": cue.epoch.binding,
                     "state": "claimed",
+                    "background": self.background is not None,
+                    "source_sequence": cue.sequence,
                     "actor": self.actor.model_dump(mode="json"),
                     "turn": cue.turn.model_dump(mode="json"),
                 },

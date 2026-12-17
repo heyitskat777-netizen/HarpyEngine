@@ -1616,7 +1616,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
 
   async function refreshTranscript(roomId, followLatest = false) {
     const request = ++transcriptFetch;
-    const {entries, receipts = [], cast = [], director, pilot_comms, pilot_settings, brief = [],
+    const {entries, receipts = [], cast = [], director, pilot_comms, pilot_settings, pilot_background_settings, brief = [],
       reply_sources = [], shared_handler} = await readTranscript(roomId);
     if (request !== transcriptFetch || transcriptRoom !== roomId || view.folder !== "scenes") return;
     if (!document.hidden && !transcriptArchived && selectedRoom()?.joined) {
@@ -1647,7 +1647,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     }
     const handlerChoices = (player.handler_choices ?? []).filter(card => card.room === roomId);
     const reviewLinks = (player.handler_review_links ?? []).filter(link => link.room === roomId);
-    const snapshot = JSON.stringify([entries, receipts, cast, director, pilot_settings, handlerChoices, reviewLinks, brief, reply_sources, shared_handler]);
+    const snapshot = JSON.stringify([entries, receipts, cast, director, pilot_settings, pilot_background_settings, handlerChoices, reviewLinks, brief, reply_sources, shared_handler]);
     if (snapshot === transcriptSnapshot) {
       focusTranscriptReceipt(roomId);
       return;
@@ -1656,16 +1656,26 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const settingsPanel = document.getElementById("scene-pilot-comms-settings");
     if (settingsPanel) {
       settingsPanel.replaceChildren();
-      settingsPanel.hidden = !pilot_settings;
-      if (pilot_settings) {
-        const {manage, configured, running, campaign_revision, revision, consent} = pilot_settings;
+      settingsPanel.hidden = !pilot_settings && !pilot_background_settings;
+      for (const [type, settings, label] of [
+        ["pilot-comms-settings", pilot_settings, "AI Pilot comms"],
+        ["pilot-background-settings", pilot_background_settings, "background AI Pilots"],
+      ]) {
+        if (!settings) continue;
+        const {manage, configured, running, campaign_revision, revision, consent} = settings;
+        if (type === "pilot-background-settings" && (manage || configured)) {
+          settingsPanel.append(element("p",
+            "Background AI Pilots can use your new ordinary scene posts after a quiet period. "
+            + "Every human participant must agree before Sol receives a post."
+          ));
+        }
         const feedback = element("span");
         feedback.setAttribute("role", "status");
         function control(label, action, revision) {
           const trigger = button(label, async () => {
             trigger.disabled = true;
             try {
-              await send("pilot-comms-settings", {target:roomId,action,revision}, crypto.randomUUID(), false);
+              await send(type, {target:roomId,action,revision}, crypto.randomUUID(), false);
               await refreshTranscript(roomId);
             } catch (error) {
               feedback.textContent = error.message;
@@ -1675,13 +1685,13 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
           });
           settingsPanel.append(trigger);
         }
-        if (manage && !running) control("Enable AI Pilot comms", "enable", campaign_revision);
-        if (manage && running && !configured) control("Prepare this scene for AI Pilot comms", "prepare", revision);
+        if (manage && !running) control("Enable " + label, "enable", campaign_revision);
+        if (manage && running && !configured) control("Prepare this scene for " + label, "prepare", revision);
         if (configured) {
-          control(consent ? "Withdraw consent" : "Allow AI Pilot comms in this scene",
+          control(consent ? "Withdraw consent" : "Allow " + label + " in this scene",
             consent ? "withdraw" : "consent", revision);
         }
-        if (manage && running) control("Turn off AI Pilot comms", "off", campaign_revision);
+        if (manage && running) control("Turn off " + label, "off", campaign_revision);
         settingsPanel.append(feedback);
       }
     }
