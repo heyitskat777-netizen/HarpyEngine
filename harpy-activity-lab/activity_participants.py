@@ -24,7 +24,7 @@ class LookupLimited(Exception):
         self.delay = delay
 
 
-def discord_occupied(application: str, bot_token: str, instance: str) -> bool | None:
+def discord_users(application: str, bot_token: str, instance: str) -> frozenset[str] | None:
     if not SNOWFLAKE.fullmatch(application) or not DISCORD_INSTANCE.fullmatch(instance):
         return None
     # Do not follow redirects with the bot credential. Do not log the response,
@@ -56,11 +56,28 @@ def discord_occupied(application: str, bot_token: str, instance: str) -> bool | 
             or not all(isinstance(user, str) and SNOWFLAKE.fullmatch(user) for user in users)
         ):
             return None
-        return bool(users)
+        if len(users) != len(set(users)):
+            return None
+        return frozenset(users)
     except (HTTPException, OSError, ValueError):
         return None
     finally:
         client.close()
+
+
+def discord_occupied(application: str, bot_token: str, instance: str) -> bool | None:
+    users = discord_users(application, bot_token, instance)
+    return None if users is None else bool(users)
+
+
+def discord_member(application: str, bot_token: str, instance: str, user: str) -> bool | None:
+    if not SNOWFLAKE.fullmatch(user):
+        return None
+    try:
+        users = discord_users(application, bot_token, instance)
+    except LookupLimited:
+        return None
+    return None if users is None else user in users
 
 
 def check_instances(gate, epoch, lookup, pending, stopped):
