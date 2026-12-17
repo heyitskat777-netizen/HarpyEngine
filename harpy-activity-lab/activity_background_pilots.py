@@ -17,6 +17,7 @@ from girlframe.database import tables as t
 from girlframe.services.activity_pilot_queue import BACKGROUND_SOURCE, PilotQueue, T
 from girlframe.services.director_knowledge import DirectorKnowledgeService
 from girlframe.services.director_observation import _digest
+from girlframe.services.m3_scene_requisitions import audience as protected_audience
 from girlframe.services.onboarding import WorkflowError
 from girlframe.services.scene_safety import EVENT
 
@@ -58,6 +59,11 @@ class BackgroundPilots(PilotComms):
         self.floor = RLock()
         self.knowledge = DirectorKnowledgeService(context)
 
+    def settings(self, c, viewer, row):
+        if protected_audience(c, self.context.store, row["id"]) is not None:
+            raise WorkflowError("Background AI Pilots require a shared scene.")
+        return super().settings(c, viewer, row)
+
     def room_post(self, viewer, key, data, *, pilot_mode):
         with self.floor:
             return self.setup.perform(
@@ -82,7 +88,8 @@ class BackgroundPilots(PilotComms):
         return _digest((self.observer._guard(c, row, state), stop))
 
     def capture(self, viewer, room, text, entry):
-        if viewer.ai_pilot:
+        text = text.strip()
+        if viewer.ai_pilot or len(text) > 1000:
             return
         observer = self.observer
         store = self.context.store
@@ -115,7 +122,7 @@ class BackgroundPilots(PilotComms):
                         sorted(str(participant) for participant in row["participants"])
                     ),
                     cast_controllers=cast,
-                    text=text.strip()[:1000],
+                    text=text,
                     fictional_channel="comms",
                 )
                 observer._append(c, row["id"], state, source)
@@ -143,7 +150,11 @@ class BackgroundPilots(PilotComms):
             if channel == self.relay_channel
             else self.setup.records.bound_rooms().get(channel, (None, None))[0]
         )
-        if room is None or self.setup.records.introduction_source(room):
+        if (
+            room is None
+            or self.setup.records.introduction_source(room)
+            or protected_audience(c, self.context.store, scene) is not None
+        ):
             return ()
 
         def room_head():
@@ -166,7 +177,10 @@ class BackgroundPilots(PilotComms):
             return last, actor.entity
 
         def current(connection, scene_row, source, actor):
-            if room_head() != source.source_id:
+            if (
+                room_head() != source.source_id
+                or protected_audience(connection, self.context.store, scene) is not None
+            ):
                 return False
             raw = connection.scalar(
                 sa.select(T.c.body_json).where(

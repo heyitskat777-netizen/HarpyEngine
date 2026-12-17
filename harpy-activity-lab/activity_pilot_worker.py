@@ -13,6 +13,7 @@ from activity_pilot_forms import only_tag_pass, owned_form, project, response
 from ai_native_plays import ActivityNativePlays
 from battlefield_frame_work import available_heat
 from pydantic import Field
+from scene_plays import BENEATH, DIVE, FOLLOW_THROUGH, OFF_DUTY_PLAYS, REJECT_TAG
 
 from girlframe.ai.contracts import Contract
 from girlframe.ai.observation import Observation, SceneTurn
@@ -26,13 +27,42 @@ from girlframe.services.director_context import DirectorContextService
 from girlframe.services.director_npc_delivery import NpcDeliveryService
 from girlframe.services.director_observation import _digest
 from girlframe.services.m2_state import load_state
+from girlframe.services.m3_beneath import authorize as authorize_beneath
 from girlframe.services.onboarding import WorkflowError
 
 LOG = logging.getLogger(__name__)
 SENSORS = "check_sensors"
 STARTS = {"SENSORS": SENSORS, "KEEP": "keep_your_head", "ENGAGE": "engage", "FLIRT": "flirt"}
+ORDINARY_STARTS = {
+    "BENEATH": BENEATH,
+    "DIVE": DIVE,
+    "DEFEAT": "defeat",
+    "FOLLOW_THROUGH": FOLLOW_THROUGH,
+    "REJECT_TAG": REJECT_TAG,
+    "OFF_DUTY": OFF_DUTY_PLAYS[0],
+    "VOID_OBSERVE": OFF_DUTY_PLAYS[1],
+}
+HEAT_STARTS = ("KEEP", "ENGAGE", "FLIRT", "BENEATH", "DIVE")
+DECLARATIONS = ("KEEP", "ENGAGE", "FLIRT", *ORDINARY_STARTS)
+ACTIONS = STARTS | ORDINARY_STARTS
 Choice = Literal[
-    "WAIT", "SAY", "SENSORS", "OPEN", "PASS", "ASK", "KEEP", "ENGAGE", "FLIRT", "ANSWER"
+    "WAIT",
+    "SAY",
+    "SENSORS",
+    "OPEN",
+    "PASS",
+    "ASK",
+    "KEEP",
+    "ENGAGE",
+    "FLIRT",
+    "ANSWER",
+    "BENEATH",
+    "DIVE",
+    "DEFEAT",
+    "FOLLOW_THROUGH",
+    "REJECT_TAG",
+    "OFF_DUTY",
+    "VOID_OBSERVE",
 ]
 FormField = tuple[str, str, int, int, bool, tuple[str, ...]]
 FormValue = str | tuple[str, ...]
@@ -97,13 +127,13 @@ def select(binding: PilotBinding, menu: Menu) -> Selection:
     if not isinstance(answer, Selection):
         raise WorkflowError("PILOT_CHOICE: use a typed result.")
     answer = Selection.model_validate_json(answer.model_dump_json())
-    can_spend = answer.choice in ("KEEP", "ENGAGE", "FLIRT") or (
+    can_spend = answer.choice in HEAT_STARTS or (
         answer.choice == "ANSWER" and menu.play == REFUSE and bool(menu.heat_options)
     )
     if (
         answer.scope_key != menu.scope_key
         or answer.choice not in menu.choices
-        or (answer.choice in ("SAY", "KEEP", "ENGAGE", "FLIRT")) != bool(answer.text.strip())
+        or (answer.choice in ("SAY", *DECLARATIONS)) != bool(answer.text.strip())
         or (answer.choice != "ANSWER" and bool(answer.values))
         or (answer.heat is not None and not can_spend)
         or (can_spend and (answer.heat or 0) not in menu.heat_options)
@@ -224,18 +254,20 @@ class PilotRunner:
                 channel,
                 sheet.revision,
                 order,
+                {},
             )
         choices = ["WAIT"]
         heat = ()
         room = self.binding.room
         name = None
+        starts = {}
         if not lock or lock["state"] == "released":
             choices.append("SAY")
             native = ActivityNativePlays(self.setup, None).scene_plays(
-                viewer, row, sheet, state, channel
+                viewer, row, sheet, state, channel, with_starts=self.binding.background is not None
             )
             if not has_pending_point(c, self.q.observer, row):
-                available = {op["id"] for op in native if op["destination"] == "scene"}
+                available = {op["id"]: op for op in native if op["destination"] == "scene"}
                 if SENSORS in available:
                     choices.append("SENSORS")
                 if self.binding.basic_plays:
@@ -255,6 +287,38 @@ class PilotRunner:
                             )
                         )
                     )
+                    if self.binding.background is not None:
+                        for choice, play in ORDINARY_STARTS.items():
+                            start = available.get(play, {}).get("start")
+                            if start is None or (choice in HEAT_STARTS and not heat):
+                                continue
+                            targets = start["targets"]
+                            if play == BENEATH:
+                                if cue.author.kind != "pilot" or cue.author.entity not in targets:
+                                    continue
+                                try:
+                                    authorize_beneath(self.game, c, viewer)
+                                except WorkflowError:
+                                    continue
+                                target = cue.author.entity
+                            elif play == FOLLOW_THROUGH:
+                                owned = {
+                                    item.id
+                                    for item in state.obligations
+                                    if str(item.target) == cue.author.entity
+                                }
+                                eligible = [identity for identity in targets if identity in owned]
+                                if len(eligible) != 1:
+                                    continue
+                                target = eligible[0]
+                            elif play in ("defeat", REJECT_TAG):
+                                if len(targets) != 1:
+                                    continue
+                                target = targets[0]
+                            else:
+                                target = None
+                            starts[choice] = (target, start["period"])
+                            choices.append(choice)
             if room is not None and room.turn == cue.turn and 0 < len(room.name.strip()) <= 80:
                 choices.append("OPEN")
                 name = room.name.strip()
@@ -267,11 +331,12 @@ class PilotRunner:
                 background=self.binding.background is not None,
                 choices=tuple(choices),
                 room_name=name,
-                heat_options=heat if any(x in choices for x in ("KEEP", "ENGAGE", "FLIRT")) else (),
+                heat_options=heat if any(choice in HEAT_STARTS for choice in choices) else (),
             ),
             channel,
             sheet.revision,
             None,
+            starts,
         )
 
     def tick(self):
@@ -289,14 +354,14 @@ class PilotRunner:
             with self.store.engine.connect() as c:
                 c.exec_driver_sql("BEGIN")
                 self.q.require(c, ident, cue)
-                menu, channel, revision, order = self.menu(c, ident, cue, viewer)
+                menu, channel, revision, order, starts = self.menu(c, ident, cue, viewer)
         self.check_running()
         answer = select(self.binding, menu)
 
         def authority(c):
             self.check_running()
             receipt = self.q.require(c, ident, cue)
-            if self.menu(c, ident, cue, viewer) != (menu, channel, revision, order):
+            if self.menu(c, ident, cue, viewer) != (menu, channel, revision, order, starts):
                 raise WorkflowError("PILOT_STALE: the legal menu changed.")
             self.game.authorize(c, viewer, game=False)
             return receipt
@@ -327,8 +392,8 @@ class PilotRunner:
                 )
             return
 
-        if answer.choice in STARTS:
-            play = STARTS[answer.choice]
+        if answer.choice in ACTIONS:
+            play = ACTIONS[answer.choice]
 
             def save_action(c, action):
                 row = self.q.find(c, ident)
@@ -344,6 +409,25 @@ class PilotRunner:
                 )
 
             with self.binding.floor(), self.stop.commit(), self.store.source_guard(authority):
+                if answer.choice in starts:
+                    target, period = starts[answer.choice]
+                    data = {
+                        "play": play,
+                        "target": target,
+                        "context": answer.text.strip(),
+                        "confirmed": True,
+                        "character_revision": revision,
+                    }
+                    if play not in ("defeat", FOLLOW_THROUGH, REJECT_TAG):
+                        data["trigger_reason"] = answer.text.strip()
+                    if answer.choice in HEAT_STARTS:
+                        data["heat"] = answer.heat or 0
+                    if period is not None:
+                        data["period"] = period
+                    self.setup.scene_plays.for_channel(channel).start_scene_play(
+                        viewer, ident, data, after_begin=save_action
+                    )
+                    return
                 self.game.begin(
                     viewer,
                     ident,
@@ -398,7 +482,7 @@ class PilotRunner:
             .where(
                 *self.q.records(epoch.binding),
                 sa.func.json_extract(T.c.body_json, "$.decision").in_(
-                    (*STARTS, "RECEIVE") if self.binding.basic_plays else ("SENSORS",)
+                    (*ACTIONS, "RECEIVE") if self.binding.basic_plays else ("SENSORS",)
                 ),
                 sa.func.json_extract(T.c.body_json, "$.actor.entity") == self.binding.actor.entity,
                 sa.func.json_extract(T.c.body_json, "$.epoch") == _digest(asdict(epoch)),
@@ -411,7 +495,7 @@ class PilotRunner:
         record = json.loads(body)
         root = self.game.action(c, record["action"])
         action = root
-        expected = STARTS.get(record["decision"])
+        expected = ACTIONS.get(record["decision"])
         if record["decision"] == "RECEIVE":
             expected = RECEIVE
             child = self.q.find(c, root["id"] + ":pilot-refusal")
@@ -443,7 +527,10 @@ class PilotRunner:
                 (),
             )
         choices = self.game.pending(c, action["id"])
-        if self.binding.room_head and self.binding.room_head() != source.source_id:
+        if self.binding.room_head and (
+            self.binding.room_head() != source.source_id
+            or has_pending_point(c, self.q.observer, row)
+        ):
             return None
         for card in choices:
             if card["actor_id"] != str(viewer.user_id):

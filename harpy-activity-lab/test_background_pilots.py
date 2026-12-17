@@ -16,17 +16,21 @@ import pytest
 import sqlalchemy as sa
 from activity_live_sol import CAMPAIGN, ENV, LiveSolPilots
 from campaign_registry import CampaignBinding
+from m3_policy_scenario import configure_m3_fixture
 from test_activity_live_sol import reply
 from test_activity_pilot_worker import await_effect, enrolled, finished, stored
 from test_ledger import ADMIN, OTHER, PLAYER
-from test_ledger import ledger as ledger
+from test_ledger import ledger as ledger_fixture
 
 from girlframe.ai.observation import ObservationPolicy
 from girlframe.database import tables
 from girlframe.engine.ai_pilot_intake import ai_pilot_id
+from girlframe.engine.m2 import ChoiceAnswer
 from girlframe.services.m2_state import load_state
 from girlframe.services.m3_missions import MissionService
 from girlframe.services.scene_safety import SceneSafety
+
+ledger = ledger_fixture
 
 SETUP = "/api/player-setup/"
 TRANSCRIPT = "/api/rooms/relay/transcript"
@@ -411,3 +415,108 @@ def test_ordinary_dialogue_reserves_one_current_pilot_turn(ledger, monkeypatch):
             assert all(record["background"] for record in stored(cold))
     finally:
         cold.store.engine.dispose()
+
+
+def test_background_full_post_and_native_confrontation(ledger, monkeypatch):
+    native = enrolled(ledger, observe=False)
+    monkeypatch.setenv(
+        "GIRLFRAME_RULES_REGISTRY", str(mission_lab.ENGINE / "rules" / "registry.json")
+    )
+    configure_m3_fixture(native.store)
+    approval = native.store.policy.m3_approval
+    native.store.policy = native.store.policy.model_copy(
+        update={
+            "m3_approval": approval.model_copy(
+                update={"subsystems": approval.subsystems | {"plays"}}
+            ),
+            "owner_m3_rulings": native.store.policy.owner_m3_rulings.model_copy(
+                update={"beneath_private_choices": "affected_owner"}
+            ),
+        }
+    )
+    native.dice.faces = (6, 6)
+    calls = []
+    confrontation = "Earn your rank against me at the inspection."
+    long_post = "The hangar lights flicker. " + "x" * 980 + " This decision belongs to the human."
+
+    def provider(request, timeout):
+        envelope = json.loads(request.data)
+        packet = json.loads(envelope["input"][1]["content"])["packet"]
+        calls.append(packet)
+        if packet["stage"] == "cue":
+            assert packet["heard"] == confrontation
+            assert "BENEATH" in packet["choices"]
+            deferred = {"DEFEAT", "FOLLOW_THROUGH", "REJECT_TAG", "OFF_DUTY", "VOID_OBSERVE"}
+            assert deferred.isdisjoint(packet["choices"])
+            return reply(
+                decision={
+                    "choice": "BENEATH",
+                    "text": "I confront you over our disputed rank.",
+                    "heat": 0,
+                }
+            )
+        assert packet["play"] == "put_someone_beneath_you"
+        return reply(
+            decision={
+                "choice": "ANSWER",
+                "values": {
+                    "options": ["tag"],
+                    "beneath_extra": ["pin"],
+                    "text": "I confront the challenger and demand an answer.",
+                    "fields.tag": "Rank contested",
+                },
+            }
+        )
+
+    live = LiveSolPilots.from_environment(
+        {
+            ENV + "CAMPAIGN": native.store.campaign_id,
+            ENV + "PILOTS": native.actor.entity,
+            ENV + "PROJECT": "proj_synthetic_native_confrontation",
+            ENV + "API_KEY": "synthetic-confrontation",
+            ENV + "BACKGROUND": "1",
+        },
+        post=provider,
+    )
+    binding = CampaignBinding(UUID(native.store.campaign_id).hex, "1", "2", "3", "4", CAMPAIGN, "5")
+    with activity_server(monkeypatch, native, live, binding) as (request, settle, _, runtime):
+        background = runtime.pilot_background.observer
+        assert request(TRANSCRIPT)["pilot_background_settings"]["running"] is False
+        reviewer = replace(ADMIN, activity_review=True)
+        background.configure_activity(reviewer, "enable-confrontation", 0, True)
+        background.configure_scene(
+            reviewer, "prepare-confrontation", native.scene, 0, ObservationPolicy(mode="shadow")
+        )
+        for viewer in (ADMIN, PLAYER, OTHER):
+            background.set_consent(
+                viewer, f"confrontation-consent-{viewer.user_id}", native.scene, 1, consent=True
+            )
+        request(SETUP + "room-post", {"target": "relay", "text": long_post})
+        native.idle()
+        settle()
+        assert not calls and not wake_receipts(native)
+        assert long_post in [entry["body"] for entry in request(TRANSCRIPT)["entries"]]
+
+        body = {"target": "relay", "text": confrontation}
+        first = request(SETUP + "room-post", body, key="confrontation-source")
+        native.idle()
+        await_effect(lambda: len(finished(native, "BENEATH")) == 1)
+        await_effect(lambda: any(row["kind"] == "tag_window" for row in native.game.choices(OTHER)))
+        for viewer in (ADMIN, PLAYER, OTHER):
+            for pending in native.game.choices(viewer):
+                if pending["kind"] == "tag_window":
+                    native.game.respond(
+                        viewer,
+                        str(uuid4()),
+                        pending["id"],
+                        pending["revision"],
+                        ChoiceAnswer(options=("pass",)),
+                    )
+        await_effect(
+            lambda: any(row["kind"] == "beneath_pin_response" for row in native.game.choices(OTHER))
+        )
+        assert not any(row["kind"] == "beneath_pin_response" for row in native.game.choices(PLAYER))
+        assert request(SETUP + "room-post", body, key="confrontation-source") == first
+        settle()
+        assert len(calls) == 2
+        assert native.dice.calls == 1

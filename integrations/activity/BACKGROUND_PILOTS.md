@@ -9,8 +9,9 @@ private, intro, unbound, and historical room traffic is outside the capture path
 A scene uses either explicit Pilot comms or background consent.
 
 A successful ordinary room post can offer the engine one cue. The model receives
-only that consented post, up to 1,000 characters, and the existing Pilot voice and
-legal menu. A quiet period of at least 120 seconds gives humans the first chance
+only consented posts of up to 1,000 characters, along with the existing Pilot
+voice and legal menu. A longer post stays intact in the room and moves the floor
+without offering a Pilot cue. A quiet period of at least 120 seconds gives humans the first chance
 to act. A new room post moves the floor and the most recent eligible post wins.
 Address a current character by starting the line with their callsign followed
 by a comma or colon. An address to a human actor reserves the floor for that
@@ -22,10 +23,73 @@ The native queue makes one scene-wide claim for that source. WAIT and uncertain
 provider outcomes consume the opportunity quietly. Rejoin and restart never
 replay a claim. A new human post, Stop, loss of consent, a changed cast or actor
 incarnation, or a changed native menu prevents a stale draft from committing.
-AI replies never enter the ordinary room-post capture path. A human post stays in the room if recording its Pilot opportunity fails. The native worker
-applies the existing offered Plays and retains their existing owners, rolls,
-and follow-through. Background cues expire after ten minutes.
+AI replies never enter the ordinary room-post capture path. A human post stays
+in the room if recording its Pilot opportunity fails. Background cues expire
+after ten minutes.
+
+## Standard Pilot Plays
+
+- Check Sensors, Keep Your Head, Engage and Flirt come from the native scene
+  menu. Receive Orders and Disobey Orders require the exact filed native order
+  and the recipient's original decision.
+- Put Someone Beneath You and Dive Deep use the ordinary scene start and native
+  forms. A confrontation is bound to the speaking human Pilot. The affected
+  participant still owns any response or private detail assigned to them.
+- Defeat and Reject Tag require one unambiguous native assignment. Flirt
+  follow-through requires one current obligation tied to the speaking Pilot.
+  Go Off-Duty and Void Observation require the applicable native period.
+- All-Out Assault and Go for the Core use the Battlefield declaration, reach,
+  and adjudication controls. They are outside ordinary dialogue turns. Off-Duty
+  period work and any choice outside the worker's owned forms remain in their
+  native workflows. A pending unsupported choice or an uncertain response stays
+  pending instead of being inferred or replayed.
 
 Synthetic qualification runs the ordinary Activity HTTP route and its real
 scheduler against a fake Sol transport. It does not test Discord sign-in,
 production configuration, real model decisions, or a live rollout.
+
+
+## Isolated signed-in acceptance
+
+Use a disposable verified release and a separate, fresh Activity runtime with
+synthetic characters, rooms, and role bindings. Keep both feature policies Off
+at first. Do not copy campaign databases or use production keys in the fixture.
+Use the normal Discord Activity entry point in an isolated test guild. A real
+Sol run requires separate approval for this synthetic acceptance.
+
+1. Sign in as the test facilitator. Confirm Background AI Pilots starts Off on
+   the eligible Pilot campaign. Enable it, prepare one ordinary scene, and have
+   each test human account consent. Leave a second room unprepared.
+2. With the exact test Pilot roster, post one synthetic cue and allow the quiet
+   window to elapse. Verify one claim and one native SAY, WAIT, or permitted Play
+   outcome. Verify the human or Handler keeps any separately owned decision.
+   Replay the same request to check the native receipt. Verify an unprepared room,
+   a post exceeding the cue limit, and an in-flight Stop cannot produce a reply.
+3. For the separate Handler test campaign use the existing native enrollment
+   controls, and the normal guarded entry point with the private binding settings
+   below. Confirm the signed-in facilitator sees Handler activity Off and a
+   neighboring campaign cannot use this enrollment. Enable only the synthetic
+   campaign. Request a private response from a synthetic Pilot, then read it as
+   the intended account and verify that another signed-in account cannot read it.
+   In a different shared room, consent to a permitted shared opening as each
+   participant and check one audience-scoped SAY or a quiet WAIT. Confirm Stop or
+   consent withdrawal prevents an in-flight reply. Use the offline suite for
+   deterministic WAIT and delayed-response branches.
+4. Turn the test controls Off. Retain only synthetic receipt identifiers and the
+   outcome of each check. Preserve campaign, application, role, channel, actor,
+   and facilitator separation in any subsequent launch review.
+
+## Handler startup on Windows
+
+The guarded native launcher loads Handler dialogue only when
+`HARPY_ACTIVITY_HANDLER_SOL_CONFIG` points to an absolute, private enrollment
+JSON outside the installed release and the launcher process receives the
+dedicated `HARPY_ACTIVITY_HANDLER_SOL_API_KEY`. Use the host's staged masked
+owner enrollment under the Activity service account, and bind that protected
+credential and the reviewed private JSON in an isolated guarded launcher copy
+for startup verification. The JSON contains the exact registered campaign,
+application, guild, role, channel, activated Handler incarnation, facilitator,
+and approved project. The Pilot credential remains a separate reference.
+Service-account injection and the binding file need to be verified in the
+isolated launch before reviewing any production startup change. No credential,
+campaign identifier, or live configuration belongs in this repository.

@@ -1662,11 +1662,16 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
         ["pilot-background-settings", pilot_background_settings, "background AI Pilots"],
       ]) {
         if (!settings) continue;
-        const {manage, configured, running, campaign_revision, revision, consent} = settings;
+        const {manage, configured, running, campaign_revision, revision, consent, ready} = settings;
         if (type === "pilot-background-settings" && (manage || configured)) {
+          const status = !running ? "Off"
+            : !configured ? "Scene setup required"
+            : !ready ? "Waiting for scene consent or an eligible Pilot"
+            : "On for this scene";
+          settingsPanel.append(element("p", "Background AI Pilots · " + status));
           settingsPanel.append(element("p",
-            "Background AI Pilots can use your new ordinary scene posts after a quiet period. "
-            + "Every human participant must agree before Sol receives a post."
+            "Sol can receive new scene posts of up to 1,000 characters after a quiet period. "
+            + "Every human participant must agree first."
           ));
         }
         const feedback = element("span");

@@ -1,5 +1,8 @@
 """Bounded projections of the Activity's existing owned Pilot response forms."""
 
+from defeat_play import defeat_choice
+from dive_play import dive_choice
+
 from girlframe.discord_adapter.m2_ui import answer_values, choice_fields
 from girlframe.services.native_form_fields import Field, selected_fields
 
@@ -10,6 +13,17 @@ OWNED_FORMS = {
     "actor_flirt_answer": "flirt",
     "order_response": "receive_orders",
     "actor_disobey": "disobey_orders",
+    "beneath_select": "put_someone_beneath_you",
+    "dive_select": "dive_deep",
+    "dive_effect": "dive_deep",
+    "dive_table_answer": "dive_deep",
+    "defeat_select": "defeat",
+}
+ACTIVITY_FORMS = {
+    "dive_select": lambda decision: dive_choice(decision).get("fields", ()),
+    "dive_effect": lambda decision: dive_choice(decision).get("fields", ()),
+    "dive_table_answer": lambda decision: dive_choice(decision).get("fields", ()),
+    "defeat_select": lambda decision: defeat_choice(decision)["schema"],
 }
 
 
@@ -45,7 +59,14 @@ def owned_form(game, viewer, card, play):
     if kind == "actor_flirt_answer" and result.get("return_question") == "intimacy":
         return ()
     form = []
-    for field in choice_fields(decision):
+    projection = ACTIVITY_FORMS.get(kind)
+    fields = (
+        [Field(**field) for field in projection(decision)]
+        if projection
+        else choice_fields(decision)
+    )
+    bounded = play in ("put_someone_beneath_you", "dive_deep", "defeat")
+    for field in fields:
         key = field.key
         # Leave consent, personal identity changes and variant-only powers to their owners.
         if kind == "actor_disobey" and key in ("denied", "member"):
@@ -65,7 +86,12 @@ def owned_form(game, viewer, card, play):
             "flag",
             "number",
         ):
-            if kind != "actor_engage" or not key.startswith("fields."):
+            if not (
+                (kind == "actor_engage" or bounded)
+                and key.startswith("fields.")
+                or kind == "beneath_select"
+                and key == "beneath_extra"
+            ):
                 if field.required:
                     return ()
                 continue
@@ -79,7 +105,9 @@ def owned_form(game, viewer, card, play):
         )
         if not field.paragraph and len(native) < field.minimum and field.required:
             return ()
-        alias = kind == "actor_engage" and key != "options"
+        alias = (kind == "actor_engage" and key != "options") or (
+            bounded and (key.startswith("fields.") or key == "denied")
+        )
         selectors = (
             tuple(f"asset_{index}" for index in range(1, len(native) + 1)) if alias else native
         )
