@@ -220,18 +220,16 @@ class BackgroundPilots(PilotComms):
             for actor in sorted(eligible, key=lambda actor: actor.entity)
         )
 
+    def _includes_entry(self, entry):
+        # The ordinary room already contains each human post. Filter its
+        # observation copy before the merged transcript applies its row limit.
+        return entry["id"].startswith("npc-delivery:activity-pilot:")
+
     def transcript(self, viewer, room, transcript):
         result = super().transcript(viewer, room, transcript)
         if result is transcript or "pilot_settings" not in result:
             return transcript
-        side = result["pilot_settings"]
-        original_ids = {entry["id"] for entry in transcript["entries"]}
         return transcript | {
-            "pilot_background_settings": side,
-            "entries": [
-                entry
-                for entry in result["entries"]
-                if entry["id"] in original_ids
-                or entry["id"].startswith("npc-delivery:activity-pilot:")
-            ],
+            "pilot_background_settings": result["pilot_settings"],
+            "entries": result["entries"],
         }

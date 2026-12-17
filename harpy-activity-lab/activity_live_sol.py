@@ -202,6 +202,11 @@ class PilotComms:
         )
         return self.context.observations.append_scene_input(viewer, row["id"], command)
 
+    def _includes_entry(self, entry):
+        return entry.get("channel") == "comms" or entry["id"].startswith(
+            "npc-delivery:activity-pilot:"
+        )
+
     def transcript(self, viewer, room, transcript):
         if transcript.get("archived_at") is not None:
             return transcript
@@ -219,10 +224,7 @@ class PilotComms:
         entries = list(transcript["entries"])
         for entry in timeline["entries"]:
             actor = entry["actor"]
-            if actor["kind"] != "pilot" or not (
-                entry.get("channel") == "comms"
-                or entry["id"].startswith("npc-delivery:activity-pilot:")
-            ):
+            if actor["kind"] != "pilot" or not self._includes_entry(entry):
                 continue
             sheet = state.sheets.get(actor["entity"])
             entries.append(

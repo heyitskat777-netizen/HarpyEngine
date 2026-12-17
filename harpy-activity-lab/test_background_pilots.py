@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 
 import mission_lab
 import pytest
+import sqlalchemy as sa
 from activity_live_sol import CAMPAIGN, ENV, LiveSolPilots
 from campaign_registry import CampaignBinding
 from test_activity_live_sol import reply
@@ -21,6 +22,7 @@ from test_ledger import ADMIN, OTHER, PLAYER
 from test_ledger import ledger as ledger
 
 from girlframe.ai.observation import ObservationPolicy
+from girlframe.database import tables
 from girlframe.engine.ai_pilot_intake import ai_pilot_id
 from girlframe.services.m2_state import load_state
 from girlframe.services.m3_missions import MissionService
@@ -114,6 +116,33 @@ def activity_server(monkeypatch, native, live, binding, *, reverse=None):
             thread.join(10)
 
 
+def wake_receipts(scene):
+    shadow = tables.director_context["shadow"]
+    with scene.store.engine.connect() as c:
+        return [
+            json.loads(raw)
+            for raw in c.scalars(
+                sa.select(shadow.c.body_json)
+                .where(
+                    shadow.c.campaign_id == scene.store.campaign_id,
+                    shadow.c.scene_id == scene.scene,
+                    sa.func.json_extract(shadow.c.body_json, "$.record_type")
+                    == "activity_pilot_wake",
+                )
+                .order_by(shadow.c.id)
+            )
+        ]
+
+
+OPEN_TURNS = (
+    ("I can see the ridge from here.", "SAY", "I will watch the ridge."),
+    ("The lantern has gone dark.", "WAIT", None),
+    ("I hear a scrape on the deck.", "SAY", "I will listen from cover."),
+    ("The air has settled.", "WAIT", None),
+    ("There is movement near the gate.", "SAY", "I will keep the gate in sight."),
+)
+
+
 def test_ordinary_dialogue_reserves_one_current_pilot_turn(ledger, monkeypatch):
     native = enrolled(ledger, observe=False, activate_extras=("COBALT",))
     campaign = native.store.campaign_id
@@ -147,8 +176,9 @@ def test_ordinary_dialogue_reserves_one_current_pilot_turn(ledger, monkeypatch):
             )
         if cue == "Check the ridge.":
             return reply(decision={"choice": "SENSORS"})
-        if cue == "Wait quietly.":
-            return reply(decision={"choice": "WAIT"})
+        for ordinary, action, line in OPEN_TURNS:
+            if cue == ordinary:
+                return reply(decision={"choice": action} | ({"text": line} if line else {}))
         return reply(decision={"choice": "SAY", "text": "I can cover the watch."})
 
     env = {
@@ -238,17 +268,64 @@ def test_ordinary_dialogue_reserves_one_current_pilot_turn(ledger, monkeypatch):
         settle()
         assert len(calls) == 1
 
-        post(request, "Wait quietly.")
+        claims_before = sum(record["state"] == "claimed" for record in wake_receipts(native))
+        post(request, "@Unregistered, are you there?")
         native.idle()
-        await_effect(lambda: len(finished(native, "WAIT")) == 1)
-        assert finished(native, "WAIT")[0]["actor"]["entity"] == other, stored(native)
+        settle()
+        assert len(calls) == 1
         assert (
-            len(
-                [e for e in request(TRANSCRIPT)["entries"] if e["body"] == "I can cover the watch."]
-            )
-            == 1
+            sum(record["state"] == "claimed" for record in wake_receipts(native)) == claims_before
         )
 
+        own_lines = []
+        for index, (cue, action, line) in enumerate(OPEN_TURNS):
+            expected = other if index % 2 == 0 else intended
+            count_before = len(calls)
+            previous_entries = request(TRANSCRIPT)["entries"]
+            key = f"open-background-cue-{index}"
+            ordinary = post(request, cue, key)
+            assert post(request, cue, key) == ordinary
+            source = f"activity-dialogue:{ordinary['entry']}"
+            native.idle()
+            await_effect(
+                lambda source=source, action=action: any(
+                    outcome["turn"]["source_id"] == source for outcome in finished(native, action)
+                )
+            )
+            settle()
+            records = [
+                item for item in wake_receipts(native) if item["turn"]["source_id"] == source
+            ]
+            assert [(item["state"], item["actor"]["entity"]) for item in records] == [
+                ("claimed", expected),
+                ("done", expected),
+            ]
+            assert len(calls) == count_before + 1 and calls[-1]["heard"] == cue
+            assert {"WAIT", "SAY", "SENSORS", "KEEP", "ENGAGE", "FLIRT"} <= set(
+                calls[-1]["choices"]
+            )
+            native.idle()
+            settle()
+            assert len(calls) == count_before + 1, "WAIT or AI output must not wake another actor."
+            entries = request(TRANSCRIPT)["entries"]
+            assert len(entries) == len(previous_entries) + (2 if line else 1)
+            assert sum(entry["body"] == cue for entry in entries) == 1
+            if line:
+                own_lines.append(line)
+                assert sum(entry["body"] == line for entry in entries) == 1
+
+        # Actual stored deliveries may displace old rows in a full response.
+        # Internal observation copies of the human posts cannot displace them.
+        full_window = {
+            "entries": [{"id": i, "created": 0, "body": f"History {i}"} for i in range(75)]
+        }
+        projected = runtime.pilot_background.transcript(OTHER, "relay", full_window)["entries"]
+        assert len(projected) == 75
+        assert sum(entry["id"] in range(75) for entry in projected) == 74 - len(own_lines)
+        for line in own_lines:
+            assert sum(entry["body"] == line for entry in projected) == 1
+
+        before_stale = len(finished(native, "SAY"))
         post(request, "Old draft.")
         native.idle()
         assert delayed.wait(8)
@@ -257,15 +334,16 @@ def test_ordinary_dialogue_reserves_one_current_pilot_turn(ledger, monkeypatch):
         finally:
             release.set()
         settle()
-        assert len(finished(native, "SAY")) == 1
+        assert len(finished(native, "SAY")) == before_stale
         native.idle()
-        await_effect(lambda: len(finished(native, "SAY")) == 2)
+        await_effect(lambda: len(finished(native, "SAY")) == before_stale + 1)
 
         post(request, "Report the weather.", "ambiguous-background")
         native.idle()
         await_effect(lambda: any(packet["heard"] == "Report the weather." for packet in calls))
         settle()
-        assert len(finished(native, "SAY")) == 2
+        expected_says = before_stale + 1
+        assert len(finished(native, "SAY")) == expected_says
 
     cold = native.reopened()
     try:
@@ -274,8 +352,10 @@ def test_ordinary_dialogue_reserves_one_current_pilot_turn(ledger, monkeypatch):
             cold.idle()
             settle()
             assert sum(packet["heard"] == "Report the weather." for packet in calls) == 1
-            assert len(finished(cold, "SAY")) == 2
+            assert len(finished(cold, "SAY")) == expected_says
             entries = request(TRANSCRIPT)["entries"]
+            for line in own_lines:
+                assert sum(entry["body"] == line for entry in entries) == 1
             assert all(e["body"] != "Stale output must not be visible." for e in entries)
             assert sum(e["body"] == "I can cover the watch." for e in entries) == 2
 
@@ -299,7 +379,7 @@ def test_ordinary_dialogue_reserves_one_current_pilot_turn(ledger, monkeypatch):
             settle()
             safety.change(OTHER, "background-resume-after-flight", 900, cold.scene, pause=False)
             settle()
-            assert len(finished(cold, "SAY")) == 2
+            assert len(finished(cold, "SAY")) == expected_says
             assert all(
                 entry["body"] != "Stopped output must not be visible."
                 for entry in request(TRANSCRIPT)["entries"]
