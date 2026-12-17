@@ -1,6 +1,8 @@
 
 # Bootstrap for guarded automatic Activity releases
 
+The owner subsequently selected accepted human player posts as the maintenance quiet criterion. See the [two-minute policy](ACTIVITY_PLAYER_POST_POLICY.md). The notes below document the original proposal.
+
 Production stays staging-only. This branch adds the runtime lease and a review copy of the separate host-side Pilot verifier. It creates no task, policy profile, scheduling change, or deployment.
 
 ## Owner review

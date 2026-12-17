@@ -25,6 +25,7 @@ CONTRACT = {
     "enrollment": "harpy-live-pilot-enrollment-stable-v1",
     "environment": "harpy-live-sol-v2",
     "discord_admission": "authenticated-activity-lease-v1",
+    "restart_quiet": "accepted-human-player-post-v1",
 }
 APP_FILES = frozenset(
     "harpy-activity-lab/" + name

@@ -76,7 +76,9 @@ def test_native_authenticated_launch_fence_across_generations(tmp_path, monkeypa
             provision=mission_lab.provision_managed_campaign,
         )
 
-    def request(host, path, *, status=200, bearer=None, document=None, instance=None, body=None):
+    def request(
+        host, path, *, status=200, bearer=None, document=None, instance=None, body=None, key=None
+    ):
         headers = {"Origin": host["discord_activity_origin"]}
         if bearer:
             headers["Authorization"] = f"Bearer {bearer}"
@@ -86,7 +88,7 @@ def test_native_authenticated_launch_fence_across_generations(tmp_path, monkeypa
             headers[DISCORD_HEADER] = instance
         if body is not None:
             headers["Content-Type"] = "application/json"
-            headers["Idempotency-Key"] = uuid4().hex
+            headers["Idempotency-Key"] = key or uuid4().hex
         req = Request(
             host["origin"] + path,
             headers=headers,
@@ -191,6 +193,37 @@ def test_native_authenticated_launch_fence_across_generations(tmp_path, monkeypa
         updated = request(new, south_path, **dm)
         assert updated["callsign"] == "TALON"
         assert request(new, north_path, **guild).get("callsign") != "TALON"
+        with gate.transaction() as db:
+            assert db.execute("SELECT count(*) FROM player_post_accepted").fetchone()[0] == 0
+        messages = (
+            (north, guild, "synthetic-message-north"),
+            (south, dm, "synthetic-message-south"),
+        )
+        for binding, client, key in messages:
+            request(
+                new,
+                f"/api/communications/handler-{OWNER}?campaign={binding.id}",
+                body={"text": "Synthetic player transmission"},
+                key=key,
+                **client,
+            )
+        with gate.transaction() as db:
+            assert db.execute("SELECT count(*) FROM player_post_accepted").fetchone()[0] == 2
+            assert db.execute("SELECT count(*) FROM player_post_pending").fetchone()[0] == 0
+            before_replay = db.execute("SELECT revision FROM player_post_clock").fetchone()[0]
+            db.execute("DELETE FROM player_post_accepted")  # Model a pre-bootstrap receipt.
+        for binding, client, key in messages:
+            request(
+                new,
+                f"/api/communications/handler-{OWNER}?campaign={binding.id}",
+                body={"text": "Synthetic player transmission"},
+                key=key,
+                **client,
+            )
+        with gate.transaction() as db:
+            assert (
+                db.execute("SELECT revision FROM player_post_clock").fetchone()[0] == before_replay
+            )
 
         clock.write_text("27")
         wait_for(lambda: gate.status()["fresh"], timeout=8)
