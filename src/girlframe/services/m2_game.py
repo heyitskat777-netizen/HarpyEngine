@@ -6936,7 +6936,14 @@ class GameService:
             return state.revision
 
     def fulfill(
-        self, viewer: GuildViewer, key: str, channel: int, obligation_id: str, text: str
+        self,
+        viewer: GuildViewer,
+        key: str,
+        channel: int,
+        obligation_id: str,
+        text: str,
+        *,
+        after_begin: Callable[[Connection, str], None] | None = None,
     ) -> dict[str, Any]:
         if not text.strip() or len(text) > 1200:
             raise WorkflowError("Describe the source-backed follow-through action.")
@@ -7032,6 +7039,8 @@ class GameService:
                     )
                 )
             self.event(c, viewer.user_id, key, "m2.followthrough_confirmed", action_id=identity)
+            if after_begin is not None:
+                after_begin(c, identity)
             return {"action_id": identity}
 
         return self.store._write(

@@ -7,7 +7,7 @@ const orderChoices = new Set(["order_response", "order_disobey"]);
 const tagChoices = new Set(["tag_window", "tag_resolution", "tag_marker_selection", "tag_marker_agreement",
   "actor_tag_selection", "actor_tag_agreement"]);
 const encounterCommands = new Set(["open", "join", "place", "review-placement",
-  "create-enemy", "add-enemy", "start-turns", "end-turn", "close-turns", "choice", "assault-review", "core-review", "disobey_orders", "frame-work"]);
+  "create-enemy", "add-enemy", "start-turns", "end-turn", "close-turns", "pilot-settings", "choice", "assault-review", "core-review", "disobey_orders", "frame-work"]);
 
 function node(tag, text, className) {
   const element = document.createElement(tag);
@@ -801,7 +801,7 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork,
       const heading = node("h3", roles[choice.role] + " · " + word(choice.kind.replace("battle_", "")));
       body.append(heading, form);
       let answer;
-      if (choice.kind === "battle_assault_table") {
+      if (["battle_assault_table", "battle_gm_table"].includes(choice.kind)) {
         const vote = select([["yes","Yes"],["no","No"]], "Select a ruling");
         const [wrapped, explanation] = account("Explain the table ruling");
         form.append(label("Vast advantage", vote), wrapped);
@@ -1039,6 +1039,34 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork,
     receipt.replaceChildren();
     if (state.encounter) renderEncounter(state.encounter);
     else turnStrip.hidden = true;
+    if (state.pilot_comms) {
+      const settings = state.pilot_comms;
+      const panel = node("section");
+      const status = settings.ready ? "Ready" : settings.running ? "Consent required" : "Off";
+      panel.append(node("h3", "Battlefield AI Pilot comms · " + status));
+      const setting = (title, action, revision) => {
+        const button = node("button", title);
+        button.addEventListener("click", () => submit("pilot-settings", {action, revision}));
+        panel.append(button);
+      };
+      if (settings.manage && !settings.running) setting("Enable AI Pilot comms", "enable", settings.campaign_revision);
+      if (settings.manage && settings.running && !settings.configured) setting("Prepare Battlefield", "prepare", settings.revision);
+      if (settings.configured) setting(settings.consent ? "Withdraw consent" : "Consent to Battlefield comms",
+        settings.consent ? "withdraw" : "consent", settings.revision);
+      if (settings.manage && settings.running) setting("Turn off AI Pilot comms", "off", settings.campaign_revision);
+      if (settings.can_cue) {
+        const form = node("form");
+        const [wrapped, cue] = account("Shared cue for the active AI Pilot");
+        cue.maxLength = 1000;
+        form.append(wrapped, node("button", "Send cue"));
+        form.addEventListener("submit", async event => {
+          event.preventDefault();
+          if (await submit("pilot-cue", {text:cue.value, revision:settings.scene_revision})) cue.value = "";
+        });
+        panel.append(form);
+      }
+      toolbar.append(panel);
+    }
     const own = state.roster?.find(pilot => pilot.controlled)?.label ?? "You";
     const owners = state.choices.map(choice => ({pilot:own, handler:"Handler", opponent:"Drill opponent"})[choice.role]);
     renderRecordMetadata(playRecord, {

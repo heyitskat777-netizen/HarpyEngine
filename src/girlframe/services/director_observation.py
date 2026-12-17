@@ -6,6 +6,7 @@ only a trusted local synthetic harness may explicitly enable this development sl
 
 import hashlib
 import json
+from collections.abc import Callable
 from typing import Any
 from uuid import uuid4
 
@@ -560,7 +561,12 @@ class DirectorObservationService:
         )
 
     def append_scene_input(
-        self, viewer: GuildViewer, scene_id: str, command: AppendSceneInput
+        self,
+        viewer: GuildViewer,
+        scene_id: str,
+        command: AppendSceneInput,
+        *,
+        after_input: Callable[[Connection, Observation], None] | None = None,
     ) -> InputResult:
         command = AppendSceneInput.model_validate_json(command.model_dump_json())
 
@@ -687,7 +693,10 @@ class DirectorObservationService:
                         command.point_answer,
                         command.command_key,
                     )
-            return self._append(c, scene_id, state, observation).model_dump(mode="json")
+            result = self._append(c, scene_id, state, observation)
+            if after_input is not None:
+                after_input(c, observation)
+            return result.model_dump(mode="json")
 
         semantic = command.model_dump(
             mode="json",

@@ -99,7 +99,52 @@ def native(ledger):
     return enrolled(ledger)
 
 
-def enrolled(ledger, *, observe=True, extra_callsigns=()):
+def activate_fixture_pilot(game, zero, callsign, suffix):
+    store = game.store
+    uid = ai_pilot_id(store.campaign_id, callsign)
+    intake = AIPilotIntake(zero)
+    intake.register(ADMIN, ("pilot-test-register" + suffix), uid)
+    handler = HandlerService(store)
+    with store.engine.connect() as c:
+        pilot = intake.actor(c, ADMIN, uid, enrolling=True)
+        revision, _ = handler.current(c)
+        profile = handler._roster(c)[uid]
+    handler.assign_late_wing(
+        ADMIN,
+        ("pilot-test-wing" + suffix),
+        revision,
+        PilotRef(user_id=uid, character_revision=profile["revision"]),
+    )
+    bonds = BondService(store, enrollment=True)
+    proposer = OTHER if suffix else PLAYER
+    invitation = bonds.prepare(proposer, uid)
+    promise = bonds.propose(
+        proposer,
+        ("pilot-test-bond" + suffix),
+        invitation["source_revision"],
+        invitation["target_revision"],
+        BondProposal(target_id=uid, prompt=0, context="A synthetic shared watch."),
+    )
+    bonds.decide(pilot, ("pilot-test-accept" + suffix), promise["id"], 1, "accept")
+    review = CreationReviewService(store)
+    draft = CreationService(store).get(pilot)
+    review.select_bond(
+        pilot,
+        ("pilot-test-select" + suffix),
+        draft.revision,
+        draft.character_revision,
+        draft.draft,
+        promise["id"],
+    )
+    owned = review.get(pilot)
+    assert owned.sheet.ready_for_rules_review
+    review.save(pilot, ("pilot-test-reviews" + suffix), owned.saved_revision, owned.fingerprint)
+    game.activate(pilot, ("pilot-test-activate" + suffix), owned.fingerprint)
+    game.join_scene(pilot, ("pilot-test-join" + suffix), 900)
+    return uid, pilot
+
+
+def enrolled(ledger, *, observe=True, extra_callsigns=(), activate_extras=()):
     game, _, _, dice = setup_game(ledger)
     store = game.store
     zero = SessionZeroService(store)
@@ -117,7 +162,13 @@ def enrolled(ledger, *, observe=True, extra_callsigns=()):
             voice="Short factual reports.",
         ),
     )
-    seats = (seat, *(seat.model_copy(update={"callsign": name}) for name in extra_callsigns))
+    seats = (
+        seat,
+        *(
+            seat.model_copy(update={"callsign": name})
+            for name in (*extra_callsigns, *activate_extras)
+        ),
+    )
     zero.goals(
         ADMIN,
         "pilot-test-plan",
@@ -130,45 +181,9 @@ def enrolled(ledger, *, observe=True, extra_callsigns=()):
     zero.decide_plan(
         ADMIN, "pilot-test-plan-approve", zero.view(ADMIN)["plan_proposal"], approve=True
     )
-    uid = ai_pilot_id(store.campaign_id, seat.callsign)
-    intake = AIPilotIntake(zero)
-    intake.register(ADMIN, "pilot-test-register", uid)
-    handler = HandlerService(store)
-    with store.engine.connect() as c:
-        pilot = intake.actor(c, ADMIN, uid, enrolling=True)
-        revision, _ = handler.current(c)
-        profile = handler._roster(c)[uid]
-    handler.assign_late_wing(
-        ADMIN,
-        "pilot-test-wing",
-        revision,
-        PilotRef(user_id=uid, character_revision=profile["revision"]),
-    )
-    bonds = BondService(store, enrollment=True)
-    invitation = bonds.prepare(PLAYER, uid)
-    promise = bonds.propose(
-        PLAYER,
-        "pilot-test-bond",
-        invitation["source_revision"],
-        invitation["target_revision"],
-        BondProposal(target_id=uid, prompt=0, context="A synthetic shared watch."),
-    )
-    bonds.decide(pilot, "pilot-test-accept", promise["id"], 1, "accept")
-    review = CreationReviewService(store)
-    draft = CreationService(store).get(pilot)
-    review.select_bond(
-        pilot,
-        "pilot-test-select",
-        draft.revision,
-        draft.character_revision,
-        draft.draft,
-        promise["id"],
-    )
-    owned = review.get(pilot)
-    assert owned.sheet.ready_for_rules_review
-    review.save(pilot, "pilot-test-reviews", owned.saved_revision, owned.fingerprint)
-    game.activate(pilot, "pilot-test-activate", owned.fingerprint)
-    game.join_scene(pilot, "pilot-test-join", 900)
+    uid, pilot = activate_fixture_pilot(game, zero, seat.callsign, "")
+    for callsign in activate_extras:
+        activate_fixture_pilot(game, zero, callsign, "-" + callsign)
     with store.engine.connect() as c:
         scene = game.scene(c, 900)["id"]
     clock = Clock()

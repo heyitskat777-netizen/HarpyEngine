@@ -2,9 +2,11 @@
 
 import re
 from collections.abc import Mapping
+from dataclasses import asdict
 from uuid import UUID
 
 import sqlalchemy as sa
+from activity_pilot_battle import native_turn
 from activity_pilot_worker import Choice, FormValue, Menu, PilotBinding, Selection
 from p2_scene import ReviewedActivityObservation, activity_review_viewer
 from pydantic import Field
@@ -14,8 +16,10 @@ from girlframe.ai.model_transport import OpenAIResponses, Post, ProjectModelLimi
 from girlframe.ai.observation import AppendSceneInput, ObservationPolicy
 from girlframe.database import tables as t
 from girlframe.engine.ai_pilot_intake import is_ai_pilot_id
+from girlframe.services.activity_pilot_queue import PilotQueue
 from girlframe.services.confirmed_ai_pilots import native_ai_portrayals
 from girlframe.services.director_context import DirectorContextService
+from girlframe.services.director_observation import _digest
 from girlframe.services.director_session import DirectorSessionService
 from girlframe.services.m2_state import load_state
 from girlframe.services.onboarding import WorkflowError
@@ -30,10 +34,14 @@ INSTRUCTIONS = (
     "in-character line to the speaker, using only the provided comms and voice. Do not invent "
     "facts, outcomes, player choices, other characters' speech, or off-screen knowledge. "
     "For ASK, use exactly the requested number of distinct listed questions. "
-    "For KEEP, ENGAGE or FLIRT, put the Pilot's short declaration of intent in text. "
-    "FLIRT is directed only to the speaker of the supplied cue. For ANSWER, fill only the "
-    "provided native fields in values, with arrays for selectors and text for narrative fields. "
+    "For a Play, put the Pilot's short declaration of its actual fictional trigger and intent "
+    "in text. FLIRT, BENEATH and FOLLOW_THROUGH refer only to the speaker of the cue. DIVE "
+    "means Dive Deep, OFF_DUTY means Go Off-Duty, and VOID_OBSERVE means Void Observation. "
+    "DEFEAT and REJECT_TAG refer to existing work assigned by the engine. For ANSWER, fill "
+    "only the provided native fields in values, with arrays for selectors and text for narrative "
+    "fields. "
     "If Heat is offered, choose a listed amount, or omit it to use zero when legal. "
+    "END_TURN passes control only when offered on a Battlefield turn. "
     "WAIT when the offered choices cannot convey your intent. Leave unused fields empty."
 )
 
@@ -58,6 +66,14 @@ def choose(client: OpenAIResponses, menu: Menu) -> Selection:
         packet.update(questions=menu.questions, count=menu.count)
     if menu.heat_options:
         packet["heat_options"] = menu.heat_options
+    if menu.options:
+        packet["declarations"] = menu.options
+        instructions_for_attack = (
+            " For ATTACK put the opening in text and send the chosen declaration number as "
+            'one string in values.declaration, for example ["1"].'
+        )
+    else:
+        instructions_for_attack = ""
     if menu.fields:
         packet["play"] = menu.play
         packet["fields"] = [
@@ -71,7 +87,13 @@ def choose(client: OpenAIResponses, menu: Menu) -> Selection:
             }
             for key, label, low, high, narrative, options in menu.fields
         ]
-    result = client.generate(INSTRUCTIONS, packet, PilotDecision)
+    instructions = INSTRUCTIONS + instructions_for_attack
+    if menu.background:
+        instructions += (
+            " The supplied line is ordinary shared scene activity. Take one natural turn "
+            "only if the Pilot has something useful to add. WAIT is a valid turn."
+        )
+    result = client.generate(instructions, packet, PilotDecision)
     return Selection(scope_key=menu.scope_key, **result.model_dump())
 
 
@@ -105,6 +127,7 @@ class PilotComms:
         self.observer = context.observations
         self.session = DirectorSessionService(context)
         self.pilots = pilots
+        self.battlefield = None
 
     def roster(self, c):
         return tuple(
@@ -117,7 +140,11 @@ class PilotComms:
         if self.setup.records.introduction_source(room):
             raise WorkflowError("Pilot comms require an ordinary scene.")
         channel = (
-            self.relay_channel if room == "relay" else self.setup.records.play_room(viewer, room)[1]
+            self.battlefield.channel
+            if room == "battlefield" and self.battlefield
+            else self.relay_channel
+            if room == "relay"
+            else self.setup.records.play_room(viewer, room)[1]
         )
         if channel is None:
             raise WorkflowError("Pilot comms require a bound scene.")
@@ -181,6 +208,8 @@ class PilotComms:
         raise ValueError
 
     def post(self, viewer, key, room, text, revision):
+        if room == "battlefield":
+            raise WorkflowError("File a cue against the active Battlefield turn.")
         with self.context.store.engine.connect() as c:
             row = self.scene(c, viewer, room)
             if not self.settings(c, viewer, row)["ready"]:
@@ -195,6 +224,80 @@ class PilotComms:
             fictional_channel="comms",
         )
         return self.context.observations.append_scene_input(viewer, row["id"], command)
+
+    def battlefield_settings(self, viewer):
+        if self.battlefield is None:
+            return None
+        with self.context.store.engine.connect() as c:
+            try:
+                row = self.scene(c, viewer, "battlefield")
+                settings = self.settings(c, viewer, row)
+            except WorkflowError:
+                return None
+            state = load_state(c, self.context.store.campaign_id)
+            return settings | {
+                "scene_revision": row["revision"],
+                "can_cue": bool(
+                    settings["ready"]
+                    and not viewer.ai_pilot
+                    and str(viewer.user_id) in state.sheets
+                    and any(
+                        native_turn(self.battlefield, c, row, state, actor)
+                        for actor in self.roster(c)
+                    )
+                ),
+            }
+
+    def battlefield_cue(self, viewer, key, data):
+        if (
+            self.battlefield is None
+            or viewer.ai_pilot
+            or data.keys() != {"text", "revision", "turn"}
+            or type(data["revision"]) is not int
+            or not isinstance(data["text"], str)
+            or not 1 <= len(data["text"].strip()) <= 1000
+            or not isinstance(data["turn"], str)
+        ):
+            raise ValueError("Use the active Pilot turn and enter a short shared cue.")
+        with self.context.store.engine.connect() as c:
+            scene = self.scene(c, viewer, "battlefield")["id"]
+
+        def bind(c, source):
+            row = self.scene(c, viewer, "battlefield")
+            state = load_state(c, self.context.store.campaign_id)
+            for actor in self.roster(c):
+                turn = native_turn(self.battlefield, c, row, state, actor)
+                if turn != data["turn"]:
+                    continue
+                queue = PilotQueue(self.context, scene, actor)
+                _, epoch, _ = queue.scope(c)
+                queue.save(
+                    c,
+                    "battle-cue:" + source.source_id,
+                    {
+                        "turn": turn,
+                        "actor": actor.token,
+                        "epoch": _digest(asdict(epoch)),
+                    },
+                )
+                return
+            raise WorkflowError("Wait for the active enrolled Pilot's consented turn.")
+
+        command = AppendSceneInput(
+            command_key=key,
+            expected_scene_revision=data["revision"],
+            speaker="pilot",
+            text=data["text"].strip(),
+            fictional_channel="comms",
+        )
+        return self.observer.append_scene_input(
+            viewer, scene, command, after_input=bind
+        ).model_dump(mode="json")
+
+    def _includes_entry(self, entry):
+        return entry.get("channel") == "comms" or entry["id"].startswith(
+            "npc-delivery:activity-pilot:"
+        )
 
     def transcript(self, viewer, room, transcript):
         if transcript.get("archived_at") is not None:
@@ -213,10 +316,7 @@ class PilotComms:
         entries = list(transcript["entries"])
         for entry in timeline["entries"]:
             actor = entry["actor"]
-            if actor["kind"] != "pilot" or not (
-                entry.get("channel") == "comms"
-                or entry["id"].startswith("npc-delivery:activity-pilot:")
-            ):
+            if actor["kind"] != "pilot" or not self._includes_entry(entry):
                 continue
             sheet = state.sheets.get(actor["entity"])
             entries.append(
@@ -238,16 +338,29 @@ class PilotComms:
 class LiveSolPilots:
     """A server-only opt-in for one existing channel-bound campaign."""
 
-    def __init__(self, campaign: str, pilots: frozenset[int], client: OpenAIResponses):
+    def __init__(
+        self,
+        campaign: str,
+        pilots: frozenset[int],
+        client: OpenAIResponses,
+        *,
+        background_enabled: bool = False,
+    ):
         self.campaign = campaign
         self.pilots = pilots
         self.client = client
+        self.background_enabled = background_enabled
 
     @classmethod
     def from_environment(
         cls, env: Mapping[str, str], *, post: Post | None = None
     ) -> "LiveSolPilots | None":
-        if all(ENV + suffix not in env for suffix in ("CAMPAIGN", "PROJECT", "PILOTS")):
+        background = env.get(ENV + "BACKGROUND", "0")
+        if background not in ("0", "1"):
+            raise ValueError("Choose an explicit 0 or 1 for the background Pilot feature.")
+        if background == "0" and all(
+            ENV + suffix not in env for suffix in ("CAMPAIGN", "PROJECT", "PILOTS")
+        ):
             return None
         campaign = str(UUID(env.get(ENV + "CAMPAIGN", "")))
         project = env.get(ENV + "PROJECT", "")
@@ -276,7 +389,7 @@ class LiveSolPilots:
             require_exact_model=True,
             **({"post": post} if post is not None else {}),
         )
-        return cls(campaign, pilots, client)
+        return cls(campaign, pilots, client, background_enabled=background == "1")
 
     def attach(self, runtime, binding, relay_channel: int) -> None:
         store = runtime.setup.store
@@ -292,18 +405,34 @@ class LiveSolPilots:
             runtime.pilot_comms = PilotComms(
                 DirectorContextService(observer), runtime.setup, relay_channel, self.pilots
             )
+            arena = getattr(runtime, "battlefield", None)
+            if arena is not None and hasattr(arena, "turn_record"):
+                runtime.pilot_comms.battlefield = arena
+            if self.background_enabled:
+                from activity_background_pilots import BackgroundObservation, BackgroundPilots
+
+                background = BackgroundObservation(store, facilitator_id=None)
+                background.game = runtime.setup.game
+                runtime.pilot_background = BackgroundPilots(
+                    DirectorContextService(background), runtime.setup, relay_channel, self.pilots
+                )
 
     def __call__(self, runtime):
-        if runtime.pilot_comms is None:
+        return self.bindings(runtime.pilot_comms) + self.bindings(
+            getattr(runtime, "pilot_background", None)
+        )
+
+    def bindings(self, mode):
+        if mode is None:
             return ()
-        context = runtime.pilot_comms.context
+        context = mode.context
         if str(context.store.campaign_id) != self.campaign:
             return ()
         scenes = t.m2["m2_scenes"]
         with context.store.engine.connect() as c:
             if not context.observations._activity_policy(c)["enabled"]:
                 return ()
-            actors = runtime.pilot_comms.roster(c)
+            actors = mode.roster(c)
             if not actors:
                 return ()
             ids = c.scalars(
@@ -319,6 +448,15 @@ class LiveSolPilots:
                     continue
                 state = context.observations._state(c, scene)
                 if state.policy.mode == "shadow" and context.observations._consented(c, row, state):
+                    background_bindings = getattr(mode, "background_bindings", None)
+                    if background_bindings is not None:
+                        bindings.extend(
+                            background_bindings(c, row, actors, self.select, self.client.ready)
+                        )
+                        continue
+                    arena = mode.battlefield
+                    if arena is not None and int(row["channel_id"]) != arena.channel:
+                        arena = None
                     bindings.extend(
                         PilotBinding(
                             context,
@@ -327,6 +465,7 @@ class LiveSolPilots:
                             self.select,
                             basic_plays=True,
                             chooser_ready=self.client.ready,
+                            battlefield=arena,
                         )
                         for actor in actors
                         if int(actor.entity) in row["participants"]

@@ -1501,7 +1501,7 @@ class ScenePlays:
         answer = activity_choice_answer(data["answer"])
         return self.game.respond(principal, key, data["id"], data["revision"], answer)
 
-    def start_scene_play(self, viewer, key, data):
+    def start_scene_play(self, viewer, key, data, *, after_begin=None):
         play = data.get("play")
         if not isinstance(play, str) or play not in SCENE_PLAYS or play == RECEIVE:
             raise ValueError("Choose an available Scene Play.")
@@ -1570,7 +1570,9 @@ class ScenePlays:
         if play == DEFEAT:
             if not isinstance(target, str):
                 raise ValueError("Choose an assigned Defeat.")
-            return start_defeat_work(self.game, viewer, key, target, self.channel, context)
+            return start_defeat_work(
+                self.game, viewer, key, target, self.channel, context, after_begin=after_begin
+            )
         if play in (FOLLOW_THROUGH, REJECT_TAG):
             if not isinstance(target, str):
                 raise ValueError
@@ -1589,7 +1591,9 @@ class ScenePlays:
                     and not completed_flirt(self.game, connection, obligation.action)
                 ):
                     raise WorkflowError("This assigned follow-through is unavailable.")
-            return self.game.fulfill(viewer, key, self.channel, target, context)
+            return self.game.fulfill(
+                viewer, key, self.channel, target, context, after_begin=after_begin
+            )
         targeted = play in ("flirt", BENEATH, OLDGEN_ADVICE)
         if (
             targeted and not (isinstance(target, str) and target.isascii() and target.isdecimal())
@@ -1619,6 +1623,7 @@ class ScenePlays:
                 off_duty_id=data.get("period"),
                 **{name: data[name] for name in LESSON_FIELDS.get(play, ()) if name in data},
             ),
+            after_begin=after_begin,
         )
 
     def perform(self, viewer, key, step, data, *, pilot_mode=False):

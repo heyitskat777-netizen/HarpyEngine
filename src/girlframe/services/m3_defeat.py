@@ -1,6 +1,7 @@
 """Mandatory Defeat uses the shared actual dice, owned choices and held-scene pipeline."""
 
 import json
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 from uuid import NAMESPACE_URL, uuid5
 
@@ -255,7 +256,14 @@ def foes(
 
 
 def start_work(
-    game: "GameService", viewer: GuildViewer, key: str, identity: str, channel: int, account: str
+    game: "GameService",
+    viewer: GuildViewer,
+    key: str,
+    identity: str,
+    channel: int,
+    account: str,
+    *,
+    after_begin: Callable[[Connection, str], None] | None = None,
 ) -> dict[str, Any]:
     with game.store.engine.connect() as c:
         game.authorize(c, viewer, game=False)
@@ -288,6 +296,7 @@ def start_work(
             parent=parent,
             source_work=identity,
         ),
+        after_begin=after_begin,
     )
 
 

@@ -799,6 +799,7 @@ class ActivityRecords:
         character,
         reviewed_channel=None,
         handler_id=None,
+        after_post=None,
     ):
         if not isinstance(text, str) or not 1 <= len(text.strip()) <= 1200:
             raise WorkflowError("Enter dialogue or narration of 1 to 1200 characters.")
@@ -823,7 +824,7 @@ class ActivityRecords:
                     raise WorkflowError("This dialogue request already has a different result.")
                 return {"entry": previous[0]}
             self.require_open(db, target)
-            return self._append_dialogue(
+            receipt = self._append_dialogue(
                 db,
                 viewer.user_id,
                 key,
@@ -832,6 +833,17 @@ class ActivityRecords:
                 text.strip(),
                 character,
             )
+        if after_post is not None:
+            after_post(receipt["entry"])
+        return receipt
+
+    def latest_dialogue(self, target):
+        with closing(sqlite3.connect(self.path)) as db:
+            return db.execute(
+                """SELECT max(rowid) FROM dialogue WHERE room = ?
+                AND NOT EXISTS (SELECT 1 FROM scene_archives WHERE room = ?)""",
+                (target, target),
+            ).fetchone()[0]
 
     def private_updates(self, participant, aliases=()):
         recipients = tuple(dict.fromkeys((participant, *aliases)))

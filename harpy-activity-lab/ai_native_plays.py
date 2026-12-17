@@ -344,7 +344,7 @@ class ActivityNativePlays:
                 )
         return tuple(playable.values())
 
-    def scene_plays(self, viewer, scene, sheet, state, channel):
+    def scene_plays(self, viewer, scene, sheet, state, channel, *, with_starts=False):
         adapter = self.setup.scene_plays.for_channel(channel)
         native = self.game.scene_info(viewer, channel)
         if not native["joined"]:
@@ -433,6 +433,14 @@ class ActivityNativePlays:
                     )
                 )
         result.extend(self.off_duty_options(viewer, scene, state, room[0]))
+        if with_starts:
+            for entry in result:
+                start = options.get(entry["id"])
+                if entry["destination"] == "scene" and start and start["can_start"]:
+                    entry["start"] = {
+                        "targets": tuple(item["id"] for item in start["targets"]),
+                        "period": start.get("period"),
+                    }
         return tuple(result)
 
     def specialist_options(self, forms, blocked, existing, room):

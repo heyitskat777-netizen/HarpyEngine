@@ -212,7 +212,7 @@ IMPERSONATE_PLAY_PATH = IMPERSONATE_PATH + "/plays"
 SCENE_ROOM = re.compile(r"relay|[0-9a-f]{16}")
 COMMUNICATION_ROUTE = re.compile(r"/api/communications/((?:pilot|handler)-[0-9a-z-]{1,80})")
 BATTLEFIELD_ROUTE = re.compile(
-    r"/api/battlefield/(open|join|place|review-placement|create-enemy|add-enemy|start-turns|end-turn|close-turns|move|engage|check_sensors|keep_your_head|flirt|put_someone_beneath_you|living_battery|disobey_orders|issue-order|choice|fulfill|core-expose|frame-work|(?:assault|core)-(?:declare|review|roll))"
+    r"/api/battlefield/(open|join|place|review-placement|create-enemy|add-enemy|start-turns|end-turn|close-turns|move|engage|check_sensors|keep_your_head|flirt|put_someone_beneath_you|living_battery|disobey_orders|issue-order|choice|fulfill|core-expose|frame-work|pilot-(?:settings|cue)|(?:assault|core)-(?:declare|review|roll))"
 )
 KEY = re.compile(r"[A-Za-z0-9._-]{8,100}")
 SESSION_ZERO_PATH = "/api/campaign-opening/session-zero"
@@ -786,6 +786,7 @@ class ActivityCampaign:
     discord_names: dict[str, str] = field(default_factory=dict)
     reviewed_director: P2Scene | None = None
     pilot_comms: object | None = None
+    pilot_background: object | None = None
     ordinary_handler: OrdinaryHandlerReplies | None = None
     shared_handler: ManagedHandlerScenes | None = None
     ai_trial: ActivityAITrial | None = None
@@ -3115,13 +3116,13 @@ def serve(
                             HTTPStatus.FORBIDDEN,
                             "This account uses Communications only.",
                         )
-                    self.send_json(
-                        HTTPStatus.OK,
-                        battlefield.view(
-                            DRILL_OPPONENT if not native and viewer == OTHER else viewer,
-                            destinations=parse_qs(request.query).get("destinations") == ["1"],
-                        ),
+                    view = battlefield.view(
+                        DRILL_OPPONENT if not native and viewer == OTHER else viewer,
+                        destinations=parse_qs(request.query).get("destinations") == ["1"],
                     )
+                    if native and campaign.pilot_comms is not None:
+                        view["pilot_comms"] = campaign.pilot_comms.battlefield_settings(viewer)
+                    self.send_json(HTTPStatus.OK, view)
                 except SignInError as error:
                     self.send_json(error.status, {"error": str(error)})
                 except BattlefieldChanged as error:
@@ -3195,6 +3196,10 @@ def serve(
                         )
                     if campaign.pilot_comms is not None:
                         transcript = campaign.pilot_comms.transcript(viewer, match[1], transcript)
+                    if campaign.pilot_background is not None:
+                        transcript = campaign.pilot_background.transcript(
+                            viewer, match[1], transcript
+                        )
                     self.send_json(HTTPStatus.OK, transcript)
                 except SignInError as error:
                     self.send_json(error.status, {"error": str(error)})
@@ -4121,12 +4126,25 @@ def serve(
                     command_key = self.headers.get("Idempotency-Key", "")
                     if not KEY.fullmatch(command_key):
                         raise ValueError
-                    value = battlefield.perform(
-                        DRILL_OPPONENT if not native and session[1] == OTHER else session[1],
-                        self.desk_command_key(command_key),
-                        battle[1],
-                        self.read_object(8192),
-                    )
+                    command = battle[1]
+                    key = self.desk_command_key(command_key)
+                    data = self.read_object(8192)
+                    if command in ("pilot-settings", "pilot-cue"):
+                        comms = campaign.pilot_comms
+                        if not native or comms is None:
+                            raise WorkflowError("Battlefield AI Pilot comms are unavailable.")
+                        value = (
+                            comms.configure(session[1], key, data | {"target": "battlefield"})
+                            if command == "pilot-settings"
+                            else comms.battlefield_cue(session[1], key, data)
+                        )
+                    else:
+                        value = battlefield.perform(
+                            DRILL_OPPONENT if not native and session[1] == OTHER else session[1],
+                            key,
+                            command,
+                            data,
+                        )
                     self.send_json(HTTPStatus.OK, value)
                 except (TypeError, ValueError):
                     self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid battlefield fields."})
@@ -4219,6 +4237,12 @@ def serve(
                             )
                         elif step == "pilot-comms-settings" and campaign.pilot_comms is not None:
                             receipt = campaign.pilot_comms.configure(session[1], key, data)
+                        elif step == "pilot-background-settings":
+                            if campaign.pilot_background is None:
+                                raise WorkflowError(
+                                    "Background AI Pilots are unavailable in this campaign."
+                                )
+                            receipt = campaign.pilot_background.configure(session[1], key, data)
                         elif step == "room-post" and data.get("pilot_comms") is True:
                             if (
                                 campaign.pilot_comms is None
@@ -4236,6 +4260,10 @@ def serve(
                                 data["text"].strip(),
                                 data["scene_revision"],
                             ).model_dump(mode="json")
+                        elif step == "room-post" and campaign.pilot_background is not None:
+                            receipt = campaign.pilot_background.room_post(
+                                session[1], key, data, pilot_mode=pilot_mode
+                            )
                         elif (
                             campaign.managed
                             and step == "creation-choice"

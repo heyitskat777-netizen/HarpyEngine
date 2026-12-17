@@ -1756,6 +1756,9 @@ class Battlefield:
             or principal == viewer
             and row.kind in ("engage_maneuvers", "engage_assault_extra")
             or row.kind in ("battle_assault_table", "battle_low_damage", "battle_actor_damage")
+            or self.private
+            and principal == viewer
+            and row.kind == "battle_gm_table"
             or row.kind
             in (
                 "battle_handler",
