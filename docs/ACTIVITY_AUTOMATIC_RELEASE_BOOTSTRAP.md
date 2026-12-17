@@ -3,6 +3,14 @@
 
 Production stays staging-only. This branch adds the runtime lease and a review copy of the separate host-side Pilot verifier. It creates no task, policy profile, scheduling change, or deployment.
 
+## Owner review
+
+Automatic promotion stays off. The existing three-hour task stages verified builds. The legacy apply task is disabled, the legacy queue is empty, and the host has no automatic-promotion profile.
+
+An occupied known Discord launch, a valid signed-in HarpyEngine gameplay session, or any in-flight write must block cutover. If a known launch has unresolved occupancy, defer until it can be checked. An untracked Discord shell that never loads HarpyEngine leaves no server record and might need to reopen.
+
+To qualify this later, use a separate private Discord test app, a test guild and a consenting test account's DM. Give the test app its own callback and isolated runtime. Use two synthetic campaign stores, keep delivery and Pilot workers off, and use a separate test task with the same least-privilege execution settings as the intended host. Sign in through both launch types. Verify that either blocks cutover on its own, exercise an in-flight write and an expired client, and close both sessions before rehearsing a stop and rollback. Confirm restored state and successful rejoin in both test campaigns. Keep the production app, URL mapping, tasks and campaigns outside the exercise.
+
 ## Player guarantee
 
 An automatic release must never interrupt a valid signed-in HarpyEngine gameplay session or an in-flight write. An already-open Discord-only shell that never reaches HarpyEngine cannot be discovered and might need to reopen. The supported Discord API verifies participants for a known instance ID, including a DM. It supplies no application-wide listing of private instances unknown to the server. [Discord Activity Instance API](https://docs.discord.com/developers/resources/application#get-application-activity-instance)
@@ -32,4 +40,6 @@ This branch does not arm that policy or change the live controller, launcher, ta
 
 The focused Windows run passed all four selected tests across test_activity_launch_admission.py and test_discord_multi_server.py. It exercised the actual loopback Activity HTTP handler, browser shell and SDK routes, two managed synthetic campaigns, a tracked guild launch and DM, an in-flight write veto, an unseen DM admission, the closed interval across a fixture restart, and rejected stale bearer replays. The independent generation-fence test retains an otherwise resolvable bearer across process generations. The Windows launcher helper separately accepted a committed build and a different held build with one pinned enrollment, and rejected a wrong release root, reservation, manifest fingerprint, or verifier pin. Ruff and PowerShell parsing also passed.
 
-The Discord transport and accounts were synthetic. The SDK asset was served through the actual HTTP entry. No Discord desktop or mobile client, live bot token, native registered service task, network observer, or production campaign was exercised. The tests establish the runtime and host-side boundaries in isolation and do not establish live readiness.
+A disposable, demand-only Windows task ran the final held-health-failure case at the current account's least-privilege level. Task Scheduler returned 0, the synthetic updater verified rollback, and the temporary task was removed.
+
+The Discord transport and accounts were synthetic. The SDK asset was served through the actual HTTP entry. No Discord desktop or mobile client, live bot token, installed native service task, network observer, or production campaign was exercised. The tests establish the runtime and host-side boundaries in isolation and do not establish live readiness.
