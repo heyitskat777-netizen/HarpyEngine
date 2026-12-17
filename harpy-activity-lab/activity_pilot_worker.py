@@ -9,7 +9,21 @@ from threading import Event, Lock, Thread
 from typing import Any, Literal
 
 import sqlalchemy as sa
-from activity_pilot_forms import only_tag_pass, owned_form, project, response
+from activity_pilot_battle import (
+    battle_answer,
+    battle_context,
+    battle_menu,
+    native_action,
+    native_turn,
+)
+from activity_pilot_forms import (
+    battlefield_owned_form,
+    only_tag_pass,
+    owned_form,
+    project,
+    response,
+)
+from activity_pilot_period import period_answer, period_offer
 from ai_native_plays import ActivityNativePlays
 from battlefield_frame_work import available_heat
 from pydantic import Field
@@ -63,6 +77,8 @@ Choice = Literal[
     "REJECT_TAG",
     "OFF_DUTY",
     "VOID_OBSERVE",
+    "ATTACK",
+    "END_TURN",
 ]
 FormField = tuple[str, str, int, int, bool, tuple[str, ...]]
 FormValue = str | tuple[str, ...]
@@ -83,6 +99,7 @@ class Menu(Contract):
     play: str | None = None
     fields: tuple[FormField, ...] = ()
     heat_options: tuple[int, ...] = ()
+    options: tuple[str, ...] = ()
 
 
 class Selection(Contract):
@@ -117,6 +134,7 @@ class PilotBinding:
     background: Callable[[sa.Connection, dict[str, Any], Observation], bool] | None = None
     floor: Callable[[], AbstractContextManager[object]] = nullcontext
     room_head: Callable[[], str | None] | None = None
+    battlefield: Any = None
 
 
 Resolver = Callable[[object], Iterable[PilotBinding]]
@@ -133,8 +151,8 @@ def select(binding: PilotBinding, menu: Menu) -> Selection:
     if (
         answer.scope_key != menu.scope_key
         or answer.choice not in menu.choices
-        or (answer.choice in ("SAY", *DECLARATIONS)) != bool(answer.text.strip())
-        or (answer.choice != "ANSWER" and bool(answer.values))
+        or (answer.choice in ("SAY", "ATTACK", *DECLARATIONS)) != bool(answer.text.strip())
+        or (answer.choice not in ("ANSWER", "ATTACK") and bool(answer.values))
         or (answer.heat is not None and not can_spend)
         or (can_spend and (answer.heat or 0) not in menu.heat_options)
         or bool(answer.questions) != (answer.choice == "ASK")
@@ -177,7 +195,11 @@ class PilotRunner:
             raise WorkflowError("PILOT_SCOPE: different Activity campaign.")
         self.setup, self.binding, self.current = setup, binding, current
         self.q = PilotQueue(
-            binding.context, binding.scene, binding.actor, background=binding.background
+            binding.context,
+            binding.scene,
+            binding.actor,
+            background=binding.background,
+            source_filter=self.battle_source if binding.battlefield else None,
         )
         self.stop = stop
         self.game = setup.game
@@ -192,6 +214,19 @@ class PilotRunner:
         if viewer.is_administrator or not viewer.ai_pilot:
             raise WorkflowError("PILOT_SCOPE: only the original native Pilot can act.")
         return viewer
+
+    def battle_source(self, c, row, source):
+        receipt = self.q.find(c, "battle-cue:" + source.source_id)
+        if receipt is None or receipt["actor"] != self.binding.actor.token:
+            return False
+        _, epoch, _ = self.q.scope(c)
+        return receipt["epoch"] == _digest(asdict(epoch)) and receipt["turn"] == native_turn(
+            self.binding.battlefield,
+            c,
+            row,
+            load_state(c, self.store.campaign_id),
+            self.binding.actor,
+        )
 
     def order_offer(self, c, row, lock, cue, viewer):
         if (
@@ -240,6 +275,25 @@ class PilotRunner:
         sheet = state.sheets[self.binding.actor.entity]
         channel = int(row["channel_id"])
         lock = self.game.lock(c, channel)
+        if arena := self.binding.battlefield:
+            options, can_end = battle_menu(arena, c, row, state, viewer, self.binding.actor)
+            offered = (
+                ("WAIT",) + (("ATTACK",) if options else ()) + (("END_TURN",) if can_end else ())
+            )
+            return (
+                Menu(
+                    scope_key=key,
+                    stage="cue",
+                    heard=cue.heard,
+                    voice=cue.voice,
+                    choices=offered,
+                    options=tuple(f"{i + 1}. {opt.label}" for i, opt in enumerate(options)),
+                ),
+                channel,
+                sheet.revision,
+                None,
+                options,
+            )
         order = self.order_offer(c, row, lock, cue, viewer)
         if order:
             return (
@@ -392,6 +446,45 @@ class PilotRunner:
                 )
             return
 
+        if answer.choice == "END_TURN":
+            arena = self.binding.battlefield
+            with self.store.engine.connect() as c:
+                game_revision = load_state(c, self.store.campaign_id).revision
+
+            def end(c):
+                receipt = authority(c)
+                self.q.finish(c, ident, cue, receipt, "END_TURN")
+
+            with self.stop.commit(), self.store.source_guard(end):
+                arena.perform(viewer, ident, "end-turn", {"revision": game_revision})
+            return
+
+        if answer.choice == "ATTACK":
+            arena = self.binding.battlefield
+            option = battle_answer(starts, answer.values)
+
+            def declare(c):
+                receipt = authority(c)
+                self.q.finish(
+                    c,
+                    ident,
+                    cue,
+                    receipt,
+                    "ATTACK",
+                    command=ident,
+                    turn_token=option.turn,
+                    epoch=_digest(asdict(cue.epoch)),
+                )
+
+            with self.stop.commit(), self.store.source_guard(declare):
+                arena.perform(
+                    viewer,
+                    ident,
+                    option.prefix + "-declare",
+                    option.body(answer.text.strip()),
+                )
+            return
+
         if answer.choice in ACTIONS:
             play = ACTIONS[answer.choice]
 
@@ -482,7 +575,7 @@ class PilotRunner:
             .where(
                 *self.q.records(epoch.binding),
                 sa.func.json_extract(T.c.body_json, "$.decision").in_(
-                    (*ACTIONS, "RECEIVE") if self.binding.basic_plays else ("SENSORS",)
+                    (*ACTIONS, "RECEIVE", "ATTACK") if self.binding.basic_plays else ("SENSORS",)
                 ),
                 sa.func.json_extract(T.c.body_json, "$.actor.entity") == self.binding.actor.entity,
                 sa.func.json_extract(T.c.body_json, "$.epoch") == _digest(asdict(epoch)),
@@ -493,9 +586,46 @@ class PilotRunner:
         if not body:
             return None
         record = json.loads(body)
-        root = self.game.action(c, record["action"])
-        action = root
+        turn = SceneTurn.model_validate(record["turn"])
+        source = current_turn(c, self.store.campaign_id, self.binding.scene, turn)
+        if source is None:
+            return None
         expected = ACTIONS.get(record["decision"])
+        if record["decision"] == "ATTACK":
+            arena = self.binding.battlefield
+            state = load_state(c, self.store.campaign_id)
+            turn_token = native_turn(arena, c, row, state, self.binding.actor)
+            if turn_token is None or turn_token != record["turn_token"]:
+                return None
+            context = battle_context(c, self.store.campaign_id, state, record["command"])
+            if context is None or context.declaration.actor != self.binding.actor:
+                return None
+            step_key = record["command"] + ":roll"
+            saved = self.q.find(c, step_key)
+            if saved is None:
+                if context.state != "confirmed":
+                    return None
+                lock = self.game.lock(c, int(row["channel_id"]))
+                if lock and lock["state"] != "released":
+                    return None
+                sheet = state.sheets[self.binding.actor.entity]
+                prefix = "assault" if context.declaration.play == "all_out_assault" else "core"
+                step = ("battle_start", step_key, prefix, context.id, sheet.revision, turn_token)
+                return (
+                    context.id,
+                    step,
+                    self.q.observer._guard(c, row, self.q.observer._state(c, row["id"])),
+                    None,
+                    (),
+                )
+            action_id = native_action(c, self.store.campaign_id, step_key)
+            if action_id is None:
+                return None
+            expected = context.declaration.play
+        else:
+            action_id = record["action"]
+        root = self.game.action(c, action_id)
+        action = root
         if record["decision"] == "RECEIVE":
             expected = RECEIVE
             child = self.q.find(c, root["id"] + ":pilot-refusal")
@@ -504,9 +634,9 @@ class PilotRunner:
                 if action["parent_id"] != root["id"]:
                     return None
                 expected = REFUSE
-        turn = SceneTurn.model_validate(record["turn"])
-        source = current_turn(c, self.store.campaign_id, self.binding.scene, turn)
         lock = self.game.lock(c, int(row["channel_id"]))
+        if action["state"] in ("complete", "aborted") and self.binding.basic_plays:
+            return self.period_stage(c, viewer, row, epoch)
         if (
             action["state"] in ("complete", "aborted")
             or source is None
@@ -578,7 +708,11 @@ class PilotRunner:
                 )
             elif self.binding.basic_plays:
                 play = action["data"]["play"]
-                form = owned_form(self.game, viewer, card, play)
+                form = (
+                    battlefield_owned_form(self.game, viewer, card)
+                    if self.binding.battlefield
+                    else owned_form(self.game, viewer, card, play)
+                )
                 if not form:
                     continue
                 m = Menu(
@@ -594,6 +728,49 @@ class PilotRunner:
             return action["id"], (card["id"], card["revision"]), guard, m, form
         return None
 
+    def period_stage(self, c, viewer, row, epoch):
+        raw = c.scalar(
+            sa.select(T.c.body_json)
+            .where(
+                *self.q.records(epoch.binding),
+                sa.func.json_extract(T.c.body_json, "$.decision").in_(("OFF_DUTY", "VOID_OBSERVE")),
+                sa.func.json_extract(T.c.body_json, "$.actor.entity") == self.binding.actor.entity,
+                sa.func.json_extract(T.c.body_json, "$.epoch") == _digest(asdict(epoch)),
+            )
+            .order_by(sa.func.json_extract(T.c.body_json, "$.frontier").desc())
+            .limit(1)
+        )
+        if raw is None or has_pending_point(c, self.q.observer, row):
+            return None
+        record = json.loads(raw)
+        turn = SceneTurn.model_validate(record["turn"])
+        source = current_turn(c, self.store.campaign_id, self.binding.scene, turn)
+        action = self.game.action(c, record["action"])
+        if (
+            source is None
+            or action["actor_id"] != self.binding.actor.entity
+            or action["scene_id"] != row["id"]
+            or action["state"] != "complete"
+        ):
+            return None
+        offer = period_offer(self.setup.off_duty, c, action, viewer, source.actor)
+        if offer is None:
+            return None
+        tag, body, form = offer
+        key = "activity-pilot-period:" + _digest(
+            (row["id"], action["id"], body["period"], tag, body.get("work"))
+        )
+        menu = Menu(
+            scope_key=key,
+            stage="owned",
+            heard="",
+            play=tag,
+            choices=("WAIT", "ANSWER"),
+            fields=project(form),
+        )
+        guard = self.q.observer._guard(c, row, self.q.observer._state(c, row["id"]))
+        return action["id"], ("period", tag, body), guard, menu, form
+
     def advance(self, viewer):
         with self.binding.floor(), self.stop.commit(), self.store.transaction() as c:
             stage = self.stage(c, viewer)
@@ -602,7 +779,7 @@ class PilotRunner:
             action, step, _, menu, form = stage
             if menu is not None:
                 if self.q.find(c, menu.scope_key) is not None or not self.binding.chooser_ready():
-                    return True
+                    return step[0] != "period"
                 # Owned-prompt attempt is also durable; no retry on an unknown chooser result.
                 self.q.save(c, menu.scope_key, {"record_type": "activity_pilot_choice_attempt"})
         self.check_running()
@@ -628,9 +805,30 @@ class PilotRunner:
                     source_authorize=authority,
                 )
             return True
+        if step[0] == "battle_start":
+            _, key, prefix, identity, revision, turn_token = step
+
+            def begin(c):
+                authority(c)
+                self.q.save(c, key, {"record_type": "activity_pilot_battle_begin"})
+
+            with self.stop.commit(), self.store.source_guard(begin):
+                self.binding.battlefield.perform(
+                    viewer,
+                    key,
+                    prefix + "-roll",
+                    {"id": identity, "sheet_revision": revision, "turn": turn_token, "heat": 0},
+                )
+            return True
         assert menu is not None
         answer = select(self.binding, menu)
         if answer.choice == "WAIT":
+            return True
+        if step[0] == "period":
+            _, operation, body = step
+            payload = period_answer(operation, body, form, answer.values)
+            with self.binding.floor(), self.stop.commit(), self.store.source_guard(authority):
+                self.setup.off_duty.perform(viewer, menu.scope_key, payload)
             return True
         typed = (
             response(form, answer.values)

@@ -61,9 +61,11 @@ class PilotQueue:
         actor: ActorRef,
         *,
         background: Callable[[Connection, dict[str, Any], Observation], bool] | None = None,
+        source_filter: Callable[[Connection, dict[str, Any], Observation], bool] | None = None,
     ) -> None:
         self.context, self.scene, self.actor = context, scene, actor
         self.background = background
+        self.source_filter = source_filter
         self.observer, self.store = context.observations, context.store
         self.knowledge = DirectorKnowledgeService(context)
 
@@ -175,7 +177,11 @@ class PilotQueue:
             self.observer._pending(self.scene, int(frontier), include_handled=True)
             .with_only_columns(INPUTS.c.body_json)
             .where(*self.comms())
-            .order_by(INPUTS.c.sequence.desc() if self.background else INPUTS.c.sequence)
+            .order_by(
+                INPUTS.c.sequence.desc()
+                if self.background or self.source_filter
+                else INPUTS.c.sequence
+            )
             .limit(1)
         )
         if not raw:
@@ -183,6 +189,12 @@ class PilotQueue:
         source = Observation.model_validate_json(raw)
         if self.background and (
             not self.background(c, row, source)
+            or self.store.clock() > source.accepted_at + st.policy.max_age_seconds
+            or has_pending_point(c, self.observer, row)
+        ):
+            return None
+        if self.source_filter and (
+            not self.source_filter(c, row, source)
             or self.store.clock() > source.accepted_at + st.policy.max_age_seconds
             or has_pending_point(c, self.observer, row)
         ):
@@ -321,6 +333,8 @@ class PilotQueue:
             "REJECT_TAG",
             "OFF_DUTY",
             "VOID_OBSERVE",
+            "ATTACK",
+            "END_TURN",
         ],
         **details: Any,
     ) -> None:

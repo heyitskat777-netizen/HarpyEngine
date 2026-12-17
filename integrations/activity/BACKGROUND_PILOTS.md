@@ -38,11 +38,20 @@ after ten minutes.
 - Defeat and Reject Tag require one unambiguous native assignment. Flirt
   follow-through requires one current obligation tied to the speaking Pilot.
   Go Off-Duty and Void Observation require the applicable native period.
-- All-Out Assault and Go for the Core use the Battlefield declaration, reach,
-  and adjudication controls. They are outside ordinary dialogue turns. Off-Duty
-  period work and any choice outside the worker's owned forms remain in their
-  native workflows. A pending unsupported choice or an uncertain response stays
-  pending instead of being inferred or replayed.
+- Battlefield Pilot comms use the separate Battlefield consent controls and a
+  signed-in Pilot's explicit cue for the active enrolled AI actor. The native
+  menu supplies the All-Out Assault and Go for the Core targets and Assets. The
+  Handler confirms reach, opening, and Core capability when required. The worker
+  rolls from the saved declaration after confirmation. The GM files the Assault
+  outcome and each affected human keeps their own counter and consequence.
+  A later cue can offer End Turn. WAIT stays quiet and leaves the turn in place.
+- For an AI Pilot's original Off-Duty roll, the worker can propose an eligible
+  scene, decline the optional scene or an unproved JANUS reward, acknowledge its
+  own attendance after the other participants confirm, and submit its recovery.
+  It can file its own Void Observation selections and eligible Void Asset
+  removals. Positive JANUS reward claims, specialist work, the consent and
+  attendance of other participants, NPC or Handler assignments, and the period
+  close stay in their native workflows.
 
 Synthetic qualification runs the ordinary Activity HTTP route and its real
 scheduler against a fake Sol transport. It does not test Discord sign-in,
@@ -93,3 +102,22 @@ and approved project. The Pilot credential remains a separate reference.
 Service-account injection and the binding file need to be verified in the
 isolated launch before reviewing any production startup change. No credential,
 campaign identifier, or live configuration belongs in this repository.
+
+
+For a single real-Sol check per role, use one synthetic cue in the signed-in
+Pilot scene above and one synthetic private Handler request in the separate test
+campaign. Keep one fictional test actor available for each role, cap the run at
+the first eligible model attempt per role, and record only the model/tier
+readback, legal choice, native receipt count, and audience assertions. An
+authorized pair of rehearsal credentials is a prerequisite for this real
+provider check.
+
+The Windows candidate includes the process-scoped helper at
+harpy-activity-lab/windows/ActivityHandlerCredential.ps1. Source it from the
+isolated private copy of the ordinary verified launcher. Wrap the existing
+child launch in Invoke-ActivityWithHandlerCredential, with its private binding
+file passed as Enrollment and the existing DPAPI directory as ProtectedDirectory.
+The helper expects the normal verified root, build and gate variables before it
+runs. Use the staged owner masking helper to enroll the protected file under
+the same Windows identity. The separate Cost of Victory Pilot key remains in
+its existing slot.

@@ -127,6 +127,22 @@ def owned_form(game, viewer, card, play):
     return tuple(form)
 
 
+def battlefield_owned_form(game, viewer, card):
+    kind = card["kind"]
+    if kind not in ("battle_low_damage", "battle_actor_damage", "battle_target_damage"):
+        return ()
+    assets = game.decision(viewer, card["id"])["battle"]["assets"]
+    tokens = tuple(str(index + 1) for index in range(len(assets)))
+    label = "Select the original eligible Asset " + ", ".join(
+        f"{token}. {item['name']}" for token, item in zip(tokens, assets, strict=True)
+    )
+    return (
+        (("fields.asset", label, 1, 1, False, tokens, tuple(x["id"] for x in assets)),)
+        if assets
+        else ()
+    )
+
+
 def project(form):
     return tuple(
         (key, label, minimum, maximum, narrative, selectors)

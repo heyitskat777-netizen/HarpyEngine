@@ -17,6 +17,7 @@ import sqlalchemy as sa
 from activity_live_sol import CAMPAIGN, ENV, LiveSolPilots
 from campaign_registry import CampaignBinding
 from m3_policy_scenario import configure_m3_fixture
+from private_battlefield import PrivateBattlefield
 from test_activity_live_sol import reply
 from test_activity_pilot_worker import await_effect, enrolled, finished, stored
 from test_ledger import ADMIN, OTHER, PLAYER
@@ -37,7 +38,7 @@ TRANSCRIPT = "/api/rooms/relay/transcript"
 
 
 @contextmanager
-def activity_server(monkeypatch, native, live, binding, *, reverse=None):
+def activity_server(monkeypatch, native, live, binding, *, reverse=None, battlefield=False):
     sessions = Queue()
     servers = []
     counters = []
@@ -47,6 +48,11 @@ def activity_server(monkeypatch, native, live, binding, *, reverse=None):
     def runtime(*args, **kwargs):
         current = runtime_cls(*args, **kwargs)
         current.managed = True
+        if battlefield:
+            arena = PrivateBattlefield(current.service, current.setup, dice=native.dice)
+            arena.channel = 900
+            arena.scene = current.setup.scene_plays.for_channel(900)
+            current.battlefield = arena
         live.attach(current, binding, 900)
         runtimes.append(current)
         return current
