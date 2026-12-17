@@ -886,11 +886,25 @@ def serve(
     p2_shadow_readiness=False,
     maintenance: Gate | None = None,
     participant_lookup=None,
+    authenticated_launches=False,
+    launch_membership_lookup=None,
     pilot_worker_enabled=False,
     pilot_worker_resolver=None,
     live_sol_pilots=None,
     handler_activity: HandlerActivityEnrollment | None = None,
 ) -> None:
+    admissions = None
+    if authenticated_launches:
+        from activity_launch_admission import ActivityAdmissions
+        from activity_participants import discord_member
+
+        if not (maintenance and discord and (campaign_bot_token or launch_membership_lookup)):
+            raise MaintenanceError("The authenticated Discord admission contract is unavailable.")
+        membership = launch_membership_lookup or partial(
+            discord_member, discord.config.client_id, campaign_bot_token
+        )
+        admissions = ActivityAdmissions(maintenance, membership)
+
     def guarded_work():
         return maintenance.work(defer=True) if maintenance else nullcontext(True)
 
@@ -1598,8 +1612,19 @@ def serve(
                 ).hexdigest()
             return str(self.session()[1].user_id)
 
+        def admit_discord_view(self, user, bearer, *, sign_in=False):
+            principal = sha256(f"{discord.config.client_id}:{user}".encode()).hexdigest()
+            admissions.admit(
+                self.headers.get(HEADER),
+                principal,
+                self.headers.get(DISCORD_HEADER),
+                user,
+                bearer,
+                sign_in=sign_in,
+            )
+
         def track_view(self, *, provisional=False):
-            if maintenance is None:
+            if maintenance is None or admissions:
                 return
             try:
                 principal = self.presence_principal()
@@ -1627,7 +1652,10 @@ def serve(
             assert maintenance is not None
             document = self.headers.get(HEADER)
             if action == "heartbeat":
-                maintenance.enter(document, principal, instance=self.headers.get(DISCORD_HEADER))
+                if admissions is None:
+                    maintenance.enter(
+                        document, principal, instance=self.headers.get(DISCORD_HEADER)
+                    )
             else:
                 maintenance.refresh_view(document, principal, depart=True)
             self.send_json(HTTPStatus.OK, {"active": action == "heartbeat"})
@@ -2280,7 +2308,11 @@ def serve(
                 ):
                     raise ValueError
                 result = discord.exchange(**request)
-                if maintenance:
+                if admissions:
+                    self.admit_discord_view(
+                        result["discord_user_id"], result["session"], sign_in=True
+                    )
+                elif maintenance:
                     principal = sha256(
                         f"{discord.config.client_id}:{result['discord_user_id']}".encode()
                     ).hexdigest()
@@ -2337,7 +2369,22 @@ def serve(
             context = activity_action.set(action)
             try:
                 with maintenance.work() if maintenance else nullcontext():
+                    signing_in = self.command == "POST" and path in {
+                        "/api/discord/challenge",
+                        "/api/discord/session",
+                    }
+                    public_get = self.command in ("GET", "HEAD") and (
+                        not path.startswith("/api/") or path == "/api/activity/config"
+                    )
+                    if admissions and not (signing_in or public_get):
+                        authorization = self.headers.get("Authorization", "")
+                        identity = discord.resolve(authorization)
+                        self.admit_discord_view(
+                            identity.discord_id, authorization.partition(" ")[2]
+                        )
                     handler()
+            except SignInError as error:
+                self.send_access_error(error)
             except (MaintenanceError, sqlite3.Error):
                 if not maintenance:
                     raise
@@ -4713,6 +4760,8 @@ if __name__ == "__main__":
             p2_fixture=args.p2_fixture,
             p2_shadow_readiness=args.p2_shadow_readiness,
             pilot_worker_enabled=args.pilot_worker,
+            authenticated_launches=os.environ.get("HARPY_ACTIVITY_REQUIRE_AUTHENTICATED_LAUNCH")
+            == "1",
             pilot_worker_resolver=live_sol_pilots,
             live_sol_pilots=live_sol_pilots,
             handler_activity=handler_activity,

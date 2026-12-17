@@ -45,6 +45,15 @@ runtime = Path(sys.argv[1])
 sdk = runtime / "discord-sdk" / "embedded-app.js"
 sdk.parent.mkdir(parents=True, exist_ok=True)
 shutil.copyfile(mission_lab.RUNTIME / "discord-sdk" / sdk.name, sdk)
+if "--maintenance-fixture" in sys.argv:
+    read_bytes = Path.read_bytes
+    def fixture_read(path):
+        # In a checkout, the release workflow has built the browser SDK in the
+        # fixture runtime but hasn't bundled its immutable release-root copy.
+        if path == mission_lab.HERE / "release-sdk.js" and not path.is_file():
+            return read_bytes(sdk)
+        return read_bytes(path)
+    Path.read_bytes = fixture_read
 mission_lab.RUNTIME = runtime
 sys.argv[:] = ["discord_test_host.py", "--campaign", "discord-offline-artwork", *sys.argv[2:]]
 runpy.run_path("discord_test_host.py", run_name="__main__")

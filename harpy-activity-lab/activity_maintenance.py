@@ -180,35 +180,34 @@ class Gate:
     ) -> None:
         with self.transaction() as db:
             self._open(db)
-            if not document:
-                if principal:
-                    db.execute("UPDATE host SET legacy=1")
-                return
-            if not INSTANCE.fullmatch(document):
-                raise MaintenanceError("Reopen the Activity to register this view.")
-            current = db.execute("SELECT * FROM views WHERE id=?", (document,)).fetchone()
-            if current is None:
-                db.execute(
-                    "INSERT INTO views VALUES (?,?,?,0)", (document, principal, self.clock())
-                )
-                db.execute("UPDATE host SET quiet=?", (self.clock(),))
-            elif current["retired"] or (
-                principal is not None and current["principal"] not in (None, principal)
-            ):
-                raise MaintenanceError("This Activity view ended. Open a new Activity.")
-            elif current["principal"] is not None and principal is None:
-                # A provisional page load may precede reconnect. It is not an
-                # authenticated heartbeat for an existing bound view.
-                return
-            else:
-                db.execute(
-                    "UPDATE views SET heard=?,principal=coalesce(principal,?) WHERE id=?",
-                    (self.clock(), principal, document),
-                )
-            if principal is not None and instance and DISCORD_INSTANCE.fullmatch(instance):
-                db.execute(
-                    "INSERT OR IGNORE INTO discord_instances VALUES (?,NULL,NULL)", (instance,)
-                )
+            self._enter(db, document, principal, instance)
+
+    def _enter(self, db, document, principal, instance):
+        if not document:
+            if principal:
+                db.execute("UPDATE host SET legacy=1")
+            return
+        if not INSTANCE.fullmatch(document):
+            raise MaintenanceError("Reopen the Activity to register this view.")
+        current = db.execute("SELECT * FROM views WHERE id=?", (document,)).fetchone()
+        if current is None:
+            db.execute("INSERT INTO views VALUES (?,?,?,0)", (document, principal, self.clock()))
+            db.execute("UPDATE host SET quiet=?", (self.clock(),))
+        elif current["retired"] or (
+            principal is not None and current["principal"] not in (None, principal)
+        ):
+            raise MaintenanceError("This Activity view ended. Open a new Activity.")
+        elif current["principal"] is not None and principal is None:
+            # A provisional page load may precede reconnect. It is not an
+            # authenticated heartbeat for an existing bound view.
+            return
+        else:
+            db.execute(
+                "UPDATE views SET heard=?,principal=coalesce(principal,?) WHERE id=?",
+                (self.clock(), principal, document),
+            )
+        if principal is not None and instance and DISCORD_INSTANCE.fullmatch(instance):
+            db.execute("INSERT OR IGNORE INTO discord_instances VALUES (?,NULL,NULL)", (instance,))
 
     def refresh_view(self, document: str | None, principal: str | None, *, depart=False) -> None:
         if not document or not INSTANCE.fullmatch(document):

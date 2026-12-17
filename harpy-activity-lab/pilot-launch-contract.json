@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "pilot_worker": "--pilot-worker",
+  "enrollment": "harpy-live-pilot-enrollment-stable-v1",
+  "environment": "harpy-live-sol-v2",
+  "discord_admission": "authenticated-activity-lease-v1"
+}

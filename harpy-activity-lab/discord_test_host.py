@@ -289,6 +289,7 @@ if __name__ == "__main__":
     parser.add_argument("--managed-campaigns", action="store_true")
     parser.add_argument("--empty-managed", action="store_true")
     parser.add_argument("--multi-managed", action="store_true")
+    parser.add_argument("--maintenance-fixture", choices=("legacy", "leases"))
     parser.add_argument("--ai-provider-stub", action="store_true")
     parser.add_argument("--tactical-tier", choices=TACTICAL_DICE)
     parser.add_argument("--scene-tier", choices=TACTICAL_DICE)
@@ -308,6 +309,8 @@ if __name__ == "__main__":
         parser.error("--empty-managed requires --managed-campaigns.")
     if args.multi_managed and not args.empty_managed:
         parser.error("--multi-managed requires the empty managed fixture.")
+    if args.maintenance_fixture and not args.multi_managed:
+        parser.error("The maintenance fixture requires isolated multi-campaign state.")
     if args.ai_provider_stub:
         if not args.managed_campaigns:
             parser.error("--ai-provider-stub requires --managed-campaigns.")
@@ -442,6 +445,45 @@ if __name__ == "__main__":
             return result
 
         campaign_bot.serve_commands = offline_commands
+        gate_options = {}
+        if args.maintenance_fixture:
+            import os
+            from time import time
+
+            from activity_maintenance import Gate
+
+            clock = mission_lab.RUNTIME / "offline-gate-clock"
+
+            def gate_clock():
+                return time() + (int(clock.read_text()) if clock.is_file() else 0)
+
+            def participants(instance):
+                path = mission_lab.RUNTIME / "offline-launch-participants.json"
+                return json.loads(path.read_bytes()).get(instance) if path.is_file() else None
+
+            def occupied(instance):
+                found = participants(instance)
+                return None if found is None else bool(found)
+
+            def member(instance, user):
+                found = participants(instance)
+                return None if found is None else user in found
+
+            gate = Gate(mission_lab.RUNTIME / "offline-maintenance.sqlite3", clock=gate_clock)
+            os.environ["HARPY_ACTIVITY_BUILD_SHA"] = (
+                "b" if args.maintenance_fixture == "leases" else "a"
+            ) * 40
+            if reservation := gate.status()["reservation"]:
+                os.environ["HARPY_ACTIVITY_RESERVATION"] = reservation
+            else:
+                os.environ.pop("HARPY_ACTIVITY_RESERVATION", None)
+            gate_options = {
+                "maintenance": gate,
+                "participant_lookup": occupied,
+                "authenticated_launches": args.maintenance_fixture == "leases",
+                "launch_membership_lookup": member,
+            }
+
         serve(
             None,
             0,
@@ -454,6 +496,7 @@ if __name__ == "__main__":
             campaign_roles_only=True,
             campaign_registry=CampaignRegistry(mission_lab.RUNTIME / "activity-campaigns.sqlite3"),
             campaign_bot_token="synthetic-setup-token",
+            **gate_options,
         )
         raise SystemExit
     missions = open_campaign(args.campaign, roster=CONFIG if args.bound_roster else None)
