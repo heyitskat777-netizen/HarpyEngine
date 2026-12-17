@@ -169,3 +169,60 @@ def test_existing_discord_auth_and_campaign_post_receipts(tmp_path, monkeypatch)
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.communicate(timeout=8)
+
+
+def test_share_intel_renews_the_quiet_clock_and_respects_either_side_of_the_fence(tmp_path):
+    from time import monotonic
+
+    from activity_player_posts import snapshot
+    from activity_updater import wait_for
+    from test_campaign_role_access import request, role_activity
+    from test_scene_notifications import LEAD, SETUP, open_room, setup_campaign
+
+    with role_activity(
+        tmp_path, bot_handler=True, session_zero_setup=True, maintenance_posts=True
+    ) as host:
+        lead, pilot, _, query = setup_campaign(host)
+        room = open_room(host, query, pilot, "Synthetic scene", second=(lead, LEAD))
+        recipient = request(host, SETUP + query, lead)["sheet_reset"]["character"]
+        path = SETUP + "/share-intel" + query
+        payload = {"room": room, "recipients": [recipient], "text": "Synthetic discovery"}
+        gate = Gate(tmp_path / "role-runtime" / "maintenance.sqlite3")
+
+        # Observe an eligible revision. A newly accepted post makes it obsolete.
+        gate.post_clock = lambda: monotonic() + 120
+        with gate.transaction() as db:
+            reason, original = snapshot(gate, db, gate._status(db), inspect_writers=False)
+            assert reason is None
+        gate.post_clock = monotonic
+        key = "synthetic-share-intel"
+        first = request(host, path, pilot, payload, key=key)
+        assert request(host, path, pilot, payload, key=key) == first
+        wait_for(lambda: not gate.status()["inflight"], timeout=8)
+        with gate.transaction() as db:
+            reason, _ = snapshot(gate, db, gate._status(db), inspect_writers=False)
+            assert reason == "recent-player-post"
+            assert (
+                db.execute("SELECT revision FROM player_post_clock").fetchone()[0]
+                == original[-1] + 1
+            )
+            assert db.execute("SELECT count(*) FROM player_post_accepted").fetchone()[0] == 1
+            assert db.execute("SELECT count(*) FROM player_post_pending").fetchone()[0] == 0
+            # Model a durable reservation which wins before the next request reaches admission.
+            db.execute("UPDATE host SET reservation=?", ("e" * 32,))
+        request(host, path, pilot, payload, status=503, key="synthetic-intel-blocked")
+        import sqlite3
+        from contextlib import closing
+        from uuid import UUID
+
+        campaign = UUID(query.removeprefix("?campaign=")).hex
+        records = (
+            tmp_path
+            / "role-runtime"
+            / "playtest-campaigns"
+            / ("activity-" + campaign)
+            / "activity-records.sqlite3"
+        )
+
+        with closing(sqlite3.connect(records.as_uri() + "?mode=ro", uri=True)) as db:
+            assert db.execute("SELECT count(*) FROM scene_intel").fetchone()[0] == 1

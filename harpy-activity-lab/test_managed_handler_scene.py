@@ -7,6 +7,7 @@ from time import time
 from uuid import UUID
 
 import pytest
+from activity_maintenance import Gate
 from test_activity_scene_work import WORK, resolve, select_campaign
 from test_campaign_role_access import CONFIG, request, role_activity
 from test_facilitator_handler_sheet import SETUP
@@ -126,7 +127,11 @@ def test_handler_opening_yields_and_keeps_one_claim_after_restart(tmp_path, inte
     runtime, query, room, source, _, now = prepare(tmp_path)
     path = POLICY + "/" + room + query
     with role_activity(
-        tmp_path, ordinary_handler="hold", scene_ai=interrupt == "native_comms", **OPTIONS
+        tmp_path,
+        ordinary_handler="hold",
+        scene_ai=interrupt == "native_comms",
+        maintenance_posts=interrupt == "native_comms",
+        **OPTIONS,
     ) as host:
         lead = enable_handler(host, query)
         pilot = login(host, "invited")
@@ -160,18 +165,26 @@ def test_handler_opening_yields_and_keeps_one_claim_after_restart(tmp_path, inte
             consent(host, path, pilot, value=False)
         elif interrupt == "native_comms":
             current = request(host, director + "status" + query, pilot)
-            accepted = request(
-                host,
-                director + "input" + query,
-                pilot,
-                {
-                    "expected_scene_revision": current["scene_revision"],
-                    "speaker": "pilot",
-                    "text": "I have the tally. Keep the handover open.",
-                    "fictional_channel": "comms",
-                },
-            )
+            gate = Gate(runtime / "maintenance.sqlite3")
+            input_path = director + "input" + query
+            body = {
+                "expected_scene_revision": current["scene_revision"],
+                "speaker": "pilot",
+                "text": "I have the tally. Keep the handover open.",
+                "fictional_channel": "comms",
+            }
+            ignored = request(host, input_path, pilot, body | {"classification": "ooc"})
+            assert ignored["input"]["status"] == "ignored_ooc"
+            with gate.transaction() as db:
+                assert db.execute("SELECT count(*) FROM player_post_accepted").fetchone()[0] == 0
+            accepted = request(host, input_path, pilot, body, key="synthetic-director-input")
             assert accepted["input"]["status"] == "accepted"
+            assert (
+                request(host, input_path, pilot, body, key="synthetic-director-input") == accepted
+            )
+            with gate.transaction() as db:
+                assert db.execute("SELECT count(*) FROM player_post_accepted").fetchone()[0] == 1
+                assert db.execute("SELECT count(*) FROM player_post_pending").fetchone()[0] == 0
         else:
             safety = "/api/activity/safety" + query
             for pause in (True, False):

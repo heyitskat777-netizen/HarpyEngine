@@ -1,7 +1,8 @@
 """A durable, process-bound receipt for accepted authenticated gameplay posts."""
 
 import json
-from contextlib import contextmanager, nullcontext
+import sqlite3
+from contextlib import closing, contextmanager, nullcontext
 from hashlib import sha256
 from math import isfinite
 from time import monotonic
@@ -144,6 +145,48 @@ def posting(gate, campaign, actor, channel, key, rejected, *, committed=None):
         if committed is not None and not committed():
             raise MaintenanceError("The native player-post receipt is unavailable.")
         _finish(gate, attempt, receipt, not replay)
+
+
+def native_post_committed(setup, channel, key, actor, *, choice_id=None):
+    """Check the native receipt without opening or returning any post text."""
+    import sqlalchemy as sa
+
+    from girlframe.database import tables
+
+    record_checks = {
+        "room-post": "SELECT 1 FROM dialogue WHERE request_key=?",
+        "communication": "SELECT 1 FROM private_messages WHERE request_key=?",
+        "share-intel": "SELECT 1 FROM scene_intel WHERE request_key=?",
+    }
+    if statement := record_checks.get(channel):
+        with closing(sqlite3.connect(setup.records.path.as_uri() + "?mode=ro", uri=True)) as db:
+            return db.execute(statement, (key,)).fetchone() is not None
+    event_kinds = {
+        "intro-post": "session_zero.introductory_post",
+        "neural-message": "m3.janus_mind_message",
+        "neural-choice": "m3.choice_resolved",
+    }
+    if kind := event_kinds.get(channel):
+        events = tables.events.c
+        query = sa.select(events.id).where(
+            events.campaign_id == setup.store.campaign_id,
+            events.command_key == key,
+            events.actor_id == str(actor),
+            events.kind == kind,
+        )
+        if choice_id is not None:
+            query = query.where(
+                sa.func.json_extract(events.payload_json, "$.choice_id") == choice_id
+            )
+    else:
+        commands = tables.commands.c
+        query = sa.select(commands.interaction_key).where(
+            commands.campaign_id == setup.store.campaign_id,
+            commands.interaction_key == key,
+            sa.func.json_extract(commands.outcome_json, "$.source_id").is_not(None),
+        )
+    with setup.store.engine.connect() as connection:
+        return connection.scalar(query.limit(1)) is not None
 
 
 def human_post(gate, setup, viewer, *, handler_mode, channel, key, rejected, committed=None):

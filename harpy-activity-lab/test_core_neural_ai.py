@@ -1,7 +1,10 @@
 """Private JANUS portrayal over real admission, activity and battery services."""
 
+from types import SimpleNamespace
+
 import pytest
 import test_frame_control
+from activity_player_posts import native_post_committed
 from battlefield_frame_work import BattlefieldFrameWork
 from p2_scene import P2Scene, local_fixture_director
 from test_alternate_initiative import setup_initiative
@@ -11,6 +14,7 @@ from test_ledger import ledger as ledger
 from test_m2_game import answer, state
 
 from girlframe.ai.director_dossiers import CharacterSetup
+from girlframe.engine.m2 import ChoiceAnswer
 from girlframe.services.janus_portrayal import PROFILES
 from girlframe.services.m3_frame_control import FrameControlService
 from girlframe.services.m3_janus_play import BatteryService
@@ -150,7 +154,22 @@ def test_existing_core_can_approve_a_profile_and_uses_only_the_latest_opted_in_l
     with pytest.raises(WorkflowError, match="allow an AI reply"):
         app.core_replies.draft(OTHER, link.id, state(game).revision)
     assert not model.packets
-    answer(game, OTHER, "janus_answer", text="At first, the hatch was quiet.")
+    choice = next(row for row in game.choices(OTHER) if row["kind"] == "janus_answer")
+    setup = SimpleNamespace(store=game.store)
+    game.respond(
+        OTHER,
+        "synthetic-first-private-answer",
+        choice["id"],
+        choice["revision"],
+        ChoiceAnswer(text="At first, the hatch was quiet."),
+    )
+    assert native_post_committed(
+        setup,
+        "neural-choice",
+        "synthetic-first-private-answer",
+        OTHER.user_id,
+        choice_id=choice["id"],
+    )
 
     frame = BattlefieldFrameWork(game, 900)
     data = {
@@ -166,7 +185,12 @@ def test_existing_core_can_approve_a_profile_and_uses_only_the_latest_opted_in_l
             },
         },
     }
-    frame.perform(PLAYER, "shared-only-this-neural-line", data)
+    key = "shared-only-this-neural-line"
+    assert not native_post_committed(setup, "neural-message", key, PLAYER.user_id)
+    original = frame.perform(PLAYER, key, data)
+    assert native_post_committed(setup, "neural-message", key, PLAYER.user_id)
+    assert not native_post_committed(setup, "neural-message", key, OTHER.user_id)
+    assert frame.perform(PLAYER, key, data) == original
     assert not any(row.get("private_link") for row in frame.view(ADMIN))
     card = next(row for row in frame.view(OTHER) if row.get("private_link"))
     assert card["private_link"]["core_ai_reply"]

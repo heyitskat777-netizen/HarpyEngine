@@ -892,7 +892,7 @@ def serve(
     handler_activity: HandlerActivityEnrollment | None = None,
 ) -> None:
     from activity_player_posts import arm as arm_player_posts
-    from activity_player_posts import human_post
+    from activity_player_posts import human_post, native_post_committed
 
     posts_gate = maintenance if discord and bound_roster and campaign_registry else None
     rejected_post = (TypeError, ValueError, UnicodeError, WorkflowError)
@@ -3308,29 +3308,7 @@ def serve(
             )
             handler = setup.handler
 
-            def track_post(channel, key):
-                def committed():
-                    if channel in {"room-post", "communication"}:
-                        statement = (
-                            "SELECT 1 FROM dialogue WHERE request_key=?"
-                            if channel == "room-post"
-                            else "SELECT 1 FROM private_messages WHERE request_key=?"
-                        )
-                        with closing(
-                            sqlite3.connect(setup.records.path.as_uri() + "?mode=ro", uri=True)
-                        ) as db:
-                            return db.execute(statement, (key,)).fetchone() is not None
-                    with setup.store.engine.connect() as connection:
-                        return (
-                            connection.scalar(
-                                sa.select(tables.commands.c.interaction_key).where(
-                                    tables.commands.c.campaign_id == setup.store.campaign_id,
-                                    tables.commands.c.interaction_key == key,
-                                )
-                            )
-                            is not None
-                        )
-
+            def track_post(channel, key, *, choice_id=None):
                 return human_post(
                     posts_gate if campaign.managed else None,
                     setup,
@@ -3345,7 +3323,9 @@ def serve(
                     channel=channel,
                     key=key,
                     rejected=rejected_post,
-                    committed=committed,
+                    committed=lambda: native_post_committed(
+                        setup, channel, key, session[1].user_id, choice_id=choice_id
+                    ),
                 )
 
             if path == TEXT_DRAFT_PATH and setup.records:
@@ -3933,7 +3913,14 @@ def serve(
                             if route in {"session-zero-intro-draft", "session-zero-day-proposal"}
                             else campaign.enrollment_lock
                         )
-                        with lock:
+                        with (
+                            lock,
+                            (
+                                track_post("intro-post", key)
+                                if route == "session-zero-post"
+                                else nullcontext()
+                            ),
+                        ):
                             result = introduction_flow(campaign, adapter).perform(
                                 viewer,
                                 key,
@@ -4065,7 +4052,13 @@ def serve(
                     if not KEY.fullmatch(key):
                         raise ValueError
                     data = self.read_object(SETUP_WRITE_LIMITS.get(match[2], 16384))
-                    value = adapter.write(session[1], key, match[1], match[2], data)
+                    player_input = (
+                        match[2] == "input"
+                        and data.get("speaker") == "pilot"
+                        and data.get("classification") != "ooc"
+                    )
+                    with track_post("director-input", key) if player_input else nullcontext():
+                        value = adapter.write(session[1], key, match[1], match[2], data)
                     self.send_json(HTTPStatus.OK, value)
                 except (TypeError, ValueError, UnicodeError):
                     self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid scene command."})
@@ -4189,12 +4182,41 @@ def serve(
                             with track_post("battlefield-cue", key):
                                 value = comms.battlefield_cue(session[1], key, data)
                     else:
-                        value = battlefield.perform(
-                            DRILL_OPPONENT if not native and session[1] == OTHER else session[1],
-                            key,
-                            command,
-                            data,
-                        )
+                        post = nullcontext()
+                        answer = data.get("answer")
+                        if native and isinstance(answer, dict):
+                            if (
+                                command == "frame-work"
+                                and data.get("action") == "janus_mind"
+                                and answer.get("operation") == "send"
+                            ):
+                                post = track_post("neural-message", key)
+                            elif command == "choice" and isinstance(data.get("id"), str):
+                                choices = tables.m2["m2_choices"].c
+                                with setup.store.engine.connect() as connection:
+                                    kind = connection.scalar(
+                                        sa.select(choices.kind).where(
+                                            choices.campaign_id == setup.store.campaign_id,
+                                            choices.id == data["id"],
+                                            choices.actor_id == str(session[1].user_id),
+                                        )
+                                    )
+                                options = answer.get("options")
+                                if kind == "janus_answer" or (
+                                    kind == "janus_select"
+                                    and isinstance(options, list)
+                                    and "question" in options
+                                ):
+                                    post = track_post("neural-choice", key, choice_id=data["id"])
+                        with post:
+                            value = battlefield.perform(
+                                DRILL_OPPONENT
+                                if not native and session[1] == OTHER
+                                else session[1],
+                                key,
+                                command,
+                                data,
+                            )
                     self.send_json(HTTPStatus.OK, value)
                 except (TypeError, ValueError):
                     self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid battlefield fields."})
@@ -4339,8 +4361,8 @@ def serve(
                             receipt["id"] = identity
                         else:
                             with (
-                                track_post("room-post", key)
-                                if step == "room-post"
+                                track_post(step, key)
+                                if step in {"room-post", "share-intel"}
                                 else nullcontext()
                             ):
                                 receipt = setup.perform(

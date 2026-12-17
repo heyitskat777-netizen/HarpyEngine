@@ -309,12 +309,15 @@ def test_handler_draft_and_day_approval_with_private_scene_and_dm_queue(tmp_path
 
 def test_existing_introduction_can_be_filed_with_earlier_posts(tmp_path, monkeypatch):
     import mission_lab
+    from activity_maintenance import Gate
     from campaign_registry import CampaignRegistry
 
     from girlframe.services.read_only_bot import GuildViewer
     from girlframe.services.session_zero import SessionZeroService
 
-    with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as host:
+    with role_activity(
+        tmp_path, bot_handler=True, session_zero_setup=True, maintenance_posts=True
+    ) as host:
         facilitator, pilot = (login(host, code) for code in ("handler", "invited"))
         campaign = request(host, "/api/campaigns", facilitator)["campaigns"][0]["id"]
         query = "?campaign=" + campaign
@@ -351,7 +354,7 @@ def test_existing_introduction_can_be_filed_with_earlier_posts(tmp_path, monkeyp
         finally:
             service.store.engine.dispose()
         state = request(host, ZERO + query, pilot)
-        request(
+        result = request(
             host,
             ZERO + "-post" + query,
             pilot,
@@ -359,7 +362,24 @@ def test_existing_introduction_can_be_filed_with_earlier_posts(tmp_path, monkeyp
                 "anchor": state["opening_anchor"],
                 "text": "Keep this earlier transmission.",
             },
+            key="synthetic-opening-post",
         )
+        assert (
+            request(
+                host,
+                ZERO + "-post" + query,
+                pilot,
+                {
+                    "anchor": state["opening_anchor"],
+                    "text": "Keep this earlier transmission.",
+                },
+                key="synthetic-opening-post",
+            )
+            == result
+        )
+        with Gate(runtime / "maintenance.sqlite3").transaction() as db:
+            assert db.execute("SELECT count(*) FROM player_post_accepted").fetchone()[0] == 1
+            assert db.execute("SELECT count(*) FROM player_post_pending").fetchone()[0] == 0
         request(host, ZERO + "-intro-file" + query, pilot, {}, HTTPStatus.CONFLICT)
         filed = request(host, ZERO + "-intro-file" + query, facilitator, {})
         assert request(host, ZERO + "-intro-file" + query, facilitator, {}) == filed
