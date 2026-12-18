@@ -891,6 +891,12 @@ def serve(
     live_sol_pilots=None,
     handler_activity: HandlerActivityEnrollment | None = None,
 ) -> None:
+    from activity_player_posts import arm as arm_player_posts
+    from activity_player_posts import human_post, native_post_committed
+
+    posts_gate = maintenance if discord and bound_roster and campaign_registry else None
+    rejected_post = (TypeError, ValueError, UnicodeError, WorkflowError)
+
     def guarded_work():
         return maintenance.work(defer=True) if maintenance else nullcontext(True)
 
@@ -3301,6 +3307,27 @@ def serve(
                 campaign.battlefield,
             )
             handler = setup.handler
+
+            def track_post(channel, key, *, choice_id=None):
+                return human_post(
+                    posts_gate if campaign.managed else None,
+                    setup,
+                    session[1],
+                    handler_mode=(
+                        bool(self.handler_operator)
+                        or (
+                            session[1] == handler
+                            and not self.in_pilot_workspace(request_path, setup, session[1])
+                        )
+                    ),
+                    channel=channel,
+                    key=key,
+                    rejected=rejected_post,
+                    committed=lambda: native_post_committed(
+                        setup, channel, key, session[1].user_id, choice_id=choice_id
+                    ),
+                )
+
             if path == TEXT_DRAFT_PATH and setup.records:
                 try:
                     data = self.read_object(512 * 1024, {"fields"})
@@ -3886,7 +3913,14 @@ def serve(
                             if route in {"session-zero-intro-draft", "session-zero-day-proposal"}
                             else campaign.enrollment_lock
                         )
-                        with lock:
+                        with (
+                            lock,
+                            (
+                                track_post("intro-post", key)
+                                if route == "session-zero-post"
+                                else nullcontext()
+                            ),
+                        ):
                             result = introduction_flow(campaign, adapter).perform(
                                 viewer,
                                 key,
@@ -4018,7 +4052,13 @@ def serve(
                     if not KEY.fullmatch(key):
                         raise ValueError
                     data = self.read_object(SETUP_WRITE_LIMITS.get(match[2], 16384))
-                    value = adapter.write(session[1], key, match[1], match[2], data)
+                    player_input = (
+                        match[2] == "input"
+                        and data.get("speaker") == "pilot"
+                        and data.get("classification") != "ooc"
+                    )
+                    with track_post("director-input", key) if player_input else nullcontext():
+                        value = adapter.write(session[1], key, match[1], match[2], data)
                     self.send_json(HTTPStatus.OK, value)
                 except (TypeError, ValueError, UnicodeError):
                     self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid scene command."})
@@ -4031,9 +4071,10 @@ def serve(
                     if not KEY.fullmatch(key):
                         raise ValueError
                     request = self.read_object(8192, {"text"})
-                    receipt = setup.communication(
-                        session[1], match[1], message=(key, request["text"])
-                    )
+                    with track_post("communication", key):
+                        receipt = setup.communication(
+                            session[1], match[1], message=(key, request["text"])
+                        )
                     recipient = receipt.pop("notice_recipient", None)
                     if recipient:
                         notice = self.queue_notice(
@@ -4133,18 +4174,49 @@ def serve(
                         comms = campaign.pilot_comms
                         if not native or comms is None:
                             raise WorkflowError("Battlefield AI Pilot comms are unavailable.")
-                        value = (
-                            comms.configure(session[1], key, data | {"target": "battlefield"})
-                            if command == "pilot-settings"
-                            else comms.battlefield_cue(session[1], key, data)
-                        )
+                        if command == "pilot-settings":
+                            value = comms.configure(
+                                session[1], key, data | {"target": "battlefield"}
+                            )
+                        else:
+                            with track_post("battlefield-cue", key):
+                                value = comms.battlefield_cue(session[1], key, data)
                     else:
-                        value = battlefield.perform(
-                            DRILL_OPPONENT if not native and session[1] == OTHER else session[1],
-                            key,
-                            command,
-                            data,
-                        )
+                        post = nullcontext()
+                        answer = data.get("answer")
+                        if native and isinstance(answer, dict):
+                            if (
+                                command == "frame-work"
+                                and data.get("action") == "janus_mind"
+                                and answer.get("operation") == "send"
+                            ):
+                                post = track_post("neural-message", key)
+                            elif command == "choice" and isinstance(data.get("id"), str):
+                                choices = tables.m2["m2_choices"].c
+                                with setup.store.engine.connect() as connection:
+                                    kind = connection.scalar(
+                                        sa.select(choices.kind).where(
+                                            choices.campaign_id == setup.store.campaign_id,
+                                            choices.id == data["id"],
+                                            choices.actor_id == str(session[1].user_id),
+                                        )
+                                    )
+                                options = answer.get("options")
+                                if kind == "janus_answer" or (
+                                    kind == "janus_select"
+                                    and isinstance(options, list)
+                                    and "question" in options
+                                ):
+                                    post = track_post("neural-choice", key, choice_id=data["id"])
+                        with post:
+                            value = battlefield.perform(
+                                DRILL_OPPONENT
+                                if not native and session[1] == OTHER
+                                else session[1],
+                                key,
+                                command,
+                                data,
+                            )
                     self.send_json(HTTPStatus.OK, value)
                 except (TypeError, ValueError):
                     self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid battlefield fields."})
@@ -4253,17 +4325,19 @@ def serve(
                                 or type(data["scene_revision"]) is not int
                             ):
                                 raise ValueError
-                            receipt = campaign.pilot_comms.post(
-                                session[1],
-                                key,
-                                data["target"],
-                                data["text"].strip(),
-                                data["scene_revision"],
-                            ).model_dump(mode="json")
+                            with track_post("scene-comms", key):
+                                receipt = campaign.pilot_comms.post(
+                                    session[1],
+                                    key,
+                                    data["target"],
+                                    data["text"].strip(),
+                                    data["scene_revision"],
+                                ).model_dump(mode="json")
                         elif step == "room-post" and campaign.pilot_background is not None:
-                            receipt = campaign.pilot_background.room_post(
-                                session[1], key, data, pilot_mode=pilot_mode
-                            )
+                            with track_post("room-post", key):
+                                receipt = campaign.pilot_background.room_post(
+                                    session[1], key, data, pilot_mode=pilot_mode
+                                )
                         elif (
                             campaign.managed
                             and step == "creation-choice"
@@ -4286,9 +4360,14 @@ def serve(
                             receipt = self.ai_bond_response(campaign, session[1], identity, key)
                             receipt["id"] = identity
                         else:
-                            receipt = setup.perform(
-                                session[1], key, step, data, pilot_mode=pilot_mode
-                            )
+                            with (
+                                track_post(step, key)
+                                if step in {"room-post", "share-intel"}
+                                else nullcontext()
+                            ):
+                                receipt = setup.perform(
+                                    session[1], key, step, data, pilot_mode=pilot_mode
+                                )
                         if bound_roster and step in (
                             "profile",
                             "build",
@@ -4389,6 +4468,8 @@ def serve(
                     catalog.path if catalog else None,
                 ),
             )
+            if posts_gate:
+                arm_player_posts(posts_gate, epoch)
             # Health is updated by the HTTP serving loop. A stopped or wedged loop
             # cannot sustain readiness. Discord network IO is separate.
             last_heartbeat = 0.0

@@ -143,6 +143,7 @@ def role_activity(
     scene_ai=False,
     scene_dms=False,
     ordinary_handler=None,
+    maintenance_posts=False,
 ):
     candidate = Path(__file__).resolve().parent
     runtime = tmp_path / "role-runtime"
@@ -152,13 +153,13 @@ def role_activity(
         (RUNTIME / "discord-sdk" / "embedded-app.js").read_bytes()
     )
     script = """
-import json, sys
+import json, os, sys
 from dataclasses import replace
 from pathlib import Path
 candidate, runtime = map(Path, sys.argv[1:3])
 tester = sys.argv[3]
 (bot_mode, decisions, inbox, local, rolls, session_zero_setup,
- introduction_ai, bond_ai, scene_ai, scene_dms, ordinary_handler) = sys.argv[4:]
+ introduction_ai, bond_ai, scene_ai, scene_dms, ordinary_handler, maintenance_posts) = sys.argv[4:]
 sys.argv = [str(candidate / 'mission_lab.py')]
 sys.path.insert(0, str(candidate))
 import mission_lab as mission
@@ -368,9 +369,23 @@ if ordinary_handler:
         binding, enrolled_actor, int(CONFIG.handler_user_id), choose
     )
 
+maintenance = None
+if maintenance_posts:
+    from activity_maintenance import Gate
+    os.environ['HARPY_ACTIVITY_BUILD_SHA'] = 'a' * 40
+    maintenance = Gate(runtime / 'maintenance.sqlite3')
+    get_bytes = Path.read_bytes
+
+    def fixture_bytes(path):
+        if path == mission.HERE / 'release-sdk.js':
+            path = runtime / 'discord-sdk' / 'embedded-app.js'
+        return get_bytes(path)
+
+    Path.read_bytes = fixture_bytes
 mission.serve(service, 0, True, DiscordSessions(config, provider),
               bound_roster=True, campaign_registry=catalog, campaign_roles_only=True,
-              campaign_bot_token=bot_token, handler_activity=handler_activity)
+              campaign_bot_token=bot_token, handler_activity=handler_activity,
+              maintenance=maintenance)
 """
     child = subprocess.Popen(
         [
@@ -392,6 +407,7 @@ mission.serve(service, 0, True, DiscordSessions(config, provider),
             "scene-ai" if scene_ai else "",
             "scene-dms" if scene_dms else "",
             ordinary_handler or "",
+            "maintenance-posts" if maintenance_posts else "",
         ],
         cwd=candidate,
         stdin=subprocess.PIPE,
