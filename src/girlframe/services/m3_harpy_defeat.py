@@ -1243,23 +1243,34 @@ class HarpyDefeatService:
                 )
                 if active:
                     raise WorkflowError("Finish the actual pending source response Play first.")
-            else:
-                if self.game.pending_actions(c):
-                    raise WorkflowError("Finish the pending scene Play first.")
-                if source_channel is None:
-                    candidates = [
-                        x
-                        for x in state.scene_casts
-                        if x.open
-                        and any(
-                            r.actor == actor and r.controller == viewer.user_id for r in x.roles
-                        )
-                    ]
-                    if len(candidates) != 1:
-                        raise WorkflowError("Choose the actual open scene containing this Harpy.")
-                    source_channel = candidates[0].channel
+            elif source_channel is None:
+                candidates = [
+                    x
+                    for x in state.scene_casts
+                    if x.open
+                    and any(r.actor == actor and r.controller == viewer.user_id for r in x.roles)
+                ]
+                if len(candidates) != 1:
+                    raise WorkflowError("Choose the actual open scene containing this Harpy.")
+                source_channel = candidates[0].channel
             assert source_channel is not None
             scene = self.game.scene(c, source_channel)
+            if parent is None:
+                from girlframe.services.m3_recovery import pending as pending_recovery
+
+                # Standalone Defeat acquires only this scene's lock. Preserve the
+                # campaign recovery gate for an interrupted, already-known roll.
+                busy = c.scalar(
+                    sa.select(actions.c.id)
+                    .where(
+                        actions.c.campaign_id == self.store.campaign_id,
+                        actions.c.scene_id == scene["id"],
+                        actions.c.state.not_in(("complete", "aborted")),
+                    )
+                    .limit(1)
+                )
+                if busy or pending_recovery(self.game, c):
+                    raise WorkflowError("Finish or recover the pending scene Play first.")
             cast = next((x for x in state.scene_casts if x.id == scene["id"] and x.open), None)
             if cast is None or not any(
                 x.actor == actor and x.controller == viewer.user_id for x in cast.roles

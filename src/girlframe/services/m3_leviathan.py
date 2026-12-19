@@ -30,7 +30,7 @@ class LeviathanService:
             access.authorize(c, viewer, scope, director_response=True)
         assert access.registry is not None
         try:
-            access.registry.require_available(RULE)
+            access.require_specialist_rule(RULE)
         except ValueError:
             raise WorkflowError("RULE_REVIEW_PENDING: this Type Play is not released") from None
 
@@ -67,13 +67,17 @@ class LeviathanService:
         }
         results = []
         for cast in state.scene_casts:
-            if cast.id not in open_scenes:
+            if not cast.open or open_scenes.get(cast.id) != str(cast.channel):
                 continue
             for role in cast.roles:
                 if role.actor.kind != "gorgon" or role.actor.entity not in actual:
                     continue
                 body = resolve(state, role.actor, ())
-                if body.offstage_source is not None:
+                if (
+                    body.offstage_source is not None
+                    or body.controller != viewer.user_id
+                    or role.controller != viewer.user_id
+                ):
                     continue
                 results.append(
                     dict(

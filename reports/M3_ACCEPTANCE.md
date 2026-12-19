@@ -6406,3 +6406,10 @@ The focused Windows run passed 52 tests from `test_activity_introduction.py`,
 `test_campaign_inbox.py`, and the starting-scenario reopening case in
 `test_campaign_role_access.py`. Ruff, mypy on the changed native modules, and
 JavaScript syntax checks passed.
+
+## Harpy and Gorgon Activity records
+
+The [specialist records rehearsal](M5_ALTERNATE_ACTOR_PLAYS.md#harpy-and-gorgon-records-in-specialist-work)
+covers synthetic creation, review, persistence, independent sheets, combat,
+Core protection and per-scene Defeat. The registry remains a rules subset.
+Signed-in Discord acceptance and independent rule review remain open.

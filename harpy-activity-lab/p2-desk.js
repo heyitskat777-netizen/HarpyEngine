@@ -1178,7 +1178,10 @@ export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
     panel.append(element("h4", record.core ? "Harpy Core service record"
       : harpy ? "Harpy service record" : "Gorgon specimen record"));
     const fields = element("dl");
-    const state = harpy ? [
+    const state = record.setup ? [
+      ["Frame", record.frame?.toUpperCase()],
+      ["Setup", record.setup],
+    ] : harpy ? [
       ["Frame", record.frame?.toUpperCase() ?? "Unlinked"],
       ["Heat", record.heat],
       ["Body", record.incapacitated ? "Incapacitated" : "Active"],
@@ -1191,6 +1194,10 @@ export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
       ["Core conditions", record.core_conditions.join(" · ")],
       ["Core weakness", record.core_weakness],
       ["Protected Asset", record.protected_asset],
+      ["Leviathan layers", record.flesh_layers?.length
+        ? record.flesh_layers.join(" · ") + (record.layers_clear ? " (pierced)" : " (protecting Core)") : ""],
+      ["Sentinel shell", record.shell_asset
+        ? record.shell_asset + (record.shell_intact ? " (protecting Core)" : " (breached)") : ""],
     ];
     state.push(["Core", record.core_exposed ? "Exposed" : "Covered"]);
     for (const [name, value] of state) {
