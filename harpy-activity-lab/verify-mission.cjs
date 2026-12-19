@@ -692,7 +692,10 @@ async function openPilot(browser, server, role, failFirstMissionPost = false, ca
   let losePlayStartResponse = dmOffline && failFirstMissionPost;
   let session;
   let assetVersion;
-  await page.route("https://offline-discord.test/", route => route.fulfill({
+  // Device-only recovery needs an iframe with local storage. Keep the ordinary
+  // launcher cross-site, including fresh server recovery and Shift Handover.
+  const parent = options.deviceStorage ? `https://offline-parent.${launch.hostname}/` : "https://offline-discord.test/";
+  await page.route(parent, route => route.fulfill({
     contentType:"text/html",
     body:`<style>body{margin:0} iframe{display:block;width:100vw;height:100vh;border:0}</style><iframe title="Activity" src="${launch.href}"></iframe>`,
   }));
@@ -816,7 +819,7 @@ async function openPilot(browser, server, role, failFirstMissionPost = false, ca
       status:upstream.status, contentType:upstream.headers.get("content-type"), body,
     });
   });
-  await page.goto("https://offline-discord.test/");
+  await page.goto(parent);
   const view = page.frameLocator("iframe");
   const auth = view.locator("#auth-dialog");
   await auth.getByRole("heading", {name:"Foundation access terminal", exact:true}).waitFor();
@@ -847,7 +850,7 @@ async function openPilot(browser, server, role, failFirstMissionPost = false, ca
   await auth.waitFor({state:"hidden"});
   const handlerEnrollment = view.locator("#handler-enrollment");
   if (await handlerEnrollment.isVisible()) await handlerEnrollment.getByRole("button", {name:"Close handler enrollment", exact:true}).click();
-  if (!await view.locator("#enrollment-dialog").isVisible()) await view.locator("#inbox-toggle").click();
+  if (!options.handover && !await view.locator("#enrollment-dialog").isVisible()) await view.locator("#inbox-toggle").click();
   assert(session);
   return {page, view, get session() { return session; }};
 }
@@ -2786,7 +2789,7 @@ async function verifyTextDrafts(browser, server) {
     assert.fail("The draft did not synchronize.");
   };
 
-  const first = await openPilot(browser,server,"invited",false,undefined,undefined,{mobile:true});
+  const first = await openPilot(browser,server,"invited",false,undefined,undefined,{mobile:true,deviceStorage:true});
   await first.page.route(url => url.pathname === drafts, route => route.request().method() === "POST"
     ? route.fulfill({status:503,json:{error:"Synthetic offline interval"}}) : route.fallback());
   await openRoom(first);
@@ -2796,7 +2799,8 @@ async function verifyTextDrafts(browser, server) {
   assert.deepEqual((await api(first,drafts)).fields,{});
   await first.page.context().close();
 
-  const restored = await openPilot(browser,server,"invited",false,undefined,undefined,{storageState:local});
+  assert(local.origins.some(origin => origin.localStorage.some(item => item.name.startsWith("foundation-text-draft:"))));
+  const restored = await openPilot(browser,server,"invited",false,undefined,undefined,{storageState:local,deviceStorage:true});
   await openRoom(restored);
   assert.equal(await room(restored).inputValue(),text);
   await restored.view.getByText("Draft restored.",{exact:true}).waitFor();
@@ -2875,6 +2879,46 @@ async function verifyTextDrafts(browser, server) {
   const fields = Object.values((await api(fresh,drafts)).fields).map(entry => entry.value);
   assert(fields.includes(message) && fields.includes(pendingScene) && !fields.includes(next));
   await fresh.page.context().close();
+
+  // A returning Pilot opens the native scene from Handover, without the harness opening Inbox.
+  const returning = await openPilot(browser,server,"invited",false,undefined,undefined,{mobile:true,handover:true});
+  const {page,view} = returning;
+  const controls = view.locator("#scene-command-rail");
+  const row = view.locator('[data-handover-room="relay"]');
+  await row.getByRole("button",{name:/Read from first unread/}).click();
+  const target = view.locator("#dialogue-entries .transcript-target:focus");
+  await target.waitFor();
+  assert.equal(await target.locator("p").first().textContent(),text);
+  assert.equal(await view.getByText("Your response is needed",{exact:true}).count(),0);
+  assert(await controls.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight &&
+    document.documentElement.scrollWidth <= innerWidth));
+  const reply = controls.getByRole("button",{name:"Reply",exact:true});
+  await reply.click();
+  assert(await room(returning).evaluate(field => field === document.activeElement));
+  const unsent = "Hold this draft for the next shift.";
+  await room(returning).fill(unsent);
+  const profile = controls.locator("#scene-profile");
+  await profile.focus();
+  const position = () => view.locator("#dialogue-entries").evaluate(list => [scrollY, list.scrollTop]);
+  const before = await position();
+  await page.keyboard.press("Enter");
+  const drawer = view.getByRole("dialog",{name:"Pilot Profile",exact:true});
+  await drawer.getByRole("region",{name:"Special traits"}).waitFor();
+  await drawer.getByRole("button",{name:"Bonds",exact:true}).click();
+  await drawer.getByRole("region",{name:"Bonds"}).waitFor();
+  assert.equal(await drawer.locator("textarea, select, input").count(),0);
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({state:"hidden"});
+  assert(await profile.evaluate(button => button === document.activeElement));
+  assert.deepEqual(await position(),before);
+  await controls.getByRole("button",{name:"Recover",exact:true}).click();
+  await view.getByRole("dialog",{name:"Recover Plays"}).waitFor();
+  await page.keyboard.press("Escape");
+  await view.locator('[data-folder="handover"]').click();
+  await row.getByRole("button",{name:/Resume scene/}).click();
+  assert.equal(await room(returning).inputValue(),unsent);
+  assert.deepEqual((await api(returning,"/api/rooms/relay/transcript")).entries,transcript.entries);
+  await page.context().close();
 }
 
 async function mainTest() {
@@ -2909,7 +2953,7 @@ async function mainTest() {
     });
     if (textDraftCheck) {
       await verifyTextDrafts(browser,server);
-      console.log("Device recovery, fresh sign-in, scene and Comms isolation, rejected sends, and newer edits passed.");
+      console.log("Device and server draft recovery, scene and Comms isolation, rejected sends, newer edits, mobile Handover, Pilot drawer and resume passed.");
       return;
     }
     if (responsiveHudCheck) {

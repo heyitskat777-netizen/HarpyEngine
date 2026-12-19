@@ -172,8 +172,14 @@
             <p id="scene-intel-status" class="terminal-feedback" role="status"></p>
             <p id="scene-direct-feedback" class="terminal-feedback" role="status" hidden></p>
             <div id="scene-assigned-controls" class="assigned-work actions"></div>
-            <div id="scene-command-rail" role="group" aria-label="Scene Play commands" hidden></div>
             <section id="room-dialogue" class="transcript" aria-label="Scene dialogue" hidden></section>
+            <div id="scene-command-rail" role="group" aria-label="Scene Play commands" hidden>
+              <button id="scene-reply" type="button" class="primary" aria-controls="scene-composer-host">Reply</button>
+              <button id="scene-profile" type="button" aria-haspopup="dialog" aria-controls="scene-profile-drawer" aria-label="Pilot Profile in scene">Pilot Profile</button>
+              <div class="scene-play-categories" role="group" aria-label="Optional Plays">
+                <span class="eyebrow">Plays</span>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -495,6 +501,19 @@
     <div id="profile-play-context"></div>
   </div>
 </dialog>
+<dialog id="scene-profile-drawer" class="activity-dialog terminal-dialog" aria-labelledby="scene-profile-title">
+  <header class="record-heading">
+    <h2 id="scene-profile-title">Pilot Profile</h2>
+    <form method="dialog"><button type="submit" aria-label="Close Pilot Profile" autofocus>×</button></form>
+  </header>
+  <div id="scene-profile-owner"></div>
+  <div class="scene-profile-sections" role="group" aria-label="Pilot records">
+    <button type="button" aria-controls="scene-traits" aria-pressed="true">Special traits</button>
+    <button type="button" aria-controls="scene-bonds" aria-pressed="false">Bonds</button>
+  </div>
+  <div id="scene-traits" class="terminal-panel" tabindex="0" role="region" aria-label="Special traits"></div>
+  <div id="scene-bonds" class="terminal-panel" tabindex="0" role="region" aria-label="Bonds" hidden></div>
+</dialog>
 <dialog id="scene-play-panel" class="activity-dialog terminal-dialog" aria-labelledby="scene-play-title">
   <header class="record-heading"><h2 id="scene-play-title" tabindex="-1">Scene Plays</h2><form method="dialog"><button aria-label="Close Scene Plays">×</button></form></header>
   <div class="terminal-panel">
@@ -506,7 +525,7 @@
 </dialog>
 <dialog id="scene-action-dialog" class="activity-dialog terminal-dialog" aria-labelledby="scene-action-title">
   <header class="record-heading"><h2 id="scene-action-title">Scene Play</h2><form method="dialog"><button aria-label="Close scene Play">×</button></form></header>
-  <div class="terminal-line"><span>Foundation / Scene record</span><span class="terminal-state">ASSIGNED RESPONSE</span></div>
+  <div class="terminal-line"><span>Foundation / Scene record</span><span class="terminal-state">SCENE PLAY</span></div>
   <dl id="scene-action-record" class="record-register dialog-register" aria-label="Play record" hidden></dl>
   <div class="terminal-panel" id="scene-action-fields"></div>
   <div class="terminal-panel" id="scene-beneath-work" hidden></div>
@@ -855,9 +874,10 @@ const ui = foundationUI(sendRecord, readTranscript, open => {
   open: tactical.openPlay,
   openFrame: tactical.openFramePlay,
   enabled: () => battlefieldEnabled,
-}, renderRoomPlays, refreshScene, artwork, (target, player) => renderPilotBondSetup(target, player, saveSetup, refreshScene), enrollment.open, openSheetReset, requestPlayCancellation,
+}, renderRoomPlays, refreshScene, artwork, (target, player, summaryOnly) => renderPilotBondSetup(target, player, saveSetup, refreshScene, summaryOnly), enrollment.open, openSheetReset, requestPlayCancellation,
   opener => intake.openCore(null, opener), openHandlerSpeech, {
     review:switchWorkspaceRole,
+    openBeneathWork,
     transmitHandler:(room, text, key) => sendHandlerTransmission({room,text}, key, true),
     openSceneWork,
     askHandler,

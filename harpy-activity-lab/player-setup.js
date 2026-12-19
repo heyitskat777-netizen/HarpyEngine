@@ -2492,12 +2492,13 @@ function renderBondRecords(panel, bonds) {
   return waiting;
 }
 
-export function renderPilotBondSetup(target, state, send, synchronize) {
+export function renderPilotBondSetup(target, state, send, synchronize, summaryOnly = false) {
   const bonds = state.live_bonds;
   if (!bonds?.actor) return;
   const summary = element("section", undefined, "pilot-bond-summary");
   renderBondRecords(summary, bonds);
   target.append(summary);
+  if (summaryOnly) return;
   const panel = element("section", undefined, "pilot-bond-panel live-bonds");
   const waiting = renderBondRecords(panel, bonds);
   if (bonds.npc_assignment?.options.length) {

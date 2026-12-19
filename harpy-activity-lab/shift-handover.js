@@ -88,7 +88,7 @@ export function handoverSceneRows(player, markers = new Map()) {
       return (receipt.pending ?? []).map(choice => choice.owner === "handler" ? "Handler" : player.callsign);
     }).filter(Boolean))];
     return {
-      id:room.id, name:room.name, location:room.location_name || places.get(room.location) || "Unassigned",
+      id:room.id, name:room.name, artwork:room.artwork, location:room.location_name || places.get(room.location) || "Unassigned",
       latest:timeline[0], firstUnread:unread.at(-1)?.source, unread:unread.length, pending, waiting,
     };
   }).sort((a,b) => (b.latest?.time ?? 0) - (a.latest?.time ?? 0) || a.name.localeCompare(b.name));
@@ -130,6 +130,12 @@ export function createShiftHandover(target, {openScene, artwork, saveRead}) {
   function rowFor(room) {
     const row = element("li", undefined, "handover-row stamped-row");
     row.dataset.handoverRoom = room.id;
+    if (room.artwork) {
+      const art = element("div", undefined, "handover-art");
+      art.setAttribute("aria-hidden","true");
+      artwork?.picture(art, room.artwork, {decorative:true, thumbnail:true, fallback:""});
+      row.append(art);
+    }
     const details = element("div", undefined, "handover-details");
     const copy = element("div", undefined, "handover-copy");
     const meta = element("p", room.location, "handover-meta");
