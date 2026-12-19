@@ -41,7 +41,9 @@ TRANSCRIPT = "/api/rooms/relay/transcript"
 
 
 @contextmanager
-def activity_server(monkeypatch, native, live, binding, *, reverse=None, battlefield=False):
+def activity_server(
+    monkeypatch, native, live, binding, *, reverse=None, battlefield=False, bound_roster=False
+):
     sessions = Queue()
     servers = []
     counters = []
@@ -51,6 +53,11 @@ def activity_server(monkeypatch, native, live, binding, *, reverse=None, battlef
     def runtime(*args, **kwargs):
         current = runtime_cls(*args, **kwargs)
         current.managed = True
+        if bound_roster:
+            # Use fixture sign-in cookies with the managed native form handlers and actor lookup.
+            current.setup.bound_roster = True
+            current.setup.scene_plays.handler_proxy = False
+            current.setup.scene_plays.gateway.actor_lookup = current.setup.activity_scene_actor
         if battlefield:
             arena = PrivateBattlefield(current.service, current.setup, dice=native.dice)
             arena.channel = 900
