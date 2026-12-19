@@ -4,6 +4,7 @@ from dataclasses import asdict
 
 from girlframe.discord_adapter.m2_forms import Field
 from girlframe.discord_adapter.m2_ui import text
+from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.engine.m3_oldgen import ADVICE, PLAY
 from girlframe.services.m3_oldgen import OldgenService, _access
 from girlframe.services.onboarding import WorkflowError
@@ -23,7 +24,11 @@ def advice_targets(game, viewer, channel):
     except (ValueError, WorkflowError) as error:
         return [], str(error)
     return [
-        {"id": row["ref"]["entity"], "label": row["label"]}
+        {
+            "id": row["ref"]["entity"],
+            "label": row["label"],
+            "actor": ActorRef.model_validate(row["ref"]).token,
+        }
         for row in menu["subjects"]
         if row["ref"]["entity"] != str(viewer.user_id)
     ], None

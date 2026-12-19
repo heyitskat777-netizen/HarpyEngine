@@ -3,7 +3,10 @@
 from defeat_play import defeat_choice
 from dive_play import dive_choice
 from mockingbird_play import PERSON, person_choice
+from oldgen_play import OLDGEN_ADVICE, OLDGEN_CHOICES, advice_choice
 from scene_plays import FOLLOW_THROUGH
+from snoop_play import LABELS as SNOOP_LABELS
+from snoop_play import SNOOP
 
 from girlframe.discord_adapter.m2_ui import answer_values, choice_fields
 from girlframe.services.native_form_fields import Field, selected_fields
@@ -23,6 +26,8 @@ OWNED_FORMS = {
     "mockingbird_person_capabilities": PERSON,
     "mockingbird_person_tag": PERSON,
     "followthrough_confirm": FOLLOW_THROUGH,
+    **dict.fromkeys(OLDGEN_CHOICES, OLDGEN_ADVICE),
+    "snoop_select": SNOOP,
 }
 ACTIVITY_FORMS = {
     "dive_select": lambda decision: dive_choice(decision).get("fields", ()),
@@ -31,6 +36,7 @@ ACTIVITY_FORMS = {
     "defeat_select": lambda decision: defeat_choice(decision)["schema"],
     "mockingbird_person_capabilities": lambda decision: person_choice(decision)["fields"],
     "mockingbird_person_tag": lambda decision: person_choice(decision)["fields"],
+    **dict.fromkeys(OLDGEN_CHOICES, lambda decision: advice_choice(decision)["fields"]),
 }
 
 
@@ -62,8 +68,14 @@ def owned_form(game, viewer, card, play):
     if OWNED_FORMS.get(kind) != play:
         return ()
     decision = game.decision(viewer, card["id"])
-    result = decision["result"]
-    if kind == "actor_flirt_answer" and result.get("return_question") == "intimacy":
+    if kind == "snoop_select":
+        detail = decision["snoop"]
+        options = tuple(row["id"] for row in detail["questions"])
+        label = "Choose printed questions " + " ".join(
+            f"{option} = {SNOOP_LABELS[option]}" for option in options
+        )
+        return (("options", label, 1, detail["maximum"], False, options, options),)
+    if kind == "actor_flirt_answer" and decision["result"].get("return_question") == "intimacy":
         return ()
     form = []
     projection = ACTIVITY_FORMS.get(kind)
@@ -75,6 +87,8 @@ def owned_form(game, viewer, card, play):
     bounded = play in ("put_someone_beneath_you", "dive_deep", "defeat")
     for field in fields:
         key = field.key
+        if kind == "oldgen_low_maxim" and key == "denied":
+            continue
         # Leave consent, personal identity changes and variant-only powers to their owners.
         if kind == "actor_disobey" and key in ("denied", "member"):
             continue

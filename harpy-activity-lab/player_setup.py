@@ -45,7 +45,7 @@ from rulebook_text import NPC_BOND_ROLES as NPC_ROLES
 from scene_beneath_work import SceneBeneathWork
 from scene_orders import SceneOrders
 from scene_plays import BENEATH, OFF_DUTY_PLAYS, REJECT_TAG, ScenePlays
-from snoop_play import SNOOP, snoop_targets
+from snoop_play import SNOOP
 from specialist_scene import SpecialistScene
 
 from girlframe.database import tables
@@ -86,6 +86,7 @@ from girlframe.services.m3_access import load_registry
 from girlframe.services.m3_actors import ActorService
 from girlframe.services.m3_careers import CareerService
 from girlframe.services.m3_cast import CastService
+from girlframe.services.m3_enforcer_snoop import preview as snoop_preview
 from girlframe.services.m3_handler_creation import HandlerCreationService
 from girlframe.services.m3_janus import prove_core
 from girlframe.services.m3_missions import MissionService
@@ -1014,18 +1015,10 @@ class PlayerSetup:
                                     "message": reason or "Another eligible Girl must be present.",
                                 }
                             )
-                    if (
-                        identity == SNOOP
-                        and is_active
-                        and not issues
-                        and not snoop_targets(self.game, viewer, channel)
-                    ):
-                        issues.append(
-                            {
-                                "code": "snoop",
-                                "message": "Snoop needs a paid Requisition and eligible property.",
-                            }
-                        )
+                    if identity == SNOOP and is_active and not issues:
+                        reason = snoop_preview(self.game, viewer, channel)["reason"]
+                        if reason:
+                            issues.append({"code": "snoop", "message": reason})
                     state_label = (
                         "resume"
                         if identity == current_play

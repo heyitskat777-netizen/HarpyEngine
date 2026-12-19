@@ -27,12 +27,15 @@ from activity_pilot_period import period_answer, period_offer
 from ai_native_plays import ActivityNativePlays
 from battlefield_frame_work import available_heat
 from mockingbird_play import PERSON, person_start
+from oldgen_play import OLDGEN_ADVICE
 from pydantic import Field
 from scene_plays import BENEATH, DIVE, FOLLOW_THROUGH, OFF_DUTY_PLAYS, REJECT_TAG
+from snoop_play import SNOOP
 
 from girlframe.ai.contracts import Contract
 from girlframe.ai.observation import Observation, SceneTurn
 from girlframe.database import tables as t
+from girlframe.engine import m3_oldgen
 from girlframe.engine.m2 import QUESTIONS, ChoiceAnswer, PlayInput
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.services.activity_dialogue import current_turn
@@ -43,6 +46,8 @@ from girlframe.services.director_npc_delivery import NpcDeliveryService
 from girlframe.services.director_observation import _digest
 from girlframe.services.m2_state import load_state
 from girlframe.services.m3_beneath import authorize as authorize_beneath
+from girlframe.services.m3_oldgen import _access as authorize_advice
+from girlframe.services.m3_oldgen import prove_advice
 from girlframe.services.onboarding import WorkflowError
 
 LOG = logging.getLogger(__name__)
@@ -57,8 +62,9 @@ ORDINARY_STARTS = {
     "OFF_DUTY": OFF_DUTY_PLAYS[0],
     "VOID_OBSERVE": OFF_DUTY_PLAYS[1],
     "CONVERSE": PERSON,
+    "ADVISE": OLDGEN_ADVICE,
 }
-HEAT_STARTS = ("KEEP", "ENGAGE", "FLIRT", "BENEATH", "DIVE")
+HEAT_STARTS = ("KEEP", "ENGAGE", "FLIRT", "BENEATH", "DIVE", "ADVISE")
 DECLARATIONS = ("KEEP", "ENGAGE", "FLIRT", *ORDINARY_STARTS)
 ACTIONS = STARTS | ORDINARY_STARTS
 Choice = Literal[
@@ -80,6 +86,7 @@ Choice = Literal[
     "OFF_DUTY",
     "VOID_OBSERVE",
     "CONVERSE",
+    "ADVISE",
     "ATTACK",
     "END_TURN",
 ]
@@ -354,6 +361,10 @@ class PilotRunner:
                                 if cue.author.token not in targets:
                                     continue
                                 target = [cue.author.token]
+                            elif play == OLDGEN_ADVICE:
+                                target = start["advice_targets"].get(cue.author.token)
+                                if target is None:
+                                    continue
                             elif play == BENEATH:
                                 if cue.author.kind != "pilot" or cue.author.entity not in targets:
                                     continue
@@ -498,6 +509,9 @@ class PilotRunner:
             def save_start(c, identity):
                 row = self.q.find(c, ident)
                 assert row is not None
+                # The native Oldgen declaration can materialize the ordinary cast. Bind
+                # its continuation to the resulting scope inside the same transaction.
+                epoch = self.q.scope(c)[1] if play == OLDGEN_ADVICE else cue.epoch
                 self.q.finish(
                     c,
                     ident,
@@ -505,7 +519,7 @@ class PilotRunner:
                     row,
                     answer.choice,
                     **({"trigger": identity} if play == PERSON else {"action": identity}),
-                    epoch=_digest(asdict(cue.epoch)),
+                    epoch=_digest(asdict(epoch)),
                 )
 
             with self.binding.floor(), self.stop.commit(), self.store.source_guard(authority):
@@ -789,6 +803,32 @@ class PilotRunner:
         heard = ""
         if play == PERSON:
             kind = "mockingbird_person_tag"
+        elif play == OLDGEN_ADVICE and not root["parent_id"]:
+            oldgen = data["oldgen"]
+            if (
+                oldgen.get("princess_direction")
+                or oldgen["target"] != actor.model_dump(mode="json")
+                or oldgen["counterpart"] != viewer.user_id
+            ):
+                return None
+            authorize_advice(self.game, c, viewer, m3_oldgen.ADVICE)
+            if oldgen["phase"] == "listening":
+                state = load_state(c, self.store.campaign_id)
+                advice = prove_advice(self.game, c, state, root["id"])
+                heard = m3_oldgen.get(state, advice.maxim).text
+                kind = "oldgen_listen"
+            else:
+                # At Low the original recipient supplies a maxim about this advice.
+                heard = data["prepared"]["context"]
+                kind = "oldgen_low_maxim"
+        elif play == SNOOP and not root["parent_id"]:
+            snoop = data["snoop"]
+            if (
+                snoop["actor"] != actor.model_dump(mode="json")
+                or snoop["actor_controller"] != viewer.user_id
+            ):
+                return None
+            kind = "snoop_select"
         elif (
             play == FOLLOW_THROUGH
             and data.get("character_ids", {}).get(actor.entity) == actor.incarnation
