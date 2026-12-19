@@ -7,6 +7,7 @@ from handler_playbook import RULES as BASIC_HANDLER_RULES
 from harpy_play_options import harpy_plays
 from mockingbird_play import PERSON
 from native_scene_forms import HANDLER_SCENE_PLAYS, NATIVE_TITLES
+from oldgen_play import OLDGEN_ADVICE
 from play_catalog import character_plays
 from psyche_controls import PsycheControls
 from scene_plays import FOLLOW_THROUGH, REJECT_TAG
@@ -453,6 +454,10 @@ class ActivityNativePlays:
                         entry["start"]["targets"] = tuple(
                             item["id"] for item in start.get("counterparts", ())
                         )
+                    if entry["id"] == OLDGEN_ADVICE:
+                        entry["start"]["advice_targets"] = {
+                            item["actor"]: item["id"] for item in start["targets"]
+                        }
         return tuple(result)
 
     def specialist_options(self, forms, blocked, existing, room):

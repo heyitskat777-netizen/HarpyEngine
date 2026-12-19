@@ -3,7 +3,6 @@
 from rulebook_text import SNOOP_QUESTION_TEXT as LABELS
 
 from girlframe.engine.m2 import ChoiceAnswer
-from girlframe.services.m3_enforcer_snoop import preview
 
 SNOOP = "snoop"
 CHOICES = frozenset(
@@ -16,11 +15,6 @@ CHOICES = frozenset(
         "snoop_body_context",
     }
 )
-
-
-def snoop_targets(game, viewer, channel):
-    available = preview(game, viewer, channel)
-    return available["targets"] if available["available"] else []
 
 
 def snoop_form(data, field, choices, yes_no):
