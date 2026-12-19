@@ -1501,7 +1501,7 @@ class ScenePlays:
         answer = activity_choice_answer(data["answer"])
         return self.game.respond(principal, key, data["id"], data["revision"], answer)
 
-    def start_scene_play(self, viewer, key, data, *, after_begin=None):
+    def start_scene_play(self, viewer, key, data, *, after_begin=None, after_propose=None):
         play = data.get("play")
         if not isinstance(play, str) or play not in SCENE_PLAYS or play == RECEIVE:
             raise ValueError("Choose an available Scene Play.")
@@ -1541,7 +1541,15 @@ class ScenePlays:
         if not context:
             raise WorkflowError("Describe the scene before starting this Play.")
         if play == PERSON:
-            return start_person(self.game, viewer, key, self.channel, data)
+            return start_person(
+                self.game,
+                viewer,
+                key,
+                self.channel,
+                data,
+                after_begin=after_begin,
+                after_propose=after_propose,
+            )
         if play == SNOOP:
             actor = next(
                 (

@@ -27,6 +27,9 @@ from girlframe.ai.observation import ObservationPolicy
 from girlframe.database import tables
 from girlframe.engine.ai_pilot_intake import ai_pilot_id
 from girlframe.engine.m2 import ChoiceAnswer
+from girlframe.engine.m3_actor_bonds import current_ref
+from girlframe.engine.m3_mockingbird import PERSON as PERSON_RULE
+from girlframe.engine.m3_mockingbird_state import PERSON
 from girlframe.services.m2_state import load_state
 from girlframe.services.m3_missions import MissionService
 from girlframe.services.scene_safety import SceneSafety
@@ -526,3 +529,179 @@ def test_background_full_post_and_native_confrontation(ledger, monkeypatch):
         settle()
         assert len(calls) == 2
         assert native.dice.calls == 1
+
+
+def test_mockingbird_background_uses_actual_speaker_and_hands_off_to_activity(ledger, monkeypatch):
+    native = enrolled(ledger, observe=False)
+    monkeypatch.setenv(
+        "GIRLFRAME_RULES_REGISTRY", str(mission_lab.ENGINE / "rules" / "registry.json")
+    )
+    configure_m3_fixture(native.store)
+    approval = native.store.policy.m3_approval
+    native.store.policy = native.store.policy.model_copy(
+        update={
+            "m3_approval": approval.model_copy(
+                update={
+                    "reviewer": "isolated conversation fixture",
+                    "subsystems": approval.subsystems | {"plays"},
+                    "activity_specialist_rules": frozenset({PERSON_RULE}),
+                }
+            ),
+        }
+    )
+    native.dice.faces = (6, 6)
+    conversation = "Can we talk about our watch?"
+    calls = []
+
+    def provider(request, timeout):
+        envelope = json.loads(request.data)
+        packet = json.loads(envelope["input"][1]["content"])["packet"]
+        calls.append(packet)
+        if packet["stage"] == "cue":
+            assert packet["heard"] == conversation
+            assert "CONVERSE" in packet["choices"]
+            return reply(decision={"choice": "CONVERSE", "text": "I try to talk about our watch."})
+        assert packet["play"] == PERSON
+        if any(field["narrative"] for field in packet["fields"]):
+            return reply(decision={"choice": "ANSWER", "values": {"text": "Watchful gaze"}})
+        return reply(
+            decision={
+                "choice": "ANSWER",
+                "values": {"options": ["words", "sentences", "eye_contact", "deception"]},
+            }
+        )
+
+    live = LiveSolPilots.from_environment(
+        {
+            ENV + "CAMPAIGN": native.store.campaign_id,
+            ENV + "PILOTS": native.actor.entity,
+            ENV + "PROJECT": "proj_synthetic_conversation",
+            ENV + "API_KEY": "synthetic-conversation",
+            ENV + "BACKGROUND": "1",
+        },
+        post=provider,
+    )
+    binding = CampaignBinding(UUID(native.store.campaign_id).hex, "1", "2", "3", "4", CAMPAIGN, "5")
+    with activity_server(monkeypatch, native, live, binding) as (request, settle, _, runtime):
+        observer = runtime.pilot_background.observer
+        reviewer = replace(ADMIN, activity_review=True)
+        observer.configure_activity(reviewer, "enable-person-background", 0, True)
+        observer.configure_scene(
+            reviewer, "prepare-person", native.scene, 0, ObservationPolicy(mode="shadow")
+        )
+        for viewer in (ADMIN, PLAYER, OTHER):
+            observer.set_consent(
+                viewer, f"person-consent-{viewer.user_id}", native.scene, 1, consent=True
+            )
+
+        body = {"target": "relay", "text": conversation}
+        first = request(SETUP + "room-post", body, key="person-source")
+        native.idle()
+        await_effect(lambda: len(finished(native, "CONVERSE")) == 1)
+        await_effect(lambda: any(row["kind"] == "tag_window" for row in native.game.choices(OTHER)))
+        for viewer in (ADMIN, PLAYER, OTHER):
+            for pending in native.game.choices(viewer):
+                if pending["kind"] == "tag_window":
+                    native.game.respond(
+                        viewer,
+                        str(uuid4()),
+                        pending["id"],
+                        pending["revision"],
+                        ChoiceAnswer(options=("pass",)),
+                    )
+        await_effect(
+            lambda: any(
+                row["kind"] == "mockingbird_person_tag" for row in native.game.choices(OTHER)
+            )
+        )
+        choices = runtime.setup.view(OTHER, scene_id="relay")["active_scene"]["options"][PERSON]
+        (tag,) = [card for card in choices["choices"] if card["kind"] == "mockingbird_person_tag"]
+        assert not choices["can_start"] and tag["role"] == "pilot"
+        assert not native.game.choices(PLAYER)
+        payload = {
+            "room": "relay",
+            "id": tag["id"],
+            "revision": tag["revision"],
+            "role": "pilot",
+            "answer": {"text": "Reserved during watch reports"},
+        }
+        result = request(SETUP + "scene-choice", payload, key="person-counterpart-tag")
+        assert request(SETUP + "scene-choice", payload, key="person-counterpart-tag") == result
+        assert request(SETUP + "room-post", body, key="person-source") == first
+        settle()
+        assert len(calls) == 2
+        assert native.dice.calls == 1
+        reopened = native.reopened()
+        with reopened.store.engine.connect() as c:
+            saved = load_state(c, reopened.store.campaign_id)
+        (source,) = saved.mockingbird.triggers
+        (record,) = saved.mockingbird.conversations
+        assert record.actor == native.actor == source.actor
+        assert [party.actor for party in source.parties] == [current_ref(saved, OTHER.user_id)]
+        (new_tag,) = [
+            entry for entry in saved.sheets[native.actor.entity].tags if entry.id == record.tag
+        ]
+        assert new_tag.giver == OTHER.user_id
+
+        await_effect(
+            lambda: not runtime.setup.view(OTHER, scene_id="relay")["active_scene"]["locked"]
+        )
+        start = runtime.setup.view(OTHER, scene_id="relay")["active_scene"]["options"][PERSON]
+        assert native.actor.token in {entry["id"] for entry in start["counterparts"]}
+        data = {
+            "room": "relay",
+            "play": PERSON,
+            "confirmed": True,
+            "character_revision": start["character_revision"],
+            "context": "I reply about our watch.",
+        }
+        with pytest.raises(HTTPError):
+            request(SETUP + "scene-start", data | {"target": ["pilot:invented"]})
+        source = request(
+            SETUP + "scene-start",
+            data | {"target": [native.actor.token]},
+            key="person-original-human-source",
+        )
+        assert source["state"] == "ready"
+        action = request(
+            SETUP + "scene-start",
+            data | {"target": source["id"], "heat": 0},
+            key="person-original-human-roll",
+        )["action_id"]
+        ai = runtime.setup.activity_scene_actor(int(native.actor.entity))
+        await_effect(lambda: any(row["kind"] == "tag_window" for row in native.game.choices(OTHER)))
+        for viewer in (ADMIN, PLAYER, OTHER, ai):
+            for pending in native.game.choices(viewer):
+                if pending["kind"] == "tag_window":
+                    native.game.respond(
+                        viewer,
+                        str(uuid4()),
+                        pending["id"],
+                        pending["revision"],
+                        ChoiceAnswer(options=("pass",)),
+                    )
+        await_effect(
+            lambda: any(
+                row["kind"] == "mockingbird_person_capabilities"
+                for row in native.game.choices(OTHER)
+            )
+        )
+        opts = runtime.setup.view(OTHER, scene_id="relay")["active_scene"]["options"][PERSON]
+        (card,) = opts["choices"]
+        request(
+            SETUP + "scene-choice",
+            {
+                "room": "relay",
+                "id": card["id"],
+                "revision": card["revision"],
+                "role": "pilot",
+                "answer": {"options": ["words", "sentences", "deception", "eye_contact"]},
+            },
+        )
+        await_effect(lambda: native.game.inspect(OTHER, action)["state"] == "complete")
+        with reopened.store.engine.connect() as c:
+            saved = load_state(c, reopened.store.campaign_id)
+        assert saved.sheets[str(OTHER.user_id)].tags[-1].giver_actor == native.actor
+        settle()
+        assert len(calls) == 3
+        assert native.dice.calls == 2

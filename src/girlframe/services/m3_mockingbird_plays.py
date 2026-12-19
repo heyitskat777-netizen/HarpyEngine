@@ -1,6 +1,7 @@
 """Actual source conversations and individually attested Mockingbird triggers."""
 
 import json
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
@@ -31,6 +32,12 @@ if TYPE_CHECKING:
     from girlframe.services.m2_game import GameService
 
 PLAY_RULES = {PERSON: rules.PERSON, SEX: rules.SEX}
+
+
+def _require_play(access: Access, play: str, *, pilot: bool) -> None:
+    if pilot and play == PERSON and access.activity_specialist_enabled(PLAY_RULES[play]):
+        return
+    load_registry().require_available(PLAY_RULES[play])
 
 
 def _copy(state: GameState, changed: GameState) -> None:
@@ -118,9 +125,10 @@ def prepare(
         raise WorkflowError(
             "UNSUPPORTED_RULE: actual Sex Play target outcome ports remain in development"
         )
-    Access(game.store).authorize(c, viewer, "plays", director_response=actor_ref is not None)
+    access = Access(game.store)
+    access.authorize(c, viewer, "plays", director_response=actor_ref is not None)
     try:
-        load_registry().require_available(PLAY_RULES[prepared.play])
+        _require_play(access, prepared.play, pilot=actor_ref is None or actor_ref.kind == "pilot")
     except (KeyError, ValueError) as error:
         raise WorkflowError(str(error)) from None
     value = _trigger(state, prepared.source_work or "")
@@ -701,10 +709,16 @@ class MockingbirdService:
         bonded_source: str | None = None,
         changeling_source: str | None = None,
         learned_source: str | None = None,
+        expected_sheet_revision: int | None = None,
+        after_propose: Callable[[Connection, str], None] | None = None,
     ) -> dict[str, Any]:
         def access(c: Connection) -> None:
-            Access(self.store).authorize(c, viewer, "plays", director_response=True)
-            load_registry().require_available(PLAY_RULES[play])
+            gate = Access(self.store)
+            gate.authorize(c, viewer, "plays", director_response=True)
+            try:
+                _require_play(gate, play, pilot=actor.kind == "pilot")
+            except ValueError as error:
+                raise WorkflowError(str(error)) from None
 
         def operation(c: Connection) -> dict[str, Any]:
             from girlframe.services.m3_battle import _cast
@@ -715,6 +729,16 @@ class MockingbirdService:
             cast = _cast(self.game, c, state, channel)
             bound = profiles(c, self.store.campaign_id)
             actual = resolve(state, actor, bound, require_current_profile=False)
+            if play == PERSON and expected_sheet_revision is not None:
+                self.game.scene_unpaused(c, cast.id)
+                lock = self.game.lock(c, channel)
+                if lock and lock["state"] != "released":
+                    raise WorkflowError("Resolve the current Play before starting a conversation.")
+                if (
+                    actor.kind != "pilot"
+                    or state.sheets[actor.entity].revision != expected_sheet_revision
+                ):
+                    raise WorkflowError("Reopen this Play with the current character sheet.")
             if learned_source is not None and (
                 play != SEX
                 or not targets
@@ -856,6 +880,8 @@ class MockingbirdService:
                 event_id=event,
                 trigger=identity,
             )
+            if after_propose is not None:
+                after_propose(c, identity)
             return dict(id=identity, state=value.state)
 
         return self.store._write(
@@ -1046,7 +1072,8 @@ class MockingbirdService:
         from girlframe.services.m3_enforcement_initiative import _known_target
 
         with self.store.engine.connect() as c:
-            Access(self.store).authorize(c, viewer, "plays", director_response=True)
+            gate = Access(self.store)
+            gate.authorize(c, viewer, "plays", director_response=True)
             state = load_state(c, self.store.campaign_id)
             bound = profiles(c, self.store.campaign_id)
             cast = _cast(self.game, c, state, channel)
@@ -1059,22 +1086,26 @@ class MockingbirdService:
             if learned_source is not None and not learned_sex:
                 raise WorkflowError("Reopen your actual available intimacy lesson")
             plays = []
-            for play, rule in PLAY_RULES.items():
-                try:
-                    load_registry().require_available(rule)
-                except ValueError:
-                    continue
+            person_reason = None
+            for play in PLAY_RULES:
                 if (
                     (play == SEX and learned_sex)
                     or _permanent_rule(state, actor, play)
                     or (play == PERSON and _person_lesson(self.game, c, state, actor) is not None)
                 ):
-                    plays.append(play)
+                    try:
+                        _require_play(gate, play, pilot=actor.kind == "pilot")
+                    except ValueError as error:
+                        if play == PERSON:
+                            person_reason = str(error)
+                    else:
+                        plays.append(play)
             return dict(
                 actor=actor.model_dump(mode="json"),
                 plays=plays,
                 learned_sex=learned_sex,
                 learned_person=_person_lesson(self.game, c, state, actor) is not None,
+                person_reason=person_reason,
                 sheet_revision=state.sheets[actor.entity].revision
                 if actor.kind == "pilot"
                 else None,
@@ -1093,6 +1124,7 @@ class MockingbirdService:
                     and _known_target(state, actor, role.actor, role.controller)
                 ],
                 cast_revision=cast.revision,
+                cast_sha256=fingerprint(cast),
             )
 
     def _tasks(self, c: Connection, viewer: GuildViewer) -> list[dict[str, Any]]:

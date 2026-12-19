@@ -1,0 +1,70 @@
+# Pilot Play routing
+
+Activity source base `f6e2334b4ce6d335fcfd7946b2db0df439cffe2f` (Foundation Daily #40).
+The [Play catalog](../src/girlframe/services/director_play_catalog.py) identifies the
+native operations. Human controls and reviewed proposals use the existing Play rail,
+specialist forms, Battlefield, or exact assigned work. Background execution uses
+the narrower menu in `activity_pilot_worker.py`. Entries require the applicable
+sheet, original role and source, campaign policy and safety state.
+
+| Native Pilot Play IDs | Activity player or reviewed proposal | Background AI Pilot |
+| --- | --- | --- |
+| `keep_your_head`, `engage`, `check_sensors` | Scene or Battlefield form and separate original rulings | Ordinary consented cue and bounded Pilot choices. Battlefield has its separate explicit turn menu. |
+| `flirt`, `flirt_followthrough` | Original target, questions, effects, and later native obligation | Ordinary cue can start Flirt and match an original follow-through to the cue author. A Pilot assigned a non-intimate follow-through confirmation can answer its own native decision. Ordinary target Flirt and intimate branches still need their own routing. |
+| `receive_orders`, `disobey_orders` | Issued order, exact recipient and refusal child | Bounded response/refusal to an already issued order when its issuer and exact text match the consented cue. |
+| `put_someone_beneath_you`, `dive_deep` | Scene forms and exact original rulings and continuations | Ordinary scene cue and supported actor forms. Beneath binds the original eligible cue author. Separate rulings and remaining required/nested forms stay in their owned controls. |
+| `defeat`, `reject_tag` | Native assignment and continuations | Bounded scene routing when exactly one eligible assignment is present. Later specialty and consent work remains assigned. |
+| `go_off_duty`, `void_observation` | Period-specific starter and owned work | Ordinary background cue and supported activity, attendance, and recovery choices. The original period owns each continuation. |
+| `all_out_assault`, `go_for_the_core` | Battlefield declaration, independent confirmation, turn and reach checks | Explicit Battlefield cue, current turn and confirmed declaration. The worker supports bounded owned damage choices. |
+| `mockingbird_person` | Scene conversation trigger, saved-source roll, capabilities, counterpart Tag, group agreement, and departure | Ordinary cue can file a source for the exact eligible cue author, roll that saved source at zero Heat, and answer the Pilot's capabilities. An assigned AI interlocutor can author its own missing-capability Tag. Group agreement and departure stay in the existing owned controls. |
+| `old_dog_new_pups`, `snoop` | Native scene forms exist. Oldgen needs original advice and individual admission. Snoop needs rule admission, an actual paid Requisition and eligible property. | Reviewed Activity handoff only when admitted. Background starter and private follow-up routing remain open. |
+| `brutalize`, `dose_up`, `easy_target`, `unassuming_doll`, `am_scrutinized`, `am_just_code`, `bonded_side` | Original scene specialist forms and source/decision owners | Reviewed native handoff. Background starter and specialist follow-ups remain open. |
+| `living_battery`, `pandora_birth`, `consume_eat`, `consume_feral`, `consume_partake`, `prince_performer`, `nanobot_injection`, `doctor_support`, `enforcement_initiative`, `wyvern_explore`, `wyvern_rouse`, `wyvern_wraith`, `wyvern_protector`, `changeling_blank_slate`, `changeling_body_of_clay`, `ankou_processor`, `red_queen_consult`, `red_queen_panopticon`, `red_queen_memory`, `red_queen_transfer` | Battlefield Frame form, specialist scene form, or owned continuation according to the native source. Requisitions, range, prior work and actual authorization can gate each form. | Reviewed native handoff or owned Activity controls. Autonomous Frame starter and specialist follow-up routing remain open. |
+| `mockingbird_sex`, `alpha_sex`, `princess_sex`, `stim_sex`, `oldgen_sex`, `casualty_sex`, `vatgrown_sex`, `newgirl_sex`, `bonded_sex` | Separate consent and individual registry gates | Private sources remain facilitator and owner work. |
+
+The [existing source matrix](AI-PLAY-PARITY.md) records learned riders, contextual
+actions, and individual continuation evidence. Handler, Harpy, and Gorgon control
+routes have separate owners and are outside this Pilot verification.
+
+## Mockingbird admission
+
+The canonical rule `girl.mockingbird.bad-at-being-a-person` is implemented in
+subset form and awaits independent review. Previously the Activity projected it
+from the sheet but its preview, trigger filing, and roll required independent
+registry verification. Those operations now recognize an explicit, digest-bound
+`activity_specialist_rules` grant for a canonical Pilot. The omitted default is
+still empty. The real registry and existing campaign settings are unchanged.
+Fixture policy opts in to this one Pilot rule. Alternate-body and private-Play
+admission retain their existing independent gates.
+
+The reviewed suggestion and the Activity popup use the same native option ID.
+The background start requires the cue author's exact actor token to occur in the
+native counterpart list. It saves the native trigger and its worker receipt
+atomically, then starts only that trigger in the original scene. The native roll
+and choices use distinct durable keys. An interlocutor assignment checks the
+original scene lock, queued native choice owner and exact giver actor.
+
+## Focused verification
+
+Run from the repository root with the locked development environment.
+
+```sh
+.venv/bin/python -m pytest -q \
+  harpy-activity-lab/test_background_pilots.py \
+  harpy-activity-lab/test_activity_pilot_continuations.py \
+  harpy-activity-lab/test_scene_popup_plays.py \
+  harpy-activity-lab/test_play_catalog.py \
+  tests/rules/test_mockingbird_person.py \
+  tests/rules/test_activity_integration.py \
+  -k 'mockingbird or parity_checklist or specialist_scope or background_full_post or original_flirt_followthrough or battlefield_cue_waits or scene_followthrough'
+```
+
+Result: 24 passed, 99 deselected. Signed-in localhost tests exercised the Activity
+post, native scene start and response endpoints. They checked the exact counterpart,
+forged target denial, idempotent post and response replay, both Pilot roles,
+saved authorship, one roll per conversation, and no added roll for Flirt
+follow-through. The Battlefield fixture covered its explicit cue and original
+declaration review. Popup and rule tests covered unapproved, low, and high
+Mockingbird paths, distinct owners, and original departure rights. The synthetic
+model fixture returned fixed choices. Browser rendering and live operation
+require separate verification.
