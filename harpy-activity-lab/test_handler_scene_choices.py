@@ -172,25 +172,43 @@ def test_bound_handler_owns_scene_choices(tmp_path):
             book = current(handler)["handler_playbook"]
             start = {
                 "revision": book["revision"],
-                "targets": [book["targets"][0]["ref"]],
+                "targets": [
+                    row["ref"]
+                    for row in book["targets"]
+                    if row["ref"]["entity"] == CONFIG.invited_user_id
+                ],
+                "play": move,
+                "room": "relay",
             }
-            saved = setup_action(config, handler, "handler-play-start", start)
+            path = "/api/player-setup/handler-play-start"
+            saved = request(config, path, handler, start, key="native-start-" + move)
+            assert request(config, path, handler, start, key="native-start-" + move) == saved
             (task,) = current(handler)["handler_playbook"]["tasks"]
             assert task["id"] == saved["id"]
-            receipt = setup_action(
+            assert [row["id"] for row in task["plays"]] == [move]
+            data = effect | {
+                "id": task["id"],
+                "revision": task["revision"],
+                "play": move,
+                "account": detail,
+                "detail": detail,
+                "stakes": stakes,
+            }
+            path = "/api/player-setup/handler-play-submit"
+            request(
                 config,
+                path,
                 handler,
-                "handler-play-submit",
-                effect
-                | {
-                    "id": task["id"],
-                    "revision": task["revision"],
-                    "play": move,
-                    "detail": detail,
-                    "stakes": stakes,
-                },
+                data | {"play": "brief", "detail": "", "stakes": ""},
+                HTTPStatus.CONFLICT,
             )
+            receipt = request(config, path, handler, data, key="native-effect-" + move)
             assert receipt["state"] == "complete"
+            assert request(config, path, handler, data, key="native-effect-" + move) == receipt
+            assert [row["id"] for row in current(first)["handler_notices"]].count(task["id"]) == 1
+            assert task["id"] not in [
+                row["id"] for row in current(second).get("handler_notices", [])
+            ]
 
         def pilot_keep():
             keep = current(first)["active_scene"]["keep"]

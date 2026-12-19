@@ -1462,6 +1462,7 @@ class HandlerPlayService:
         dress_scene: int | None = None,
         advice_scene: int | None = None,
         ordinary_scene: int | None = None,
+        ordinary_play: Play | None = None,
     ) -> dict[str, Any]:
         offer_scope = director_brief or director_offer
 
@@ -1471,6 +1472,10 @@ class HandlerPlayService:
             self.game.unpaused(c)
 
         def operation(c: Connection) -> dict[str, Any]:
+            if ordinary_play is not None and (
+                ordinary_scene is None or ordinary_play not in dict(BASIC)
+            ):
+                raise WorkflowError("Use a basic Handler Play in the original scene.")
             if (
                 sum(
                     x is not None
@@ -1545,7 +1550,7 @@ class HandlerPlayService:
                     },
                     scope=scope,
                     brief_account=director_brief[1] if director_brief else None,
-                    offered_play=director_offer[1] if director_offer else None,
+                    offered_play=director_offer[1] if director_offer else ordinary_play,
                 )
             )
             self.game.event(
@@ -1571,6 +1576,7 @@ class HandlerPlayService:
                 **({"dress_scene": dress_scene} if dress_scene is not None else {}),
                 **({"advice_scene": advice_scene} if advice_scene is not None else {}),
                 **({"ordinary_scene": ordinary_scene} if ordinary_scene is not None else {}),
+                **({"ordinary_play": ordinary_play} if ordinary_play is not None else {}),
             ),
             operation,
             auto_audit=False,
@@ -1892,6 +1898,8 @@ class HandlerPlayService:
             state, grant = _source(c, self.game, identity)
             if grant.chooser_controller != viewer.user_id:
                 raise WorkflowError("Only the original human chooser may make this Handler Play.")
+            if grant.scope.scene_id is not None:
+                self.game.scene_unpaused(c, grant.scope.scene_id)
             _authority(c, self.game, state, grant)
 
         def operation(c: Connection) -> dict[str, Any]:
