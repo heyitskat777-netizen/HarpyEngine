@@ -35,6 +35,7 @@ const rosterBattlefieldCheck = process.argv.includes("--private-battlefield-chec
 const campaignSwitchCheck = process.argv.includes("--campaign-switch-check");
 const campaignDmCheck = process.argv.includes("--campaign-dm-check");
 const handlerPlaysCheck = process.argv.includes("--handler-plays-check");
+const handlerPlayFilingCheck = process.argv.includes("--handler-play-filing-check");
 const missionDeskCheck = process.argv.includes("--mission-desk-check");
 const sceneOrdersCheck = process.argv.includes("--scene-orders-check");
 const directorTrialCheck = process.argv.includes("--director-trial-check");
@@ -48,7 +49,7 @@ const p2Facility = process.argv.includes("--outpost") ? "outpost" : "hangar";
 const directorDiscordCheck = archiveCheck || intelCheck || sceneArtworkCheck || p2BattlefieldCheck || playParityCheck || rehearsalCheck || process.argv.includes("--director-discord-check");
 const enrollmentDraftCheck = process.argv.includes("--enrollment-draft-check");
 const textDraftCheck = process.argv.includes("--text-draft-check");
-const boundRosterCheck = enrollmentDraftCheck || sceneOrdersCheck || missionDeskCheck || rosterBattlefieldCheck || campaignSwitchCheck || campaignDmCheck || handlerPlaysCheck || dmDeliveryCheck || campaignSetupMobileCheck || process.argv.includes("--bound-roster-check");
+const boundRosterCheck = enrollmentDraftCheck || sceneOrdersCheck || missionDeskCheck || rosterBattlefieldCheck || campaignSwitchCheck || campaignDmCheck || handlerPlaysCheck || handlerPlayFilingCheck || dmDeliveryCheck || campaignSetupMobileCheck || process.argv.includes("--bound-roster-check");
 const discordOffline = directorDiscordCheck || dmOffline || boundRosterCheck || pilotAssetsCheck || responsiveHudCheck || inboxFoldersCheck || textDraftCheck || process.argv.includes("--discord-offline");
 const chromePath = process.argv.slice(2).find(argument => !argument.startsWith("--"));
 const tacticalTier = process.argv.slice(2).find(argument => argument.startsWith("--tactical-tier="))?.split("=")[1];
@@ -1704,6 +1705,59 @@ async function verifyMissionDesk(browser, server) {
   return label;
 }
 
+async function verifyHandlerPlayFiling(browser, server, handler, target, loadSetup, postSetup) {
+  const subject = await openPilot(browser, server, "invited");
+  const peer = await openPilot(browser, server, "other");
+  const book = handler.view.locator("#handler-playbook");
+  const dialog = handler.view.locator("#handler-plays-dialog");
+  const synchronize = handler.page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/player-setup" && response.request().method() === "GET");
+  await handler.view.getByRole("button", {name:"Synchronize terminal", exact:true}).click();
+  assert.equal((await synchronize).status(), 200);
+  await handler.view.getByRole("button", {name:"Open Handler Plays", exact:true}).click();
+  await book.getByLabel(target, {exact:true}).check();
+  await dialog.getByRole("button", {name:"Start Handler Play", exact:true}).click();
+  await book.getByLabel("Handler Play", {exact:true}).selectOption("escalate");
+  const [task] = (await loadSetup(handler)).handler_playbook.tasks;
+  const data = {
+    id:task.id, revision:task.revision, play:"escalate",
+    account:"The emergency grid has started to fail.",
+    detail:"The eastern gate closes at the next warning.",
+    stakes:"The repair crew loses its inspection window.", fields:{},
+  };
+  assert.equal((await postSetup(subject, "handler-play-submit", data)).status, 403);
+  await book.getByLabel("Information or consequence to communicate", {exact:true}).fill(data.account);
+  await book.getByLabel("What changes?", {exact:true}).fill(data.detail);
+  await book.getByLabel("What is at stake?", {exact:true}).fill(data.stakes);
+
+  const submitted = handler.page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/player-setup/handler-play-submit");
+  await dialog.getByRole("button", {name:"File effect", exact:true}).click();
+  const response = await submitted;
+  assert.equal(response.status(), 200);
+  assert.equal((await response.json()).state, "complete");
+  const post = response.request();
+  assert.deepEqual(post.postDataJSON(), data);
+  const replay = await fetch(server.origin + "/api/player-setup/handler-play-submit", {
+    method:"POST", body:post.postData(),
+    headers:{Authorization:`Bearer ${handler.session}`, Origin:server.discord_activity_origin,
+      "Content-Type":"application/json", "Idempotency-Key":await post.headerValue("idempotency-key")},
+  });
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), await response.json());
+  await handler.view.locator("#handler-play-feedback").getByText("Effect filed.", {exact:true}).waitFor();
+
+  const readback = async pilot => (await loadSetup(pilot)).handler_notices.filter(item => item.id === task.id);
+  const notices = await readback(subject);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].detail, data.detail);
+  assert.deepEqual(await readback(peer), []);
+  await subject.page.context().close();
+  assert.deepEqual(await readback(await openPilot(browser, server, "invited")), notices);
+  assert.deepEqual((await loadSetup(handler)).handler_playbook.tasks, []);
+  console.log("Synthetic signed Chromium filed one native Handler escalation and checked ownership, audience, replay, and rejoin.");
+}
+
 async function verifyBoundRoster(browser, server, owner, other, loadSetup, postSetup, campaignInfo) {
   const handler = await openPilot(browser, server, "handler", false, campaignInfo?.id);
   const handlerBook = handler.view.locator("#handler-playbook");
@@ -1842,6 +1896,10 @@ async function verifyBoundRoster(browser, server, owner, other, loadSetup, postS
     await connection.view.locator("#pilot").filter({hasText:new RegExp("^" + callsign + " \\| ")}).waitFor();
   }
   await Promise.all(pilots.map(({connection}) => connection.page.context().close()));
+
+  if (handlerPlayFilingCheck) {
+    return verifyHandlerPlayFiling(browser, server, handler, pilots[0].callsign, loadSetup, postSetup);
+  }
 
   for (const {role, callsign, frame, description, portrait} of pilots) {
     const rival = pilots.find(pilot => pilot.role !== role);
