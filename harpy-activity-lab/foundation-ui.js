@@ -1609,7 +1609,8 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     if (!reply) return;
     const feedback = element("p", undefined, "terminal-feedback");
     feedback.setAttribute("role", "status");
-    const control = button(reply.consent ? "Withdraw AI Handler consent" : "Allow AI Handler reply in this scene", async () => {
+    const allow = reply.brief ? "Allow this shared Brief" : "Allow AI Handler reply in this scene";
+    const control = button(reply.consent ? "Withdraw AI Handler consent" : allow, async () => {
       if (!viewingScene(roomId) || !control.isConnected || control.disabled) return;
       const change = {roomId, workspace};
       sharedHandlerChange = change;
@@ -1618,7 +1619,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       const current = () => viewingScene(roomId) && workspace === change.workspace;
       let errorMessage;
       try {
-        await roleActions.consentToSharedHandler(roomId, reply.scope, !reply.consent);
+        await roleActions.consentToSharedHandler(roomId, reply.scope, !reply.consent, reply.brief);
       } catch (error) {
         errorMessage = error.message;
       }
@@ -1633,8 +1634,10 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
         if (current()) clearHandlerReply();
       }
     });
-    handlerReplyPanel.append(element("h3", "Shared AI Handler reply"));
-    if (!reply.line) handlerReplyPanel.append(element("p", "Everyone in this scene must consent before the AI Handler can use the opening and reply here."));
+    handlerReplyPanel.append(element("h3", reply.brief ? "Shared Brief" : "Shared AI Handler reply"));
+    if (!reply.line) handlerReplyPanel.append(element("p", reply.brief
+      ? "Each Pilot addressed by the opening must consent before the Handler can file it as a Brief."
+      : "Everyone in this scene must consent before the AI Handler can use the opening and reply here."));
     handlerReplyPanel.append(control, feedback);
     if (reply.line) {
       const record = element("div", undefined, "dialogue-entry");

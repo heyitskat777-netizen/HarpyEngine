@@ -77,6 +77,12 @@ class OpeningReplyPrompt:
 
 
 @dataclass(frozen=True)
+class SharedBriefPrompt(OpeningReplyPrompt):
+    revision: int = 0
+    choices: tuple[str, ...] = ("BRIEF", "WAIT")
+
+
+@dataclass(frozen=True)
 class EscalationPrompt(OrdinaryReplyPrompt):
     choices: tuple[str, ...] = ("ESCALATE", "WAIT")
 
@@ -90,7 +96,7 @@ class EscalationChoice(Contract):
 
 @dataclass(frozen=True)
 class HandlerChoice:
-    choice: Literal["SAY", "WAIT"]
+    choice: Literal["SAY", "BRIEF", "WAIT"]
     line: str = ""
 
 

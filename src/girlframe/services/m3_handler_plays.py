@@ -1260,6 +1260,9 @@ def finish_callback(
         complete_handler_play(game, c, grant, event, viewer, key)
 
 
+MANAGED_SHARED_BRIEF = "activity-shared-brief:"
+
+
 class HandlerPlayService:
     def __init__(self, store: OnboardingStore):
         from girlframe.services.m2_game import GameService
@@ -1285,6 +1288,7 @@ class HandlerPlayService:
     def _notices(self, c: Connection, viewer: GuildViewer) -> list[dict[str, Any]]:
         self.game.authorize(c, viewer, game=False)
         state = load_state(c, self.store.campaign_id)
+        shared = self._shared_brief_events(c)
         return [
             dict(
                 id=x.id,
@@ -1294,6 +1298,7 @@ class HandlerPlayService:
             )
             for x in reversed(state.handler_plays)
             if x.effect_event
+            and x.effect_event not in shared
             and (
                 (x.selected == "tracker_voyeur" and viewer.user_id == x.chooser_controller)
                 or (
@@ -1302,6 +1307,17 @@ class HandlerPlayService:
                 )
             )
         ][:25]
+
+    def _shared_brief_events(self, c: Connection) -> set[str]:
+        return set(
+            c.scalars(
+                sa.select(t.events.c.id).where(
+                    t.events.c.campaign_id == self.store.campaign_id,
+                    t.events.c.kind == "m3.handler_play_applied",
+                    t.events.c.command_key.startswith(MANAGED_SHARED_BRIEF),
+                )
+            )
+        )
 
     def notice(self, viewer: GuildViewer, identity: str) -> dict[str, Any]:
         with self.store.engine.connect() as c:
@@ -1316,6 +1332,8 @@ class HandlerPlayService:
                 )
             if grant.effect is None or grant.effect_event is None:
                 raise WorkflowError("The owner has not committed this actual Handler Play yet.")
+            if grant.effect_event in self._shared_brief_events(c):
+                raise WorkflowError("Read the shared briefing in its original Activity scene.")
             effect = grant.effect
             if grant.selected == "tracker_voyeur" and viewer.user_id != grant.chooser_controller:
                 raise WorkflowError("This observed knowledge belongs only to its original Handler")

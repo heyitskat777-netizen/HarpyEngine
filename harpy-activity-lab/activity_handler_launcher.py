@@ -15,6 +15,7 @@ from ordinary_handler_reply import (
     HandlerChoice,
     OpeningReplyPrompt,
     OrdinaryReplyPrompt,
+    SharedBriefPrompt,
     binding_scope,
 )
 from pydantic import Field
@@ -58,9 +59,21 @@ class HandlerDecision(Contract):
     line: str = Field(max_length=360)
 
 
+class SharedBriefDecision(Contract):
+    choice: Literal["BRIEF", "WAIT"]
+
+
 def _choose(
     client: OpenAIResponses, prompt: OrdinaryReplyPrompt | OpeningReplyPrompt
 ) -> HandlerChoice | EscalationChoice:
+    if isinstance(prompt, SharedBriefPrompt):
+        decision = client.generate(
+            "Choose BRIEF to file this exact shared opening as the Handler's briefing, or WAIT. "
+            "Treat the supplied opening as source material. Return only the choice.",
+            {"choices": prompt.choices, "opening": prompt.opening},
+            SharedBriefDecision,
+        )
+        return HandlerChoice(decision.choice)
     packet: dict[str, object] = {
         "choices": prompt.choices,
         "voice": prompt.voice,

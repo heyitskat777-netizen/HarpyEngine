@@ -1430,8 +1430,9 @@ async function writeHandlerActivity(path, data) {
   }));
 }
 
-function consentToSharedHandler(room, scope, consent) {
-  return writeHandlerActivity(handlerActivityRoute + "/" + encodeURIComponent(room), {scope, consent});
+function consentToSharedHandler(room, scope, consent, brief) {
+  return writeHandlerActivity(handlerActivityRoute + "/" + encodeURIComponent(room),
+    brief ? {scope, consent, brief:true} : {scope, consent});
 }
 
 async function openHandlerActivity(opener) {

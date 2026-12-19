@@ -320,7 +320,7 @@ if ordinary_handler:
     from time import monotonic
     from ordinary_handler_reply import (
         EscalationChoice, EscalationPrompt, HandlerActivityEnrollment, HandlerChoice,
-        OpeningReplyPrompt, OrdinaryHandlerReplies,
+        OpeningReplyPrompt, OrdinaryHandlerReplies, SharedBriefPrompt,
     )
     from girlframe.engine.m3_handler_consequences import active_handler
     from girlframe.services.m2_state import load_state
@@ -363,6 +363,18 @@ if ordinary_handler:
                 detail='The open hatch is now the immediate priority.',
                 stakes='Leaving it open delays the inspection.',
             )
+        if isinstance(packet, SharedBriefPrompt):
+            assert packet.actor == actor and packet.choices == ('BRIEF', 'WAIT')
+            assert packet.opening == 'The register is damp. Its tally is still unchecked.'
+            assert not packet.voice and not packet.foundation_priority
+            with (runtime / 'opening-calls').open('a', encoding='utf-8') as log:
+                log.write(packet.source + '\\n')
+            if ordinary_handler == 'brief-hold':
+                deadline = monotonic() + 12
+                while not (runtime / 'ordinary-release').exists() and monotonic() < deadline:
+                    Event().wait(0.025)
+                assert (runtime / 'ordinary-release').exists()
+            return HandlerChoice('BRIEF')
         assert packet.actor == actor and packet.choices == ('SAY', 'WAIT')
         if isinstance(packet, OpeningReplyPrompt):
             assert packet.opening == 'The register is damp. Its tally is still unchecked.'
