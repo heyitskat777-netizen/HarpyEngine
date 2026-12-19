@@ -53,6 +53,36 @@ checks, and selected end-to-end chains. The alternate and native suites
 complement those checks. Branches exercised only by native tests still need
 a signed-in Discord acceptance pass.
 
+### Harpy and Gorgon records in Specialist work
+
+The Harpy is an external Pilot with its own resources. The Handler can invite
+a controller who can decline or select three distinct Girl Assets from ten
+and four distinct Frame Assets from thirteen. The controller files the
+current physical facts for separate GM review. The sheet shows the loadout
+while waiting, then shows reviewed state and any destroyed Assets. A Gorgon
+contest that destroys the last Frame weapon retains the parent attack for
+Defeat. Standalone Defeat checks the selected scene for a pending Play and
+preserves the campaign's known-roll recovery check.
+
+The six Gorgon Classes and eight Types use the existing
+[roster](../src/girlframe/engine/m3_gorgon_catalog.py). A Leviathan can
+raise two layers from its open scene. The sheet tracks those layers and
+the Sentinel shell. The facilitator can confirm the recorded weakness
+only once the Core's protection permits exposure.
+
+The policy accepts individual implemented candidates under
+`activity_specialist_rules`, with an empty default. Each still requires
+the matching registry digest, scoped approval, subsystems and rulings.
+The two Leviathan influence options use separate rule checks. No campaign
+settings or independent review statuses changed.
+
+Run the synthetic Activity cases from the repository root with the project
+environment active.
+
+```sh
+PYTHONPATH=src:tests:tests/rules:harpy-activity-lab python -m pytest -q harpy-activity-lab/test_alternate_resources.py
+```
+
 ### Remaining engine work
 
 | Case | Required engine change |
@@ -62,7 +92,6 @@ a signed-in Discord acceptance pass.
 | Earned Scrutinized on a different Girl sheet | Admit a valid learned or grafted source while retaining the actual user, target and private record authority. |
 | Earned Just Code on a different Girl sheet | Define what a learned operator can do with an actual circuit and Discovery without granting an AM body or copying its runtime. |
 | Masked Harpy Disobey Orders | Keep the actual Harpy body, active Human Mask and source Order in the same native continuation, including the original issuer and the Harpy controller. |
-| Standalone Harpy Defeat while another scene has a pending Play | Scope the Defeat lock to its selected scene. The native standalone branch currently checks for pending actions across the campaign. |
 | Independent NPC Flirt | Add native initiation for an eligible NPC, original target and owned choice sequence. Existing Girl-initiated NPC Flirt and NPC follow-through have their own engine paths. |
 | Ordinary Harpy private invitation | Add durable proof of the initiating Flirt to the ordinary Harpy invitation. The verified Kiss Me, Darling route already supports this provenance. |
 | Rules still marked subset or pending independent review | Complete the missing variants and independent rule review in the registry for each affected Girl, Handler, Harpy, and Gorgon Class or Type, while preserving campaign approval, consent and human adjudication. See the [Play parity checklist](../harpy-activity-lab/AI-PLAY-PARITY.md#source-and-engine-limitations). |
