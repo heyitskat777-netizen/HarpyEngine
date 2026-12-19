@@ -1,5 +1,6 @@
 """Private, source-owned Harpy intimacy and a genuine opportunity to escape."""
 
+import json
 from collections.abc import Callable
 from typing import Any, Literal
 from uuid import uuid4
@@ -34,6 +35,10 @@ RULE = "harpy.harpy.sex-play"
 KIND = "harpy_intimacy"
 
 
+class UnverifiedFlirt(WorkflowError):
+    """Only an exit from the private decision remains available."""
+
+
 class Encounter(Model):
     id: str
     scene: str
@@ -57,6 +62,8 @@ class Encounter(Model):
     rebirth_event: str | None = None
     work: str | None = None
     kiss: str | None = None
+    # The initiating Play is separate from the recipient's optional escape action.
+    flirt: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def records(state: GameState) -> tuple[Encounter, ...]:
@@ -119,11 +126,92 @@ class HarpyIntimacyService:
                 people[target.ref.token] = target
         return cast, source, current, people
 
+    def _flirts(
+        self,
+        c: Connection,
+        cast: SceneCast,
+        source: ActorView,
+        people: dict[str, ActorView],
+        *,
+        identity: str | None = None,
+    ) -> dict[str, tuple[str, str]]:
+        """Only the Harpy's completed, receipted Flirt against this actual cast member."""
+        actions, receipts = t.m2["m2_actions"], t.m2["m2_receipts"]
+        query = (
+            sa.select(actions.c.id, actions.c.body_json, receipts.c.id, receipts.c.body_json)
+            .join(
+                receipts,
+                sa.and_(
+                    receipts.c.campaign_id == actions.c.campaign_id,
+                    receipts.c.action_id == actions.c.id,
+                ),
+            )
+            .where(
+                actions.c.campaign_id == self.store.campaign_id,
+                actions.c.scene_id == cast.id,
+                actions.c.channel_id == str(cast.channel),
+                actions.c.actor_id == str(source.controller),
+                actions.c.state == "complete",
+                sa.func.json_extract(actions.c.body_json, "$.play") == "flirt",
+            )
+        )
+        if identity is not None:
+            query = query.where(actions.c.id == identity)
+        choices = {}
+        actor = source.ref.model_dump(mode="json")
+        for action, body, receipt_id, raw in c.execute(query):
+            data, receipt = json.loads(body), json.loads(raw)
+            meta = data.get("harpy_flirt") or {}
+            prepared = data.get("prepared") or {}
+            target = meta.get("target")
+            girl = next(
+                (x for x in people.values() if x.ref.model_dump(mode="json") == target), None
+            )
+            if (
+                girl is None
+                or (data.get("actor_basic") or {}).get("ref") != actor
+                or meta.get("actor") != actor
+                or meta.get("actor_controller") != source.controller
+                or meta.get("target_controller") != girl.controller
+                or (meta.get("cast") or {}).get("id") != cast.id
+                or prepared.get("play") != "flirt"
+                or prepared.get("target_actor") != target
+                or not isinstance(receipt, dict)
+                or not receipt.get("rolled_utc")
+                or receipt.get("id") != receipt_id
+                or receipt.get("action_id") != action
+                or receipt != data.get("receipt")
+            ):
+                continue
+            choices[action] = (girl.ref.token, f"{girl.label} · {receipt['rolled_utc']}")
+        return choices
+
+    def flirt_menu(self, viewer: GuildViewer, channel: int, actor: ActorRef) -> dict[str, Any]:
+        with self.store.engine.connect() as c:
+            self._gate(c, viewer)
+            state = load_state(c, self.store.campaign_id)
+            cast, source, _, people = self._where(c, state, channel, actor)
+            if source.controller != viewer.user_id:
+                raise WorkflowError("Only the original Harpy controller can choose a Flirt.")
+            prior = records(state)
+            used = {x.flirt for x in prior}
+            pending = {x.girl.token for x in prior if x.harpy == actor and x.phase != "complete"}
+            return dict(
+                revision=state.revision,
+                actions={
+                    key: option
+                    for key, option in self._flirts(c, cast, source, people).items()
+                    if key not in used and option[0] not in pending
+                },
+            )
+
     def _source(
         self,
         c: Connection,
         state: GameState,
         case: Encounter,
+        *,
+        exiting: bool = False,
     ) -> tuple[SceneCast, ActorView]:
         cast, source, actual, people = self._where(c, state, case.channel, case.harpy)
         girl = people.get(case.girl.token)
@@ -139,6 +227,45 @@ class HarpyIntimacyService:
             from girlframe.services.m3_harpy_kiss import prove_encounter
 
             prove_encounter(self.game, c, state, case)
+        elif not exiting:
+            history = t.m2["m2_state_history"]
+            original = c.scalar(
+                sa.select(history.c.body_json)
+                .join(t.events, t.events.c.id == history.c.event_id)
+                .where(
+                    history.c.campaign_id == self.store.campaign_id,
+                    history.c.event_id == case.id,
+                    t.events.c.campaign_id == self.store.campaign_id,
+                    t.events.c.kind == "m3.harpy_intimacy_offered",
+                    t.events.c.actor_id == str(case.controller),
+                )
+            )
+            if (
+                not original
+                or (
+                    case.flirt is not None
+                    and not self._flirts(
+                        c, cast, source, {girl.ref.token: girl}, identity=case.flirt
+                    )
+                )
+                or not any(
+                    x.id == case.id
+                    and x.kiss is None
+                    and x.flirt == case.flirt
+                    and x.harpy == case.harpy
+                    and x.girl == case.girl
+                    and x.scene == case.scene
+                    and x.channel == case.channel
+                    and x.frame == case.frame
+                    and x.bond == case.bond
+                    and x.controller == case.controller
+                    and x.owner == case.owner
+                    and x.gm == case.gm
+                    and x.appointment == case.appointment
+                    for x in records(GameState.model_validate_json(original))
+                )
+            ):
+                raise UnverifiedFlirt("Recover the original invitation and its completed Flirt.")
         return cast, girl
 
     def _write(
@@ -205,6 +332,8 @@ class HarpyIntimacyService:
         actor: ActorRef,
         revision: int,
         target: str,
+        *,
+        flirt: str | None = None,
     ) -> dict[str, Any]:
         def operation(c: Connection) -> dict[str, Any]:
             self.game.unpaused(c)
@@ -222,8 +351,14 @@ class HarpyIntimacyService:
                 )
             ):
                 raise WorkflowError("Choose the actual original counterpart in the current scene")
+            if flirt is not None and (
+                any(x.flirt == flirt for x in records(state))
+                or not self._flirts(c, cast, source, {target: girl}, identity=flirt)
+            ):
+                raise WorkflowError("Choose an unused completed Flirt with this participant.")
             event = str(uuid4())
             case = Encounter(
+                flirt=flirt,
                 id=event,
                 scene=cast.id,
                 channel=channel,
@@ -246,6 +381,7 @@ class HarpyIntimacyService:
                 actor=actor.model_dump(mode="json"),
                 revision=revision,
                 target=target,
+                **({"flirt": flirt} if flirt is not None else {}),
             ),
             operation,
         )
@@ -288,10 +424,18 @@ class HarpyIntimacyService:
             self._gate(c, viewer)
             state = load_state(c, self.store.campaign_id)
             case, step = self._case(state, viewer, identity)
-            _, girl = self._source(c, state, case)
+            try:
+                _, girl = self._source(c, state, case)
+            except UnverifiedFlirt:
+                if step not in ("consent", "escape"):
+                    raise
+                return dict(
+                    revision=state.revision, step=step, channel=case.channel, exit_only=True
+                )
             return dict(
                 revision=state.revision,
                 step=step,
+                source_flirt=case.flirt is not None and case.kiss is None,
                 channel=case.channel,
                 assets=_void_choices(state, girl) if step == "void" else {},
             )
@@ -313,7 +457,12 @@ class HarpyIntimacyService:
             require_scene_clear(self.game, c, case.channel)
             if state.revision != revision or step != expected:
                 raise WorkflowError("STALE_HARPY_CHOICE: reopen the original private decision")
-            _, girl = self._source(c, state, case)
+            _, girl = self._source(
+                c,
+                state,
+                case,
+                exiting=(step, choice) in (("consent", "decline"), ("escape", "withdraw")),
+            )
             event = str(uuid4())
             if step == "consent" and choice in ("accept", "decline"):
                 case = case.model_copy(

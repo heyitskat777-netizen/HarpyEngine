@@ -1,4 +1,30 @@
 # M3 acceptance — scoped, implementation not yet certified
+## Ordinary Harpy invitation evidence
+
+The owner can select a completed Harpy-to-Girl Flirt from the same scene
+in Specialist work when the private rule is approved. The invitation keeps
+its original action separate from any escape roll. The engine compares the
+invitation with its original event snapshot and its Flirt with the stored
+receipt. A participant may still decline or withdraw after a receipt mismatch.
+The prior Discord invitation without a Flirt remains available under its
+existing gate. Activity permits only Decline for such an invitation.
+
+The Flirt prerequisite is specific to Activity. The printed Harpy rule on
+p. 178 does not prescribe that prerequisite for all native play. No rule
+approval, initial settings or AI permissions changed. See the
+[Order authority decision](M5_ALTERNATE_ACTOR_PLAYS.md#human-mask-and-order-authority).
+
+With the project environment active, the following synthetic run passed
+26 tests. Ruff and formatting passed on four Python files and mypy passed
+on both native modules. No live Discord or independent review was performed.
+
+```sh
+PYTHONPATH=src:tests:tests/rules:harpy-activity-lab python -m pytest -q --tb=short \
+  harpy-activity-lab/test_harpy_invitation.py harpy-activity-lab/test_specialist_work.py \
+  tests/rules/test_harpy_intimacy.py tests/rules/test_harpy_kiss.py \
+  tests/rules/test_harpy_flirt.py \
+  tests/rules/test_harpy_advancements.py::test_human_mask_uses_ordinary_keep_traits_and_its_original_extra
+```
 
 ## Keep Your Head in both workspaces — 2026-11-30
 
