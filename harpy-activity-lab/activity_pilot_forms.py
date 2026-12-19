@@ -2,6 +2,8 @@
 
 from defeat_play import defeat_choice
 from dive_play import dive_choice
+from mockingbird_play import PERSON, person_choice
+from scene_plays import FOLLOW_THROUGH
 
 from girlframe.discord_adapter.m2_ui import answer_values, choice_fields
 from girlframe.services.native_form_fields import Field, selected_fields
@@ -18,12 +20,17 @@ OWNED_FORMS = {
     "dive_effect": "dive_deep",
     "dive_table_answer": "dive_deep",
     "defeat_select": "defeat",
+    "mockingbird_person_capabilities": PERSON,
+    "mockingbird_person_tag": PERSON,
+    "followthrough_confirm": FOLLOW_THROUGH,
 }
 ACTIVITY_FORMS = {
     "dive_select": lambda decision: dive_choice(decision).get("fields", ()),
     "dive_effect": lambda decision: dive_choice(decision).get("fields", ()),
     "dive_table_answer": lambda decision: dive_choice(decision).get("fields", ()),
     "defeat_select": lambda decision: defeat_choice(decision)["schema"],
+    "mockingbird_person_capabilities": lambda decision: person_choice(decision)["fields"],
+    "mockingbird_person_tag": lambda decision: person_choice(decision)["fields"],
 }
 
 
@@ -71,7 +78,7 @@ def owned_form(game, viewer, card, play):
         # Leave consent, personal identity changes and variant-only powers to their owners.
         if kind == "actor_disobey" and key in ("denied", "member"):
             continue
-        if (key == "flag" and kind != "actor_disobey") or (
+        if (key == "flag" and kind not in ("actor_disobey", "followthrough_confirm")) or (
             key == "denied" and kind == "actor_flirt"
         ):
             if field.required:
