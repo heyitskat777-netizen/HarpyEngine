@@ -78,13 +78,13 @@ class Approval(BaseModel):
     ]
     activity_specialist_rules: frozenset[
         Literal[
+            "girl.mockingbird.bad-at-being-a-person",
             "frame.changeling.blank-slate",
             "frame.changeling.psych-strings",
             "frame.changeling.body-of-clay",
             "frame.red-queen.queens-court",
             "frame.red-queen.memory-extraction",
             "frame.red-queen.am-transfer",
-            "girl.mockingbird.bad-at-being-a-person",
         ]
     ] = Field(default=frozenset(), exclude_if=lambda value: not value)
     native_risk_plays: frozenset[
