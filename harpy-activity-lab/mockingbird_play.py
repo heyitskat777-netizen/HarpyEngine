@@ -114,6 +114,10 @@ def start_person(game, viewer, key, channel, data, *, after_begin=None, after_pr
     target = data["target"]
     if isinstance(target, list) and target and all(isinstance(item, str) for item in target):
         projection = service.preview(viewer, channel, actor)
+        if PERSON not in projection["plays"]:
+            if projection["person_reason"]:
+                raise WorkflowError(projection["person_reason"])
+            raise ValueError("Choose a Play available to the selected Pilot.")
         targets = {
             row["token"]: ActorRef.model_validate(row["ref"]) for row in projection["targets"]
         }
