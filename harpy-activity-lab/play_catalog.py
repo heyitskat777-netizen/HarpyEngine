@@ -223,9 +223,13 @@ def character_traits(registry, sheet, state):
                 "peer": "Bonded Pilot's standard",
                 "handler": "Handler's standard",
             }
+            # Keep the profile and drawer in role order regardless of filing order.
+            standards = standard_labels(sheet)
             trait["selections"] = [
-                {"label": roles[entry["role"]], "text": entry["label"]}
-                for entry in standard_labels(sheet)
+                {"label": label, "text": entry["label"]}
+                for role, label in roles.items()
+                for entry in standards
+                if entry["role"] == role
             ]
         elif rule.id == MAXIMS_RULE:
             try:
