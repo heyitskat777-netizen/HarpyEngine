@@ -43,6 +43,7 @@ the Guard's pre-roll weapon assessment.
 | Family | Controls using the original engine records |
 | --- | --- |
 | Harpy advancements | Learn an eligible advancement. File a Song, Gaze, Identity edit, Vision, Mask, cockpit action or Only She Matters from the eligible Harpy's scene. Reopen the assigned response, cockpit reinstall or reconditioning. Kiss Me, Darling can proceed from the original completed Flirt, with separate facilitator review and participant consent. |
+| Ordinary Harpy private invitation | Under the existing private rule gate, the Harpy controller selects the original completed Flirt in Specialist work. The invited participant alone can accept or decline. A missing or mismatched receipt leaves only Decline or Withdraw available while a private decision is pending. |
 | Harpy Defeat and recovery | Resume the original Defeat and its Tag choices, physical facts, manual ruling and saved outcome. Reopen the assigned Frame consent, extraction or medical review, final comms, Voidspace passage, Rift, Invasion, and repossession stages. Each person files only their own part. |
 | Gorgon response and aftermath | File a combat counter against the original attacker and retain the assigned opening and reach review. Read and answer supported engine Class and Type decisions, Parasite Excision and Leviathan influence. The reviewed alternate scene still owns its separate Aggressive, Dormant, Sprite and Erratic controls. |
 | NPC source work | File the actual Guard counter, consent to NPC care, answer a source-assigned Flirt, and submit or judge its actual follow-through. |
@@ -64,13 +65,31 @@ a signed-in Discord acceptance pass.
 | Masked Harpy Disobey Orders | Keep the actual Harpy body, active Human Mask and source Order in the same native continuation, including the original issuer and the Harpy controller. |
 | Standalone Harpy Defeat while another scene has a pending Play | Scope the Defeat lock to its selected scene. The native standalone branch currently checks for pending actions across the campaign. |
 | Independent NPC Flirt | Add native initiation for an eligible NPC, original target and owned choice sequence. Existing Girl-initiated NPC Flirt and NPC follow-through have their own engine paths. |
-| Ordinary Harpy private invitation | Add durable proof of the initiating Flirt to the ordinary Harpy invitation. The verified Kiss Me, Darling route already supports this provenance. |
 | Rules still marked subset or pending independent review | Complete the missing variants and independent rule review in the registry for each affected Girl, Handler, Harpy, and Gorgon Class or Type, while preserving campaign approval, consent and human adjudication. See the [Play parity checklist](../harpy-activity-lab/AI-PLAY-PARITY.md#source-and-engine-limitations). |
 
 The remaining Activity checks concern less common follow-up branches and
 bringing reviewed alternate controls into the ordinary scene desk where
 they are still confined to P2. These checks are separate from the engine
 work above.
+
+### Human Mask and Order authority
+
+The official rules (printed pp. 20–21, 179 and 181) restore ordinary Girl
+Plays under Human Mask. Receive Orders depends on superior Status, and
+witnessed disobedience can cost Status. [The playtest plan](../docs/P1_PLAYER_TEST_PLAN.md)
+keeps actual Harpies outside the ordinary Pilot ranking. The
+[Mask](../src/girlframe/services/m3_harpy_mask.py) proves the appearance,
+controller, facilitator and scene. It supplies no rank. The
+[ordinary Order](../src/girlframe/services/m2_game.py) targets a Pilot account,
+while the [alternate Disobey branch](../src/girlframe/services/m3_actor_plays.py)
+requires a Compliance Virus parent whose [issuer](../src/girlframe/services/m3_virus_orders.py)
+explicitly exempts Harpies.
+
+The remaining ruling is how to determine a masked Harpy's relative Status for
+Order authority and witnessed demotion. Keep the facilitator referral until
+that is defined. Preserve the original Order, issuer, Mask approval, scene
+and actual Harpy controller together. The controller's separate Pilot rank
+cannot stand in for this ruling.
 
 ### Rehearsal
 
