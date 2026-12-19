@@ -28,6 +28,7 @@ from girlframe.services.m2_state import load_state
 from girlframe.services.m3_sentinel import require_communication
 from girlframe.services.onboarding import WorkflowError
 from girlframe.services.read_only_bot import GuildViewer
+from girlframe.services.scene_safety import EVENT as SCENE_SAFETY
 
 ALTERNATE_REFERRALS = {
     "npc": (
@@ -574,7 +575,19 @@ class DirectorInitiative:
             role["initiative"]["competing_priorities"] = candidate["competing"]
         if dialogue:
             role["question"] = selected["quote"]
-        revision = _digest((role, candidate["native_guard"]))
+        # A pause and resume can leave the cast, source and native work unchanged.
+        # Keep pre-Stop requests stale without exposing safety history in the role packet.
+        safety = c.scalar(
+            sa.select(sa.func.max(t.events.c.seq)).where(
+                t.events.c.campaign_id == self.store.campaign_id,
+                t.events.c.kind == SCENE_SAFETY,
+                sa.func.json_extract(t.events.c.payload_json, "$.scene") == scene,
+            )
+        )
+        guard = candidate["native_guard"]
+        if safety is not None:
+            guard = _digest((guard, safety))
+        revision = _digest((role, guard))
         return {
             "request_id": "reaction-initiative:" + _digest((option, revision)),
             "scene_id": scene,
