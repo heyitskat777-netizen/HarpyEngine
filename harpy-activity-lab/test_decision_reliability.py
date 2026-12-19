@@ -1,11 +1,14 @@
 """Exercise recovered decisions through the Activity's synthetic Discord API."""
 
 import json
+import os
 import sqlite3
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http import HTTPStatus
 from http.cookiejar import CookieJar
+from pathlib import Path
 from threading import Barrier
 from time import monotonic, sleep
 from urllib.error import HTTPError
@@ -14,12 +17,15 @@ from uuid import uuid4
 
 from campaign_inbox import InboxNotices
 from player_setup import OWNER_CREATION_FIELDS
+from rulebook_text import BOND_PROMPTS
 from test_bot_enrollment import selected
 from test_campaign_role_access import CONFIG, request, role_activity
 from test_handler_pilot_view import login
 
 PILOT = "666666666666666666"
 PRIVATE_BOND = "Synthetic countersignature context."
+NPC_NAME = "Workshop contact"
+NPC_FEELINGS = "I trust their judgment.\nI never borrow their tools."
 PRIVATE_OFFER = "Synthetic relay inventory"
 
 
@@ -42,7 +48,7 @@ def race(*operations):
         return list(pool.map(run, operations))
 
 
-def prepare_bond(host, first, second, query):
+def prepare_bond(host, first, second, query, *, npc_details=False):
     path = "/api/player-setup"
     for token, callsign in ((first, "RELAY ZERO"), (second, "RELAY ONE")):
         state = request(host, path + query, token)
@@ -57,6 +63,14 @@ def prepare_bond(host, first, second, query):
         )
     draft = selected("MOCKINGBIRD", "JANUS").model_dump(mode="json")
     for token in (first, second):
+        saved = (
+            draft
+            if not (npc_details and token == first)
+            else draft
+            | {
+                "npc_bonds": [{"slot": 0, "name": NPC_NAME, "feelings": NPC_FEELINGS}],
+            }
+        )
         state = request(host, path + query, token)
         request(
             host,
@@ -66,7 +80,7 @@ def prepare_bond(host, first, second, query):
                 "revision": state["revision"],
                 "character_revision": state["character_revision"],
                 "draft": {
-                    key: value for key, value in draft.items() if key in OWNER_CREATION_FIELDS
+                    key: value for key, value in saved.items() if key in OWNER_CREATION_FIELDS
                 },
             },
         )
@@ -300,10 +314,13 @@ def test_optional_second_starting_bond_follows_enrollment_into_profile(tmp_path)
                 "depth": 1,
                 "origin": "Second starting Bond",
                 "status": "Awaiting activation",
+                "prompt": BOND_PROMPTS["MOCKINGBIRD"][0],
             }
         ]
         (pilot,) = [row for row in live["options"] if row["depth"]]
         assert pilot["callsign"] == "RELAY ONE" and pilot["origin"] == "Starting Bond"
+        assert pilot["prompt"] == BOND_PROMPTS["MOCKINGBIRD"][0]
+        assert pilot["context"] == PRIVATE_BOND
         assert live["npc_bonds"][0]["status"] == "Awaiting NPC assignment"
         for entry in (live["starting_waiting"][0], live["npc_bonds"][0]):
             request(
@@ -370,7 +387,7 @@ def test_profile_bond_change_is_private_and_survives_reopening(tmp_path):
         first, second, outsider = [login(host, code) for code in ("role-pilot", "invited", "other")]
         campaign = request(host, "/api/campaigns", first)["campaigns"][0]["id"]
         query = "?campaign=" + campaign
-        bond = prepare_bond(host, first, second, query)
+        bond = prepare_bond(host, first, second, query, npc_details=True)
         request(
             host,
             path + "/bond-decision" + query,
@@ -385,6 +402,12 @@ def test_profile_bond_change_is_private_and_survives_reopening(tmp_path):
         live = request(host, path + query, first)["live_bonds"]
         (peer,) = live["options"]
         assert peer["depth"] == 1
+        assert peer["context"] == PRIVATE_BOND
+        (npc,) = live["npc_bonds"]
+        assert (npc["callsign"], npc["context"]) == (NPC_NAME, NPC_FEELINGS)
+        for viewer in (outsider, login(host, "handler")):
+            foreign = json.dumps(request(host, path + query, viewer))
+            assert all(value not in foreign for value in (PRIVATE_BOND, NPC_NAME, NPC_FEELINGS))
         offer = request(
             host,
             path + "/live-bond" + query,
@@ -423,8 +446,41 @@ def test_profile_bond_change_is_private_and_survives_reopening(tmp_path):
             (record,) = saved["live_bonds"]["requests"]
             assert new_peer["depth"] == 2 and record["status"] == "accepted"
             assert "status" not in new_peer
+            assert new_peer["context"] == PRIVATE_BOND
+            assert PRIVATE_BOND not in json.dumps(saved["cadre"])
             assert record["id"] == offer["id"] and saved["bonds"][0]["id"] == bond["id"]
             assert all(pilot["relationships"][0]["depth"] == "Intense" for pilot in saved["cadre"])
+        if os.getenv("HARPY_ACTIVITY_TEST_CHROME"):
+            fixture = tmp_path / "profile-browser.json"
+            fixture.write_text(
+                json.dumps(
+                    host
+                    | {
+                        "campaign": campaign,
+                        "guild": CONFIG.guild_id,
+                        "users": {"role-pilot": PILOT, "invited": CONFIG.invited_user_id},
+                        "profile": {
+                            "prompt": BOND_PROMPTS["MOCKINGBIRD"][0],
+                            "context": PRIVATE_BOND,
+                            "npcName": NPC_NAME,
+                            "npcFeelings": NPC_FEELINGS,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [
+                    "node",
+                    str(Path(__file__).with_name("verify-handler-activity.cjs")),
+                    str(fixture),
+                    "pilot-profile",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_mission_decisions_are_private_and_revision_checked_across_restarts(tmp_path):

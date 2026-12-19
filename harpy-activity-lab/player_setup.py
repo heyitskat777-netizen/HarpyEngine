@@ -30,7 +30,13 @@ from mockingbird_play import PERSON, person_start
 from off_duty_followups import OffDutyFollowups
 from oldgen_play import OLDGEN_ADVICE, advice_targets
 from owned_followups import OwnedFollowups
-from play_catalog import ORDER_PLAYS, character_plays, frame_upgrades, play_category
+from play_catalog import (
+    ORDER_PLAYS,
+    character_plays,
+    character_traits,
+    frame_upgrades,
+    play_category,
+)
 from play_continuations import ACTIONS as CONTINUATION_ACTIONS
 from player_reset import awaiting_replacement, purge_sheet
 from pydantic import ValidationError
@@ -1224,6 +1230,19 @@ class PlayerSetup:
                 "requests"
             ]
 
+    @staticmethod
+    def starting_bond_text(bond):
+        prompts = PROMPTS.get(bond["girl_playbook"], ())
+        prompt = bond["prompt"]
+        return {
+            **(
+                {"prompt": prompts[prompt]}
+                if type(prompt) is int and 0 <= prompt < len(prompts)
+                else {}
+            ),
+            **({"context": bond["context"]} if bond["context"] else {}),
+        }
+
     def starting_bonds_on_profile(self, c, viewer, state, sheet, result):
         own = str(viewer.user_id)
         primary = sheet.review.primary_starting_bond
@@ -1249,9 +1268,31 @@ class PlayerSetup:
         ]
         if primary and "Second starting Bond" not in starters.values() and len(extra) == 1:
             starters[extra[0]] = "Second starting Bond"
-        for option in result["options"]:
-            if option["pilot"] in starters:
-                option["origin"] = starters[option["pilot"]]
+        for option in (*result["options"], *result["inactive_pilots"]):
+            peer = option["pilot"]
+            agreement = open_bonds.get(peer)
+            if option["depth"] and agreement and agreement["state"] == "accepted":
+                option["origin"] = starters.get(peer, "Starting Bond agreement")
+                option.update(self.starting_bond_text(agreement))
+                starting_reply = self.bonds._record(c, agreement).get("ai_reply")
+                if starting_reply:
+                    option["starting_reply"] = starting_reply
+        # An older review can retain the owner's words even after its counterpart
+        # or intake record changes. Keep that history separate from active links.
+        result["starting_history"] = [
+            {
+                "origin": starters[str(saved.counterpart)],
+                "context": saved.context,
+                "depth": 1 if saved.depth == "Personal" else 2,
+                "status": "Original agreement",
+            }
+            for saved in (primary, second)
+            if saved
+            and (
+                str(saved.counterpart) not in open_bonds
+                or open_bonds[str(saved.counterpart)]["id"] != saved.id
+            )
+        ]
         waiting = []
         for peer, bond in open_bonds.items():
             if peer in state.sheets or awaiting_replacement(state, int(peer)):
@@ -1272,6 +1313,7 @@ class PlayerSetup:
                     "depth": 1 if starting_kind(bond["girl_playbook"]) == "Personal" else 2,
                     "origin": starters.get(peer, "Starting Bond agreement"),
                     "status": status,
+                    **self.starting_bond_text(bond),
                     **({"ai_unavailable": True} if is_ai_pilot_id(int(peer)) else {}),
                 }
             )
@@ -1318,7 +1360,6 @@ class PlayerSetup:
         if not result["actor"]:
             return result
         sheet = state.sheets[str(viewer.user_id)]
-        self.starting_bonds_on_profile(c, viewer, state, sheet, result)
         actor = current_ref(state, viewer.user_id)
         available = {row["pilot"] for row in result["options"]}
         for uid, pilot in state.sheets.items():
@@ -1333,12 +1374,14 @@ class PlayerSetup:
                 result["inactive_pilots"].append(
                     {
                         "token": peer.token,
+                        "pilot": uid,
                         "callsign": pilot.callsign,
                         "depth": level,
                         "status": "Unavailable for countersignature",
                         **({"ai_unavailable": True} if is_ai_pilot_id(int(uid)) else {}),
                     }
                 )
+        self.starting_bonds_on_profile(c, viewer, state, sheet, result)
         links = (
             {
                 link.slot: link.npc
@@ -1350,17 +1393,24 @@ class PlayerSetup:
         )
         draft = sheet.review.creation
         roles = NPC_ROLES.get(draft.girl_playbook, ())
+        linked_bonds = {}
         for entry in draft.npc_bonds:
+            role = roles[entry.slot] if entry.slot < len(roles) else None
+            context = {"context": entry.feelings} if entry.feelings else {}
             if entry.slot in links:
+                linked_bonds.setdefault(links[entry.slot], []).append(
+                    context | ({"prompt": role} if role else {})
+                )
                 continue
-            role = roles[entry.slot] if entry.slot < len(roles) else "Starting NPC"
             result["npc_bonds"].append(
                 {
                     "token": f"starting-npc:{entry.slot}",
-                    "callsign": entry.name.strip() or role,
+                    "callsign": entry.name.strip() or role or "Unnamed NPC",
                     "depth": 1,
                     "origin": "Starting NPC Bond",
                     "status": "Awaiting NPC assignment",
+                    **({"prompt": role} if entry.name.strip() and role else {}),
+                    **context,
                 }
             )
         if result["npc_bonds"] and state.world:
@@ -1391,8 +1441,19 @@ class PlayerSetup:
             if level in (1, 2):
                 bucket = "npc_bonds" if peer.kind == "npc" else "other_bonds"
                 bond = {"token": peer.token, "callsign": entry["label"], "depth": level}
-                if peer.kind == "npc" and peer.entity in links.values():
+                if peer.kind == "npc" and peer.entity in linked_bonds:
                     bond["origin"] = "Starting NPC Bond"
+                    wording = [entry for entry in linked_bonds[peer.entity] if entry]
+                    if wording:
+                        bond["wording"] = wording
+                persona = state.handler_persona
+                if peer.kind == "handler" and persona and persona.id == peer.incarnation:
+                    bond["callsign"] = persona.draft.name
+                    history = HandlerCreationService(self.store).shared_pilot_history(
+                        c, viewer, state, actor
+                    )
+                    if history:
+                        bond.update(origin="Handler starting Bond", context=history)
                 result[bucket].append(bond)
         result["npc_bonds"].sort(key=lambda row: row["callsign"].casefold())
         return result
@@ -1513,8 +1574,9 @@ class PlayerSetup:
                 "incoming": incoming,
                 "depth": starting_kind(item["girl_playbook"]),
                 "role": starting_role(item["girl_playbook"]),
-                "prompt": PROMPTS[item["girl_playbook"]][item["prompt"]],
-                "context": item["context"],
+                "prompt": "",
+                "context": "",
+                **self.starting_bond_text(item),
             }
             if self.bound_roster:
                 if item["ai_target"] and not (incoming and viewer.ai_pilot):
@@ -1733,6 +1795,9 @@ class PlayerSetup:
                 )
                 + (self.records.archived_receipts(viewer, archived_rooms) if self.records else []),
                 "profile": {
+                    "traits": character_traits(
+                        self.play_registry, game_state.sheets[str(viewer.user_id)], game_state
+                    ),
                     "character_direction": direction,
                     "status": next(pilot["status"] for pilot in cadre if pilot["own"]),
                     "heat": own_sheet["heat"],

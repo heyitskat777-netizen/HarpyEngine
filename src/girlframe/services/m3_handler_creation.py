@@ -898,6 +898,38 @@ class HandlerCreationService:
         except (ValueError, WorkflowError):
             return False
 
+    def shared_pilot_history(
+        self, c: Connection, viewer: GuildViewer, state: GameState, pilot: ActorRef
+    ) -> str | None:
+        """Return the active persona's starting wording to the Pilot who accepted it."""
+        persona = state.handler_persona
+        if (
+            persona is None
+            or active_handler(state) is None
+            or pilot.kind != "pilot"
+            or pilot.entity != str(viewer.user_id)
+        ):
+            return None
+        starting = next((bond for bond in persona.draft.starting if bond.pilot == pilot), None)
+        if starting is None:
+            return None
+        for row in self._requests(c, persona.id):
+            if row["kind"] != AGREEMENT or row["owner_id"] != pilot.entity:
+                continue
+            try:
+                receipt, offer = self._agreement(c, viewer, row["id"])
+            except WorkflowError:
+                continue
+            if (
+                isinstance(offer, Agreement)
+                and offer.appointment == persona.appointment
+                and offer.handler == persona.owner
+                and offer.bond == starting
+                and json.loads(receipt["body_json"])["decision"] == "accepted"
+            ):
+                return starting.history
+        return None
+
     def get_agreement(self, viewer: GuildViewer, identity: str) -> dict[str, Any]:
         with self.store.engine.connect() as c:
             row, offer = self._agreement(c, viewer, identity)

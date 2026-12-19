@@ -2180,6 +2180,29 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     return section;
   }
 
+  function renderSpecialTraits(panel, traits) {
+    if (!traits?.length) return;
+    const section = element("section", undefined, "pilot-special-traits");
+    section.append(element("h3", "Special traits"));
+    const list = element("ul", undefined, "records");
+    for (const trait of traits) {
+      const entry = element("li");
+      entry.append(element("strong", trait.name));
+      if (trait.description) entry.append(element("p", trait.description));
+      if (trait.group_title) entry.append(element("h4", trait.group_title));
+      if (trait.selections?.length) {
+        const choices = element("dl");
+        for (const choice of trait.selections) {
+          choices.append(element("dt", choice.label), element("dd", choice.text, "bond-wording"));
+        }
+        entry.append(choices);
+      }
+      list.append(entry);
+    }
+    section.append(list);
+    panel.append(section);
+  }
+
   function renderPeople(pilots) {
     const {pilot:selected, profile, tactical} = pilotFile(pilots);
     const file = document.getElementById("profile-data");
@@ -2205,7 +2228,10 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       const direction = view.folder === "profile" && selected.own && !tactical
         ? profile?.character_direction : null;
       const assets = direction ? element("section", undefined, "profile-girl-assets") : file;
-      if (profile) renderAssetRecords(assets, "Girl", profile.girl_assets ?? [], selected.own && !tactical);
+      if (profile) {
+        renderAssetRecords(assets, "Girl", profile.girl_assets ?? [], selected.own && !tactical);
+        renderSpecialTraits(assets, profile.traits);
+      }
       if (selected.own && !tactical) {
         const actions = element("div", undefined, "profile-actions");
         actions.setAttribute("role", "group");

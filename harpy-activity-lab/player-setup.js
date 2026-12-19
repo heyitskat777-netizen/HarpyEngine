@@ -2291,8 +2291,9 @@ function renderStartingBonds(bondTarget, state, send, emphasize = false, canResp
       detail: incoming ? "Reply needed" : startingBondStatus(bond, state.stage === "active"),
     }));
     record.append(header);
-    record.append(element("p", bond.prompt + (bond.context ? " · " + bond.context : "")));
-    if (bond.ai_reply) record.append(element("p", bond.ai_reply));
+    if (bond.prompt) record.append(element("p", bond.prompt, "bond-wording"));
+    if (bond.context) record.append(element("p", bond.context, "bond-wording"));
+    if (bond.ai_reply) record.append(element("p", bond.ai_reply, "bond-wording"));
     if (incoming) {
       const decisions = state.bond_setup && state.stage === "active" && bond.role !== "Mentor"
         ? ["decline"] : ["accept", "decline"];
@@ -2459,8 +2460,21 @@ function renderBondList(panel, title, bonds, empty) {
   for (const bond of bonds) {
     const row = element("li", undefined, "stamped-row");
     const identity = element("span");
-    identity.append(element("strong", bond.callsign));
-    if (bond.origin) identity.append(element("small", bond.origin, "record-caption"));
+    identity.append(element("strong", bond.callsign || bond.origin));
+    if (bond.callsign && bond.origin) identity.append(element("small", bond.origin, "record-caption"));
+    const wording = bond.wording ?? [bond];
+    for (const {prompt, context} of wording) {
+      if (prompt) identity.append(element("p", prompt, "bond-wording"));
+      if (context) identity.append(element("p", context, "bond-wording"));
+    }
+    if (bond.starting_reply) {
+      identity.append(element("p", bond.starting_reply, "bond-wording"));
+    }
+    if (bond.accepted_note || bond.accepted_reply) {
+      identity.append(element("small", "Accepted Bond change", "record-caption"));
+      if (bond.accepted_note) identity.append(element("p", bond.accepted_note, "bond-wording"));
+      if (bond.accepted_reply) identity.append(element("p", bond.accepted_reply, "bond-wording"));
+    }
     const detail = bondNotes[bond.status] ?? bond.status;
     row.append(identity, recordStatus(liveBondDepth[bond.depth], {stamp:true, detail}));
     records.append(row);
@@ -2468,15 +2482,24 @@ function renderBondList(panel, title, bonds, empty) {
   panel.append(records);
 }
 
+function renderBondRecords(panel, bonds) {
+  const waiting = [...(bonds.starting_waiting ?? []), ...(bonds.inactive_pilots ?? [])];
+  renderBondList(panel, "Pilot Bonds", [...bonds.options.filter(peer => peer.depth), ...waiting],
+    "No Pilot Bonds on file.");
+  renderBondList(panel, "NPC Bonds", bonds.npc_bonds ?? [], "No NPC Bonds on file.");
+  if (bonds.other_bonds?.length) renderBondList(panel, "Other Bonds", bonds.other_bonds);
+  if (bonds.starting_history?.length) renderBondList(panel, "Original agreements", bonds.starting_history);
+  return waiting;
+}
+
 export function renderPilotBondSetup(target, state, send, synchronize) {
   const bonds = state.live_bonds;
   if (!bonds?.actor) return;
-  const panel = element("section");
-  panel.className = "pilot-bond-panel live-bonds";
-  const waiting = [...(bonds.starting_waiting ?? []), ...(bonds.inactive_pilots ?? [])];
-  const pilots = [...bonds.options.filter(peer => peer.depth), ...waiting];
-  renderBondList(panel, "Pilot Bonds", pilots, "No Pilot Bonds on file.");
-  renderBondList(panel, "NPC Bonds", bonds.npc_bonds ?? [], "No NPC Bonds on file.");
+  const summary = element("section", undefined, "pilot-bond-summary");
+  renderBondRecords(summary, bonds);
+  target.append(summary);
+  const panel = element("section", undefined, "pilot-bond-panel live-bonds");
+  const waiting = renderBondRecords(panel, bonds);
   if (bonds.npc_assignment?.options.length) {
     const editor = form(panel, "Link NPC Bond", values => send("npc-bond", {
       target:values.get("npc"), revision:bonds.npc_assignment.game_revision,
@@ -2487,13 +2510,15 @@ export function renderPilotBondSetup(target, state, send, synchronize) {
   } else if (bonds.npc_bonds?.some(item => item.status === "Awaiting NPC assignment")) {
     panel.append(element("p", "The Handler can introduce the NPC named in your starting record."));
   }
-  if (bonds.other_bonds?.length) renderBondList(panel, "Other Bonds", bonds.other_bonds);
   const pending = bonds.requests.filter(record => record.status === "pending");
   if (pending.length) {
     const requests = element("ul", undefined, "records live-bond-list");
     for (const record of pending) {
       const row = element("li", undefined, "stamped-row");
-      row.append(element("strong", record.incoming ? record.sender : record.recipient), recordStatus(
+      const identity = element("span");
+      identity.append(element("strong", record.incoming ? record.sender : record.recipient));
+      if (record.proposal_note) identity.append(element("p", record.proposal_note, "bond-wording"));
+      row.append(identity, recordStatus(
         liveBondDepth[record.before] + " → " + liveBondDepth[record.after], {
           stamp:true, detail:record.incoming && record.actionable !== false ? "Review in Inbox"
             : record.awaiting ?? "Awaiting " + record.recipient,

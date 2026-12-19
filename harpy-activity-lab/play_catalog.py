@@ -5,6 +5,8 @@ from girlframe.engine.m2_registry import REGISTRY
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.engine.m3_enforcer_requisitions import BASE, RULES, held
 from girlframe.engine.m3_girl_runtime_state import has_rule
+from girlframe.engine.m3_oldgen import RULE as MAXIMS_RULE
+from girlframe.engine.m3_oldgen import base_maxims
 from girlframe.engine.m3_plays import (
     ASSET_IDS,
     FIXED_IDS,
@@ -13,6 +15,8 @@ from girlframe.engine.m3_plays import (
     ROLL_IDS,
 )
 from girlframe.engine.m3_privileges import suspended
+from girlframe.engine.m3_standards import RULE as STANDARDS_RULE
+from girlframe.engine.m3_standards import labels as standard_labels
 from girlframe.engine.playbooks import GIRL_TYPES
 from girlframe.services.starting_requisitions import filed as filed_requisition
 
@@ -187,3 +191,47 @@ def frame_upgrades(registry, runtime):
             }
         )
     return upgrades
+
+
+def character_traits(registry, sheet, state):
+    """Read-only mechanics and selections for the current owner of this Pilot sheet."""
+    acquired = set(sheet.frame_runtime.acquired_rules) if sheet.frame_runtime else set()
+    frame = official_frame(sheet.frame)
+    traits = []
+    for rule in registry.entries:
+        if rule.kind != "mechanic" or rule.module not in registry.enabled_modules:
+            continue
+        if rule.scope == "girl":
+            book = BOOK_BY_SLUG.get(rule.id.split(".")[1])
+            if not book or not has_rule(sheet, rule.id, book):
+                continue
+        elif rule.scope == "frame":
+            if sheet.frame_scrapped or not (
+                (rule.frame_playbook == frame and rule.frame_rule == "base")
+                or (rule.id in acquired and rule.frame_rule != "requisition")
+            ):
+                continue
+        else:
+            continue
+        trait = {"name": rule.title, "group": rule.scope}
+        if rule.contract:
+            trait["description"] = rule.contract.trigger
+        if rule.id == STANDARDS_RULE:
+            trait["group_title"] = "Princess Burdens"
+            roles = {
+                "own": "Own standard",
+                "peer": "Bonded Pilot's standard",
+                "handler": "Handler's standard",
+            }
+            trait["selections"] = [
+                {"label": roles[entry["role"]], "text": entry["label"]}
+                for entry in standard_labels(sheet)
+            ]
+        elif rule.id == MAXIMS_RULE:
+            try:
+                maxims = base_maxims(state, sheet.owner)
+            except ValueError:
+                maxims = ()
+            trait["selections"] = [{"label": "Maxim", "text": item.text} for item in maxims]
+        traits.append(trait)
+    return traits

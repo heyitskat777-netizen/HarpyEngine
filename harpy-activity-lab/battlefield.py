@@ -25,6 +25,7 @@ from play_catalog import (
     DISOBEY_ORDERS,
     RECEIVE_ORDERS,
     character_plays,
+    character_traits,
     frame_upgrades,
     play_category,
 )
@@ -338,6 +339,11 @@ class Battlefield:
                             else {}
                         )
                         profile = {
+                            **(
+                                {"traits": character_traits(self.registry, roster_sheet, state)}
+                                if roster_sheet.owner == viewer.user_id
+                                else {}
+                            ),
                             "frame": roster_sheet.frame,
                             "frame_name": runtime.frame_name
                             if runtime
