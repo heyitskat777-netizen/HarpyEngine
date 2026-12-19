@@ -1514,14 +1514,26 @@ function askHandler(scene, sources, opener, latestSource) {
   privateReply.setAttribute("aria-describedby", "private-handler-notice");
   notice.id = "private-handler-notice";
   consent.prepend(privateReply);
-  const canRequestPrivate = () => currentPlayer?.handler_activity?.enabled &&
+  const escalation = reviewElement("input");
+  escalation.type = "checkbox";
+  const escalationConsent = reviewElement("label", "Allow one AI Handler escalation for this report");
+  escalationConsent.className = "field";
+  escalationConsent.prepend(escalation);
+  const escalationNotice = reviewElement("p", "Requires a prepared Escalate Play for your Pilot. The Handler may file that Play or wait.");
+  escalation.setAttribute("aria-describedby", "handler-escalation-notice");
+  escalationNotice.id = "handler-escalation-notice";
+  const canUseHandler = () => currentPlayer?.handler_activity?.enabled &&
     scene.kind === "lobby" && scene.archived_at == null && scene.handler_present &&
-    scene.pilot_ids?.length === 1 && cue.value === "question" && source.value &&
+    scene.pilot_ids?.length === 1 && source.value &&
     Number(source.value) === latestSource;
+  const canRequestPrivate = () => canUseHandler() && cue.value === "question";
+  const canRequestEscalation = () => canUseHandler() && cue.value === "report";
   function changeSource() {
     text.required = !source.value;
     privateReply.checked = false;
     privateReply.disabled = consent.hidden = notice.hidden = !canRequestPrivate();
+    escalation.checked = false;
+    escalation.disabled = escalationConsent.hidden = escalationNotice.hidden = !canRequestEscalation();
   }
   source.addEventListener("change", changeSource);
   cue.addEventListener("change", changeSource);
@@ -1529,19 +1541,20 @@ function askHandler(scene, sources, opener, latestSource) {
   const send = reviewElement("button", "Send to Handler");
   send.className = "primary";
   send.type = "submit";
-  form.append(label, link, question, consent, notice, send);
+  form.append(label, link, question, consent, notice, escalationConsent, escalationNotice, send);
   contents.append(reviewTerminalLine("Scene communications", "HANDLER"), form);
   feedback.textContent = "";
   let intent;
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (send.disabled || currentPlayer?.mailbox !== scope) return;
-    if (privateReply.checked && !canRequestPrivate()) {
-      feedback.textContent = "The private AI Handler option changed. Open the current scene and try again.";
+    if ((privateReply.checked && !canRequestPrivate()) || (escalation.checked && !canRequestEscalation())) {
+      feedback.textContent = "The AI Handler option changed. Open the current scene and try again.";
       return;
     }
     const payload = {room, cue:cue.value, source:source.value ? Number(source.value) : null, text:text.value};
     if (privateReply.checked) payload.allow_private_handler_reply = true;
+    if (escalation.checked) payload.allow_handler_escalation = true;
     const signature = JSON.stringify(payload);
     if (intent?.signature !== signature) intent = {signature,key:crypto.randomUUID()};
     send.disabled = true;
@@ -1604,6 +1617,9 @@ async function openSceneWork(opener, selected) {
     if (item.request_ai && item.review) contents.append(reviewElement("p", "AI draft requested."));
     if (item.source) contents.append(reviewElement("blockquote", item.source.body));
     if (item.text) contents.append(reviewElement("p", item.text));
+    if (item.handler_escalation) contents.append(reviewElement("p", item.status === "filed"
+      ? "Escalation filed. Read the effect in your Handler Play notices."
+      : "You authorized one response through the prepared Escalate Play."));
     if (item.private_handler) {
       const contact = currentPlayer.communications?.find(contact => contact.role === "Handler");
       if (contact) contents.append(makeButton("Open private Handler communications", () => {
