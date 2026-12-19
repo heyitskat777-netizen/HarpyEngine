@@ -17,24 +17,31 @@ from girlframe.engine.m3_handler_play_state import BASIC, EXTRA, Effect
 from girlframe.engine.m3_world_state import Npc
 from girlframe.services.m3_handler_plays import HandlerPlayService
 from girlframe.services.onboarding import WorkflowError
+from girlframe.services.scene_safety import SceneSafety
 
 
-def open_offer(service, scene, game, play, account, native_grant=None):
+def open_offer(service, scene, game, play, account, native_grant=None, reporter=PLAYER):
     from test_director_observation import send
 
     context = service.context
     observer = context.observations
-    provider = Recorder(
-        lambda packet: {
+
+    def propose(packet):
+        assert play in packet["play_options"]
+        if play == "brief" and native_grant is None:
+            assert "tracker_voyeur" not in packet["play_options"]
+        return {
             "disposition": "answer",
             "text": account,
             "source_refs": packet["response_need"]["source_refs"],
             "handler_play_offer": play,
         }
-    )
-    conversation = P2Scene.model_fixture(context, provider.client()).session.conversation
+
+    provider = Recorder(propose)
+    app = P2Scene.model_fixture(context, provider.client())
+    conversation = app.session.conversation
     key = str(uuid4())
-    handler, pilot = [current_ref(state(game), x) for x in (1, 2)]
+    handler, pilot = [current_ref(state(game), x.user_id) for x in (ADMIN, reporter)]
     _, briefing = send(
         observer,
         scene,
@@ -58,11 +65,11 @@ def open_offer(service, scene, game, play, account, native_grant=None):
         observer,
         scene,
         key + ":pilot",
-        viewer=PLAYER,
+        viewer=reporter,
         fictional_channel="comms",
         text="I spread the relay map and compare the routes.",
     )
-    routed = conversation.process_message(PLAYER, key + ":route", scene, source.source_id, 1)
+    routed = conversation.process_message(reporter, key + ":route", scene, source.source_id, 1)
     assert routed["handler_decision"]["decision"]["reason"] == "known_update"
     assert len(provider.requests) == 1
     draft = routed["handler"]["id"]
@@ -75,19 +82,43 @@ def open_offer(service, scene, game, play, account, native_grant=None):
         "The Handler has the actual mission context.",
     )
     assert review["handler_play_offer"] == play
-    assert "handler_play_offer" not in conversation.get(PLAYER, scene, draft)["reply"]
+    assert "handler_play_offer" not in conversation.get(reporter, scene, draft)["reply"]
     revision = state(game).revision
     assert conversation.handler_play_offers(ADMIN, scene)[0]["play"] == play
+    data = {"draft": draft, "game_revision": revision, "play": play}
+    with pytest.raises(WorkflowError, match="original Handler"):
+        app.write(reporter, key + ":foreign", scene, "handler-start-play", data)
+    with pytest.raises(WorkflowError, match="exact approved Play"):
+        app.write(
+            ADMIN,
+            key + ":wrong",
+            scene,
+            "handler-start-play",
+            data | {"play": "support" if play == "brief" else "brief"},
+        )
     if play in dict(EXTRA):
         with pytest.raises(WorkflowError, match="specialist grant"):
-            conversation.start_handler_play(ADMIN, scene, draft, revision)
-    result = conversation.start_handler_play(
-        ADMIN, scene, draft, revision, native_grant=native_grant
-    )
-    assert (
-        conversation.start_handler_play(ADMIN, scene, draft, revision, native_grant=native_grant)
-        == result
-    )
+            app.write(ADMIN, key + ":missing", scene, "handler-start-play", data)
+        with pytest.raises(WorkflowError, match="approved specialist grant"):
+            app.write(
+                ADMIN,
+                key + ":unapproved",
+                scene,
+                "handler-start-play",
+                data | {"native_grant": str(uuid4())},
+            )
+        data["native_grant"] = native_grant
+    else:
+        with pytest.raises(WorkflowError, match="canonical state changed"):
+            app.write(
+                ADMIN,
+                key + ":stale",
+                scene,
+                "handler-start-play",
+                data | {"game_revision": revision - 1},
+            )
+    result = app.write(ADMIN, key + ":start", scene, "handler-start-play", data)
+    assert app.write(ADMIN, key + ":retry", scene, "handler-start-play", data) == result
     return result["id"]
 
 
@@ -179,6 +210,15 @@ def test_every_basic_handler_play_runs_through_review_to_native_completion(ledge
     native = HandlerPlayService(game.store)
     assert tuple(x[0] for x in native.get(ADMIN, grant)["plays"]) == (play,)
     assert state(game).handler_plays[-1].state == "pending"
+    if play == "brief":
+        changed = effect.model_copy(update={"account": "A different briefing."})
+        with pytest.raises(WorkflowError, match="exact wording"):
+            native.submit(ADMIN, "changed-brief", grant, state(game).revision, play, changed)
+        safety = SceneSafety(game.store)
+        safety.change(PLAYER, "pause-native-brief", 900, scene, pause=True)
+        with pytest.raises(WorkflowError, match="SAFETY_PAUSED"):
+            native.submit(ADMIN, "paused-brief", grant, state(game).revision, play, effect)
+        safety.change(PLAYER, "resume-native-brief", 900, scene, pause=False)
     resolution = consume(
         service, scene, "handler_grant", grant, HandlerOutcome(play=play, effect=effect)
     )

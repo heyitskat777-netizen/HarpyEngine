@@ -18,15 +18,18 @@ from test_session_zero import FACILITATOR, OUTSIDE
 from girlframe.ai.conversation import HandlerNeedProposal
 from girlframe.ai.model_adapters import ModelActivityBatch
 from girlframe.ai.model_transport import ModelLimits, OpenAIResponses
+from girlframe.ai.worldbuilding import WorldbuildingProposal
 from girlframe.engine.campaign_opening import CampaignSeats, PlannedAIPilot
 from girlframe.engine.m2 import PlayInput
 from girlframe.engine.m3_actor_state import ActorRef
+from girlframe.engine.m3_handler_play_state import Effect
 from girlframe.engine.m3_world_state import Faction
 from girlframe.engine.pilot_portrayal import PILOT_PORTRAYALS
 from girlframe.engine.session_zero import CharacterNotes
 from girlframe.services.campaign_difficulty import EVENT, opening
 from girlframe.services.character_direction import CharacterDirectionService, DirectionEdit
 from girlframe.services.director_time import scene_time
+from girlframe.services.m3_handler_plays import HandlerPlayService
 from girlframe.services.onboarding import WorkflowError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -911,6 +914,106 @@ def handler_batch_line(
         **({"cue": cue} if cue else {}),
         **({"fiction": fiction} if fiction else {}),
     }
+
+
+@pytest.mark.parametrize("corroborated", [True, False])
+def test_reviewed_escalation_requires_shared_corroboration_and_files_once(relay, corroborated):
+    scene = relay.scene
+    world = relay.session.worldbuilding
+    approval = relay.store.policy.m3_approval
+    assert approval is not None
+    relay.store.policy = relay.store.policy.model_copy(
+        update={
+            "m3_approval": approval.model_copy(
+                update={"subsystems": approval.subsystems | {"world"}}
+            )
+        }
+    )
+    world.world.faction(
+        ADMIN,
+        "inspection-crew",
+        state(relay.game).revision,
+        Faction(id="inspection", name="Inspection crew", kind="political", cells=()),
+    )
+    _, inquiry = relay.line("panel-inquiry", PLAYER, "What is the inspection crew seeing?")
+    request = world.open(ADMIN, "inspection-open", scene, inquiry["source_id"])
+    warning = "The isolation panel has begun to overheat."
+    proposal = world.propose(
+        ADMIN,
+        "inspection-propose",
+        scene,
+        request["id"],
+        WorldbuildingProposal(
+            request_id=request["id"],
+            action=detail(subject={"kind": "faction", "id": "inspection"}, text=warning),
+            cited_evidence=("source", "native"),
+            private_reasoning="Synthetic inspected panel.",
+        ),
+    )
+    world.review(ADMIN, "inspection-review", scene, proposal["id"], "approve", "Observed on site.")
+    fact = world.confirm(ADMIN, "inspection-commit", scene, proposal["id"])
+    handler, pilot = roles(relay.observer, scene)
+    [world_ref] = world.disclose(
+        ADMIN, "inspection-share", scene, fact["id"], warning, (handler, pilot), topic="tactical"
+    )["reference_ids"]
+    relay.output = WAIT
+    relay.run_batch()  # Separate the initial inquiry and the urgent report into distinct beats.
+    _, report = relay.line("panel-report", PLAYER, "The heat gauge has climbed another division.")
+    with relay.store.engine.connect() as c:
+        order = len(relay.context._references(c, scene))
+    report_ref = relay.context.record(
+        ADMIN,
+        "confirmed-speech",
+        scene,
+        report["source_id"],
+        order,
+        known_by=(handler, pilot),
+        topic="tactical",
+        dependencies=(world_ref,) if corroborated else (),
+    )["id"]
+
+    def suggest(packet):
+        options = {item["play"]: item for item in packet["play_opportunities"]}
+        if corroborated:
+            assert options["escalate"]["source_refs"] == [report_ref, world_ref]
+        else:
+            assert "escalate" not in options
+        return handler_batch_line(packet, "response_need", "We are losing time at the panel.") | {
+            "source_refs": [report_ref, world_ref],
+            "play_offer": "escalate",
+        }
+
+    relay.output = suggest
+    before = state(relay.game)
+    outcome = relay.run_batch()
+    if not corroborated:
+        assert outcome == {"status": "rejected", "reason": "handler_play_trigger"}
+        assert state(relay.game) == before
+        return
+    assert outcome["status"] == "draft", (
+        outcome,
+        relay.calls[-1].get("play_opportunities"),
+        relay.calls[-1].get("response_need"),
+    )
+    approved = relay.approve(outcome["draft_id"], key="approve-escalation")
+    assert approved["handler_play_offer"] == "escalate" and not approved.get("delivery_pending")
+    assert state(relay.game) == before
+    data = {"draft": outcome["draft_id"], "game_revision": before.revision, "play": "escalate"}
+    start = relay.app.write(ADMIN, "prepare-escalation", scene, "handler-start-play", data)
+    assert relay.app.write(ADMIN, "retry-escalation", scene, "handler-start-play", data) == start
+    native = HandlerPlayService(relay.store)
+    effect = Effect(
+        kind="escalate",
+        account="We are losing time at the panel.",
+        detail="The service cutoff is imminent.",
+        stakes="The inspection window closes.",
+    )
+    args = (ADMIN, "file-escalation", start["id"], start["game_revision"], "escalate", effect)
+    result = native.submit(*args)
+    assert result["state"] == "complete" and native.submit(*args) == result
+    assert native.notice(PLAYER, start["id"])["detail"] == effect.detail
+    with pytest.raises(WorkflowError, match="original participants"):
+        native.notice(OTHER, start["id"])
 
 
 def deliver_handler(relay, draft, key):

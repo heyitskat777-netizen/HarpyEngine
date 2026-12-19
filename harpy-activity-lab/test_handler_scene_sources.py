@@ -14,9 +14,11 @@ from specialist_scene import SpecialistScene
 from test_cast_service import change
 from test_contaminant_zone import acquire, quarantine_native
 from test_contaminant_zone import setup as zone_setup
+from test_director_handler_play_examples import open_offer
 from test_doctor_npc_nanobot import roll_nanobot
 from test_doctor_npc_nanobot import setup as legacy_doctor
 from test_enforcer_requisitions import approved
+from test_gm_outcome_consumers import attach
 from test_identity_specialists import option, popup, respond, scoped
 from test_ledger import ADMIN, OTHER, PLAYER
 from test_ledger import ledger as ledger_fixture
@@ -128,6 +130,7 @@ def test_tracker_form_reopens_original_grant_and_keeps_moment_private(
     moment = "PRIVATE_MOMENT_I mend my old radio."
     form = popup(native, PLAYER, TRACKER_MOMENT)
     native.perform(PLAYER, "own-moment", action(form, TRACKER_MOMENT, {"context": moment}))
+    review, scene = attach(game)
     for play in (intercept, voyeur):
         form = popup(native, ADMIN, play)
         sources = form[1]["fields"][0]["options"]
@@ -136,6 +139,17 @@ def test_tracker_form_reopens_original_grant_and_keeps_moment_private(
         with pytest.raises(WorkflowError):
             native.perform(OTHER, "foreign-" + play, payload)
         prepared = native.perform(ADMIN, "prepare-" + play, payload)
+        assert (
+            open_offer(
+                review,
+                scene,
+                game,
+                prepared["handler_effect"],
+                "I follow the original field assignment.",
+                native_grant=prepared["id"],
+            )
+            == prepared["id"]
+        )
         ledger.engine.dispose()
         fresh = GameService(ledger)
         offer = options(fresh, handler)
@@ -178,6 +192,18 @@ def test_zone_warp_prepares_native_scene_effect_and_rejects_a_foreign_cell(
     with pytest.raises(WorkflowError):
         native.perform(PLAYER, "wrong-warp-owner", payload)
     prepared = native.perform(ADMIN, "prepare-warp", payload)
+    review, scene = attach(game)
+    assert (
+        open_offer(
+            review,
+            scene,
+            game,
+            prepared["handler_effect"],
+            "We need to address the mapped boundary.",
+            native_grant=prepared["id"],
+        )
+        == prepared["id"]
+    )
     ledger.engine.dispose()
     fresh = GameService(ledger)
     assert any(

@@ -736,7 +736,8 @@ export function renderHandlerPlaybook(target, book, send) {
       for (const play of task.plays.filter(play => play.reason)) {
         entry.append(element("p", play.label + " · " + play.reason));
       }
-      input(effect, "account", "Information or consequence to communicate", "", 1200);
+      const account = input(effect, "account", "Information or consequence to communicate", task.brief_account ?? "", 1200);
+      if (task.brief_account) account.readOnly = true;
       const detail = input(effect, "detail", "What changes?", "", 1200, false);
       const stakes = input(effect, "stakes", "What is at stake?", "", 1200, false);
       const select = (name, label, options) => field(effect, name, label, "", [["", "Choose"], ...options]);
@@ -802,6 +803,7 @@ export function renderHandlerPlaybook(target, book, send) {
         asset.value = [...asset.options].some(item => item.value === previous) ? previous : "";
       };
       for (const control of [move, target, kind, dressSteps]) control.addEventListener("change", update);
+      if (task.brief_account) move.value = "brief";
       update();
       for (const control of effect.querySelectorAll("input:not([type]), textarea")) {
         draftDestination(control,move);

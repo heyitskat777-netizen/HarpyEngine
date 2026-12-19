@@ -119,6 +119,7 @@ class HandlerPlaybook:
                     ],
                     "locations": detail["locations"],
                     "observed_moment": detail["observed_moment"],
+                    "brief_account": detail["grant"].get("brief_account"),
                 }
             )
         return {
@@ -257,6 +258,8 @@ class HandlerPlaybook:
                 if source is None or scene_channel is None:
                     raise ValueError("Use the original scene for this Handler Play.")
                 scope[source] = scene_channel
+                if source == "ordinary_scene":
+                    scope["ordinary_play"] = data["play"]
             elif data.keys() != {"revision", "targets"}:
                 raise ValueError("Select the affected pilots.")
             targets = tuple(

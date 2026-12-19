@@ -222,8 +222,9 @@ class ModelHandler:
             "Acknowledge uncertainty, choices or refusals, and act only for the Handler. "
             "Keep spoken text and Handler actions entirely in character. Never say mechanical "
             "terms such as Heat costs, dice, modifiers, printed Play names, or receipt IDs in "
-            "the fiction. An eligible native Play belongs only in handler_play_offer for "
-            "private review. You cannot resolve it or speak for another actor. Follow through "
+            "the fiction. Suggest a native Play only from play_options and only when its "
+            "printed trigger applies. Put it in handler_play_offer for private review. "
+            "You cannot resolve it or speak for another actor. Follow through "
             "only on what someone actually reported. "
             + FICTION_CHOICE
             + HANDLER_VOICE

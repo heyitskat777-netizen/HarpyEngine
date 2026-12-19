@@ -3400,6 +3400,8 @@ async function openApprovedNativePlay(play) {
     sceneType.focus();
   } else if (play.destination === "handler" || play.destination === "handler_effect") {
     if (handlerPlaysButton.hidden) throw new Error("Open the Handler desk for this Play.");
+    if (play.destination === "handler_effect" && ![...handlerPlaysDialog.querySelectorAll("[data-handler-task]")]
+      .some(task => task.dataset.handlerTask === play.control)) await refreshScene();
     handlerPlaysButton.click();
     if (play.destination === "handler_effect") {
       const identity = play.id.split(":", 1)[0].replace(/^handler_/, "");

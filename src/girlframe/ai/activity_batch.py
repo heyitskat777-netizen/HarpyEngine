@@ -93,7 +93,7 @@ class PriorContribution(Contract):
 
 
 BatchHandlerPlay = Literal[
-    "brief", "support", "expectation", "dress_them_down", "get_them_alone", "break_down"
+    "brief", "escalate", "support", "expectation", "dress_them_down", "get_them_alone", "break_down"
 ]
 
 

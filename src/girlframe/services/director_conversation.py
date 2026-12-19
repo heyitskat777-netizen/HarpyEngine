@@ -43,7 +43,7 @@ from girlframe.database import tables as t
 from girlframe.engine.m3_actor_state import ActorRef, ActorView
 from girlframe.engine.m3_advocate_alone import Order as AdvocateOrder
 from girlframe.engine.m3_handler_character import PROFILES
-from girlframe.engine.m3_handler_play_state import BASIC, Play
+from girlframe.engine.m3_handler_play_state import BASIC, EXTRA, Play
 from girlframe.services.activity_dialogue import npc_owned
 from girlframe.services.character_direction import CharacterDirectionService
 from girlframe.services.director_closeout import handler_reports
@@ -54,6 +54,10 @@ from girlframe.services.director_time import handler_time, scene_time
 from girlframe.services.m2_state import load_state
 from girlframe.services.onboarding import WorkflowError
 from girlframe.services.read_only_bot import GuildViewer
+
+HANDLER_PLAY_NEEDS = frozenset(
+    ("known_update", "reviewed_urgent_report", "scope_boundary", "reviewed_follow_up")
+)
 
 
 def handler_address_name(request: HandlerRequest, cast: tuple[ActorView, ...]) -> str | None:
@@ -570,6 +574,7 @@ class DirectorConversationService:
         }
         selected_handler_decision = None
         selected_need_key = None
+        playable: tuple[Play, ...] = ()
         with self.store.transaction() as c:
             self._authorize_source(c, viewer, scene_id, source_id)
             row = (
@@ -626,11 +631,16 @@ class DirectorConversationService:
                             "STALE_HANDLER_DECISION: the actual response need "
                             "is no longer eligible."
                         )
+                    if (
+                        selected_handler_decision.reason in HANDLER_PLAY_NEEDS
+                        and selected_handler_decision.source_refs
+                    ):
+                        playable = self._eligible_handler_plays(c, scene_id, source, request)
         # Two distinct transports and schemas; synthetic providers run outside locks.
         try:
             if isinstance(request, HandlerRequest):
                 provider_request = request.model_copy(
-                    update={"response_need": selected_handler_decision}
+                    update={"response_need": selected_handler_decision, "play_options": playable}
                 )
                 candidate = self.handler.respond(provider_request)
                 expected = (
@@ -651,6 +661,7 @@ class DirectorConversationService:
         if route == "handler" and self.handler_mode == "reviewed":
             assert isinstance(request, HandlerRequest)
             self._validate_handler_draft(request, reply, selected_handler_decision)
+            self._require_play_option(reply, playable)
 
         def authorize(c: Connection) -> None:
             self._authorize_source(c, viewer, scene_id, source_id)
@@ -671,6 +682,10 @@ class DirectorConversationService:
                 ):
                     raise WorkflowError(
                         "STALE_HANDLER_DECISION: reconsider the changed response need."
+                    )
+                if reply.handler_play_offer:
+                    self._require_play_option(
+                        reply, self._eligible_handler_plays(c, scene_id, source, current_request)
                     )
                 identity = self._save_handler_draft(
                     c,
@@ -871,13 +886,7 @@ class DirectorConversationService:
             reply.handler_play_offer
             and not batch_offer
             and (
-                decision.reason
-                not in (
-                    "known_update",
-                    "reviewed_urgent_report",
-                    "scope_boundary",
-                    "reviewed_follow_up",
-                )
+                decision.reason not in HANDLER_PLAY_NEEDS
                 or not decision.source_refs
                 or (reply.handler_play_offer == "brief" and len(reply.text) > 1200)
             )
@@ -912,6 +921,10 @@ class DirectorConversationService:
                 reply = ConversationReply.model_validate_json(json.dumps(raw))
                 decision, _ = self._handler_decision(c, scene, source, request)
                 self._validate_handler_draft(request, reply, decision)
+                if reply.handler_play_offer:
+                    self._require_play_option(
+                        reply, self._eligible_handler_plays(c, scene, source, request)
+                    )
             except ValidationError:
                 return {
                     "valid": False,
@@ -1209,6 +1222,10 @@ class DirectorConversationService:
                 self._validate_handler_draft(
                     request, reply, current_decision, batch_offer=batch_offer
                 )
+                if reply.handler_play_offer and not batch_offer:
+                    self._require_play_option(
+                        reply, self._eligible_handler_plays(c, scene, source, request)
+                    )
                 if delivery_recipients:
                     delivery = self.delivery.plan(
                         c,
@@ -1269,7 +1286,11 @@ class DirectorConversationService:
                             raise WorkflowError(
                                 "HANDLER_PLAY_SOURCE: the specialist Play needs an earned grant."
                             )
-                    if batch_offer and reply.handler_play_offer in ("brief", "get_them_alone"):
+                    if batch_offer and reply.handler_play_offer in (
+                        "brief",
+                        "escalate",
+                        "get_them_alone",
+                    ):
                         delivery = None
                 exchange_id = "exchange:" + str(uuid4())
                 self._save_handler_record(
@@ -1351,29 +1372,87 @@ class DirectorConversationService:
             "director-handler-brief:" if play == "brief" else "director-handler-play:"
         ) + draft_id
 
-    def _specialist_grants(
-        self, c: Connection, scene: str, handler: ActorRef, target: ActorRef, play: Play
-    ) -> list[str]:
+    @staticmethod
+    def _require_play_option(reply: ConversationReply, playable: tuple[Play, ...]) -> None:
+        if reply.handler_play_offer and reply.handler_play_offer not in playable:
+            raise WorkflowError("HANDLER_PLAY_TRIGGER: use a currently eligible native Play.")
+
+    def _eligible_handler_plays(
+        self, c: Connection, scene: str, source: Observation, request: HandlerRequest
+    ) -> tuple[Play, ...]:
+        from girlframe.services.m3_access import Access
+        from girlframe.services.m3_handler_plays import _ordinary_scene_idle
+        from girlframe.services.m3_missions import MissionService
+        from girlframe.services.m3_off_duty import OffDutyService
+
+        handler, pilot = request.context.actor, source.actor
+        if handler is None or pilot.kind != "pilot":
+            return ()
+        viewer = GuildViewer(int(handler.entity), self.store.policy.guild_id, True, False)
+        try:
+            Access(self.store).authorize(c, viewer, "plays")
+        except WorkflowError:
+            return ()
+        state = load_state(c, self.store.campaign_id)
+        sheet = state.sheets.get(pilot.entity)
+        if sheet is None or sheet.character_id is None or sheet.character_id != pilot.incarnation:
+            return ()
+        earned = tuple(self._specialist_play_grants(c, scene, handler, pilot))
+        try:
+            _ordinary_scene_idle(c, self.observations.game)
+        except WorkflowError:
+            return earned
+        available = dict(BASIC)
+        if state.world is None or not state.world.locations:
+            del available["support"]
+        periods = t.m3["m3_off_duty"]
+        period_id = c.scalar(
+            sa.select(periods.c.id).where(
+                periods.c.campaign_id == self.store.campaign_id,
+                periods.c.phase != "complete",
+            )
+        )
+        period = (
+            OffDutyService(MissionService(self.store))._get(c, period_id) if period_id else None
+        )
+        if (
+            period is None
+            or period.character_ids.get(pilot.entity) != pilot.incarnation
+            or pilot.entity in period.ended_characters
+        ):
+            del available["off_duty"]
+        return (*cast(tuple[Play, ...], tuple(available)), *earned)
+
+    def _specialist_play_grants(
+        self, c: Connection, scene: str, handler: ActorRef, target: ActorRef
+    ) -> dict[Play, list[str]]:
         from girlframe.engine.m3_handler_plays import available_plays
         from girlframe.services.gm_outcomes import GMOutcomeService
 
         state = load_state(c, self.store.campaign_id)
         outcomes = GMOutcomeService(self.context)
-        result = []
+        result: dict[Play, list[str]] = {}
         for grant in state.handler_plays:
-            if (
-                grant.state != "pending"
-                or grant.chooser_actor != handler
-                or (play != "contaminant_warp" and target not in grant.targets)
-                or play not in available_plays(state, grant)
-            ):
+            if grant.state != "pending" or grant.chooser_actor != handler:
+                continue
+            choices = available_plays(state, grant)
+            if len(choices) != 1 or choices[0] not in dict(EXTRA):
+                continue
+            play = cast(Play, choices[0])
+            if play != "contaminant_warp" and target not in grant.targets:
                 continue
             try:
-                outcomes._snapshot(c, scene, "handler_grant", grant.id, None)
+                packet = outcomes._snapshot(c, scene, "handler_grant", grant.id, None)
             except WorkflowError:
                 continue
-            result.append(grant.id)
+            if packet.owner_id == handler.entity:
+                result.setdefault(play, []).append(grant.id)
         return result
+
+    def _specialist_grants(
+        self, c: Connection, scene: str, handler: ActorRef, target: ActorRef, play: Play
+    ) -> list[str]:
+        return self._specialist_play_grants(c, scene, handler, target).get(play, [])
 
     def _handler_offer(
         self, c: Connection, controller: GuildViewer, scene: str, draft_id: str
@@ -1381,6 +1460,8 @@ class DirectorConversationService:
         role = self.context._handler_for_request(c, controller, scene)
         if role.actor is None or role.actor.entity != str(controller.user_id):
             raise WorkflowError("HANDLER_PLAY_OWNER: the original Handler must confirm.")
+        if self._player_handler(c, role.actor):
+            raise WorkflowError("PLAYER_HANDLER: the campaign assigned portrayal to a player.")
         draft = self._handler_draft(c, scene, draft_id)
         review = self._saved(c, draft_id + ":review")
         offer = (review.get("play_offer") or review.get("briefing")) if review else None
@@ -1414,6 +1495,10 @@ class DirectorConversationService:
                 c, controller, scene, source.source_id, "handler", review_source=source
             )
             assert isinstance(request, HandlerRequest)
+            if not draft.get("batch_reports"):
+                self._require_play_option(
+                    reply, self._eligible_handler_plays(c, scene, source, request)
+                )
             cited = reply.source_refs if "play_offer" in review else None
             if self._need_revision(c, scene, source, request, cited_refs=cited) != offer["binding"]:
                 raise WorkflowError("STALE_HANDLER_PLAY: review the offer from current context.")
@@ -1562,15 +1647,25 @@ class DirectorConversationService:
                 if not started:
                     review = self._saved(c, draft_id + ":review")
                     offer = (review or {}).get("play_offer", {})
-                    approved_grants = offer.get("native_grants", [])
+                    play = reply.handler_play_offer
+                    needs_grant = play not in dict(BASIC) and not bool(offer.get("native_start"))
+                    approved_grants = []
+                    if needs_grant:
+                        assert play is not None
+                        handler = ActorRef.model_validate(offer["handler"])
+                        current = self._specialist_grants(
+                            c, scene, handler, source.actor, cast(Play, play)
+                        )
+                        approved_grants = [x for x in offer["native_grants"] if x in current]
+                        if not approved_grants:
+                            continue
                     offers.append(
                         {
                             "id": draft_id,
-                            "play": reply.handler_play_offer,
+                            "play": play,
                             "target": source.actor.model_dump(mode="json"),
                             "game_revision": state.revision,
-                            "requires_native_grant": reply.handler_play_offer not in dict(BASIC)
-                            and not bool(offer.get("native_start")),
+                            "requires_native_grant": needs_grant,
                             **(
                                 {"native_text": reply.text}
                                 if reply.handler_play_offer in ("brief", "get_them_alone")
