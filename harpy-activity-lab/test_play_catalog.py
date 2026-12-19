@@ -279,6 +279,20 @@ def test_princess_traits_show_recorded_burdens_and_handle_missing_choices(ledger
             )
         ],
     ]
+    # Older records can store the Handler's choice before the bonded Pilot's.
+    handler_first = sheet.model_copy(
+        update={
+            "girl_runtime": None,
+            "review": sheet.review.model_copy(
+                update={
+                    "coordination": tuple(sorted(sheet.review.coordination, key=lambda x: x.role))
+                }
+            ),
+        }
+    )
+    reordered = character_traits(setup.play_registry, handler_first, game_state)
+    (burdens,) = [item for item in reordered if item.get("group_title") == "Princess Burdens"]
+    assert burdens["selections"] == standards["selections"]
     for other in (OTHER, ADMIN):
         public = setup.view(other)
         assert all("traits" not in row for row in public.get("cadre", []))

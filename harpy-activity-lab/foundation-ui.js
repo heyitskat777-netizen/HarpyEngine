@@ -284,6 +284,15 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
   const scenePlayFeedback = document.getElementById("scene-play-feedback");
   const enterScene = document.getElementById("enter-scene-controls");
   const sceneCommands = document.getElementById("scene-command-rail");
+  const categories = sceneCommands.querySelector(".scene-play-categories");
+  const reply = document.getElementById("scene-reply");
+  const profileButton = document.getElementById("scene-profile");
+  const drawer = document.getElementById("scene-profile-drawer");
+  const owner = document.getElementById("scene-profile-owner");
+  const traits = document.getElementById("scene-traits");
+  const bonds = document.getElementById("scene-bonds");
+  const sections = drawer.querySelectorAll("button[aria-controls]");
+  let drawerSource;
   const emptyCategory = element("p", "No Plays are available in this category.", "terminal-feedback");
   scenePlayOptions.after(emptyCategory);
   emptyCategory.hidden = true;
@@ -294,11 +303,11 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     icon.setAttribute("aria-hidden", "true");
     command.prepend(icon);
     command.dataset.playCategory = id;
-    sceneCommands.append(command);
+    categories.append(command);
   }
   const otherPlays = dialogButton("Other", () => openRoomPlays(view.room, "", false, null, "other"));
   otherPlays.hidden = true;
-  sceneCommands.append(otherPlays);
+  categories.append(otherPlays);
   const locationsToggle = document.getElementById("locations-toggle");
   const communicationsToggle = document.getElementById("communications-toggle");
   const communicationsDesk = document.getElementById("communications-desk");
@@ -349,12 +358,112 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
   });
 
   function sceneDraft(id) {
-    const key = player.perspective + ":" + id;
+    const key = JSON.stringify([player.mailbox, player.perspective, id]);
     if (!sceneDrafts.has(key)) sceneDrafts.set(key,{
       text:"", version:0, intent:null, pending:false, filed:false, collapsed:false, feedback:"",
     });
     return sceneDrafts.get(key);
   }
+
+  reply.addEventListener("click", () => {
+    const form = roomPane.querySelector("form.scene-composer:not([hidden])");
+    if (!form) return;
+    form.querySelector('[aria-controls="scene-composer-fields"][aria-expanded="false"]')?.click();
+    const input = form.querySelector("textarea");
+    input.focus({preventScroll:true});
+    input.scrollIntoView({block:"center"});
+  });
+
+  function selectSection(id) {
+    for (const control of sections) {
+      const section = document.getElementById(control.getAttribute("aria-controls"));
+      section.hidden = section.id !== id;
+      control.setAttribute("aria-pressed", String(!section.hidden));
+    }
+  }
+  for (const control of sections) {
+    control.addEventListener("click", () => selectSection(control.getAttribute("aria-controls")));
+  }
+
+  // Hold a visible row, not just a scroll offset. New transmissions prepend while the drawer is open.
+  function readingPosition() {
+    const history = document.getElementById("dialogue-entries");
+    const top = Math.max(0, history.getBoundingClientRect().top,
+      document.querySelector(".activity-header").getBoundingClientRect().bottom);
+    const row = [...history.children].find(item => item.getBoundingClientRect().bottom > top);
+    if (!row) return;
+    const key = row.dataset.dialogueEntry ? "data-dialogue-entry" : "data-scene-receipt";
+    const value = row.getAttribute(key);
+    if (!value) return;
+    const y = row.getBoundingClientRect().top;
+    return () => {
+      const current = history.querySelector(`[${key}="${CSS.escape(value)}"]`);
+      if (!current) return;
+      const delta = () => current.getBoundingClientRect().top - y;
+      if (history.scrollHeight > history.clientHeight) history.scrollTop += delta();
+      window.scrollBy({top:delta(), behavior:"instant"});
+    };
+  }
+
+  function ownPilot() {
+    if (sceneCommands.hidden || player.stage !== "active" || !player.profile) return;
+    return player.cadre?.find(pilot => pilot.own);
+  }
+
+  function updateDrawer() {
+    const pilot = ownPilot();
+    profileButton.hidden = !pilot;
+    if (!drawerSource) return;
+    if (!pilot || drawerSource.workspace !== workspace || drawerSource.room !== view.room ||
+        drawerSource.pilot !== pilot.id || drawerSource.mailbox !== player.mailbox) {
+      drawerSource = undefined;
+      drawer.close();
+      clearDrawer();
+      return;
+    }
+    const {profile,live_bonds} = player;
+    const signature = JSON.stringify([pilot.callsign, pilot.artwork, profile.traits, profile.status,
+      profile.frame_name, profile.frame, live_bonds]);
+    if (drawerSource.signature === signature) return;
+    drawerSource.signature = signature;
+    const initials = Array.from(pilot.callsign).slice(0,2).join("");
+    const portrait = element("span", initials, "dialogue-portrait");
+    portrait.setAttribute("aria-hidden","true");
+    if (pilot.artwork) artwork.picture(portrait, pilot.artwork, {decorative:true,thumbnail:true,fallback:initials});
+    const identity = element("div");
+    identity.append(element("strong", pilot.callsign),
+      element("p", [profile.status, profile.frame_name || profile.frame].filter(Boolean).join(" · "), "eyebrow"));
+    owner.replaceChildren(portrait,identity);
+    traits.replaceChildren();
+    renderSpecialTraits(traits, profile.traits);
+    if (!traits.childElementCount) traits.append(element("p","No Special traits on file."));
+    bonds.replaceChildren();
+    renderPilotBonds(bonds, player, true);
+    if (!bonds.childElementCount) bonds.append(element("p","No Bond records available."));
+  }
+
+  function clearDrawer() {
+    for (const panel of [owner,traits,bonds]) panel.replaceChildren();
+  }
+
+  profileButton.addEventListener("click", () => {
+    const pilot = ownPilot();
+    if (!pilot || drawer.open) return;
+    drawerSource = {workspace, room:view.room, pilot:pilot.id, mailbox:player.mailbox, restore:readingPosition()};
+    updateDrawer();
+    selectSection(traits.id);
+    drawer.showModal();
+    traits.scrollTop = bonds.scrollTop = 0;
+  });
+  drawer.addEventListener("close", () => {
+    if (drawer.open) return;
+    clearDrawer();
+    if (drawerSource && !document.querySelector("dialog[open]")) {
+      profileButton.focus({preventScroll:true});
+      drawerSource.restore?.();
+    }
+    drawerSource = undefined;
+  });
 
   function navigate(change) {
     roleFallback = false;
@@ -1333,6 +1442,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const scope = workspace;
     const perspective = player.perspective;
     const draft = sceneDraft(roomId);
+    reply.hidden = false;
     const form = draftScope(element("form", undefined, "scene-composer"), "scene-composer", roomId);
     form.dataset.draftAction = "transmit";
     const identity = handler ? (player.callsign === "Handler" ? "Handler" : player.callsign + " · Handler")
@@ -1630,6 +1740,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       const composer = mode.closest("form");
       composer.querySelector("textarea").maxLength = director ? 1000 : 1200;
       composer.hidden = director?.open === false;
+      reply.hidden = composer.hidden;
     }
     const handler = player.stage === "handler";
     const pilotComms = document.getElementById("scene-pilot-comms");
@@ -1747,6 +1858,11 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     }
     rows.sort((first, second) => second.date - first.date || second.id - first.id);
     if (!rows.length) rows.push({row:element("li","Awaiting first transmission.")});
+    const marked = history.querySelector(".transcript-target");
+    if (marked) {
+      const key = marked.dataset.dialogueEntry ? "dialogueEntry" : "sceneReceipt";
+      rows.find(item => item.row.dataset[key] === marked.dataset[key])?.row.classList.add("transcript-target");
+    }
     history.replaceChildren(...rows.map(item => item.row));
     const position = restoreScroll?.view === view ? restoreScroll : undefined;
     history.scrollTop = position?.transcriptTop ?? (followLatest ? 0 : scrollTop);
@@ -1919,6 +2035,8 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       room.archived_at == null && player.stage === "active" && view.folder === "scenes";
     const activeScene = hasComposer && player.active_scene?.id === room.id ? player.active_scene : null;
     sceneCommands.hidden = !hasComposer;
+    roomPane.classList.toggle("daily-scene", hasComposer);
+    updateDrawer();
     if (!hasComposer && scenePlayPanel.open) scenePlayPanel.close();
     scenePlayOptions.hidden = !activeScene;
     renderRoomPlays(activeScene, roomActions);
@@ -1969,19 +2087,24 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const choices = [
       ["keep_your_head", activeScene?.keep], ...Object.entries(activeScene?.options ?? {}),
     ].flatMap(([play,record]) => (record?.choices ?? []).map(choice => ({...choice,play})));
-    const hasWork = player.scene_beneath_work?.some(card => card.room === room.id && card.action)
-      || activeScene?.specialist_work?.some(card => card.action && !card.waiting);
-    const assigned = room.archived_at == null && room.joined && (choices.length || hasWork);
+    // Specialist cards include optional operations such as Orders and scene cast.
+    // Only a projected choice or an owned follow-up calls for a response.
+    const work = room.joined && room.archived_at == null
+      ? (player.scene_beneath_work ?? []).filter(card => card.room === room.id && card.action && !card.waiting)
+      : [];
+    const assigned = choices.length || work.length;
     const waiting = !assigned && room.joined && room.archived_at == null
-      ? player.scene_mail?.find(receipt => receipt.room === room.id && receipt.waiting_on?.length)
+      ? player.scene_mail?.find(receipt => receipt.room === room.id && receipt.waiting_on?.length &&
+        !["complete","aborted"].includes(receipt.state))
       : undefined;
     const assignedControls = document.getElementById("scene-assigned-controls");
     assignedControls.replaceChildren();
-    if (choices.length || waiting) {
+    if (assigned || waiting) {
       const summary = element("div", undefined, "scene-assignment-copy");
-      const owner = waiting?.waiting_on.join(", ") ?? (choices[0].role === "handler" ? "Handler" : player.callsign || "You");
-      summary.append(element("span", "HARPYENGINE · " + (waiting ? "Waiting on " + owner : "Your response required"), "eyebrow"),
-        element("strong", playName(waiting?.play ?? choices[0].play)));
+      const label = waiting ? "Waiting on " + waiting.waiting_on.join(", ") : "Your response is needed";
+      const play = waiting?.play ?? choices[0]?.play ?? work[0]?.play;
+      summary.append(element("span", label, "eyebrow"),
+        element("strong", play ? playName(play) : work[0]?.instruction));
       assignedControls.append(summary);
       for (const [index,choice] of choices.entries()) {
         const control = dialogButton("Review " + (index === 0 ? playName(choice.play) : decisionName(choice.kind)),
@@ -1989,13 +2112,16 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
         if (index === 0) control.classList.add("primary");
         assignedControls.append(control);
       }
+      for (const card of work) {
+        assignedControls.append(dialogButton("Review " + card.instruction, () => roleActions.openBeneathWork(card)));
+      }
     }
     if (activeScene?.cancellation) {
       const cancel = cancellationControl(activeScene.cancellation,room);
       if (cancel) assignedControls.append(cancel);
     }
     const owners = new Set(choices.map(choice => choice.role === "handler" ? "Handler" : player.callsign));
-    if (hasWork) owners.add(player.callsign);
+    if (work.length) owners.add(player.callsign);
     renderRecordMetadata(document.getElementById("room-record"), {
       room:true,
       state:room.archived_at != null ? "Archived · Read-only" : activeScene?.safety?.paused ? "Safety pause"
