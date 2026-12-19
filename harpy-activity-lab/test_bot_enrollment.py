@@ -617,6 +617,7 @@ def test_campaign_organizer_can_file_mentor_selection_without_answering_bond(tmp
 
 def test_bonds_panel_recovers_late_starting_agreement_and_shows_actual_npc(ledger):
     from player_setup import PlayerSetup
+    from rulebook_text import NPC_BOND_ROLES
     from test_m2_game import setup_game
     from test_world import initial
 
@@ -636,6 +637,12 @@ def test_bonds_panel_recovers_late_starting_agreement_and_shows_actual_npc(ledge
     with ledger.transaction() as c:
         state = load_state(c, ledger.campaign_id)
         own = current_ref(state, PLAYER.user_id)
+        sheet = state.sheets[own.entity]
+        draft = sheet.review.creation
+        npc_bond = draft.npc_bonds[0].model_copy(update={"feelings": "We keep the old tools."})
+        sheet.review = sheet.review.model_copy(
+            update={"creation": draft.model_copy(update={"npc_bonds": (npc_bond,)})}
+        )
         npc = Npc(
             id="owned-link",
             name="Workshop NPC",
@@ -664,13 +671,12 @@ def test_bonds_panel_recovers_late_starting_agreement_and_shows_actual_npc(ledge
     assert view["starting_waiting"][0]["origin"] == "Second starting Bond"
     assert view["starting_waiting"][0]["callsign"] == "LATE PILOT"
     npc_ref = ActorRef(kind="npc", entity=npc.id)
-    assert view["npc_bonds"] == [
-        {
-            "token": npc_ref.token,
-            "callsign": "Workshop NPC",
-            "depth": 2,
-            "origin": "Starting NPC Bond",
-        }
+    (linked,) = view["npc_bonds"]
+    assert linked["token"] == npc_ref.token
+    assert linked["callsign"] == "Workshop NPC"
+    assert linked["depth"] == 2 and linked["origin"] == "Starting NPC Bond"
+    assert linked["wording"] == [
+        {"prompt": NPC_BOND_ROLES["MOCKINGBIRD"][0], "context": "We keep the old tools."}
     ]
     with ledger.transaction() as c:
         changed = set_depth(state, own, npc_ref, 0, "synthetic-removal")

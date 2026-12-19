@@ -332,7 +332,7 @@ class LiveBondService:
         confirmed = confirmed_ai_pilots(c, self.store, state, pilots)
         user = str(viewer.user_id)
         own = pilots.get(str(viewer.user_id))
-        options = []
+        options: list[dict[str, Any]] = []
         if own and include_options:
             for uid, peer in pilots.items():
                 if peer == own or (is_ai_pilot_id(int(uid)) and peer not in confirmed):
@@ -352,6 +352,7 @@ class LiveBondService:
                 )
         records = []
         pending = {}
+        accepted_changes: dict[str, tuple[Depth, str, dict[str, Any]]] = {}
         for row in self._records(c, viewer, identity):
             request = BondRequest.model_validate_json(row["payload_json"])
             ai = confirmed.get(request.target)
@@ -412,6 +413,11 @@ class LiveBondService:
                         or (request.automatic_target and request.source.entity == user)
                     ):
                         metadata["ai_reply"] = reply["reply"]
+            if options and status == "accepted" and own in (request.source, request.target):
+                peer = request.target if own == request.source else request.source
+                accepted_changes.setdefault(
+                    peer.token, (request.after, request.note, metadata.get("ai_reply", {}))
+                )
             if status == "pending":
                 peer = request.source if incoming else request.target
                 pending[peer.entity] = (
@@ -438,6 +444,13 @@ class LiveBondService:
                 }
             )
         for option in options:
+            change = accepted_changes.get(option["token"])
+            if change and option["depth"] and change[0] == option["depth"]:
+                _, note, reply = change
+                if note:
+                    option["accepted_note"] = note
+                if reply.get("text"):
+                    option["accepted_reply"] = reply["text"]
             if option["pilot"] in pending:
                 option["status"] = pending[option["pilot"]]
         return {

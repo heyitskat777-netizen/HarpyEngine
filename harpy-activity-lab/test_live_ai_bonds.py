@@ -284,6 +284,11 @@ def test_ai_bond_mail_and_character_bound_acceptance(tmp_path):
         decide(initiated["id"], "accept", first, HTTPStatus.CONFLICT)
         decide(initiated["id"], "accept", second)
         assert mail(initiated["id"], second)["status"] == "accepted"
+        peer = next(
+            x for x in read(SETUP, second)["live_bonds"]["options"] if x["callsign"] == "LARK"
+        )
+        assert peer["accepted_note"] == initiated["proposal_note"]
+        assert initiated["proposal_note"] not in json.dumps(read(SETUP, outsider))
 
         calls = tmp_path / "role-runtime" / "bond-calls.jsonl"
         write("/api/activity/ai-settings", {"enabled": False, "revision": 1})

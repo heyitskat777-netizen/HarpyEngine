@@ -161,6 +161,27 @@ async function run(fixture, phase) {
   }
 
   try {
+    if (phase === "pilot-profile") {
+      const owner = await enter("role-pilot");
+      await owner.view.getByRole("button", {name:"Pilot Profile", exact:true}).click();
+      const profile = owner.view.locator("#profile-data");
+      await profile.getByRole("heading", {name:"Special traits", exact:true}).waitFor();
+      const bonds = profile.locator(".pilot-bond-summary");
+      for (const value of Object.values(fixture.profile)) {
+        await bonds.getByText(value, {exact:true}).waitFor();
+      }
+      assert((await bonds.textContent()).includes(fixture.profile.npcFeelings));
+      await profile.getByRole("button", {name:"Bonds", exact:true}).click();
+      const dialog = owner.view.getByRole("dialog", {name:"Bonds", exact:true});
+      await dialog.getByText(fixture.profile.context, {exact:true}).waitFor();
+      await dialog.getByText(fixture.profile.npcFeelings, {exact:true}).waitFor();
+      const peer = await enter("invited");
+      await peer.view.getByRole("button", {name:"Pilot Profile", exact:true}).click();
+      await peer.view.locator("#profile-data").getByText(fixture.profile.context, {exact:true}).waitFor();
+      assert.equal(await peer.view.getByText(fixture.profile.npcName, {exact:true}).count(), 0);
+      console.log("Signed Pilot profiles display their own traits, shared Bond text and private NPC details.");
+      return;
+    }
     const pilot = await enter("invited");
     if (phase === "rejoin") {
       const {entries} = await (await pilot.read(privateThread)).json();

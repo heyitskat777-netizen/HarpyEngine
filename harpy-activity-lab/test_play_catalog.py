@@ -248,3 +248,81 @@ def test_engine_learned_play_stays_on_only_its_owner_until_used(ledger, tmp_path
         }
     )
     assert "am_scrutinized" not in play_ids(registry, before)
+
+
+def test_princess_traits_show_recorded_burdens_and_handle_missing_choices(ledger):
+    from play_catalog import character_traits
+    from player_setup import PlayerSetup
+    from test_ledger import ADMIN, OTHER, PLAYER
+    from test_m2_game import setup_game, state
+
+    game, *_ = setup_game(ledger, girl="PRINCESS")
+    setup = PlayerSetup(ledger, ADMIN, PLAYER, OTHER, bound_roster=True)
+    setup.enable_activity_records()
+    setup.enable_scene_plays(extra_channels=(900,))
+    game_state = state(game)
+    sheet = game_state.sheets[str(PLAYER.user_id)]
+    traits = setup.view(PLAYER)["profile"]["traits"]
+    assert any(item["name"] == "Objectively Beautiful" for item in traits)
+    (standards,) = [item for item in traits if item.get("group_title") == "Princess Burdens"]
+    assert standards["name"] == "To a Higher Standard"
+    assert standards["selections"] == [
+        {"label": "Own standard", "text": sheet.review.creation.girl_details.own_standard.label},
+        *[
+            {
+                "label": label,
+                "text": next(x.label for x in sheet.review.coordination if x.role == role),
+            }
+            for role, label in (
+                ("princess_peer", "Bonded Pilot's standard"),
+                ("princess_handler", "Handler's standard"),
+            )
+        ],
+    ]
+    for other in (OTHER, ADMIN):
+        public = setup.view(other)
+        assert all("traits" not in row for row in public.get("cadre", []))
+        assert not any(
+            item.get("group_title") == "Princess Burdens"
+            for item in public.get("profile", {}).get("traits", [])
+        )
+    legacy = sheet.model_copy(
+        update={
+            "girl_runtime": None,
+            "review": sheet.review.model_copy(
+                update={
+                    "coordination": (),
+                    "creation": sheet.review.creation.model_copy(update={"girl_details": None}),
+                }
+            ),
+        }
+    )
+    traits = character_traits(setup.play_registry, legacy, game_state)
+    (missing,) = [item for item in traits if item.get("group_title") == "Princess Burdens"]
+    assert missing["selections"] == []
+
+
+def test_handler_bond_text_is_scoped_to_the_original_countersigning_pilot(ledger):
+    from player_setup import PlayerSetup
+    from test_handler_creation import agree, complete, ready, save
+    from test_ledger import ADMIN, OTHER, PLAYER
+    from test_m2_game import state
+
+    handler, game = ready(ledger)
+    draft = complete(handler)
+    save(handler, draft)
+    agree(handler)
+    preview = handler.view(ADMIN)
+    handler.activate(
+        ADMIN, "activate-profile-handler", preview["revision"], preview["game_revision"], True
+    )
+    setup = PlayerSetup(ledger, ADMIN, PLAYER, OTHER, bound_roster=True)
+    current = state(game)
+    with ledger.engine.connect() as c:
+        for viewer in (PLAYER, OTHER):
+            own = next(x for x in draft.starting if x.pilot.entity == str(viewer.user_id))
+            (record,) = setup.profile_bonds(c, viewer, current)["other_bonds"]
+            assert record["callsign"] == draft.name
+            assert record["depth"] >= own.depth
+            assert record["context"] == own.history
+            assert handler.shared_pilot_history(c, ADMIN, current, own.pilot) is None

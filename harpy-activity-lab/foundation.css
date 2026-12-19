@@ -1002,3 +1002,13 @@ textarea { min-height: 72px; font: inherit; color: inherit; }
   color: var(--quiet-ink);
   font: .8rem var(--mono);
 }
+
+.bond-wording {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.profile-actions > .pilot-bond-summary {
+  flex-basis: 100%;
+  min-width: 0;
+}
