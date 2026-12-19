@@ -77,7 +77,7 @@ from activity_maintenance import (
     MaintenanceError,
 )
 from activity_participants import discord_occupied
-from activity_scene_work import VOICES, WORK_ID
+from activity_scene_work import HANDLER_ESCALATION_CONSENT, VOICES, WORK_ID
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
@@ -3485,14 +3485,16 @@ def serve(
                     operation = path.rsplit("/", 1)[-1]
                     if operation == "ask":
                         handler = None
-                        if ORDINARY_HANDLER_CONSENT in data:
-                            if data.pop(ORDINARY_HANDLER_CONSENT) is not True:
-                                raise ValueError("Opt in to the exact private Handler reply.")
+                        flags = data.keys() & {ORDINARY_HANDLER_CONSENT, HANDLER_ESCALATION_CONSENT}
+                        escalation = HANDLER_ESCALATION_CONSENT in flags
+                        if flags:
+                            if len(flags) != 1 or data.pop(next(iter(flags))) is not True:
+                                raise ValueError("Opt in to one exact Handler response.")
                             handler = campaign.ordinary_handler
                             if handler is None:
                                 raise WorkflowError("Handler activity is unavailable.")
                         result = setup.scene_work.request_reply(
-                            viewer, key, data, private_handler=handler
+                            viewer, key, data, private_handler=handler, escalation=escalation
                         )
                     else:
                         identity, revision = data.get("id"), data.get("revision")
