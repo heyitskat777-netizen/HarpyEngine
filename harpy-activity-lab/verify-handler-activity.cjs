@@ -59,7 +59,13 @@ async function run(fixture, phase) {
         session = signed.session;
       }
       if (role === "invited" && post && address.pathname === filings + "/ask" && reply.ok) {
-        assert(incoming.postDataJSON().allow_private_handler_reply);
+        const action = incoming.postDataJSON();
+        if (phase === "escalation") {
+          assert.equal(action.allow_handler_escalation, true);
+          assert.equal(action.cue, "report");
+          assert.equal(action.source, rooms.private.transmission);
+          assert.equal(action.allow_private_handler_reply, undefined);
+        } else assert(action.allow_private_handler_reply);
         askKeys.push(headers["idempotency-key"]);
         if (loseAck) {
           loseAck = false;
@@ -183,6 +189,42 @@ async function run(fixture, phase) {
       return;
     }
     const pilot = await enter("invited");
+    if (phase === "escalation") {
+      const {view} = pilot;
+      await openRoom(view, rooms.private);
+      await view.locator("#dialogue-entries").getByText(fixture.transmission, {exact:true}).waitFor();
+      await view.getByRole("button", {name:"Ask Handler", exact:true}).click();
+      const dialog = view.getByRole("dialog", {name:"Ask Handler"});
+      const choice = dialog.getByRole("checkbox", {name:"Allow one AI Handler escalation for this report"});
+      const type = dialog.getByLabel("Request type");
+      const source = dialog.getByLabel("My transmission");
+      await type.selectOption("report");
+      assert.equal(await choice.isVisible(), false);
+      await source.selectOption(String(rooms.private.transmission));
+      assert.equal(await choice.isChecked(), false);
+      await choice.check();
+      await type.selectOption("question");
+      assert.equal(await choice.isVisible(), false);
+      await type.selectOption("report");
+      assert.equal(await choice.isChecked(), false);
+      await choice.check();
+      await dialog.getByRole("button", {name:"Send to Handler", exact:true}).click();
+      const filed = view.getByRole("dialog", {name:"Scene filings"});
+      await filed.getByText("You authorized one response through the prepared Escalate Play.").waitFor();
+      await setClock(fixture.time + 120);
+      await waitForRead(pilot, "/api/player-setup", body =>
+        body.handler_notices?.some(notice => notice.id === fixture.grant && notice.state === "complete")
+      );
+      await waitForRead(pilot, filings, body =>
+        body.items.some(item => item.handler_escalation && item.status === "filed")
+      );
+      await filed.getByRole("button", {name:"All filings", exact:true}).click();
+      await filed.getByRole("button", {name:"Report · " + rooms.private.title, exact:true}).click();
+      await filed.getByText("Escalation filed. Read the effect in your Handler Play notices.").waitFor();
+      assert.equal(askKeys.length, 1);
+      console.log("Signed Activity report consent filed its one prepared native Escalate Play.");
+      return;
+    }
     if (phase === "rejoin") {
       const {entries} = await (await pilot.read(privateThread)).json();
       assert.deepEqual(entries.map(entry => entry.body), [fixture.privateLine]);

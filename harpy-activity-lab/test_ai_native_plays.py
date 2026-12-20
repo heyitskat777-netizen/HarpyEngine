@@ -46,6 +46,7 @@ from test_casualty import ready as casualty_ready
 from test_consume import acquire as acquire_consume
 from test_consume import cockpit as consume_cockpit
 from test_consume import ready as consume_ready
+from test_director_handler_play_examples import open_offer
 from test_director_observation import Clock
 from test_doctor_runtime import acquire as acquire_doctor
 from test_doctor_runtime import doctor as doctor_ready
@@ -58,6 +59,7 @@ from test_enforcer_director_judge import ready as director_ready
 from test_enforcer_director_judge import selected as choose_director
 from test_enforcer_requisitions import approved
 from test_final_handler_workflows import bundled_registry  # noqa: F401
+from test_gm_outcome_consumers import attach
 from test_handler_plays import ready as handler_ready
 from test_identity_specialists import option, popup, press, respond, room_map, scoped
 from test_items import linked_frame_item_source
@@ -1821,6 +1823,19 @@ def test_successor_advice_form_needs_real_acquisition_and_owned_scene(
         "handler-play-start",
         start | {"revision": state(game).revision},
         scene_channel=900,
+    )
+    review_service, scene = attach(game)
+    assert (
+        open_offer(
+            review_service,
+            scene,
+            game,
+            "successor_advice",
+            "Let each crew confirm its own work.",
+            native_grant=grant["id"],
+            reporter=OTHER,
+        )
+        == grant["id"]
     )
     effect = {
         "id": grant["id"],

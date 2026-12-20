@@ -333,6 +333,8 @@ class PilotQueue:
             "REJECT_TAG",
             "OFF_DUTY",
             "VOID_OBSERVE",
+            "CONVERSE",
+            "ADVISE",
             "ATTACK",
             "END_TURN",
         ],

@@ -6,7 +6,7 @@ import json
 import logging
 import sqlite3
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from hashlib import sha256
 from threading import Thread
@@ -14,17 +14,24 @@ from typing import Literal
 from uuid import UUID
 
 import sqlalchemy as sa
+from activity_scene_work import HANDLER_ESCALATION_CONSENT
 from activity_scene_work import PRIVATE_HANDLER_CONSENT as CONSENT_FIELD
 from campaign_registry import CampaignBinding
 from handler_control import HandlerControl
+from pydantic import Field, ValidationError
 
+from girlframe.ai.contracts import Contract
 from girlframe.ai.conversation import RULES_IN_PROSE
 from girlframe.database import tables as t
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.engine.m3_handler_consequences import active_handler
+from girlframe.engine.m3_handler_play_state import Effect
+from girlframe.services.director_context import next_contribution_ordinal
 from girlframe.services.handler_setup import HandlerService
 from girlframe.services.m2_state import load_state
+from girlframe.services.m3_access import Access
 from girlframe.services.m3_handler_creation import HandlerCreationService
+from girlframe.services.m3_handler_plays import HandlerPlayService, _authority, _source
 from girlframe.services.m3_scene_requisitions import audience as protected_audience
 from girlframe.services.onboarding import WorkflowError
 from girlframe.services.read_only_bot import GuildViewer
@@ -32,6 +39,7 @@ from girlframe.services.scene_safety import EVENT as SCENE_STOP
 
 QUIET_SECONDS = 120
 MAX_AGE_SECONDS = 600
+ESCALATION_REQUESTED = "activity.handler_escalation_requested"
 
 
 def binding_scope(binding: CampaignBinding) -> tuple[str | None, ...]:
@@ -69,8 +77,26 @@ class OpeningReplyPrompt:
 
 
 @dataclass(frozen=True)
+class SharedBriefPrompt(OpeningReplyPrompt):
+    revision: int = 0
+    choices: tuple[str, ...] = ("BRIEF", "WAIT")
+
+
+@dataclass(frozen=True)
+class EscalationPrompt(OrdinaryReplyPrompt):
+    choices: tuple[str, ...] = ("ESCALATE", "WAIT")
+
+
+class EscalationChoice(Contract):
+    choice: Literal["ESCALATE", "WAIT"]
+    account: str = Field(default="", max_length=360)
+    detail: str = Field(default="", max_length=360)
+    stakes: str = Field(default="", max_length=360)
+
+
+@dataclass(frozen=True)
 class HandlerChoice:
-    choice: Literal["SAY", "WAIT"]
+    choice: Literal["SAY", "BRIEF", "WAIT"]
     line: str = ""
 
 
@@ -79,7 +105,7 @@ class HandlerActivityEnrollment:
     binding: CampaignBinding
     actor: ActorRef
     facilitator: int
-    choose: Callable[[OrdinaryReplyPrompt | OpeningReplyPrompt], HandlerChoice]
+    choose: Callable[[OrdinaryReplyPrompt | OpeningReplyPrompt], HandlerChoice | EscalationChoice]
     provider_scope: str | None = None
 
     def __post_init__(self):
@@ -257,13 +283,14 @@ class OrdinaryHandlerReplies:
         viewer = self.setup.handler
         bot = viewer.user_id
         payload, room, pilot = json.loads(row["payload"]), row["room"], row["owner"]
+        escalation = payload.get(HANDLER_ESCALATION_CONSENT) is True
         if (
             row["kind"] != "reply"
             or row["result"]
             or row["revision"] != 0
             or row["generation_key"] is not None
-            or not payload.get(CONSENT_FIELD)
-            or payload["cue"] != "question"
+            or (not escalation and not payload.get(CONSENT_FIELD))
+            or payload["cue"] != ("report" if escalation else "question")
             or not payload["source"]
             or pilot == bot
         ):
@@ -292,7 +319,7 @@ class OrdinaryHandlerReplies:
         if sheet is None or sheet.character_id != payload["pilot"]:
             raise WorkflowError("The original Pilot's character changed.")
         source = db.execute(
-            """SELECT rowid AS id, actor, callsign, body, author_character
+            """SELECT rowid AS id, actor, callsign, body, author_character, request_key
                FROM dialogue WHERE room=? ORDER BY rowid DESC LIMIT 1""",
             (room,),
         ).fetchone()
@@ -306,8 +333,13 @@ class OrdinaryHandlerReplies:
 
         self.game.scene_unpaused(c, scene["id"])
         stop = self._stop_revision(c, scene["id"])
-        notes = HandlerCreationService(self.store).active_notes(c, state, self.enrollment.actor)
-        prompt = OrdinaryReplyPrompt(
+        notes = (
+            None
+            if escalation
+            else HandlerCreationService(self.store).active_notes(c, state, self.enrollment.actor)
+        )
+        prompt_type = EscalationPrompt if escalation else OrdinaryReplyPrompt
+        prompt = prompt_type(
             self.enrollment.actor,
             row["id"],
             source["body"],
@@ -315,6 +347,35 @@ class OrdinaryHandlerReplies:
             notes.voice if notes else "",
             (notes.priority or notes.obligation) if notes else "",
         )
+        native = {}
+        if escalation:
+            Access(self.store).authorize(c, viewer, "plays")
+            target = ActorRef(kind="pilot", entity=str(pilot), incarnation=sheet.character_id)
+            grants = [
+                item.id
+                for item in state.handler_plays
+                if item.state == "pending"
+                and item.source == "ordinary"
+                and item.clause == "basic_handler_play"
+                and item.offered_play == "escalate"
+                and item.scope.scene_id == scene["id"]
+                and item.targets == (target,)
+                and item.chooser_actor == self.enrollment.actor
+                and item.chooser_controller == bot
+            ]
+            if len(grants) != 1:
+                raise WorkflowError("Require one pending Escalate grant for this original Pilot.")
+            _, grant = _source(c, self.game, grants[0])
+            _authority(c, self.game, state, grant)
+            native = {
+                "grant": grant.id,
+                "grant_event": grant.source_event,
+                "game_revision": state.revision,
+                "source_receipt": source["request_key"],
+                "native_contributions": next_contribution_ordinal(
+                    c, self.store.campaign_id, scene["id"]
+                ),
+            }
         stamp = json.dumps(
             {
                 "binding": binding_scope(self.enrollment.binding),
@@ -332,6 +393,7 @@ class OrdinaryHandlerReplies:
                 "request_hash": sha256(row["payload"].encode()).hexdigest(),
                 "stop": stop,
                 "policy": epoch,
+                **native,
             },
             sort_keys=True,
         )
@@ -339,7 +401,7 @@ class OrdinaryHandlerReplies:
 
     def admit(self, c, db, identity):
         row = self.work.record(db, identity)
-        stamp, _, _, _ = self._scope(c, db, row)
+        stamp, prompt, _, _ = self._scope(c, db, row)
         if db.execute(
             "SELECT 1 FROM handler_opening_replies WHERE room=?", (row["room"],)
         ).fetchone():
@@ -352,6 +414,14 @@ class OrdinaryHandlerReplies:
         )
         if changed.rowcount != 1:
             raise WorkflowError("This room already has its one consented Handler opportunity.")
+        if isinstance(prompt, EscalationPrompt):
+            self.store._audit(
+                c,
+                row["owner"],
+                "handler-escalation-consent:" + identity,
+                ESCALATION_REQUESTED,
+                {"work": identity, "scope": stamp},
+            )
 
     @staticmethod
     def _finish(db, identity, status, entry=None):
@@ -367,10 +437,23 @@ class OrdinaryHandlerReplies:
         stamp, packet, label, recipient = self._scope(c, db, work)
         if record["scope"] != stamp:
             raise WorkflowError("The original source, consent or authority changed.")
+        if isinstance(packet, EscalationPrompt):
+            identity = record["work_id"]
+            proof = c.scalar(
+                sa.select(t.events.c.payload_json).where(
+                    t.events.c.campaign_id == self.store.campaign_id,
+                    t.events.c.kind == ESCALATION_REQUESTED,
+                    t.events.c.command_key == "handler-escalation-consent:" + identity,
+                    t.events.c.actor_id == str(work["owner"]),
+                )
+            )
+            if not proof or json.loads(proof) != {"work": identity, "scope": stamp}:
+                raise WorkflowError("The signed escalation request changed.")
         return work, packet, label, recipient
 
     def claim(self):
         with self.store.transaction() as c, self.work.write() as db:
+            self._recover_escalations(c, db)
             now = self.store.clock()
             record = db.execute(
                 """SELECT * FROM ordinary_handler_replies
@@ -389,6 +472,8 @@ class OrdinaryHandlerReplies:
             return identity, packet
 
     def apply(self, identity, packet, choice):
+        if isinstance(packet, EscalationPrompt):
+            return self._apply_escalation(identity, packet, choice)
         # The engine lock fences safety and actor changes until the existing Activity
         # store commits both the private line and the ledger. The engine write is empty.
         with self.store.transaction() as c, self.work.write() as db:
@@ -446,6 +531,132 @@ class OrdinaryHandlerReplies:
                 ),
             )
             self._finish(db, identity, "committed", entry)
+
+    @staticmethod
+    def _escalation_key(identity):
+        return "handler-escalation:" + identity
+
+    def _recover_escalations(self, c, db):
+        # The native receipt is authoritative if the process ended before filing Activity work.
+        rows = db.execute(
+            """SELECT work_id, room, scope FROM ordinary_handler_replies
+               WHERE status='claimed' AND json_type(scope,'$.grant')='text'"""
+        ).fetchall()
+        for row in rows:
+            key = self._escalation_key(row["work_id"])
+            receipt = c.scalar(
+                sa.select(t.commands.c.outcome_json).where(
+                    t.commands.c.campaign_id == self.store.campaign_id,
+                    t.commands.c.interaction_key == key,
+                )
+            )
+            if receipt:
+                result = json.loads(receipt)
+                if (
+                    result.get("state") == "complete"
+                    and result.get("id") == json.loads(row["scope"])["grant"]
+                ):
+                    self._file_escalation(db, row, result)
+
+    def _file_escalation(self, db, row, result):
+        identity = row["work_id"]
+        receipt = {"status": "filed", "work": identity, "room": row["room"], "grant": result["id"]}
+        db.execute(
+            "UPDATE scene_work SET result=?, revision=revision+1 WHERE id=? AND result IS NULL",
+            (
+                json.dumps(
+                    receipt
+                    | {
+                        "receipt": receipt,
+                        "intent": [
+                            self.setup.handler.user_id,
+                            self._escalation_key(identity),
+                            0,
+                            "escalate",
+                            {},
+                        ],
+                    }
+                ),
+                identity,
+            ),
+        )
+        self._finish(db, identity, "committed")
+
+    def _apply_escalation(self, identity, packet, choice):
+        if not isinstance(choice, EscalationChoice):
+            choice = None
+        fields = (
+            (choice.account.strip(), choice.detail.strip(), choice.stakes.strip()) if choice else ()
+        )
+        effect = None
+        if choice and choice.choice == "ESCALATE":
+            try:
+                if not any(RULES_IN_PROSE.search(value) for value in fields):
+                    effect = Effect(
+                        kind="escalate", account=fields[0], detail=fields[1], stakes=fields[2]
+                    )
+            except ValidationError:
+                pass
+
+        def verify(c, db):
+            row = db.execute(
+                "SELECT * FROM ordinary_handler_replies WHERE work_id=? AND status='claimed'",
+                (identity,),
+            ).fetchone()
+            if row is None:
+                raise WorkflowError("The original Handler escalation is unavailable.")
+            _, latest, _, _ = self._current_request(c, db, row)
+            if latest != packet:
+                raise WorkflowError("The signed escalation request changed.")
+            return row
+
+        with self.store.transaction() as c, self.work.write() as db:
+            self._recover_escalations(c, db)
+            try:
+                row = verify(c, db)
+            except WorkflowError:
+                db.execute(
+                    "UPDATE ordinary_handler_replies SET status='blocked' "
+                    "WHERE work_id=? AND status='claimed'",
+                    (identity,),
+                )
+                return
+            scope = json.loads(row["scope"])
+            if effect is None:
+                waiting = choice is not None and choice.choice == "WAIT" and not any(fields)
+                self._finish(db, identity, "waiting" if waiting else "invalid")
+                return
+
+        # Native submit owns the engine transaction. Hold the Activity source lock until
+        # that transaction has committed, then acknowledge its durable receipt.
+        try:
+            with ExitStack() as stack:
+
+                def guard(c):
+                    db = stack.enter_context(self.work.write())
+                    current = verify(c, db)
+                    if current["scope"] != row["scope"]:
+                        raise WorkflowError("The original escalation scope changed.")
+
+                with self.store.source_guard(guard):
+                    HandlerPlayService(self.store).submit(
+                        self.setup.handler,
+                        self._escalation_key(identity),
+                        scope["grant"],
+                        scope["game_revision"],
+                        "escalate",
+                        effect,
+                    )
+        except WorkflowError:
+            with self.work.write() as db:
+                db.execute(
+                    "UPDATE ordinary_handler_replies SET status='blocked' "
+                    "WHERE work_id=? AND status='claimed'",
+                    (identity,),
+                )
+            return
+        with self.store.transaction() as c, self.work.write() as db:
+            self._recover_escalations(c, db)
 
 
 def start_handler_activity_worker(snapshot, activity_work, *, interval=1):

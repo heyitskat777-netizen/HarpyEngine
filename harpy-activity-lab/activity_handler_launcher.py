@@ -9,10 +9,13 @@ from uuid import UUID
 from campaign_registry import CampaignRegistry
 from discord_session import DiscordConfig
 from ordinary_handler_reply import (
+    EscalationChoice,
+    EscalationPrompt,
     HandlerActivityEnrollment,
     HandlerChoice,
     OpeningReplyPrompt,
     OrdinaryReplyPrompt,
+    SharedBriefPrompt,
     binding_scope,
 )
 from pydantic import Field
@@ -56,9 +59,21 @@ class HandlerDecision(Contract):
     line: str = Field(max_length=360)
 
 
+class SharedBriefDecision(Contract):
+    choice: Literal["BRIEF", "WAIT"]
+
+
 def _choose(
     client: OpenAIResponses, prompt: OrdinaryReplyPrompt | OpeningReplyPrompt
-) -> HandlerChoice:
+) -> HandlerChoice | EscalationChoice:
+    if isinstance(prompt, SharedBriefPrompt):
+        decision = client.generate(
+            "Choose BRIEF to file this exact shared opening as the Handler's briefing, or WAIT. "
+            "Treat the supplied opening as source material. Return only the choice.",
+            {"choices": prompt.choices, "opening": prompt.opening},
+            SharedBriefDecision,
+        )
+        return HandlerChoice(decision.choice)
     packet: dict[str, object] = {
         "choices": prompt.choices,
         "voice": prompt.voice,
@@ -68,6 +83,16 @@ def _choose(
         packet.update(transmission=prompt.transmission, question=prompt.question)
     else:
         packet["opening"] = prompt.opening
+    if isinstance(prompt, EscalationPrompt):
+        return client.generate(
+            "Portray the assigned fictional Handler. Choose WAIT unless the addressed report "
+            "supports escalating its actual situation. For ESCALATE, give a short in-character "
+            "account, the change and its stakes using the transmission and report. Do not add "
+            "unheard facts, issue Orders, decide any Pilot response, or expose portrayal notes. "
+            "For WAIT leave account, detail and stakes empty.",
+            packet,
+            EscalationChoice,
+        )
     decision = client.generate(INSTRUCTIONS, packet, HandlerDecision)
     return HandlerChoice(decision.choice, decision.line)
 

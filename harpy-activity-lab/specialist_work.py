@@ -3,6 +3,8 @@
 import json
 
 import sqlalchemy as sa
+from alternate_resources import KINDS as RESOURCE_KINDS
+from alternate_resources import AlternateResources
 from gorgon_counter_work import GorgonCounterWork
 from gorgon_followups import normalize_choice
 from harpy_recovery import KINDS as HARPY_RECOVERY
@@ -78,6 +80,7 @@ class SpecialistWork:
         self.advancement = HarpyAdvancementService(self.store)
         self.passage = HarpyVoidspaceService(game)
         self.defeat = HarpyDefeatService(self.store, game=game)
+        self.resources = AlternateResources(game, self.rooms, self.defeat)
         self.influence = ObsessionService(game)
         self.repossession = RepossessionWork(self.store)
         self.counter = GorgonCounterWork(game)
@@ -119,6 +122,11 @@ class SpecialistWork:
                     connection, viewer, choices, "leviathan", "leviathan_obsession"
                 )
                 + self.source_actions(connection, viewer, choices, "defeat", "harpy_defeat")
+                + [
+                    record(kind, identity, title)
+                    | {"assigned": kind in ("harpy_creation", "harpy_facts")}
+                    for kind, identity, title in self.resources.tasks(connection, state, viewer)
+                ]
                 + self.influence_starts(viewer)
                 + self.repossession_records(connection, viewer)
                 + self.counter_records(connection, viewer, choices)
@@ -393,11 +401,30 @@ class SpecialistWork:
                 data = self.influence.preview(viewer, channel)
             except (WorkflowError, ValueError):
                 continue
-            if any(actor["leviathan"] and actor["owned"] for actor in data["actors"]):
+            if self.influence_pairs(data):
                 result.append(
                     record("leviathan_start", str(channel), "Leviathan influence · " + name)
                 )
         return result
+
+    @staticmethod
+    def influence_pairs(data):
+        pairs = []
+        for source in data["actors"]:
+            if not source["leviathan"] or not source["owned"]:
+                continue
+            for target in data["actors"]:
+                if source["ref"] == target["ref"]:
+                    continue
+                modes = [("give", "Give an obsessed Tag")] if "give_tag" in data["modes"] else []
+                if "succumb" in data["modes"]:
+                    modes.extend(
+                        (tag["id"], "Mark obsessed · " + tag["label"])
+                        for tag in target["trigger_tags"]
+                    )
+                if modes:
+                    pairs.append((source, target, modes))
+        return pairs
 
     def influence_detail(self, viewer, kind, identity):
         if kind == "leviathan_start":
@@ -407,26 +434,16 @@ class SpecialistWork:
             data = self.influence.preview(viewer, channel)
             forms = []
             pairs = []
-            for source in data["actors"]:
-                if not source["leviathan"] or not source["owned"]:
-                    continue
-                for target in data["actors"]:
-                    if source["ref"] == target["ref"]:
-                        continue
-                    modes = [("give", "Give an obsessed Tag")]
-                    modes += [
-                        (tag["id"], "Mark obsessed · " + tag["label"])
-                        for tag in target["trigger_tags"]
-                    ]
-                    forms.append(
-                        operation(
-                            str(len(pairs)),
-                            source["name"] + " → " + target["name"],
-                            select("mode", "Influence", modes),
-                            ACCOUNT,
-                        )
+            for source, target, modes in self.influence_pairs(data):
+                forms.append(
+                    operation(
+                        str(len(pairs)),
+                        source["name"] + " → " + target["name"],
+                        select("mode", "Influence", modes),
+                        ACCOUNT,
                     )
-                    pairs.append((source, target))
+                )
+                pairs.append((source, target))
             return (
                 data | {"pairs": pairs},
                 "Leviathan influence",
@@ -550,6 +567,9 @@ class SpecialistWork:
                 title, text, forms = self.defeat_form(kind, data)
         elif kind in ("defeat_roll", "defeat_choice"):
             data, title, text, forms = self.defeat_detail(viewer, kind, identity)
+        elif kind in RESOURCE_KINDS:
+            data, title, text, controls = self.resources.detail(viewer, kind, identity)
+            forms = [operation(*control) for control in controls]
         elif kind.startswith("leviathan_"):
             data, title, text, forms = self.influence_detail(viewer, kind, identity)
         elif kind == "repossession":
@@ -896,6 +916,8 @@ class SpecialistWork:
             raise WorkflowError("This original specialist record changed. Reopen it to continue.")
         values = selected_fields(spec["fields"], values)
         args = viewer, key, identity, revision
+        if kind in RESOURCE_KINDS:
+            return self.resources.write(viewer, key, kind, identity, data, verb, values)
         if kind == "excision":
             return self.excision.respond(
                 *args, verb, doctor=pick(values, "doctor"), account=account(values)

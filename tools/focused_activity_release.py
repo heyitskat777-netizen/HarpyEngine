@@ -1,4 +1,4 @@
-"""Select and run the affected offline Activity checks for a main push."""
+"""Select and run the minor release Activity checks for a PR or main push."""
 
 import os
 import subprocess
@@ -58,7 +58,7 @@ def select(paths):
 def main():
     base = os.environ["COMPARE_BASE"]
     if len(base) != 40 or not set(base) <= set("0123456789abcdef") or not int(base, 16):
-        raise SystemExit("An exact previous main SHA is required for a focused release.")
+        raise SystemExit("An exact comparison base SHA is required for focused Activity checks.")
     paths = (
         subprocess.check_output(
             ["git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD"],
@@ -67,9 +67,16 @@ def main():
         .split("\0")
     )
     tests, js = select(paths)
-    print(f"Activity scope from {base}: {tests or 'no affected Activity paths'}", flush=True)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    print(
+        f"Activity scope for {head} from {base}: {tests or 'no affected Activity paths'}",
+        flush=True,
+    )
     if tests:
-        subprocess.run([sys.executable, "-m", "pytest", "-q", *tests], check=True)
+        subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", *tests, "--junitxml=var/activity-focused.xml"],
+            check=True,
+        )
     if js:
         for path in paths:
             if path.startswith(ACTIVITY) and Path(path).is_file():

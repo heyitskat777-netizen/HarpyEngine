@@ -144,7 +144,15 @@ def activate_fixture_pilot(game, zero, callsign, suffix):
     return uid, pilot
 
 
-def enrolled(ledger, *, observe=True, extra_callsigns=(), activate_extras=()):
+def enrolled(
+    ledger,
+    *,
+    observe=True,
+    extra_callsigns=(),
+    activate_extras=(),
+    girl="MOCKINGBIRD",
+    frame="JANUS",
+):
     game, _, _, dice = setup_game(ledger)
     store = game.store
     zero = SessionZeroService(store)
@@ -157,8 +165,8 @@ def enrolled(ledger, *, observe=True, extra_callsigns=(), activate_extras=()):
     seat = PlannedAIPilot(
         callsign="TALLY",
         portrayal=PilotPortrayal(
-            girl_playbook="MOCKINGBIRD",
-            frame_playbook="JANUS",
+            girl_playbook=girl,
+            frame_playbook=frame,
             voice="Short factual reports.",
         ),
     )

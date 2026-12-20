@@ -5,7 +5,7 @@ from typing import Any, Literal
 from uuid import uuid4
 
 import sqlalchemy as sa
-from pydantic import Field
+from pydantic import Field, RootModel
 from sqlalchemy import Connection
 
 from girlframe.ai.contracts import Contract
@@ -33,8 +33,11 @@ from girlframe.engine.m3_handler_character import PROFILES
 from girlframe.engine.m3_handler_consequences import active_handler
 from girlframe.engine.m3_harpy_advancements import ADVANCEMENTS, advances
 from girlframe.engine.m3_harpy_defeat import harpy
+from girlframe.engine.m3_harpy_resources import HarpyResource
 from girlframe.engine.m3_harpy_resources import assets as harpy_assets
 from girlframe.engine.m3_janus import find as find_core
+from girlframe.engine.m3_leviathan import layers_clear
+from girlframe.engine.m3_sentinel_shell import shell_intact
 from girlframe.engine.m3_void_state import HarpyState
 from girlframe.engine.pilot_portrayal import PilotPortrayal
 from girlframe.engine.playbooks import FRAME_TYPES, GIRL_TYPES
@@ -51,6 +54,21 @@ from girlframe.services.onboarding import WorkflowError
 from girlframe.services.read_only_bot import GuildViewer
 
 EVENT = "director.sheet_portrayal_draft"
+_ASSET_FIELDS = {"name", "family", "description", "damaged", "void"}
+
+
+def _destroyed_harpy_assets(canon: GameState, actor: ActorRef) -> list[dict[str, Any]]:
+    history = []
+    for fact in canon.facts:
+        if (
+            fact.get("kind") != "harpy_asset_destroyed"
+            or fact.get("actor") != actor.model_dump_json()
+        ):
+            continue
+        asset = RootModel[HarpyResource].model_validate_json(fact["asset_json"]).root
+        if asset.id == fact["asset_id"]:
+            history.append(asset.model_dump(include=_ASSET_FIELDS) | {"destroyed": True})
+    return history
 
 
 class SheetDraft(Contract):
@@ -268,6 +286,33 @@ class SheetPortrayalService:
         if core := find_core(canon, actor.ref):
             return core_sheet(canon, actor, core, approved)
         if actor.ref.kind == "external_pilot" and actor.girl == "harpy":
+            if (
+                canon.world
+                and not any(x.id == actor.ref.entity for x in canon.native_harpies)
+                and not any(x.id == actor.ref.entity for x in canon.harpy_states)
+            ):
+                pilot = next(
+                    (
+                        x
+                        for x in canon.world.pilots
+                        if x.id == actor.ref.entity and x.kind == "harpy"
+                    ),
+                    None,
+                )
+                if pilot is not None:
+                    return {
+                        "kind": "harpy",
+                        "frame": actor.frame,
+                        "setup": "Awaiting GM review"
+                        if any(
+                            x.facts.actor == actor.ref and x.state == "proposed"
+                            for x in canon.harpy_setups
+                        )
+                        else "Current facts required before play",
+                        "core_exposed": actor.core_exposed,
+                        "assets": [x.model_dump(include=_ASSET_FIELDS) for x in pilot.assets],
+                        "tags": [{"label": tag.label, "marked": tag.marked} for tag in pilot.tags],
+                    }
             try:
                 original = harpy(canon, actor.ref)
                 resources = harpy_assets(canon, actor.ref)
@@ -285,10 +330,8 @@ class SheetPortrayalService:
                 "core_exposed": actor.core_exposed,
                 "identities": [identity.model_dump(mode="json") for identity in actor.identities],
                 "tags": [{"label": tag.label, "marked": tag.marked} for tag in original.tags],
-                "assets": [
-                    asset.model_dump(include={"name", "family", "description", "damaged", "void"})
-                    for asset in resources
-                ],
+                "assets": [asset.model_dump(include=_ASSET_FIELDS) for asset in resources]
+                + _destroyed_harpy_assets(canon, actor.ref),
                 "advancements": [
                     titles[item.rule] for item in advances(canon, actor.ref) if item.rule in titles
                 ],
@@ -308,10 +351,13 @@ class SheetPortrayalService:
                 "core_conditions": [asset_names[identity] for identity in gorgon.core_plan.assets],
                 "core_weakness": gorgon.core_plan.weakness,
                 "protected_asset": asset_names.get(gorgon.protected_asset or ""),
+                "flesh_layers": [asset_names[key] for key in gorgon.flesh_layers or ()],
+                "layers_clear": layers_clear(gorgon),
+                "shell_asset": asset_names.get(gorgon.shell_asset or ""),
+                "shell_intact": shell_intact(gorgon),
                 "tags": [{"label": tag.label, "marked": tag.marked} for tag in gorgon.tags],
                 "assets": [
-                    asset.model_dump(include={"name", "family", "description", "damaged", "void"})
-                    | {"destroyed": asset.id in destroyed}
+                    asset.model_dump(include=_ASSET_FIELDS) | {"destroyed": asset.id in destroyed}
                     for asset in records
                 ],
             }

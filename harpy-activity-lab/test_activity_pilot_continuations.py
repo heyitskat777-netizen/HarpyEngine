@@ -91,6 +91,69 @@ def pass_human_tags(native):
                 )
 
 
+def test_background_pilot_answers_only_the_original_flirt_followthrough(ledger, monkeypatch):
+    seen = []
+
+    def provider(request, _timeout):
+        envelope = json.loads(request.data)
+        packet = json.loads(envelope["input"][1]["content"])["packet"]
+        seen.append(packet)
+        assert packet["play"] == "flirt_followthrough"
+        assert "Join me on the watch" in packet["heard"] and "I take the watch" in packet["heard"]
+        return reply(
+            decision={
+                "choice": "ANSWER",
+                "values": {"flag": ["yes"], "text": "We took the watch together."},
+            }
+        )
+
+    native, live, binding = pilot_fixture(ledger, monkeypatch, provider)
+    native.dice.faces = (4, 5)
+    with activity_server(monkeypatch, native, live, binding) as (request, settle, _, runtime):
+        authorize_fixture(
+            native, runtime.pilot_background, request, SETUP + "pilot-background-settings"
+        )
+        ai = runtime.setup.activity_scene_actor(int(native.actor.entity))
+
+        def submit(viewer, kind, answer):
+            card = next(row for row in native.game.choices(viewer) if row["kind"] == kind)
+            native.game.respond(viewer, str(uuid4()), card["id"], card["revision"], answer)
+
+        base = {
+            "room": "relay",
+            "character_revision": native.game.sheet(OTHER)["revision"],
+            "confirmed": True,
+        }
+        flirt = request(
+            SETUP + "scene-start",
+            base | {"play": "flirt", "target": native.actor.entity, "context": "Ask about watch."},
+        )["action_id"]
+        pass_human_tags(native)
+        submit(ai, "tag_window", ChoiceAnswer(options=("pass",)))
+        submit(OTHER, "actor_flirt", ChoiceAnswer(options=("name",)))
+        submit(ai, "target_flirt", ChoiceAnswer(text="Join me on the watch"))
+        await_effect(
+            lambda: not runtime.setup.view(OTHER, scene_id="relay")["active_scene"]["locked"]
+        )
+        (obligation,) = [
+            item for item in native.game.own_obligations(OTHER) if item["action"] == flirt
+        ]
+        body = base | {
+            "play": "flirt_followthrough",
+            "target": obligation["id"],
+            "context": "I take the watch.",
+            "character_revision": native.game.sheet(OTHER)["revision"],
+        }
+        request_path = SETUP + "scene-start"
+        result = request(request_path, body, key="original-followthrough")
+        action = result["action_id"]
+        await_effect(lambda: native.game.inspect(OTHER, action)["state"] == "complete")
+        assert native.game.inspect(OTHER, action)["result"]["confirmed"] is True
+        assert request(request_path, body, key="original-followthrough") == result
+        settle()
+        assert len(seen) == 1 and native.dice.calls == 1
+
+
 @pytest.mark.parametrize("play", ("assault", "core"))
 def test_battlefield_cue_waits_for_review_and_then_runs_one_saved_play(ledger, monkeypatch, play):
     seen = []

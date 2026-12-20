@@ -26,12 +26,16 @@ from activity_pilot_forms import (
 from activity_pilot_period import period_answer, period_offer
 from ai_native_plays import ActivityNativePlays
 from battlefield_frame_work import available_heat
+from mockingbird_play import PERSON, person_start
+from oldgen_play import OLDGEN_ADVICE
 from pydantic import Field
 from scene_plays import BENEATH, DIVE, FOLLOW_THROUGH, OFF_DUTY_PLAYS, REJECT_TAG
+from snoop_play import SNOOP
 
 from girlframe.ai.contracts import Contract
 from girlframe.ai.observation import Observation, SceneTurn
 from girlframe.database import tables as t
+from girlframe.engine import m3_oldgen
 from girlframe.engine.m2 import QUESTIONS, ChoiceAnswer, PlayInput
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.services.activity_dialogue import current_turn
@@ -42,6 +46,8 @@ from girlframe.services.director_npc_delivery import NpcDeliveryService
 from girlframe.services.director_observation import _digest
 from girlframe.services.m2_state import load_state
 from girlframe.services.m3_beneath import authorize as authorize_beneath
+from girlframe.services.m3_oldgen import _access as authorize_advice
+from girlframe.services.m3_oldgen import prove_advice
 from girlframe.services.onboarding import WorkflowError
 
 LOG = logging.getLogger(__name__)
@@ -55,8 +61,10 @@ ORDINARY_STARTS = {
     "REJECT_TAG": REJECT_TAG,
     "OFF_DUTY": OFF_DUTY_PLAYS[0],
     "VOID_OBSERVE": OFF_DUTY_PLAYS[1],
+    "CONVERSE": PERSON,
+    "ADVISE": OLDGEN_ADVICE,
 }
-HEAT_STARTS = ("KEEP", "ENGAGE", "FLIRT", "BENEATH", "DIVE")
+HEAT_STARTS = ("KEEP", "ENGAGE", "FLIRT", "BENEATH", "DIVE", "ADVISE")
 DECLARATIONS = ("KEEP", "ENGAGE", "FLIRT", *ORDINARY_STARTS)
 ACTIONS = STARTS | ORDINARY_STARTS
 Choice = Literal[
@@ -77,6 +85,8 @@ Choice = Literal[
     "REJECT_TAG",
     "OFF_DUTY",
     "VOID_OBSERVE",
+    "CONVERSE",
+    "ADVISE",
     "ATTACK",
     "END_TURN",
 ]
@@ -347,7 +357,15 @@ class PilotRunner:
                             if start is None or (choice in HEAT_STARTS and not heat):
                                 continue
                             targets = start["targets"]
-                            if play == BENEATH:
+                            if play == PERSON:
+                                if cue.author.token not in targets:
+                                    continue
+                                target = [cue.author.token]
+                            elif play == OLDGEN_ADVICE:
+                                target = start["advice_targets"].get(cue.author.token)
+                                if target is None:
+                                    continue
+                            elif play == BENEATH:
                                 if cue.author.kind != "pilot" or cue.author.entity not in targets:
                                     continue
                                 try:
@@ -488,17 +506,20 @@ class PilotRunner:
         if answer.choice in ACTIONS:
             play = ACTIONS[answer.choice]
 
-            def save_action(c, action):
+            def save_start(c, identity):
                 row = self.q.find(c, ident)
                 assert row is not None
+                # The native Oldgen declaration can materialize the ordinary cast. Bind
+                # its continuation to the resulting scope inside the same transaction.
+                epoch = self.q.scope(c)[1] if play == OLDGEN_ADVICE else cue.epoch
                 self.q.finish(
                     c,
                     ident,
                     cue,
                     row,
                     answer.choice,
-                    action=action,
-                    epoch=_digest(asdict(cue.epoch)),
+                    **({"trigger": identity} if play == PERSON else {"action": identity}),
+                    epoch=_digest(asdict(epoch)),
                 )
 
             with self.binding.floor(), self.stop.commit(), self.store.source_guard(authority):
@@ -511,14 +532,14 @@ class PilotRunner:
                         "confirmed": True,
                         "character_revision": revision,
                     }
-                    if play not in ("defeat", FOLLOW_THROUGH, REJECT_TAG):
+                    if play not in ("defeat", FOLLOW_THROUGH, PERSON, REJECT_TAG):
                         data["trigger_reason"] = answer.text.strip()
                     if answer.choice in HEAT_STARTS:
                         data["heat"] = answer.heat or 0
                     if period is not None:
                         data["period"] = period
                     self.setup.scene_plays.for_channel(channel).start_scene_play(
-                        viewer, ident, data, after_begin=save_action
+                        viewer, ident, data, after_begin=save_start, after_propose=save_start
                     )
                     return
                 self.game.begin(
@@ -536,7 +557,7 @@ class PilotRunner:
                         heat=answer.heat or 0,
                         target=int(cue.author.entity) if play == "flirt" else None,
                     ),
-                    after_begin=save_action,
+                    after_begin=save_start,
                 )
             return
         with self.binding.floor(), self.stop.commit(), self.store.transaction() as c:
@@ -570,6 +591,13 @@ class PilotRunner:
 
     def stage(self, c, viewer):
         row, epoch, _ = self.q.scope(c)
+        if (
+            self.binding.basic_plays
+            and self.binding.background is not None
+            and self.binding.battlefield is None
+        ):
+            if assigned := self.scene_assignment(c, viewer, row):
+                return assigned
         body = c.scalar(
             sa.select(T.c.body_json)
             .where(
@@ -591,7 +619,40 @@ class PilotRunner:
         if source is None:
             return None
         expected = ACTIONS.get(record["decision"])
-        if record["decision"] == "ATTACK":
+        if expected == PERSON:
+            step_key = record["trigger"] + ":activity-pilot-conversation"
+            saved = self.q.find(c, step_key)
+            if saved is None:
+                channel = int(row["channel_id"])
+                state = load_state(c, self.store.campaign_id)
+                lock = self.game.lock(c, channel)
+                if (
+                    lock
+                    and lock["state"] != "released"
+                    or has_pending_point(c, self.q.observer, row)
+                    or self.binding.room_head
+                    and self.binding.room_head() != source.source_id
+                ):
+                    return None
+                option = person_start(self.game, viewer, state, channel)
+                trigger = next(
+                    (item for item in option.get("sources", ()) if item["id"] == record["trigger"]),
+                    None,
+                )
+                if trigger is None:
+                    return None
+                step = (
+                    "person_start",
+                    step_key,
+                    channel,
+                    state.sheets[self.binding.actor.entity].revision,
+                    trigger["id"],
+                    trigger["label"],
+                )
+                guard = self.q.observer._guard(c, row, self.q.observer._state(c, row["id"]))
+                return trigger["id"], step, guard, None, ()
+            action_id = saved["action"]
+        elif record["decision"] == "ATTACK":
             arena = self.binding.battlefield
             state = load_state(c, self.store.campaign_id)
             turn_token = native_turn(arena, c, row, state, self.binding.actor)
@@ -728,6 +789,108 @@ class PilotRunner:
             return action["id"], (card["id"], card["revision"]), guard, m, form
         return None
 
+    def scene_assignment(self, c, viewer, row):
+        """Answer narrowly supported choices on another Pilot's original Play."""
+        lock = self.game.lock(c, int(row["channel_id"]))
+        if not lock or lock["state"] != "held" or has_pending_point(c, self.q.observer, row):
+            return None
+        root = self.game.action(c, lock["action_id"])
+        if root["scene_id"] != row["id"]:
+            return None
+        data = root["data"]
+        play = data["play"]
+        actor = self.binding.actor
+        heard = ""
+        if play == PERSON:
+            kind = "mockingbird_person_tag"
+        elif play == OLDGEN_ADVICE and not root["parent_id"]:
+            oldgen = data["oldgen"]
+            if (
+                oldgen.get("princess_direction")
+                or oldgen["target"] != actor.model_dump(mode="json")
+                or oldgen["counterpart"] != viewer.user_id
+            ):
+                return None
+            authorize_advice(self.game, c, viewer, m3_oldgen.ADVICE)
+            if oldgen["phase"] == "listening":
+                state = load_state(c, self.store.campaign_id)
+                advice = prove_advice(self.game, c, state, root["id"])
+                heard = m3_oldgen.get(state, advice.maxim).text
+                kind = "oldgen_listen"
+            else:
+                # At Low the original recipient supplies a maxim about this advice.
+                heard = data["prepared"]["context"]
+                kind = "oldgen_low_maxim"
+        elif play == SNOOP and not root["parent_id"]:
+            snoop = data["snoop"]
+            if (
+                snoop["actor"] != actor.model_dump(mode="json")
+                or snoop["actor_controller"] != viewer.user_id
+            ):
+                return None
+            kind = "snoop_select"
+        elif (
+            play == FOLLOW_THROUGH
+            and data.get("character_ids", {}).get(actor.entity) == actor.incarnation
+        ):
+            kind = "followthrough_confirm"
+            state = load_state(c, self.store.campaign_id)
+            obligation = next(
+                (
+                    item
+                    for item in state.obligations
+                    if item.id == data["obligation_id"]
+                    and item.kind == FOLLOW_THROUGH
+                    and item.state == "pending"
+                    and item.target == viewer.user_id
+                    and str(item.owner) == root["actor_id"]
+                ),
+                None,
+            )
+            if obligation is None:
+                return None
+            source = self.game.action(c, obligation.action)
+            result = source["data"]["result"]
+            if (
+                source["state"] != "complete"
+                or source["data"]["play"] != "flirt"
+                or source["data"].get("character_ids", {}).get(actor.entity) != actor.incarnation
+                or "intimacy" in (result.get("question"), result.get("return_question"))
+            ):
+                return None
+            heard = (
+                f"Original request: {obligation.details.get('wanted', '')}\n"
+                f"Follow-through: {data['context']}"
+            )
+        else:
+            return None
+        for card in self.game.pending(c, root["id"]):
+            if (
+                card["state"] != "pending"
+                or card["actor_id"] != str(viewer.user_id)
+                or card["kind"] != kind
+                or play == PERSON
+                and json.loads(card["body_json"]).get("giver") != actor.model_dump(mode="json")
+            ):
+                continue
+            form = owned_form(self.game, viewer, card, play)
+            if not form:
+                return None
+            key = "activity-pilot-choice:" + _digest(
+                (row["id"], root["id"], card["id"], card["revision"])
+            )
+            guard = self.q.observer._guard(c, row, self.q.observer._state(c, row["id"]))
+            menu = Menu(
+                scope_key=key,
+                stage="owned",
+                heard=heard,
+                choices=("WAIT", "ANSWER"),
+                play=play,
+                fields=project(form),
+            )
+            return root["id"], (card["id"], card["revision"]), guard, menu, form
+        return None
+
     def period_stage(self, c, viewer, row, epoch):
         raw = c.scalar(
             sa.select(T.c.body_json)
@@ -818,6 +981,27 @@ class PilotRunner:
                     key,
                     prefix + "-roll",
                     {"id": identity, "sheet_revision": revision, "turn": turn_token, "heat": 0},
+                )
+            return True
+        if step[0] == "person_start":
+            _, key, channel, revision, trigger, account = step
+
+            def bind_roll(c, action_id):
+                self.q.save(c, key, {"action": action_id})
+
+            with self.binding.floor(), self.stop.commit(), self.store.source_guard(authority):
+                self.setup.scene_plays.for_channel(channel).start_scene_play(
+                    viewer,
+                    key,
+                    {
+                        "play": PERSON,
+                        "character_revision": revision,
+                        "confirmed": True,
+                        "target": trigger,
+                        "context": account,
+                        "heat": 0,
+                    },
+                    after_begin=bind_roll,
                 )
             return True
         assert menu is not None

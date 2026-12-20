@@ -174,6 +174,7 @@ class GorgonService:
 
     def cores(self, viewer: GuildViewer) -> dict[str, Any]:
         from girlframe.engine.m3_leviathan import layers_clear
+        from girlframe.engine.m3_sentinel_shell import shell_intact
 
         with self.store.engine.connect() as c:
             self._authorize(c, viewer)
@@ -188,6 +189,7 @@ class GorgonService:
                     or gorgon.exposed
                     or not set(gorgon.core_plan.assets) <= dealt_with
                     or not layers_clear(gorgon)
+                    or shell_intact(gorgon)
                 ):
                     continue
                 actor = resolve(state, ActorRef(kind="gorgon", entity=gorgon.id), ())

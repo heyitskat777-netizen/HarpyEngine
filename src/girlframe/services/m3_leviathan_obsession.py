@@ -107,6 +107,14 @@ class ObsessionService:
             cast = _cast(self.game, c, state, channel)
             if state.revision != data["revision"] or cast.id != data["scene"]:
                 raise WorkflowError("STALE_LEVIATHAN: reopen the actual original cast")
+            access = Access(self.store)
+            modes = []
+            for mode, rule in (("give_tag", TYPE), ("succumb", ROLL)):
+                try:
+                    access.require_specialist_rule(rule)
+                except ValueError:
+                    continue
+                modes.append(mode)
             rows = []
             for item in data["actors"]:
                 ref = ActorRef.model_validate(item["ref"])
@@ -131,7 +139,11 @@ class ObsessionService:
                     )
                 )
             return dict(
-                revision=state.revision, scene=cast.id, cast_revision=cast.revision, actors=rows
+                revision=state.revision,
+                scene=cast.id,
+                cast_revision=cast.revision,
+                actors=rows,
+                modes=modes,
             )
 
     def begin(
@@ -184,7 +196,7 @@ class ObsessionService:
                 )
             access = Access(self.store)
             assert access.registry is not None
-            access.registry.require_available(TYPE if declaration.mode == "give_tag" else ROLL)
+            access.require_specialist_rule(TYPE if declaration.mode == "give_tag" else ROLL)
             lock = self.game.lock(c, channel)
             from girlframe.services.m3_gorgon_dormant import require_clear
             from girlframe.services.m3_recovery import pending

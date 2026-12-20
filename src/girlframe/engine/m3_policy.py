@@ -78,12 +78,41 @@ class Approval(BaseModel):
     ]
     activity_specialist_rules: frozenset[
         Literal[
+            "girl.mockingbird.bad-at-being-a-person",
             "frame.changeling.blank-slate",
             "frame.changeling.psych-strings",
             "frame.changeling.body-of-clay",
             "frame.red-queen.queens-court",
             "frame.red-queen.memory-extraction",
             "frame.red-queen.am-transfer",
+            # Exact Activity candidates only. No family switch or implied approval.
+            "harpy.harpy.harpy",
+            "harpy.harpy.come-to-me-now-once-again",
+            "harpy.harpy.sparrows-led-you-over-the-black-earth",
+            "harpy.harpy.echoes-of-old-command",
+            "harpy.harpy.only-she-matters",
+            "harpy.harpy.a-song-of-love-lost",
+            "harpy.harpy.eagle-cracks-the-shell",
+            "harpy.harpy.manic-pixie-dream-monster",
+            "harpy.harpy.visions-of-infinity",
+            "harpy.harpy.nothing-can-ever-be-as-important-as-us",
+            "harpy.harpy.a-human-mask",
+            "gorgon.gorgon.attack",
+            "gorgon.gorgon.collateral-damage",
+            "gorgon.gorgon.warp",
+            "gorgon.gorgon.class-iii-erratic",
+            "gorgon-type.incubus.incubus-type",
+            "gorgon-type.doppleganger.doppleganger-type",
+            "gorgon-type.jackdaw.jackdaw-type",
+            "gorgon-type.jackdaw.hallucinations",
+            "gorgon-type.mother.mother-type",
+            "gorgon-type.sentinel.sentinel-type",
+            "gorgon-type.sentinel.withdraw-into-your-shell",
+            "gorgon-type.leviathan.leviathan-type",
+            "gorgon-type.leviathan.succumb-to-obsession",
+            "gorgon-type.growth.growth-type",
+            "gorgon-type.growth.grow-unreal",
+            "gorgon-type.parasite.parasite-type",
         ]
     ] = Field(default=frozenset(), exclude_if=lambda value: not value)
     native_risk_plays: frozenset[
