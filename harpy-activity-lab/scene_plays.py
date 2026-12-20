@@ -28,7 +28,7 @@ from native_scene_forms import (
 )
 from oldgen_play import OLDGEN_ADVICE, OLDGEN_CHOICES, advice_choice, advice_targets
 from rulebook_text import FLIRT_QUESTION_TEXT, printed_fields, sensor_question_text
-from snoop_play import SNOOP, snoop_targets
+from snoop_play import SNOOP
 
 from girlframe.database import tables
 from girlframe.delivery.m2_worker import GameWorker
@@ -52,6 +52,7 @@ from girlframe.services.m3_disposable_psyche import (
     prepare_off_duty as admit_native_psyche,
 )
 from girlframe.services.m3_dive import prepare as prepare_dive
+from girlframe.services.m3_enforcer_snoop import preview as snoop_preview
 from girlframe.services.m3_learned_plays import (
     PSYCHE,
     prepare_call_lessons,
@@ -1147,9 +1148,7 @@ class ScenePlays:
         pupils, advice_reason = (
             ([], None) if locked or paused else advice_targets(self.game, viewer, self.channel)
         )
-        property_targets = (
-            [] if locked or paused else snoop_targets(self.game, viewer, self.channel)
-        )
+        snoop = {} if locked or paused else snoop_preview(self.game, viewer, self.channel)
         for play in SCENE_PLAYS:
             past = visible.get(play, [])
             current = self.game.inspect(viewer, past[0]["id"]) if past else None
@@ -1190,10 +1189,8 @@ class ScenePlays:
                     or advice_reason
                     or (None if pupils else "Another eligible Girl must be present.")
                 )
-            if play == SNOOP and not property_targets:
-                reason = (
-                    "Snoop needs an available paid Requisition and eligible property in this scene."
-                )
+            if play == SNOOP:
+                reason = reason or snoop.get("reason")
             result[play] = {
                 "current": current,
                 "child": nested[0] if nested else None,
@@ -1231,7 +1228,10 @@ class ScenePlays:
                 if play == DEFEAT
                 else pupils
                 if play == OLDGEN_ADVICE
-                else [{"id": item["token"], "label": item["label"]} for item in property_targets]
+                else [
+                    {"id": item["token"], "label": item["label"]}
+                    for item in snoop.get("targets", ())
+                ]
                 if play == SNOOP
                 else [],
                 **(
@@ -1501,7 +1501,7 @@ class ScenePlays:
         answer = activity_choice_answer(data["answer"])
         return self.game.respond(principal, key, data["id"], data["revision"], answer)
 
-    def start_scene_play(self, viewer, key, data, *, after_begin=None):
+    def start_scene_play(self, viewer, key, data, *, after_begin=None, after_propose=None):
         play = data.get("play")
         if not isinstance(play, str) or play not in SCENE_PLAYS or play == RECEIVE:
             raise ValueError("Choose an available Scene Play.")
@@ -1541,14 +1541,21 @@ class ScenePlays:
         if not context:
             raise WorkflowError("Describe the scene before starting this Play.")
         if play == PERSON:
-            return start_person(self.game, viewer, key, self.channel, data)
+            return start_person(
+                self.game,
+                viewer,
+                key,
+                self.channel,
+                data,
+                after_begin=after_begin,
+                after_propose=after_propose,
+            )
         if play == SNOOP:
+            available = snoop_preview(self.game, viewer, self.channel)
+            if available["reason"]:
+                raise WorkflowError(available["reason"])
             actor = next(
-                (
-                    item["ref"]
-                    for item in snoop_targets(self.game, viewer, self.channel)
-                    if item["token"] == target
-                ),
+                (item["ref"] for item in available["targets"] if item["token"] == target),
                 None,
             )
             if actor is None:

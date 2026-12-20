@@ -16,7 +16,7 @@ on:
         type: boolean
         default: false
       release_focused:
-        description: Run affected Activity tests for a minor release
+        description: Run affected Activity tests using the minor release selection
         type: boolean
         default: false
       activity_only:
@@ -196,6 +196,7 @@ jobs:
       - name: Verify checkout provenance
         id: provenance
         run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           uv run --no-sync python - <<'PY'
           from pathlib import Path
           import mission_lab
@@ -211,7 +212,7 @@ jobs:
         if: inputs.release_focused && !inputs.full_suite
         env:
           HARPY_ACTIVITY_LOOPBACK_ONLY: '1'
-          COMPARE_BASE: ${{ github.event.before }}
+          COMPARE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: uv run --no-sync python tools/focused_activity_release.py
       - name: Standalone Activity tests
         if: inputs.full_suite || inputs.activity_only

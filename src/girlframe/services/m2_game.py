@@ -6881,7 +6881,15 @@ class GameService:
 
                 result = visible_result(action, viewer, result)
             elif result and viewer.user_id not in parties:
-                result = {k: v for k, v in result.items() if k in ("total", "tier")}
+                # A diceless follow-through has no prepared target. Its saved choice
+                # identifies the original respondent even after the obligation closes.
+                visible = ("total", "tier")
+                if (
+                    action["data"]["play"] == "flirt_followthrough"
+                    and f"followthrough_confirm:{viewer.user_id}" in action["data"]["choices"]
+                ):
+                    visible = ("confirmed", "response")
+                result = {k: v for k, v in result.items() if k in visible}
             view = {
                 "id": identity,
                 "state": action["state"],

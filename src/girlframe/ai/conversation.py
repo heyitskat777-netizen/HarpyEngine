@@ -89,6 +89,7 @@ class HandlerRequest(Contract):
     pilot_update_revision: str | None = Field(default=None, exclude_if=lambda x: x is None)
     fictional_time: SceneTime | None = Field(default=None, exclude_if=lambda x: x is None)
     response_need: HandlerDecision | None = Field(default=None, exclude_if=lambda x: x is None)
+    play_options: tuple[Play, ...] = Field(default=(), exclude_if=lambda x: not x)
     open_concerns: tuple[HandlerConcern, ...] = Field(default=(), exclude_if=lambda x: not x)
     recent_comms: tuple[HeardLine, ...] = Field(
         default=(), max_length=6, exclude_if=lambda value: not value

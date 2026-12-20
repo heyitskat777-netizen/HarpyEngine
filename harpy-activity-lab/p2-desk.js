@@ -1178,7 +1178,10 @@ export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
     panel.append(element("h4", record.core ? "Harpy Core service record"
       : harpy ? "Harpy service record" : "Gorgon specimen record"));
     const fields = element("dl");
-    const state = harpy ? [
+    const state = record.setup ? [
+      ["Frame", record.frame?.toUpperCase()],
+      ["Setup", record.setup],
+    ] : harpy ? [
       ["Frame", record.frame?.toUpperCase() ?? "Unlinked"],
       ["Heat", record.heat],
       ["Body", record.incapacitated ? "Incapacitated" : "Active"],
@@ -1191,6 +1194,10 @@ export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
       ["Core conditions", record.core_conditions.join(" · ")],
       ["Core weakness", record.core_weakness],
       ["Protected Asset", record.protected_asset],
+      ["Leviathan layers", record.flesh_layers?.length
+        ? record.flesh_layers.join(" · ") + (record.layers_clear ? " (pierced)" : " (protecting Core)") : ""],
+      ["Sentinel shell", record.shell_asset
+        ? record.shell_asset + (record.shell_intact ? " (protecting Core)" : " (breached)") : ""],
     ];
     state.push(["Core", record.core_exposed ? "Exposed" : "Covered"]);
     for (const [name, value] of state) {
@@ -3514,7 +3521,11 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
 
   const handlerPlayTitles = {
     brief: "Brief Them on the Situation", support: "Introduce the Support",
+    punish: "Punish Them", escalate: "Escalate the Situation",
+    mess: "Mess with Status, Tags or Assets", off_duty: "Go Off-Duty",
     expectation: "Place an Expectation on Them", dress_them_down: "Dress Them Down",
+    tracker_intercept: "Intercept Them", tracker_voyeur: "Play Voyeur to a Private Moment",
+    contaminant_warp: "Warp the Quarantined Area", successor_advice: "Give Advice on How to Lead",
     get_them_alone: "Get Them Alone", break_down: "Break Down",
     catch_more_flies_with_honey: "Catch More Flies With Honey",
     head_to_the_lab: "Head to the Lab", rebel_sympathizers: "Rebel Sympathizers",
@@ -3524,12 +3535,23 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
   function renderHandler(work) {
     for (const offer of work.handler_play_offers ?? []) {
       const title = handlerPlayTitles[offer.play];
-      if (!title || offer.requires_native_grant) continue;
+      if (!title) continue;
       const row = card(body, title, offer.id);
       if (offer.native_text) row.append(element("p", offer.native_text));
       const payload = {draft: offer.id, game_revision: offer.game_revision, play: offer.play};
       let choice = null;
-      if (offer.play === "get_them_alone") {
+      if (offer.requires_native_grant) {
+        const label = element("label", "Original Handler Play");
+        choice = element("select");
+        choice.required = true;
+        choice.append(new Option("Choose the original Play", ""));
+        for (const grant of offer.native_grants ?? []) {
+          choice.append(new Option(grant, grant));
+        }
+        if (offer.native_grants?.length === 1) choice.value = offer.native_grants[0];
+        label.append(choice);
+        row.append(label);
+      } else if (offer.play === "get_them_alone") {
         const label = element("label", "Order offered by the Handler");
         choice = element("select");
         choice.required = true;
@@ -3544,13 +3566,17 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         choice = textArea(row, "What happens when you break down?", "", 1200, true);
       }
       const request = () => ({...payload,
+        ...(offer.requires_native_grant ? {native_grant: choice.value} : {}),
         ...(offer.play === "get_them_alone" ? {advocate_order: choice.value} : {}),
         ...(offer.play === "break_down" ? {breakdown_account: choice.value.trim()} : {}),
       });
-      row.append(button("Start native Play", async key => {
+      row.append(button(offer.requires_native_grant ? "Open original Play" : "Start native Play", async key => {
         if (choice && !choice.reportValidity()) return;
-        await write("handler-start-play", request(), key);
+        const receipt = await write("handler-start-play", request(), key);
         await refresh();
+        if (openNativePlay && receipt.id && !["get_them_alone", "break_down"].includes(offer.play)) {
+          await openNativePlay({id:"handler_" + offer.play, destination:"handler_effect", control:receipt.id});
+        }
       }, () => JSON.stringify(request())));
     }
     if (!work.handler_deliveries.length) return;

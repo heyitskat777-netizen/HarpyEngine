@@ -318,7 +318,10 @@ handler_activity = None
 if ordinary_handler:
     from threading import Event
     from time import monotonic
-    from ordinary_handler_reply import HandlerActivityEnrollment, HandlerChoice, OpeningReplyPrompt
+    from ordinary_handler_reply import (
+        EscalationChoice, EscalationPrompt, HandlerActivityEnrollment, HandlerChoice,
+        OpeningReplyPrompt, OrdinaryHandlerReplies, SharedBriefPrompt,
+    )
     from girlframe.engine.m3_handler_consequences import active_handler
     from girlframe.services.m2_state import load_state
 
@@ -339,7 +342,39 @@ if ordinary_handler:
 
     mission.open_managed_campaign = open_with_clock
 
+    if ordinary_handler == 'escalation-crash':
+        def fail_ack(*_):
+            raise OSError('Synthetic acknowledgement failure')
+
+        OrdinaryHandlerReplies._file_escalation = fail_ack
+
     def choose(packet):
+        if isinstance(packet, EscalationPrompt):
+            assert packet.actor == actor and packet.choices == ('ESCALATE', 'WAIT')
+            with (runtime / 'ordinary-reply-calls').open('a', encoding='utf-8') as log:
+                log.write(packet.request + '\\n')
+            if ordinary_handler == 'escalation-hold':
+                deadline = monotonic() + 12
+                while not (runtime / 'ordinary-release').exists() and monotonic() < deadline:
+                    Event().wait(0.025)
+                assert (runtime / 'ordinary-release').exists()
+            return EscalationChoice(
+                choice='ESCALATE', account='The inspection needs attention now.',
+                detail='The open hatch is now the immediate priority.',
+                stakes='Leaving it open delays the inspection.',
+            )
+        if isinstance(packet, SharedBriefPrompt):
+            assert packet.actor == actor and packet.choices == ('BRIEF', 'WAIT')
+            assert packet.opening == 'The register is damp. Its tally is still unchecked.'
+            assert not packet.voice and not packet.foundation_priority
+            with (runtime / 'opening-calls').open('a', encoding='utf-8') as log:
+                log.write(packet.source + '\\n')
+            if ordinary_handler == 'brief-hold':
+                deadline = monotonic() + 12
+                while not (runtime / 'ordinary-release').exists() and monotonic() < deadline:
+                    Event().wait(0.025)
+                assert (runtime / 'ordinary-release').exists()
+            return HandlerChoice('BRIEF')
         assert packet.actor == actor and packet.choices == ('SAY', 'WAIT')
         if isinstance(packet, OpeningReplyPrompt):
             assert packet.opening == 'The register is damp. Its tally is still unchecked.'

@@ -14,12 +14,9 @@ from handler_control import HandlerControl
 from harpy_followups import dive_form
 from sqlalchemy import Connection
 
-from girlframe.ai.activity_batch import (
-    ActivityBatchProvider,
-    ActivityPilotProvider,
-    BatchHandlerPlay,
-)
+from girlframe.ai.activity_batch import ActivityBatchProvider, ActivityPilotProvider
 from girlframe.ai.briefing import BriefingGateway
+from girlframe.ai.conversation import HandlerPlayOffer
 from girlframe.ai.director_dossiers import (
     CharacterSetup,
     DossierContinuityEdit,
@@ -49,6 +46,7 @@ from girlframe.engine.m2 import ChoiceAnswer
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.engine.m3_advocate_alone import Order as AdvocateOrder
 from girlframe.engine.m3_handler_character import PROFILES
+from girlframe.engine.m3_handler_play_state import BASIC, EXTRA
 from girlframe.engine.m3_handler_state import (
     BOND_HISTORIES,
     GEAR,
@@ -228,6 +226,7 @@ BOT_HANDLER_WRITES = frozenset(
         "handler-deliver",
         "handler-need-generate",
         "handler-start-brief",
+        "handler-start-play",
         "mission-briefing-queue",
         "mission-briefing-run",
         "mission-briefing-offer",
@@ -1065,31 +1064,24 @@ class P2Scene:
                 viewer, scene, data["review"], data["sheet_revision"], data["heat"]
             )
         if route == "handler-start-brief" and data.keys() == {"draft", "game_revision"}:
-            if not isinstance(data["draft"], str) or type(data["game_revision"]) is not int:
-                raise ValueError("Choose the current approved Handler briefing action.")
-            return self.session.conversation.start_handler_brief(
-                viewer, scene, data["draft"], data["game_revision"]
-            )
+            route, data = "handler-start-play", data | {"play": "brief"}
         if route == "handler-start-play":
             play = data.get("play")
             fields = {"draft", "game_revision", "play"}
+            native_grant = data.get("native_grant")
+            if "native_grant" in data and isinstance(play, str) and play in dict(EXTRA):
+                fields.add("native_grant")
             if play == "get_them_alone":
                 fields.add("advocate_order")
             if play == "break_down":
                 fields.add("breakdown_account")
             if (
                 data.keys() != fields
-                or play
-                not in (
-                    "brief",
-                    "support",
-                    "expectation",
-                    "dress_them_down",
-                    "get_them_alone",
-                    "break_down",
-                )
+                or not isinstance(play, str)
+                or play not in (*dict(BASIC), *dict(EXTRA), "get_them_alone", "break_down")
                 or not isinstance(data["draft"], str)
                 or type(data["game_revision"]) is not int
+                or ("native_grant" in fields and not isinstance(native_grant, str))
                 or (play == "get_them_alone" and data["advocate_order"] not in ("amuse", "silence"))
                 or (
                     play == "break_down"
@@ -1100,15 +1092,26 @@ class P2Scene:
                 )
             ):
                 raise ValueError("Choose an approved Handler Play and complete its native fields.")
-            return self.session.conversation.start_handler_play(
-                viewer,
-                scene,
-                data["draft"],
-                data["game_revision"],
-                expected_play=cast(BatchHandlerPlay, play),
-                advocate_order=cast(AdvocateOrder | None, data.get("advocate_order")),
-                breakdown_account=data.get("breakdown_account"),
-            )
+
+            def require_bot_control(c: Connection) -> None:
+                if self.session.observer.reviewed_activity_trial and HandlerControl(
+                    self.session.store
+                ).human_control(c):
+                    raise WorkflowError(
+                        "The player Handler is on duty. Bot Handler drafts are on hold."
+                    )
+
+            with self.session.store.source_guard(require_bot_control):
+                return self.session.conversation.start_handler_play(
+                    viewer,
+                    scene,
+                    data["draft"],
+                    data["game_revision"],
+                    expected_play=cast(HandlerPlayOffer, play),
+                    native_grant=native_grant,
+                    advocate_order=cast(AdvocateOrder | None, data.get("advocate_order")),
+                    breakdown_account=data.get("breakdown_account"),
+                )
         if route == "handler-native" and scene:
             return self.handler_followups.write(viewer, key, scene, data)
         if route == "portrayal-draft" and data.keys() == {"actor", "version", "character_setup"}:

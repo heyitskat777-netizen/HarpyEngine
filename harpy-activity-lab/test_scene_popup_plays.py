@@ -16,8 +16,8 @@ from test_ledger import ledger as ledger_fixture
 from test_m2_game import answer, pass_tags, state, tick
 from test_scene_beneath_followups import adapter, scene_work, submit
 
+from girlframe.engine import m3_mockingbird
 from girlframe.engine.m3_actor_bonds import current_ref
-from girlframe.services import m3_mockingbird_plays
 from girlframe.services.m2_game import GameService
 from girlframe.services.m3_access import load_registry
 from girlframe.services.m3_missions import MissionService
@@ -130,14 +130,21 @@ def test_dive_popup_uses_native_effect_and_individual_table_answers(ledger):
 
 
 @pytest.mark.parametrize("faces", [(6, 6), (1, 2)])
-def test_mockingbird_popup_uses_real_trigger_and_counterpart(ledger, monkeypatch, faces):
-    monkeypatch.setattr(
-        m3_mockingbird_plays,
-        "load_registry",
-        lambda: SimpleNamespace(require_available=lambda _identity: None),
-    )
+def test_mockingbird_popup_uses_real_trigger_and_counterpart(ledger, faces):
     game, worker, gateway = ready(ledger, faces)
     play = "mockingbird_person"
+    registry = load_registry()
+    assert not registry.entry(m3_mockingbird.PERSON).verified
+    assert "independent_review=pending" in play_options(game, PLAYER, play)["reason"]
+    approval = ledger.policy.m3_approval
+    ledger.policy = ledger.policy.model_copy(
+        update={
+            "m3_approval": type(approval).model_validate(
+                approval.model_dump()
+                | {"activity_specialist_rules": frozenset({m3_mockingbird.PERSON})}
+            )
+        }
+    )
     target = current_ref(state(game), OTHER.user_id).token
     assert target in {row["id"] for row in play_options(game, PLAYER, play)["counterparts"]}
     source = start(game, play, "Converse with that pilot", [target])

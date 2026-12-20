@@ -118,14 +118,18 @@ def preview(game: GameService, viewer: GuildViewer, channel: int) -> dict[str, A
             state = load_state(c, game.store.campaign_id)
             actor = current_ref(state, viewer.user_id)
             if owned(c, game, state, actor, SNOOP) is None:
-                return dict(available=False, targets=[])
+                raise WorkflowError("Snoop requires a current paid Requisition on this Frame.")
             cast = _cast(game, c, state, channel)
             if not any(x.actor == actor and x.controller == viewer.user_id for x in cast.roles):
-                return dict(available=False, targets=[])
+                raise WorkflowError("Join this scene as the original snooping Pilot.")
             choices = _targets(game, c, state, actor)
-            return dict(available=bool(choices), targets=choices)
-    except (ValueError, WorkflowError):
-        return dict(available=False, targets=[])
+            return dict(
+                available=bool(choices),
+                targets=choices,
+                reason=None if choices else "Snoop needs an eligible known property owner.",
+            )
+    except (ValueError, WorkflowError) as error:
+        return dict(available=False, targets=[], reason=str(error))
 
 
 def prepare(

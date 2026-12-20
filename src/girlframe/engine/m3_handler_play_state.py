@@ -261,11 +261,11 @@ class HandlerPlay(Model):
             raise ValueError("This Play belongs to the original Handler and Girl in scene")
         if self.offered_play is not None and (
             self.source != "ordinary"
-            or self.clause != "director_offer"
+            or self.clause not in ("director_offer", "basic_handler_play")
             or self.scope.scene_id is None
             or self.offered_play not in dict(BASIC)
         ):
-            raise ValueError("A reviewed offer binds one ordinary Play in its original scene")
+            raise ValueError("A scoped offer binds one ordinary Play in its original scene")
         if self.clause == "director_offer" and self.offered_play is None:
             raise ValueError("Recover the reviewed ordinary Play")
         if self.brief_account is not None and (

@@ -1260,6 +1260,9 @@ def finish_callback(
         complete_handler_play(game, c, grant, event, viewer, key)
 
 
+MANAGED_SHARED_BRIEF = "activity-shared-brief:"
+
+
 class HandlerPlayService:
     def __init__(self, store: OnboardingStore):
         from girlframe.services.m2_game import GameService
@@ -1285,6 +1288,7 @@ class HandlerPlayService:
     def _notices(self, c: Connection, viewer: GuildViewer) -> list[dict[str, Any]]:
         self.game.authorize(c, viewer, game=False)
         state = load_state(c, self.store.campaign_id)
+        shared = self._shared_brief_events(c)
         return [
             dict(
                 id=x.id,
@@ -1294,6 +1298,7 @@ class HandlerPlayService:
             )
             for x in reversed(state.handler_plays)
             if x.effect_event
+            and x.effect_event not in shared
             and (
                 (x.selected == "tracker_voyeur" and viewer.user_id == x.chooser_controller)
                 or (
@@ -1302,6 +1307,17 @@ class HandlerPlayService:
                 )
             )
         ][:25]
+
+    def _shared_brief_events(self, c: Connection) -> set[str]:
+        return set(
+            c.scalars(
+                sa.select(t.events.c.id).where(
+                    t.events.c.campaign_id == self.store.campaign_id,
+                    t.events.c.kind == "m3.handler_play_applied",
+                    t.events.c.command_key.startswith(MANAGED_SHARED_BRIEF),
+                )
+            )
+        )
 
     def notice(self, viewer: GuildViewer, identity: str) -> dict[str, Any]:
         with self.store.engine.connect() as c:
@@ -1316,6 +1332,8 @@ class HandlerPlayService:
                 )
             if grant.effect is None or grant.effect_event is None:
                 raise WorkflowError("The owner has not committed this actual Handler Play yet.")
+            if grant.effect_event in self._shared_brief_events(c):
+                raise WorkflowError("Read the shared briefing in its original Activity scene.")
             effect = grant.effect
             if grant.selected == "tracker_voyeur" and viewer.user_id != grant.chooser_controller:
                 raise WorkflowError("This observed knowledge belongs only to its original Handler")
@@ -1462,6 +1480,7 @@ class HandlerPlayService:
         dress_scene: int | None = None,
         advice_scene: int | None = None,
         ordinary_scene: int | None = None,
+        ordinary_play: Play | None = None,
     ) -> dict[str, Any]:
         offer_scope = director_brief or director_offer
 
@@ -1471,6 +1490,10 @@ class HandlerPlayService:
             self.game.unpaused(c)
 
         def operation(c: Connection) -> dict[str, Any]:
+            if ordinary_play is not None and (
+                ordinary_scene is None or ordinary_play not in dict(BASIC)
+            ):
+                raise WorkflowError("Use a basic Handler Play in the original scene.")
             if (
                 sum(
                     x is not None
@@ -1545,7 +1568,7 @@ class HandlerPlayService:
                     },
                     scope=scope,
                     brief_account=director_brief[1] if director_brief else None,
-                    offered_play=director_offer[1] if director_offer else None,
+                    offered_play=director_offer[1] if director_offer else ordinary_play,
                 )
             )
             self.game.event(
@@ -1571,6 +1594,7 @@ class HandlerPlayService:
                 **({"dress_scene": dress_scene} if dress_scene is not None else {}),
                 **({"advice_scene": advice_scene} if advice_scene is not None else {}),
                 **({"ordinary_scene": ordinary_scene} if ordinary_scene is not None else {}),
+                **({"ordinary_play": ordinary_play} if ordinary_play is not None else {}),
             ),
             operation,
             auto_audit=False,
@@ -1892,6 +1916,8 @@ class HandlerPlayService:
             state, grant = _source(c, self.game, identity)
             if grant.chooser_controller != viewer.user_id:
                 raise WorkflowError("Only the original human chooser may make this Handler Play.")
+            if grant.scope.scene_id is not None:
+                self.game.scene_unpaused(c, grant.scope.scene_id)
             _authority(c, self.game, state, grant)
 
         def operation(c: Connection) -> dict[str, Any]:

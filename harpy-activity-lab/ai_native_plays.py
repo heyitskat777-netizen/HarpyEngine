@@ -5,7 +5,9 @@ import hashlib
 from am_scene_controls import PLAYS as AM_PLAYS
 from handler_playbook import RULES as BASIC_HANDLER_RULES
 from harpy_play_options import harpy_plays
+from mockingbird_play import PERSON
 from native_scene_forms import HANDLER_SCENE_PLAYS, NATIVE_TITLES
+from oldgen_play import OLDGEN_ADVICE
 from play_catalog import character_plays
 from psyche_controls import PsycheControls
 from scene_plays import FOLLOW_THROUGH, REJECT_TAG
@@ -21,6 +23,7 @@ from specialist_scene import (
 )
 
 from girlframe.engine import m3_disposable_psyche, m3_show_dog, m3_tracker_implants
+from girlframe.engine.ai_pilot_intake import is_ai_pilot_id
 from girlframe.engine.m3_actors import resolve
 from girlframe.engine.m3_handler_consequences import same_handler_body
 from girlframe.services.director_play_catalog import PlayCatalog
@@ -78,7 +81,13 @@ class ActivityNativePlays:
         viewer = (
             self.setup.handler
             if actor.kind == "handler"
-            else GuildViewer(controller, self.game.store.policy.guild_id, True, False)
+            else GuildViewer(
+                controller,
+                self.game.store.policy.guild_id,
+                True,
+                False,
+                ai_pilot=is_ai_pilot_id(controller),
+            )
         )
         if actor.kind == "handler":
             if not same_handler_body(state, actor):
@@ -441,6 +450,14 @@ class ActivityNativePlays:
                         "targets": tuple(item["id"] for item in start["targets"]),
                         "period": start.get("period"),
                     }
+                    if entry["id"] == PERSON:
+                        entry["start"]["targets"] = tuple(
+                            item["id"] for item in start.get("counterparts", ())
+                        )
+                    if entry["id"] == OLDGEN_ADVICE:
+                        entry["start"]["advice_targets"] = {
+                            item["actor"]: item["id"] for item in start["targets"]
+                        }
         return tuple(result)
 
     def specialist_options(self, forms, blocked, existing, room):

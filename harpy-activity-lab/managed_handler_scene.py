@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import ExitStack, closing
 from hashlib import sha256
 
 import sqlalchemy as sa
@@ -14,12 +14,22 @@ from ordinary_handler_reply import (
     HandlerChoice,
     OpeningReplyPrompt,
     OrdinaryHandlerReplies,
+    SharedBriefPrompt,
     binding_scope,
 )
 
 from girlframe.ai.conversation import RULES_IN_PROSE
 from girlframe.database import tables as t
+from girlframe.engine.m3_actor_state import ActorRef
+from girlframe.engine.m3_handler_play_state import Effect
+from girlframe.services.m3_access import Access
 from girlframe.services.m3_handler_creation import HandlerCreationService
+from girlframe.services.m3_handler_plays import (
+    MANAGED_SHARED_BRIEF,
+    HandlerPlayService,
+    _authority,
+    _source,
+)
 from girlframe.services.m3_scene_requisitions import audience as protected_audience
 from girlframe.services.onboarding import WorkflowError
 from girlframe.services.read_only_bot import GuildViewer
@@ -92,7 +102,8 @@ class ManagedHandlerScenes:
         ):
             raise WorkflowError("This scene has native Play activity.")
         source = db.execute(
-            """SELECT w.id, w.revision, d.rowid AS floor, d.body, d.created
+            """SELECT w.id, w.owner, w.payload, w.revision, d.rowid AS floor, d.body, d.created,
+                      json_extract(w.result,'$.intent[4].gm') AS approved
                FROM scene_work w
                JOIN scene_briefs b ON b.room=? AND b.voice='gm'
                JOIN dialogue d ON d.request_key=b.transmission AND d.room=b.room
@@ -123,6 +134,83 @@ class ManagedHandlerScenes:
         )
         return scope, human, source, persona, state, scene["id"]
 
+    def _brief(self, c, db, scope, source, state, scene, *, saved=None):
+        fields = json.loads(scope)
+        characters = fields["audience"]
+        room, owner = fields["room"], str(source["owner"])
+        opening = json.loads(source["payload"])
+        invited = set(opening["recipients"])
+        accepted = {
+            row["recipient"]: row["id"]
+            for row in db.execute(
+                """SELECT recipient, id FROM scene_invites
+                   WHERE room=? AND issuer=? AND decision='accept'
+                     AND request_key=? || recipient""",
+                (room, owner, f"room-create:scene-brief:{source['id']}:"),
+            )
+        }
+        if (
+            set(characters) != invited | {owner}
+            or set(accepted) != invited
+            or characters.get(owner) != opening["pilot"]
+            or not isinstance(source["approved"], str)
+            or source["approved"].strip() != source["body"]
+            or len(source["body"]) > 1200
+        ):
+            raise WorkflowError("Require the original accepted shared briefing audience.")
+        viewer = self.handler.setup.handler
+        Access(self.store).authorize(c, viewer, "plays")
+        targets = {
+            ActorRef(kind="pilot", entity=uid, incarnation=character).token: int(uid)
+            for uid, character in characters.items()
+        }
+        matches = [
+            item.id
+            for item in state.handler_plays
+            if item.source == "ordinary"
+            and item.clause == "basic_handler_play"
+            and item.offered_play == "brief"
+            and item.scope.scene_id == scene
+            and item.chooser_actor == self.handler.enrollment.actor
+            and item.chooser_controller == viewer.user_id
+            and len(item.targets) == len(targets)
+            and {target.token for target in item.targets} == set(targets)
+            and item.target_controllers == targets
+            and item.state in ("pending", "complete")
+            and (item.id == saved if saved else item.state == "pending")
+        ]
+        if len(matches) != 1:
+            raise WorkflowError("Require one prepared Brief for every original addressed Pilot.")
+        _, grant = _source(c, self.game, matches[0])
+        _authority(c, self.game, state, grant)
+        fields["brief"] = {"grant": grant.id, "event": grant.source_event, "invites": accepted}
+        return json.dumps(fields, sort_keys=True), grant
+
+    def _brief_line(self, c, grant, source, persona, turn):
+        if turn is None or turn["status"] != "claimed" or grant.effect is None:
+            return None
+        key = MANAGED_SHARED_BRIEF + grant.id
+        receipt = c.scalar(
+            sa.select(t.commands.c.outcome_json)
+            .join(t.events, t.events.c.command_key == t.commands.c.interaction_key)
+            .where(
+                t.commands.c.campaign_id == self.store.campaign_id,
+                t.commands.c.interaction_key == key,
+                t.events.c.campaign_id == self.store.campaign_id,
+                t.events.c.id == grant.effect_event,
+                t.events.c.kind == "m3.handler_play_applied",
+            )
+        )
+        result = json.loads(receipt) if receipt else {}
+        if (
+            result.get("id") == grant.id
+            and result.get("state") == "complete"
+            and grant.state == "complete"
+            and grant.effect == Effect(kind="brief", account=source["body"])
+        ):
+            return {"line": grant.effect.account, "callsign": persona.draft.name}
+        return None
+
     @staticmethod
     def _allowed(db, room, scope, audience):
         granted = {
@@ -148,13 +236,31 @@ class ManagedHandlerScenes:
 
     def view(self, viewer, room):
         with (
-            self.store.engine.connect() as c,
+            self.store.transaction() as c,
             closing(sqlite3.connect(self.work.records.path)) as db,
         ):
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
             self._access(c, db, viewer, room)
-            scope, audience, source, _, _, _ = self._scope(c, db, room)
+            scope, audience, source, persona, state, scene = self._scope(c, db, room)
+            prior = db.execute(
+                "SELECT scope, status FROM handler_opening_replies WHERE room=?", (room,)
+            ).fetchone()
+            grant = None
+            prior_brief = json.loads(prior["scope"]).get("brief") if prior else None
+            if prior is None or prior_brief:
+                try:
+                    scope, grant = self._brief(
+                        c,
+                        db,
+                        scope,
+                        source,
+                        state,
+                        scene,
+                        saved=prior_brief["grant"] if prior_brief else None,
+                    )
+                except WorkflowError:
+                    pass
             token = sha256(scope.encode()).hexdigest()
             turn = db.execute(
                 """SELECT line, callsign FROM handler_opening_replies
@@ -168,11 +274,22 @@ class ManagedHandlerScenes:
                 ).fetchone()
                 is not None
             )
-            line = dict(turn) if turn and self._allowed(db, room, scope, audience) else None
-            return {"scope": token, "opening": source["id"], "line": line, "consent": consent}
+            line = None
+            if consent and self._allowed(db, room, scope, audience):
+                if grant and prior and prior["scope"] == scope:
+                    line = self._brief_line(c, grant, source, persona, prior)
+                elif turn:
+                    line = dict(turn)
+            return {"scope": token, "opening": source["id"], "line": line, "consent": consent} | (
+                {"brief": True} if grant else {}
+            )
 
     def consent(self, viewer, room, data):
-        if data.keys() != {"scope", "consent"} or type(data["consent"]) is not bool:
+        if (
+            data.keys() not in ({"scope", "consent"}, {"scope", "consent", "brief"})
+            or type(data["consent"]) is not bool
+            or ("brief" in data and data["brief"] is not True)
+        ):
             raise ValueError("Choose shared Handler dialogue for the current opening.")
         with self.store.transaction() as c, self.work.write() as db:
             self._access(c, db, viewer, room)
@@ -187,9 +304,28 @@ class ManagedHandlerScenes:
                     (room,),
                 )
                 return {"consent": False}
-            scope, audience, source, _, _, scene = self._scope(c, db, room)
+            scope, audience, source, _, state, scene = self._scope(c, db, room)
+            prior = db.execute(
+                "SELECT scope, status FROM handler_opening_replies WHERE room=?", (room,)
+            ).fetchone()
+            original = json.loads(prior["scope"]).get("brief") if prior else None
+            if data.get("brief"):
+                scope, _ = self._brief(
+                    c,
+                    db,
+                    scope,
+                    source,
+                    state,
+                    scene,
+                    saved=original["grant"] if original else None,
+                )
             if sha256(scope.encode()).hexdigest() != data["scope"]:
                 raise WorkflowError("The shared opening or audience changed. Read it again.")
+            if prior and (data.get("brief") or original):
+                if prior["scope"] != scope:
+                    raise WorkflowError("This room already has its one Handler opportunity.")
+                if prior["status"] == "blocked":
+                    raise WorkflowError("The original shared Handler opportunity closed.")
             now = self.store.clock()
             if (
                 not self._same_floor(db, room, source)
@@ -218,6 +354,11 @@ class ManagedHandlerScenes:
     def _current(self, c, db, row):
         room = row["room"]
         scope, audience, source, persona, state, scene = self._scope(c, db, room)
+        brief = json.loads(row["scope"]).get("brief")
+        if brief:
+            scope, grant = self._brief(c, db, scope, source, state, scene, saved=brief["grant"])
+            if grant.state != "pending":
+                raise WorkflowError("The prepared native Brief is no longer pending.")
         if (
             row["scope"] != scope
             or self.store.clock() > row["expires"]
@@ -227,6 +368,10 @@ class ManagedHandlerScenes:
         ):
             raise WorkflowError("The original opening, audience, consent or floor changed.")
         actor = self.handler.enrollment.actor
+        if brief:
+            return SharedBriefPrompt(
+                actor, source["id"], source["body"], "", "", revision=state.revision
+            ), persona.draft.name
         notes = HandlerCreationService(self.store).active_notes(c, state, actor)
         return OpeningReplyPrompt(
             actor,
@@ -262,6 +407,8 @@ class ManagedHandlerScenes:
             return room, packet
 
     def apply(self, room, packet, choice):
+        if isinstance(packet, SharedBriefPrompt):
+            return self._apply_brief(room, packet, choice)
         with self.store.transaction() as c, self.work.write() as db:
             row = db.execute(
                 "SELECT * FROM handler_opening_replies WHERE room=? AND status='claimed'", (room,)
@@ -287,3 +434,61 @@ class ManagedHandlerScenes:
                 self._finish(db, room, "committed", line, label)
             else:
                 self._finish(db, room, "invalid")
+
+    def _apply_brief(self, room, packet, choice):
+        def claimed(db):
+            return db.execute(
+                "SELECT * FROM handler_opening_replies WHERE room=? AND status='claimed'", (room,)
+            ).fetchone()
+
+        def verify(c, db, row):
+            if row is None or self._current(c, db, row)[0] != packet:
+                raise WorkflowError("The authorized shared briefing changed.")
+            return json.loads(row["scope"])["brief"]["grant"]
+
+        with self.store.transaction() as c, self.work.write() as db:
+            row = claimed(db)
+            if row is None:
+                return
+            brief = json.loads(row["scope"]).get("brief")
+            if brief and c.scalar(
+                sa.select(t.commands.c.interaction_key).where(
+                    t.commands.c.campaign_id == self.store.campaign_id,
+                    t.commands.c.interaction_key == MANAGED_SHARED_BRIEF + brief["grant"],
+                )
+            ):
+                return
+            try:
+                identity = verify(c, db, row)
+            except WorkflowError:
+                db.execute(
+                    "UPDATE handler_opening_replies SET status='blocked' "
+                    "WHERE room=? AND status='claimed' AND json_type(scope,'$.brief')='object'",
+                    (room,),
+                )
+                return
+            if not isinstance(choice, HandlerChoice) or choice.line or choice.choice != "BRIEF":
+                self._finish(db, room, "waiting" if choice == HandlerChoice("WAIT") else "invalid")
+                return
+
+        # Claim stays consumed. The native transaction alone persists the final receipt.
+        try:
+            with ExitStack() as stack:
+
+                def guard(c):
+                    locked = stack.enter_context(self.work.write())
+                    if verify(c, locked, claimed(locked)) != identity:
+                        raise WorkflowError("The original shared briefing grant changed.")
+
+                with self.store.source_guard(guard):
+                    HandlerPlayService(self.store).submit(
+                        self.handler.setup.handler,
+                        MANAGED_SHARED_BRIEF + identity,
+                        identity,
+                        packet.revision,
+                        "brief",
+                        Effect(kind="brief", account=packet.opening),
+                    )
+        except WorkflowError:
+            with self.work.write() as db:
+                self._finish(db, room, "blocked")

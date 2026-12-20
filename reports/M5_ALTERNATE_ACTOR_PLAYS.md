@@ -43,6 +43,7 @@ the Guard's pre-roll weapon assessment.
 | Family | Controls using the original engine records |
 | --- | --- |
 | Harpy advancements | Learn an eligible advancement. File a Song, Gaze, Identity edit, Vision, Mask, cockpit action or Only She Matters from the eligible Harpy's scene. Reopen the assigned response, cockpit reinstall or reconditioning. Kiss Me, Darling can proceed from the original completed Flirt, with separate facilitator review and participant consent. |
+| Ordinary Harpy private invitation | Under the existing private rule gate, the Harpy controller selects the original completed Flirt in Specialist work. The invited participant alone can accept or decline. A missing or mismatched receipt leaves only Decline or Withdraw available while a private decision is pending. |
 | Harpy Defeat and recovery | Resume the original Defeat and its Tag choices, physical facts, manual ruling and saved outcome. Reopen the assigned Frame consent, extraction or medical review, final comms, Voidspace passage, Rift, Invasion, and repossession stages. Each person files only their own part. |
 | Gorgon response and aftermath | File a combat counter against the original attacker and retain the assigned opening and reach review. Read and answer supported engine Class and Type decisions, Parasite Excision and Leviathan influence. The reviewed alternate scene still owns its separate Aggressive, Dormant, Sprite and Erratic controls. |
 | NPC source work | File the actual Guard counter, consent to NPC care, answer a source-assigned Flirt, and submit or judge its actual follow-through. |
@@ -53,6 +54,36 @@ checks, and selected end-to-end chains. The alternate and native suites
 complement those checks. Branches exercised only by native tests still need
 a signed-in Discord acceptance pass.
 
+### Harpy and Gorgon records in Specialist work
+
+The Harpy is an external Pilot with its own resources. The Handler can invite
+a controller who can decline or select three distinct Girl Assets from ten
+and four distinct Frame Assets from thirteen. The controller files the
+current physical facts for separate GM review. The sheet shows the loadout
+while waiting, then shows reviewed state and any destroyed Assets. A Gorgon
+contest that destroys the last Frame weapon retains the parent attack for
+Defeat. Standalone Defeat checks the selected scene for a pending Play and
+preserves the campaign's known-roll recovery check.
+
+The six Gorgon Classes and eight Types use the existing
+[roster](../src/girlframe/engine/m3_gorgon_catalog.py). A Leviathan can
+raise two layers from its open scene. The sheet tracks those layers and
+the Sentinel shell. The facilitator can confirm the recorded weakness
+only once the Core's protection permits exposure.
+
+The policy accepts individual implemented candidates under
+`activity_specialist_rules`, with an empty default. Each still requires
+the matching registry digest, scoped approval, subsystems and rulings.
+The two Leviathan influence options use separate rule checks. No campaign
+settings or independent review statuses changed.
+
+Run the synthetic Activity cases from the repository root with the project
+environment active.
+
+```sh
+PYTHONPATH=src:tests:tests/rules:harpy-activity-lab python -m pytest -q harpy-activity-lab/test_alternate_resources.py
+```
+
 ### Remaining engine work
 
 | Case | Required engine change |
@@ -62,15 +93,32 @@ a signed-in Discord acceptance pass.
 | Earned Scrutinized on a different Girl sheet | Admit a valid learned or grafted source while retaining the actual user, target and private record authority. |
 | Earned Just Code on a different Girl sheet | Define what a learned operator can do with an actual circuit and Discovery without granting an AM body or copying its runtime. |
 | Masked Harpy Disobey Orders | Keep the actual Harpy body, active Human Mask and source Order in the same native continuation, including the original issuer and the Harpy controller. |
-| Standalone Harpy Defeat while another scene has a pending Play | Scope the Defeat lock to its selected scene. The native standalone branch currently checks for pending actions across the campaign. |
 | Independent NPC Flirt | Add native initiation for an eligible NPC, original target and owned choice sequence. Existing Girl-initiated NPC Flirt and NPC follow-through have their own engine paths. |
-| Ordinary Harpy private invitation | Add durable proof of the initiating Flirt to the ordinary Harpy invitation. The verified Kiss Me, Darling route already supports this provenance. |
 | Rules still marked subset or pending independent review | Complete the missing variants and independent rule review in the registry for each affected Girl, Handler, Harpy, and Gorgon Class or Type, while preserving campaign approval, consent and human adjudication. See the [Play parity checklist](../harpy-activity-lab/AI-PLAY-PARITY.md#source-and-engine-limitations). |
 
 The remaining Activity checks concern less common follow-up branches and
 bringing reviewed alternate controls into the ordinary scene desk where
 they are still confined to P2. These checks are separate from the engine
 work above.
+
+### Human Mask and Order authority
+
+The official rules (printed pp. 20–21, 179 and 181) restore ordinary Girl
+Plays under Human Mask. Receive Orders depends on superior Status, and
+witnessed disobedience can cost Status. [The playtest plan](../docs/P1_PLAYER_TEST_PLAN.md)
+keeps actual Harpies outside the ordinary Pilot ranking. The
+[Mask](../src/girlframe/services/m3_harpy_mask.py) proves the appearance,
+controller, facilitator and scene. It supplies no rank. The
+[ordinary Order](../src/girlframe/services/m2_game.py) targets a Pilot account,
+while the [alternate Disobey branch](../src/girlframe/services/m3_actor_plays.py)
+requires a Compliance Virus parent whose [issuer](../src/girlframe/services/m3_virus_orders.py)
+explicitly exempts Harpies.
+
+The remaining ruling is how to determine a masked Harpy's relative Status for
+Order authority and witnessed demotion. Keep the facilitator referral until
+that is defined. Preserve the original Order, issuer, Mask approval, scene
+and actual Harpy controller together. The controller's separate Pilot rank
+cannot stand in for this ruling.
 
 ### Rehearsal
 

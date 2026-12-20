@@ -1,5 +1,6 @@
 """Synthetic Activity initiative, owner review, native execution and restart."""
 
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -875,13 +876,12 @@ def test_unsupported_npc_play_reaches_only_assigned_facilitator(ledger):
     assert game.dice.calls == 0
 
 
-@pytest.mark.parametrize("kind", ("npc", "external_pilot", "gorgon"))
-def test_alternate_approval_and_native_start_over_activity_http(ledger, monkeypatch, kind):
+@contextmanager
+def director_http(ledger, monkeypatch, game, app, scene):
     import json
     from http.cookiejar import CookieJar
     from queue import Queue
     from threading import Thread
-    from urllib.error import HTTPError
     from urllib.request import HTTPCookieProcessor, Request, build_opener
     from uuid import uuid4
 
@@ -889,12 +889,6 @@ def test_alternate_approval_and_native_start_over_activity_http(ledger, monkeypa
 
     from girlframe.services.m3_missions import MissionService
 
-    game, _, _, owner, actor, target, item = native_case(ledger, kind)
-    model = Stub(current_ref(state(game), target.user_id).token)
-    app = activity(game, model)
-    with ledger.engine.connect() as c:
-        scene = game.scene(c, 900)["id"]
-    setup_initiative(game, scene, app)
     startup = Queue()
     servers = Queue()
 
@@ -930,7 +924,6 @@ def test_alternate_approval_and_native_start_over_activity_http(ledger, monkeypa
         for client, label in ((gm, "Invited pilot"), (pilot, "Other pilot")):
             with client.open(metadata["pilots"][label], timeout=10) as response:
                 assert response.status == 200
-        controller = gm if owner == ADMIN else pilot
 
         def request(client, route, payload=None):
             path = f"{origin}/api/director/{scene}/{route}"
@@ -943,6 +936,25 @@ def test_alternate_approval_and_native_start_over_activity_http(ledger, monkeypa
             with client.open(Request(path, data=data, headers=headers), timeout=10) as response:
                 return json.load(response)
 
+        yield request, gm, pilot
+    finally:
+        server.shutdown()
+        server_thread.join(timeout=15)
+        assert not server_thread.is_alive()
+
+
+@pytest.mark.parametrize("kind", ("npc", "external_pilot", "gorgon"))
+def test_alternate_approval_and_native_start_over_activity_http(ledger, monkeypatch, kind):
+    from urllib.error import HTTPError
+
+    game, _, _, owner, actor, target, item = native_case(ledger, kind)
+    model = Stub(current_ref(state(game), target.user_id).token)
+    app = activity(game, model)
+    with ledger.engine.connect() as c:
+        scene = game.scene(c, 900)["id"]
+    setup_initiative(game, scene, app)
+    with director_http(ledger, monkeypatch, game, app, scene) as (request, gm, pilot):
+        controller = gm if owner == ADMIN else pilot
         request(
             controller,
             "scene-alternate-control",
@@ -990,7 +1002,3 @@ def test_alternate_approval_and_native_start_over_activity_http(ledger, monkeypa
                 assert error.code == 409
             assert request(pilot, "scene-alternate-handover-answer", answer)["transfer"]
             assert state(game).held_items[0].holder == actor
-    finally:
-        server.shutdown()
-        server_thread.join(timeout=15)
-        assert not server_thread.is_alive()

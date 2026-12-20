@@ -15,6 +15,7 @@ on:
       - '.python-version'
       - 'uv.lock'
       - '.github/workflows/activity-pr.yml'
+      - '.github/workflows/activity-release.yml'
       - '.github/workflows/ci.yml'
 
 permissions:
@@ -25,3 +26,5 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       activity_only: true
+      # Exercise the main-push test selection and order before the broader suites.
+      release_focused: true

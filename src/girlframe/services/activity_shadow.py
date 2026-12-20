@@ -1443,6 +1443,10 @@ class ActivityShadowReview:
             # that saves the review. Failure rolls back the cursor along with the review.
             self.observer.complete_in_transaction(c, batch.run_id, batch.lease_token, success=True)
             self._save_review(c, gm, batch)
+            if self.observer.synthetic:
+                from girlframe.services.director_radio import NpcRadioCheck
+
+                NpcRadioCheck(self.conversation.context)._on_review(c, batch)
         return {"run": batch.run_id, "frontier": batch.frontier, "reason": batch.reason}
 
     def refer(self, gm: GuildViewer, key: str, scene: str, run_id: str) -> dict[str, Any]:

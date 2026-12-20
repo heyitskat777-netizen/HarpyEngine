@@ -22,6 +22,7 @@ CUES = {"question", "report", "orders", "check_in"}
 ROOM_ID = re.compile(r"[0-9a-f]{16}")
 WORK_ID = re.compile(r"[0-9a-f]{32}")
 PRIVATE_HANDLER_CONSENT = "allow_private_handler_reply"
+HANDLER_ESCALATION_CONSENT = "allow_handler_escalation"
 
 
 def checked_text(value, *, limit=1200, required=False):
@@ -132,7 +133,7 @@ class ActivitySceneWork:
         with self.write() as db:
             return self.save_request(db, viewer, key, "opening", payload)
 
-    def request_reply(self, viewer, key, data, *, private_handler=None):
+    def request_reply(self, viewer, key, data, *, private_handler=None, escalation=False):
         if data.keys() != {"room", "source", "cue", "text"} or (
             not isinstance(data["room"], str) or not ROOM_ID.fullmatch(data["room"])
         ):
@@ -174,7 +175,9 @@ class ActivitySceneWork:
                 if viewer.ai_pilot:
                     raise WorkflowError("Only the human Pilot can consent to the private reply.")
                 # Kept in the original request hash, so replay cannot retroactively grant consent.
-                payload[PRIVATE_HANDLER_CONSENT] = True
+                payload[HANDLER_ESCALATION_CONSENT if escalation else PRIVATE_HANDLER_CONSENT] = (
+                    True
+                )
                 return self.save_request(
                     db,
                     viewer,
@@ -202,6 +205,11 @@ class ActivitySceneWork:
             **(
                 {"private_handler": True}
                 if row["owner"] == viewer.user_id and payload.get(PRIVATE_HANDLER_CONSENT)
+                else {}
+            ),
+            **(
+                {"handler_escalation": True}
+                if row["owner"] == viewer.user_id and payload.get(HANDLER_ESCALATION_CONSENT)
                 else {}
             ),
             "status": result.get("status", "pending" if pending else "scene_closed"),

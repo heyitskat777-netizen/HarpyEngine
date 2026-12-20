@@ -54,7 +54,12 @@ async def open_intimacy_choice(
     step = data["step"]
     fields: list[Field] = []
     options: tuple[tuple[str, str], ...]
-    if step == "consent":
+    if data.get("exit_only"):
+        text = "The original Flirt could not be verified."
+        options = (
+            (("decline", "Decline"),) if step == "consent" else (("withdraw", "Withdraw consent"),)
+        )
+    elif step == "consent":
         text = "Choose whether to participate in this private encounter."
         options = (("accept", "Accept"), ("decline", "Decline"))
     elif step == "escape":

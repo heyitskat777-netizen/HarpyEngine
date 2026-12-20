@@ -13,10 +13,12 @@ from girlframe.engine.m3_handler_character import BOOK_RULES, SHARED_PLAY_TRIGGE
 from girlframe.engine.m3_handler_play_state import BASIC, DRESS_RULE
 from girlframe.services.director_context import DirectorContextService
 from girlframe.services.m2_state import load_state
+from girlframe.services.m3_access import Access
 from girlframe.services.m3_frantic_breakdown import FranticBreakdownService
 from girlframe.services.m3_handler_book_orders import active_book, private_handler_scene
 from girlframe.services.m3_handler_plays import _ordinary_scene_idle, _original_scene
 from girlframe.services.onboarding import WorkflowError
+from girlframe.services.read_only_bot import GuildViewer
 
 _BRIEF_QUESTION = re.compile(
     r"\b(?:brief|objective|scope|status|route|deadline|terms|cleared)\b", re.I
@@ -42,10 +44,15 @@ def play_opportunities(
     initiative: HandlerInitiative | None,
 ) -> tuple[HandlerPlayOpportunity, ...]:
     handler = request.context.actor
-    policy = context.store.policy.m3_approval
-    if handler is None or policy is None or "plays" not in policy.subsystems:
+    if handler is None or source.actor.kind != "pilot":
+        return ()
+    viewer = GuildViewer(int(handler.entity), context.store.policy.guild_id, True, False)
+    try:
+        Access(context.store).authorize(c, viewer, "plays")
+    except WorkflowError:
         return ()
     game = context.observations.game
+    state = load_state(c, context.store.campaign_id)
     candidates: list[HandlerPlayOpportunity] = []
 
     def shared(play: BatchHandlerPlay, refs: tuple[str, ...]) -> None:
@@ -92,12 +99,39 @@ def play_opportunities(
                 ):
                     shared("brief", required or (ref.id,))
                     break
-            for ref in refs:
-                if ref.classification == "established_world" and _SUPPORT_ARRIVAL.search(ref.text):
-                    evidence = tuple(dict.fromkeys((*required, ref.id)))
+            if need.reason in ("known_update", "reviewed_urgent_report"):
+                established = {ref.id for ref in refs if ref.classification == "established_world"}
+                for report in refs:
+                    if (
+                        report.source_id != source.source_id
+                        or report.source_revision != source.source_revision
+                        or report.topic != "tactical"
+                        or report.classification != "reported_claim"
+                    ):
+                        continue
+                    corroboration = next(
+                        (
+                            ref
+                            for ref in report.dependencies
+                            if ref in established and (report.id in required or ref in required)
+                        ),
+                        None,
+                    )
+                    if corroboration is None:
+                        continue
+                    evidence = tuple(dict.fromkeys((report.id, corroboration, *required)))
                     if len(evidence) <= 3:
-                        shared("support", evidence)
-                    break
+                        shared("escalate", evidence)
+                        break
+            if state.world is not None and state.world.locations:
+                for ref in refs:
+                    if ref.classification == "established_world" and _SUPPORT_ARRIVAL.search(
+                        ref.text
+                    ):
+                        evidence = tuple(dict.fromkeys((*required, ref.id)))
+                        if len(evidence) <= 3:
+                            shared("support", evidence)
+                        break
             if _EXPECTATION.search(request.question):
                 scope = next((ref.id for ref in refs if ref.topic == "scope"), None)
                 if scope:
@@ -108,7 +142,6 @@ def play_opportunities(
     if initiative is None or request.playbook_profile is None:
         return tuple(candidates)
     book = request.playbook_profile.playbook
-    state = load_state(c, context.store.campaign_id)
     channel = int(context.observations._scene(c, scene)["channel_id"])
     play: BatchHandlerPlay
     try:

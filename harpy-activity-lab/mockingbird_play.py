@@ -8,7 +8,7 @@ from girlframe.discord_adapter.m3_mockingbird_plays import LABELS
 from girlframe.engine.m2 import PlayInput
 from girlframe.engine.m3_actor_bonds import current_ref
 from girlframe.engine.m3_actor_state import ActorRef
-from girlframe.engine.m3_mockingbird import require_departure
+from girlframe.engine.m3_mockingbird import require_departure, same_person
 from girlframe.engine.m3_mockingbird_state import PERSON
 from girlframe.services.m2_state import load_state
 from girlframe.services.m3_mockingbird_plays import MockingbirdService
@@ -66,7 +66,10 @@ def person_start(game, viewer, state, channel):
     except WorkflowError as error:
         return {"reason": str(error)}
     if PERSON not in view["plays"]:
-        return {"reason": "HarpyEngine has no available Bad at Being a Person rule for this pilot."}
+        return {
+            "reason": view["person_reason"]
+            or "This Pilot has no available Bad at Being a Person rule."
+        }
     ready = [
         trigger
         for trigger in state.mockingbird.triggers
@@ -74,18 +77,36 @@ def person_start(game, viewer, state, channel):
         and trigger.play == PERSON
         and trigger.channel == channel
         and trigger.state == "ready"
+        and trigger.cast_sha256 == view["cast_sha256"]
     ]
     if ready:
         return {"sources": [{"id": record.id, "label": record.account} for record in ready]}
+    ongoing = [
+        party.actor
+        for record in state.mockingbird.conversations
+        if not record.ended_event and same_person(state, record.actor, actor)
+        for party in record.counterparts
+    ]
+    possible = [
+        {"id": row["token"], "label": row["label"]}
+        for row in view["targets"]
+        if not any(
+            same_person(state, party, ActorRef.model_validate(row["ref"])) for party in ongoing
+        )
+    ]
     return {
-        "counterparts": [{"id": row["token"], "label": row["label"]} for row in view["targets"]],
+        "counterparts": possible,
         "reason": None
-        if view["targets"]
-        else "Another eligible conversation participant is required.",
+        if possible
+        else (
+            "Finish the ongoing conversation before rolling again."
+            if ongoing and view["targets"]
+            else "Another eligible conversation participant is required."
+        ),
     }
 
 
-def start_person(game, viewer, key, channel, data):
+def start_person(game, viewer, key, channel, data, *, after_begin=None, after_propose=None):
     service = MockingbirdService(game)
     with game.store.engine.connect() as c:
         state = load_state(c, game.store.campaign_id)
@@ -93,6 +114,10 @@ def start_person(game, viewer, key, channel, data):
     target = data["target"]
     if isinstance(target, list) and target and all(isinstance(item, str) for item in target):
         projection = service.preview(viewer, channel, actor)
+        if PERSON not in projection["plays"]:
+            if projection["person_reason"]:
+                raise WorkflowError(projection["person_reason"])
+            raise ValueError("Choose a Play available to the selected Pilot.")
         targets = {
             row["token"]: ActorRef.model_validate(row["ref"]) for row in projection["targets"]
         }
@@ -108,6 +133,8 @@ def start_person(game, viewer, key, channel, data):
             PERSON,
             tuple(targets[item] for item in target),
             data["context"],
+            expected_sheet_revision=data["character_revision"],
+            after_propose=after_propose,
         )
     if not isinstance(target, str):
         raise WorkflowError("Choose an actual Mockingbird trigger.")
@@ -127,6 +154,7 @@ def start_person(game, viewer, key, channel, data):
             heat=data["heat"],
             source_work=target,
         ),
+        after_begin=after_begin,
     )
 
 

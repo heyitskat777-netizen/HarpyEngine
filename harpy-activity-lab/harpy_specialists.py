@@ -102,6 +102,17 @@ class HarpySpecialists:
                 actor = role.actor
                 if role.controller != viewer.user_id or actor.kind != "external_pilot":
                     continue
+                try:
+                    menu = self.private.flirt_menu(viewer, cast.channel, actor)
+                except (ValueError, WorkflowError):
+                    pass
+                else:
+                    if menu["actions"]:
+                        yield (
+                            "advancement_invite",
+                            f"{cast.channel}/{actor.entity}",
+                            "Private invitation · " + self.rooms[cast.channel][1],
+                        )
                 for item in advances(state, actor):
                     if item.rule not in self.starts:
                         continue
@@ -166,6 +177,22 @@ class HarpySpecialists:
 
     def detail(self, viewer, kind, identity):
         name = kind.removeprefix("advancement_")
+        if name == "invite":
+            raw_channel, entity = identity.split("/", 1)
+            channel = int(raw_channel)
+            if channel not in self.rooms:
+                raise WorkflowError("Choose the original Activity scene.")
+            actor = ActorRef(kind="external_pilot", entity=entity)
+            data = self.private.flirt_menu(viewer, channel, actor)
+            options = tuple((key, label) for key, (_, label) in data["actions"].items())
+            if not options:
+                raise WorkflowError("Choose an available completed Flirt.")
+            return (
+                data | {"actor": actor, "channel": channel},
+                "Private invitation",
+                "The original participant decides privately whether to accept.",
+                [Field("source", "Original Flirt", options)],
+            )
         if name == "start":
             data, fields = self.start_form(viewer, identity)
             return data, LABELS[data["rule"]], "File this action in its original scene.", fields
@@ -279,9 +306,14 @@ class HarpySpecialists:
         step = data["step"]
         choices = ()
         fields = []
-        if step == "consent":
+        if data.get("exit_only"):
+            text = "The original Flirt could not be verified."
+            choices = (
+                (("decline", "Decline"),) if step == "consent" else (("withdraw", "Withdraw"),)
+            )
+        elif step == "consent":
             choices = (("decline", "Decline"),)
-            if self.is_flirt_surprise(identity, encounter=True):
+            if data["source_flirt"] or self.is_flirt_surprise(identity, encounter=True):
                 choices = (("accept", "Accept"), *choices)
             text = "Choose whether to participate."
         elif step == "escape":
@@ -385,6 +417,17 @@ class HarpySpecialists:
         name = kind.removeprefix("advancement_")
         args = viewer, key, identity, data["revision"]
         account = values.get("account", "")
+        if name == "invite":
+            source = selected(values, "source")
+            return self.private.offer(
+                viewer,
+                key,
+                data["channel"],
+                data["actor"],
+                data["revision"],
+                data["actions"][source][0],
+                flirt=source,
+            )
         if name == "start":
             actor, channel, rule = data["actor"], data["channel"], data["rule"]
             call = viewer, key, channel, actor, data["revision"]
