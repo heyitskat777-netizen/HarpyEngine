@@ -4,6 +4,7 @@ import sqlalchemy as sa
 
 from girlframe.database import tables as t
 from girlframe.services.native_form_fields import Field, selected_fields
+from girlframe.services.onboarding import WorkflowError
 
 
 def selector(key, label, options, *, minimum=0, maximum=1):
@@ -104,8 +105,9 @@ def period_offer(adapter, c, action, viewer, author):
                 selector("scene", "Choose your scene", options, minimum=1),
                 (
                     "summary",
-                    "Propose the scene without speaking for the other participant",
-                    0,
+                    "Describe the scene without speaking for the other participant."
+                    + (" Omit only to decline." if scene["can_decline"] else ""),
+                    0 if scene["can_decline"] else 1,
                     1,
                     True,
                     (),
@@ -176,10 +178,12 @@ def period_answer(operation, body, form, values):
     }
     if operation == "choose_scene":
         [kind] = decoded["scene"]
+        if kind != "decline" and not decoded.get("summary"):
+            raise WorkflowError("INITIATIVE_PLAY_CHOICES: describe the selected scene.")
         answer = {
             "kind": None if kind == "decline" else kind,
             "participants": [] if kind == "decline" else [body["partner"]],
-            "summary": "" if kind == "decline" else decoded.get("summary", ""),
+            "summary": "" if kind == "decline" else decoded["summary"],
             "investor": None,
         }
     elif operation == "confirm_scene":
