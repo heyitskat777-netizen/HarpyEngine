@@ -14,6 +14,7 @@ from girlframe.engine.m3_actor_bonds import depth
 from girlframe.engine.m3_actor_state import ActorRef, ProfileBinding
 from girlframe.engine.m3_actors import resolve
 from girlframe.engine.m3_handler_consequences import active_handler
+from girlframe.engine.m3_handler_play_state import HandlerPlay
 from girlframe.engine.m3_intracadre_marriage import allocation_fields
 from girlframe.engine.m3_punishments import Details, validate
 from girlframe.engine.m3_role_punishment_state import Instruction, RolePunishment
@@ -219,7 +220,15 @@ def managed_ruling(c: Connection, game: GameService, case: RolePunishment) -> st
     )
 
 
-def _instruct(c, game, state, case, viewer, instruction, event):
+def _instruct(
+    c: Connection,
+    game: GameService,
+    state: GameState,
+    case: RolePunishment,
+    viewer: GuildViewer,
+    instruction: Instruction,
+    event: str,
+) -> RolePunishment:
     if viewer.user_id != case.chooser_controller or case.attendance:
         raise WorkflowError("Only the original chooser instructs before the actual scene begins.")
     details = Details.model_validate_json(instruction.details_json)
@@ -262,7 +271,15 @@ def _instruct(c, game, state, case, viewer, instruction, event):
     )
 
 
-def file_managed_instruction(c, game, viewer, key, grant, instruction, ruling) -> GameState:
+def file_managed_instruction(
+    c: Connection,
+    game: GameService,
+    viewer: GuildViewer,
+    key: str,
+    grant: HandlerPlay,
+    instruction: Instruction,
+    ruling: str,
+) -> GameState:
     """File the original Handler's exact instruction as part of the native case write."""
     from girlframe.services.m3_handler_plays import _source
 
@@ -295,6 +312,7 @@ def file_managed_instruction(c, game, viewer, key, grant, instruction, ruling) -
         or grant.clause != "basic_handler_play"
         or grant.scope.scene_id is None
         or case.subject not in grant.targets
+        or actual.effect is None
         or case.executor != actual.effect.executor
         or case.instruction is not None
         or validate(Details.model_validate_json(instruction.details_json)) == "severe"

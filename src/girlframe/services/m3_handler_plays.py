@@ -800,6 +800,8 @@ def validate_role_case(
 
         if managed_ruling(c, game, case) is not None:
             scene = grant.scope.scene_id
+            if scene is None:
+                raise WorkflowError("Recover the same original signed Punishment scene and cast.")
             game.scene_unpaused(c, scene)
             scenes = t.m2["m2_scenes"]
             channel = c.scalar(
