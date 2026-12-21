@@ -14,6 +14,7 @@ from girlframe.engine.m3_actor_bonds import depth
 from girlframe.engine.m3_actor_state import ActorRef, ProfileBinding
 from girlframe.engine.m3_actors import resolve
 from girlframe.engine.m3_handler_consequences import active_handler
+from girlframe.engine.m3_handler_play_state import HandlerPlay
 from girlframe.engine.m3_intracadre_marriage import allocation_fields
 from girlframe.engine.m3_punishments import Details, validate
 from girlframe.engine.m3_role_punishment_state import Instruction, RolePunishment
@@ -206,6 +207,137 @@ def open_case(
 
 def _replace(state: GameState, case: RolePunishment) -> None:
     state.role_punishments = [case if x.id == case.id else x for x in state.role_punishments]
+
+
+def managed_ruling(c: Connection, game: GameService, case: RolePunishment) -> str | None:
+    return c.scalar(
+        sa.select(sa.func.json_extract(t.events.c.payload_json, "$.managed_handler_ruling")).where(
+            t.events.c.campaign_id == game.store.campaign_id,
+            t.events.c.id == case.instruction_event,
+            t.events.c.kind == "m3.role_punishment_instructed",
+            t.events.c.actor_id == str(case.chooser_controller),
+        )
+    )
+
+
+def _instruct(
+    c: Connection,
+    game: GameService,
+    state: GameState,
+    case: RolePunishment,
+    viewer: GuildViewer,
+    instruction: Instruction,
+    event: str,
+) -> RolePunishment:
+    if viewer.user_id != case.chooser_controller or case.attendance:
+        raise WorkflowError("Only the original chooser instructs before the actual scene begins.")
+    details = Details.model_validate_json(instruction.details_json)
+    from girlframe.services.campaign_difficulty import require_consequence
+
+    require_consequence(c, game.store.campaign_id, details.kind)
+    bound = profiles(c, game.store.campaign_id)
+    if instruction.kind != details.kind or instruction.kind not in available_for_case(
+        state, case, bound
+    ):
+        raise WorkflowError("Choose an actual supported and applicable Punishment type.")
+    validate(details)
+    if case.subject.kind != "pilot":
+        rules.social(
+            state,
+            case.subject,
+            case.executor,
+            instruction,
+            bound,
+            event,
+            "preview-validation",
+            source_kind=case.source_kind,
+        )
+    source_approval = viewer.user_id == case.chooser_controller and (
+        case.source_kind in ("enforcement_initiative", "compliance_virus")
+        or viewer.user_id == state.handler
+        and (
+            case.source_kind == "handler_play"
+            or case.chooser is not None
+            and case.chooser.kind == "handler"
+        )
+    )
+    return case.model_copy(
+        update=dict(
+            instruction=instruction,
+            instruction_event=event,
+            handler_approval_event=event if source_approval else None,
+            handler_approver=case.chooser if source_approval else None,
+        )
+    )
+
+
+def file_managed_instruction(
+    c: Connection,
+    game: GameService,
+    viewer: GuildViewer,
+    key: str,
+    grant: HandlerPlay,
+    instruction: Instruction,
+    ruling: str,
+) -> GameState:
+    """File the original Handler's exact instruction as part of the native case write."""
+    from girlframe.services.m3_handler_plays import _source
+
+    Access(game.store).authorize(c, viewer, "discipline")
+    state, actual = _source(c, game, grant.id)
+    case = case_proof(c, game, actual.followups[0])
+    events = t.events
+    filed = c.scalar(
+        sa.select(events.c.payload_json).where(
+            events.c.campaign_id == game.store.campaign_id,
+            events.c.kind == "activity.handler_punish_filed",
+            events.c.command_key == f"activity.handler_punish_filed:{grant.id}",
+        )
+    )
+    chosen = c.scalar(
+        sa.select(events.c.id).where(
+            events.c.campaign_id == game.store.campaign_id,
+            events.c.id == ruling,
+            events.c.actor_id == str(viewer.user_id),
+            events.c.kind == "activity.handler_punish_chosen",
+            events.c.command_key == f"activity.handler_punish_chosen:{grant.id}",
+            sa.func.json_extract(events.c.payload_json, "$.choice") == instruction.kind.upper(),
+        )
+    )
+    if (
+        not game.store.managed_activity
+        or viewer.user_id != game.store.policy.application_id
+        or grant.source != "ordinary"
+        or grant.offered_play != "punish"
+        or grant.clause != "basic_handler_play"
+        or grant.scope.scene_id is None
+        or case.subject not in grant.targets
+        or actual.effect is None
+        or case.executor != actual.effect.executor
+        or case.instruction is not None
+        or validate(Details.model_validate_json(instruction.details_json)) == "severe"
+        or chosen is None
+        or filed is None
+        or json.loads(filed)["proposal"] != ruling
+        or json.loads(filed)["instruction"] != instruction.model_dump(mode="json")
+    ):
+        raise WorkflowError("Use the original reviewed, non-severe Handler ruling and exact roles.")
+    current(c, game, state, case)
+    event = str(uuid4())
+    _replace(state, _instruct(c, game, state, case, viewer, instruction, event))
+    game.event(
+        c,
+        viewer.user_id,
+        key,
+        "m3.role_punishment_instructed",
+        state,
+        event_id=event,
+        event_index=1,
+        case_id=case.id,
+        scene_id=grant.scope.scene_id,
+        managed_handler_ruling=ruling,
+    )
+    return state
 
 
 def case_proof(c: Connection, game: GameService, identity: str) -> RolePunishment:
@@ -1118,51 +1250,11 @@ class RolePunishmentService:
                 )
             event = str(uuid4())
             if instruction is not None:
-                if viewer.user_id != case.chooser_controller or case.attendance:
+                if managed_ruling(c, self.game, case) is not None:
                     raise WorkflowError(
-                        "Only the original chooser instructs before the actual scene begins."
+                        "This signed ruling preserves its exact approved instruction."
                     )
-                details = Details.model_validate_json(instruction.details_json)
-                from girlframe.services.campaign_difficulty import require_consequence
-
-                require_consequence(c, self.store.campaign_id, details.kind)
-                if instruction.kind != details.kind or instruction.kind not in available_for_case(
-                    state, case, profiles(c, self.store.campaign_id)
-                ):
-                    raise WorkflowError(
-                        "Choose an actual supported and applicable Punishment type."
-                    )
-                validate(details)
-                if case.subject.kind != "pilot":
-                    rules.social(
-                        state,
-                        case.subject,
-                        case.executor,
-                        instruction,
-                        profiles(c, self.store.campaign_id),
-                        event,
-                        "preview-validation",
-                        source_kind=case.source_kind,
-                    )
-                source_approval = bool(
-                    viewer.user_id == case.chooser_controller
-                    and (
-                        case.source_kind in ("enforcement_initiative", "compliance_virus")
-                        or case.source_kind == "handler_play"
-                        and viewer.user_id == state.handler
-                        or case.chooser is not None
-                        and case.chooser.kind == "handler"
-                        and viewer.user_id == state.handler
-                    )
-                )
-                case = case.model_copy(
-                    update=dict(
-                        instruction=instruction,
-                        instruction_event=event,
-                        handler_approval_event=event if source_approval else None,
-                        handler_approver=case.chooser if source_approval else None,
-                    )
-                )
+                case = _instruct(c, self.game, state, case, viewer, instruction, event)
                 kind = "instructed"
             elif scene is not None:
                 if (

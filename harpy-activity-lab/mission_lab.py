@@ -81,6 +81,7 @@ from activity_scene_work import HANDLER_ESCALATION_CONSENT, VOICES, WORK_ID
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from basic_handler_actions import BasicHandlerAction
 from battlefield import Battlefield, BattlefieldChanged, seed_battlefield
 from campaign_inbox import SCENE_ACTIVITY, SCENE_NOTICES, SCENE_UPDATE
 from campaign_registry import (
@@ -90,11 +91,16 @@ from campaign_registry import (
     CampaignBindingError,
     CampaignRegistry,
 )
+from deferred_handler_play import DeferredHandlerPlay
 from facilitator_dossiers import may_review, review_dossiers
 from handler_control import HandlerControl
+from handler_discovery import HandlerDiscoveries
+from handler_observation import HandlerObservations
 from handler_playbook import HANDLER_PLAY_STEPS
 from intake_work import IntakeWork
+from managed_flirt_brief import ManagedFlirtBriefs
 from managed_handler_scene import ManagedHandlerScenes
+from managed_punish_rulings import ManagedPunishRulings
 from mission_desk import MissionDesk
 from ordinary_handler_reply import (
     CONSENT_FIELD as ORDINARY_HANDLER_CONSENT,
@@ -223,10 +229,17 @@ HANDLER_SPEECH_PATH = "/api/activity/handler-speech"
 SCENE_WORK_PATH = "/api/activity/scene-work"
 HANDLER_ACTIVITY_POLICY = "/api/activity/handler-activity"
 HANDLER_ACTIVITY_ROOM = re.compile(r"/api/activity/handler-activity/([0-9a-f]{16})")
+HANDLER_SELECTION = re.compile(
+    r"/api/activity/handler-(discovery|observation|flirt-brief)/([0-9a-f-]{36})"
+)
 INTAKE_RULINGS_PATH = "/api/campaign-opening/intake-rulings"
 CORE_SETUP_PATH = "/api/campaign-opening/core-setup"
 CORE_REPLY_PATH = "/api/battlefield/core-reply"
 CAMPAIGN_SAFETY_PATH = "/api/activity/safety"
+HANDLER_DEFERRED_ROUTE = re.compile(
+    r"/api/activity/handler-(expectation|support|mess|off-duty|punish|order|sensors)/([0-9a-f-]{36})"
+)
+HANDLER_PUNISH_RULINGS = "/api/activity/handler-punish"
 DOSSIER_PATH = "/api/facilitator-dossiers"
 SPECIALIST_WORK_PATH = "/api/specialist-work"
 FACILITATOR_ROUTE = re.compile(r"/api/facilitator-reviews(?:/([0-9a-f-]{36}))?")
@@ -789,12 +802,23 @@ class ActivityCampaign:
     pilot_background: object | None = None
     ordinary_handler: OrdinaryHandlerReplies | None = None
     shared_handler: ManagedHandlerScenes | None = None
+    deferred_plays: dict[str, DeferredHandlerPlay] = field(default_factory=dict)
+    handler_discovery: HandlerDiscoveries | None = None
+    handler_observation: HandlerObservations | None = None
+    handler_flirt_brief: ManagedFlirtBriefs | None = None
     ai_trial: ActivityAITrial | None = None
     managed: bool = False
     work_lock: RLock = field(default_factory=RLock)
     worker: tuple | None = None
     retired: str | None = None
     resetting: bool = False
+
+    def handler_selection(self, kind):
+        return {
+            "discovery": self.handler_discovery,
+            "observation": self.handler_observation,
+            "flirt-brief": self.handler_flirt_brief,
+        }[kind]
 
 
 class ActivityHTTPServer(ThreadingHTTPServer):
@@ -1171,6 +1195,17 @@ def serve(
                 campaign.setup, handler_activity, handler_current
             )
             campaign.shared_handler = ManagedHandlerScenes(campaign.ordinary_handler)
+            campaign.deferred_plays = {
+                play.replace("_", "-"): DeferredHandlerPlay(campaign.ordinary_handler, play)
+                for play in ("expectation", "support", "mess", "off_duty")
+            }
+            campaign.deferred_plays["punish"] = ManagedPunishRulings(campaign.ordinary_handler)
+            campaign.deferred_plays.update(
+                (play, BasicHandlerAction(campaign.ordinary_handler, play))
+                for play in ("order", "sensors")
+            )
+            campaign.handler_discovery = HandlerDiscoveries(campaign.ordinary_handler)
+            campaign.handler_observation = HandlerObservations(campaign.ordinary_handler)
         if live_sol_pilots is not None:
             live_sol_pilots.attach(campaign, binding, SCENE)
         campaign.ai_trial = ai_host.for_campaign(campaign.service.store.campaign_id)
@@ -1181,6 +1216,15 @@ def serve(
                 setup=campaign.setup,
                 battlefield=campaign.battlefield,
             )
+        if campaign.ordinary_handler is not None:
+
+            def observers():
+                if campaign.reviewed_director is not None:
+                    yield campaign.reviewed_director.session.observer
+                if campaign.pilot_comms is not None:
+                    yield campaign.pilot_comms.observer
+
+            campaign.handler_flirt_brief = ManagedFlirtBriefs(campaign.ordinary_handler, observers)
 
     def ai_bond_work(stopped):
         while not stopped.wait(2):
@@ -2800,6 +2844,49 @@ def serve(
                     self.send_access_error(error)
                 except WorkflowError as error:
                     self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
+            elif path == HANDLER_PUNISH_RULINGS:
+                queue = campaign.deferred_plays.get("punish") if campaign is not None else None
+                try:
+                    _, viewer = self.session()
+                    self.send_json(HTTPStatus.OK, {"rulings": queue.list(viewer) if queue else []})
+                except SignInError as error:
+                    self.send_access_error(error)
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
+            elif deferred := HANDLER_DEFERRED_ROUTE.fullmatch(path):
+                queue = campaign.deferred_plays.get(deferred[1]) if campaign is not None else None
+                if queue is None:
+                    self.send_json(
+                        HTTPStatus.NOT_FOUND, {"error": "Handler activity is unavailable."}
+                    )
+                    return
+                try:
+                    _, viewer = self.session()
+                    result = queue.view(viewer, deferred[2])
+                    self.send_json(HTTPStatus.OK, result)
+                except SignInError as error:
+                    self.send_access_error(error)
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.FORBIDDEN, {"error": str(error)})
+            elif selection := HANDLER_SELECTION.fullmatch(path):
+                queue = campaign.handler_selection(selection[1]) if campaign else None
+                if queue is None:
+                    self.send_json(
+                        HTTPStatus.NOT_FOUND,
+                        {"error": f"Handler {selection[1]} is unavailable."},
+                    )
+                    return
+                try:
+                    _, viewer = self.session()
+                    identity = queue.resource(selection[2], viewer)
+                    self.send_json(HTTPStatus.OK, queue.view(viewer, identity))
+                except SignInError as error:
+                    self.send_access_error(error)
+                except WorkflowError:
+                    self.send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"error": f"This {selection[1]} is unavailable."},
+                    )
             elif path == HANDLER_ACTIVITY_POLICY or (
                 shared_room := HANDLER_ACTIVITY_ROOM.fullmatch(path)
             ):
@@ -3025,6 +3112,32 @@ def serve(
                                 state = load_state(connection, setup.store.campaign_id)
                         if campaign.ordinary_handler is not None:
                             record["handler_activity"] = campaign.ordinary_handler.policy(account)
+                            punish_rulings = campaign.deferred_plays["punish"]
+                            record["handler_punish_rulings"] = punish_rulings.list(account)
+                            approvals, preparations = DeferredHandlerPlay.surface(
+                                campaign.deferred_plays, account, authoring=can_operate
+                            )
+                            if (
+                                campaign.handler_flirt_brief is not None
+                                and self.handler_operator is None
+                            ):
+                                approvals.extend(campaign.handler_flirt_brief.list(viewer))
+                            record["handler_play_approvals"] = approvals
+                            if preparations:
+                                record["handler_play_preparations"] = preparations
+                            if can_operate:
+                                record["handler_punish_preparations"] = punish_rulings.preparations(
+                                    account
+                                )
+                        if campaign.handler_discovery is not None and self.handler_operator is None:
+                            record["handler_discoveries"] = campaign.handler_discovery.list(viewer)
+                        if (
+                            campaign.handler_observation is not None
+                            and self.handler_operator is None
+                        ):
+                            record["handler_observations"] = campaign.handler_observation.list(
+                                viewer
+                            )
                         dual_role = native_handler and str(viewer.user_id) in state.sheets
                         record.update(
                             can_review_dossiers=can_facilitate,
@@ -3447,6 +3560,48 @@ def serve(
                         HTTPStatus.BAD_REQUEST,
                         {"error": "Use the current scene notification setting."},
                     )
+                return
+            if deferred := HANDLER_DEFERRED_ROUTE.fullmatch(path):
+                queue = campaign.deferred_plays.get(deferred[1])
+                if queue is None:
+                    self.send_json(
+                        HTTPStatus.NOT_FOUND, {"error": "Handler activity is unavailable."}
+                    )
+                    return
+                try:
+                    key = self.headers.get("Idempotency-Key", "")
+                    if not KEY.fullmatch(key):
+                        raise ValueError("Use the current Handler approval.")
+                    limit = 32768 if deferred[1] == "sensors" else 8192
+                    result = queue.perform(session[1], deferred[2], key, self.read_object(limit))
+                    self.send_json(HTTPStatus.OK, result)
+                except (TypeError, ValueError):
+                    self.send_json(
+                        HTTPStatus.BAD_REQUEST, {"error": "Use the current Handler approval."}
+                    )
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
+                return
+            if selection := HANDLER_SELECTION.fullmatch(path):
+                queue = campaign.handler_selection(selection[1])
+                if queue is None:
+                    self.send_json(
+                        HTTPStatus.NOT_FOUND,
+                        {"error": f"Handler {selection[1]} is unavailable."},
+                    )
+                    return
+                try:
+                    key = self.headers.get("Idempotency-Key", "")
+                    if not KEY.fullmatch(key):
+                        raise ValueError("Use the current signed disclosure.")
+                    viewer = session[1]
+                    identity = queue.resource(selection[2], viewer)
+                    result = queue.perform(viewer, identity, key, self.read_object(512))
+                    self.send_json(HTTPStatus.OK, result)
+                except (TypeError, ValueError):
+                    self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Use the current disclosure."})
+                except WorkflowError as error:
+                    self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
                 return
             if path == HANDLER_ACTIVITY_POLICY or (
                 shared_room := HANDLER_ACTIVITY_ROOM.fullmatch(path)

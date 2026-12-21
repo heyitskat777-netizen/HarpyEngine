@@ -650,11 +650,153 @@ export function renderScenePlays(target, scene, send, openBattlefieldPlay) {
   }
 }
 
-export function renderHandlerPlaybook(target, book, send) {
+const handlerHandoffNames = {
+  expectation:"Place an Expectation",
+  support:"Introduce the Support",
+  mess:"Give a Tag",
+  off_duty:"Link Handler Off-Duty",
+  order:"Ranked Order",
+  sensors:"Answer Check Sensors",
+  "flirt-brief":"High Flirt Brief",
+};
+
+function renderHandlerPreparation(entry, id, preparation, send) {
+  const title = handlerHandoffNames[preparation.play];
+  const box = form(entry, "Approve for the AI Handler", values => {
+    const fields = Object.fromEntries(values);
+    if (preparation.site) {
+      fields.department = "mechanic";
+      fields.location = preparation.site.id;
+    }
+    if (preparation.period) fields.period = preparation.period;
+    send(preparation.play, id, {action:"approve", room:preparation.room,
+      revision:preparation.revision, ...fields});
+  });
+  box.dataset.handlerApproval = preparation.play;
+  box.prepend(element("h4", title + " for the AI Handler"));
+  input(box, "account", "Fictional account", "", 1200);
+  if (preparation.play === "expectation") {
+    input(box, "detail", "Exact expectation", "", 1200);
+    input(box, "stakes", "Exact stakes", "", 1200);
+  } else if (preparation.play === "support") {
+    box.insertBefore(element("p", "Mechanic at " + preparation.site.name), box.lastElementChild);
+    input(box, "name", "Employee name", "", 120);
+    input(box, "description", "Employee description", "", 1200);
+  } else if (preparation.play === "mess") {
+    input(box, "tag", "Exact Tag", "", 120);
+  } else if (preparation.period) {
+    box.insertBefore(element("p", "Prepared Off-Duty period"), box.lastElementChild);
+  }
+}
+
+function renderBasicHandlerPreparation(target, id, preparation, send) {
+  const card = element("section", undefined, "record-card");
+  card.dataset.handlerBasicGrant = id;
+  card.dataset.handlerRoom = preparation.room;
+  const title = handlerHandoffNames[preparation.play];
+  card.append(element("h3", `${title} for ${preparation.pilot}`));
+  const box = form(card, "Approve for the AI Handler", values => {
+    const fields = preparation.play === "order"
+      ? {instruction:values.get("instruction")}
+      : {
+        answers:Object.fromEntries(preparation.questions.map((_, index) => {
+          const key = "a" + (index + 1);
+          return [key, values.get(key)];
+        })),
+        consequence:values.get("consequence") ?? "", known:values.has("known"),
+      };
+    send(preparation.play, id, {action:"approve", room:preparation.room,
+      revision:preparation.revision, ...fields});
+  });
+  box.dataset.handlerApproval = preparation.play;
+  if (preparation.play === "order") {
+    input(box, "instruction", "Exact addressed Order", "", 1200);
+  } else {
+    preparation.questions.forEach((question, index) => input(box, "a" + (index + 1), question, "", 1200));
+    if (preparation.consequence) {
+      field(box, "consequence", "Original Handler choice", "", [["", "Choose"],
+        ["incomplete_information", "Incomplete information"],
+        ["punishment_later", "Record an owed later Punishment"],
+      ]).required = true;
+    }
+    const label = element("label");
+    const check = element("input");
+    Object.assign(check, {type:"checkbox", name:"known", required:true});
+    label.append(check, document.createTextNode("These answers are known to the Handler and may be shared with this Pilot."));
+    box.insertBefore(label, box.lastElementChild);
+  }
+  target.append(card);
+}
+
+export function renderHandlerHandoffs(target, approvals, send) {
+  const status = {
+    available:"Review the exact reminder before allowing the AI Handler to file it.",
+    approved:"Original Handler approval is on file.",
+    waiting_for_recipient:"Waiting for the other original Pilot’s approval.",
+    released:"Waiting for the AI Handler’s choice.",
+    claimed:"The AI Handler is choosing.",
+    chosen:"Waiting for the native receipt.",
+    waiting:"The AI Handler waited. The original Play is still open.",
+    withdrawn:"This signed approval was withdrawn.",
+    blocked:"The original approval or scene changed. Review the native Play.",
+    unavailable:"The original Play remains open.",
+    filed:"The AI Handler filed this Play.",
+  };
+  target.replaceChildren(...approvals.map(row => {
+    const card = element("section", undefined, "record-card");
+    card.dataset.handlerHandoff = row.play;
+    card.tabIndex = -1;
+    card.append(element("h3", handlerHandoffNames[row.play]));
+    card.append(element("p", row.native_state === "awaiting_effect"
+      ? "Native link filed. Assigned Off-Duty work remains." : status[row.status]));
+    const effect = row.effect;
+    if (effect) {
+      for (const value of [effect.account, effect.detail, effect.stakes, effect.tag,
+        effect.npc?.name, effect.npc?.detail, row.location?.name]) {
+        if (value) card.append(element("p", value));
+      }
+    }
+    if (row.approved_details?.instruction) card.append(element("p", row.approved_details.instruction));
+    for (const [question, answer] of row.approved_details?.answers ?? []) {
+      card.append(element("p", question), element("p", answer));
+    }
+    if (row.approved_details?.consequence === "incomplete_information") {
+      card.append(element("p", "Incomplete information"));
+    } else if (row.approved_details?.consequence === "punishment_later") {
+      card.append(element("p", "Record an owed later Punishment"));
+    }
+    if (row.status === "approved" && !row.actions.includes("release")) {
+      card.append(element("p", "Return control to HarpyEngine so the addressed Pilot can release it."));
+    }
+    for (const operation of row.actions) {
+      const button = action(operation === "release" ? "Release approved Play" : "Withdraw approval",
+        async () => {
+          button.disabled = true;
+          try {
+            const confirmation = operation === "release" && row.scope
+              ? {scope:row.scope} : {approval:row.approval};
+            await send(row.play, row.id, {action:operation, ...confirmation});
+          }
+          finally { button.disabled = false; }
+        });
+      card.append(button);
+    }
+    return card;
+  }));
+}
+
+export function renderHandlerPlaybook(
+  target, book, send, punishRooms = {}, sendRuling, {preparations = {}, sendApproval, rooms = []} = {},
+) {
   target.hidden = !book;
   target.replaceChildren();
   if (!book) return;
   draftScope(target,"handler-rulebook");
+  if (sendApproval) for (const [id, preparation] of Object.entries(preparations)) {
+    if (["order", "sensors"].includes(preparation.play)) {
+      renderBasicHandlerPreparation(target, id, preparation, sendApproval);
+    }
+  }
   const reference = element("section", undefined, "record-card");
   reference.append(element("h3", "Handler rulebook"));
   const index = element("ul", undefined, "records");
@@ -682,11 +824,19 @@ export function renderHandlerPlaybook(target, book, send) {
     const request = form(target, "Start Handler Play", values => {
       const targets = values.getAll("target").map(key => book.targets[Number(key)].ref);
       const {suggestedPlay, suggestedRoom} = target.closest("dialog")?.dataset ?? {};
-      const scope = suggestedPlay && suggestedRoom
-        ? {room:suggestedRoom, play:suggestedPlay} : {};
+      const room = suggestedRoom || values.get("original_room");
+      const play = suggestedPlay || values.get("scoped_play");
+      const scope = play && room ? {room, play} : {};
       if (targets.length) send("handler-play-start", {revision:book.revision, targets, ...scope});
     });
     request.dataset.handlerStart = "";
+    const scene = field(request, "original_room", "Original scene", "",
+      [["", "Campaign-wide Play"], ...rooms.map(room => [room.id, room.name])]);
+    const basic = book.plays.filter(play => play.page && (
+      ["brief", "punish", "escalate"].includes(play.id) || play.id in handlerHandoffNames
+    ));
+    const scoped = field(request, "scoped_play", "Scene Handler Play", "",
+      [["", "Choose a Play"], ...basic.map(play => [play.id, play.label])]);
     const pilots = element("fieldset");
     pilots.append(element("legend", "Affected pilots"));
     book.targets.forEach((pilot, position) => {
@@ -699,9 +849,25 @@ export function renderHandlerPlaybook(target, book, send) {
       pilots.append(label);
     });
     const submit = request.lastElementChild;
-    submit.disabled = true;
-    pilots.addEventListener("change", () => { submit.disabled = !pilots.querySelector(":checked"); });
+    function updateScope() {
+      const room = rooms.find(item => item.id === scene.value);
+      scoped.disabled = !room;
+      scoped.required = Boolean(room);
+      scoped.parentElement.hidden = !room;
+      for (const check of pilots.querySelectorAll("input")) {
+        const pilot = book.targets[Number(check.value)].ref.entity;
+        check.disabled = Boolean(room && !room.pilot_ids.includes(pilot));
+        check.parentElement.hidden = check.disabled;
+        if (check.disabled) check.checked = false;
+      }
+      submit.disabled = !pilots.querySelector(":checked") || (Boolean(room) && !scoped.value);
+    }
+    scene.parentElement.hidden = !rooms.length;
+    scene.addEventListener("change", updateScope);
+    scoped.addEventListener("change", updateScope);
+    pilots.addEventListener("change", updateScope);
     request.insertBefore(pilots, submit);
+    updateScope();
   } else {
     target.append(element("p", "An enrolled pilot is required to start a Handler Play."));
   }
@@ -718,6 +884,29 @@ export function renderHandlerPlaybook(target, book, send) {
       entry.append(element("p", "Waiting for its assigned follow-up."));
     } else if (task.plays.length) {
       const payload = {id:task.id, revision:task.revision};
+      if (preparations[task.id] && sendApproval) {
+        renderHandlerPreparation(entry, task.id, preparations[task.id], sendApproval);
+      }
+      if (punishRooms[task.id] && sendRuling) {
+        const ruling = form(entry, "Prepare AI Punish ruling", values => {
+          const options = {};
+          if (values.get("tag")) options.quality_time = values.get("tag").trim();
+          if (values.has("reduce")) options.reduced_socialization = "";
+          if (values.get("regulation")) options.strict_regulations = values.get("regulation").trim();
+          sendRuling(task.id, {action:"approve", room:punishRooms[task.id], revision:task.revision,
+            account:values.get("account"), executor:values.get("executor"), options});
+        });
+        field(ruling, "executor", "Original executor", "", [["", "Choose"], ...task.executors]).required = true;
+        input(ruling, "account", "Fictional situation", "", 1200);
+        input(ruling, "tag", "Quality Time Tag (optional)", "", 120, false);
+        const reduction = element("label");
+        const check = element("input");
+        check.type = "checkbox";
+        check.name = "reduce";
+        reduction.append(check, document.createTextNode("Offer to reduce the existing Bond with the executor"));
+        ruling.insertBefore(reduction, ruling.lastElementChild);
+        input(ruling, "regulation", "Strict Regulations wording (requires facilitator review)", "", 1200, false);
+      }
       const effect = form(entry, "File effect", values => {
         const fields = {};
         for (const key of additional.keys()) {
@@ -812,6 +1001,43 @@ export function renderHandlerPlaybook(target, book, send) {
     } else {
       entry.append(element("p", "This source-owned Play has no effect form in the Activity."));
     }
+  }
+}
+
+export function renderPunishRulings(target, rulings, send) {
+  const statuses = {
+    approved:"Awaiting the original Pilot's release", released:"Awaiting the AI Handler ruling",
+    facilitator_review:"Awaiting facilitator review", executor_consent:"Awaiting the original executor",
+    ready:"Ready for the original Handler operator to take the desk and file", filed:"Filed for native performance",
+    reassignment_review:"The actual subject could change. Reopen through the facilitator with the actual subject and executor.",
+  };
+  const names = {quality_time:"Quality Time", reduced_socialization:"Reduced Socialization", strict_regulations:"Strict Regulations"};
+  target.replaceChildren();
+  for (const ruling of rulings) {
+    const card = element("article", undefined, "record-card");
+    card.dataset.punishRuling = ruling.id;
+    card.tabIndex = -1;
+    card.append(element("h3", "Punish Them"), element("p", statuses[ruling.status] ?? ruling.status));
+    if (ruling.account) card.append(element("p", ruling.account));
+    if (ruling.roles) card.append(element("p", `Affected Pilot · ${ruling.roles.subject} · Executor · ${ruling.roles.executor}`));
+    for (const option of ruling.options ?? []) {
+      card.append(element("p", `${names[option.kind]} · ${option.severity} · ${option.terms}`));
+    }
+    if (ruling.actions.includes("release")) card.append(action("Release these options to the AI Handler", () =>
+      send(ruling.id, {action:"release", approval:ruling.approval})));
+    if (ruling.actions.includes("review")) {
+      if (ruling.status !== "reassignment_review") card.append(action("Approve this exact ruling", () =>
+        send(ruling.id, {action:"review", proposal:ruling.proposal, approve:true})));
+      card.append(action(ruling.status === "reassignment_review" ? "Refer for a new signed venue" : "Decline ruling", () =>
+        send(ruling.id, {action:"review", proposal:ruling.proposal, approve:false})));
+    }
+    if (ruling.actions.includes("accept")) card.append(action("Accept the original executor assignment", () =>
+      send(ruling.id, {action:"accept", proposal:ruling.proposal})));
+    if (ruling.actions.includes("file")) card.append(action("File signed native instructions", () =>
+      send(ruling.id, {action:"file", proposal:ruling.proposal})));
+    if (ruling.actions.includes("withdraw")) card.append(action("Withdraw from the ruling", () =>
+      send(ruling.id, {action:"withdraw", approval:ruling.approval})));
+    target.append(card);
   }
 }
 

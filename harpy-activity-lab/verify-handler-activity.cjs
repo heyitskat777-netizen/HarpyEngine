@@ -87,7 +87,16 @@ async function run(fixture, phase) {
         headers:{Authorization:"Bearer " + session}, signal:AbortSignal.timeout(5000), redirect:"manual",
       });
     }
-    return {page, view, read};
+    async function post(resource, data) {
+      const reply = await fetch(origin + resource + "?campaign=" + target, {
+        method:"POST", headers:{Authorization:"Bearer " + session, Origin:proxy,
+          "Content-Type":"application/json", "Idempotency-Key":crypto.randomUUID()},
+        body:JSON.stringify(data), signal:AbortSignal.timeout(5000),
+      });
+      assert.equal(reply.status, 200, await reply.clone().text());
+      return reply.json();
+    }
+    return {page, view, read, post};
   }
 
   async function openRoom(view, room) {
@@ -99,6 +108,24 @@ async function run(fixture, phase) {
     }
     await view.getByRole("button", {name:"Open " + room.title, exact:true}).click();
     await view.getByRole("heading", {name:room.title, exact:true}).waitFor();
+  }
+
+  async function handlerPlaybook(person) {
+    const switchToHandler = person.view.getByRole("button", {name:"Switch to Handler", exact:true});
+    await switchToHandler.click();
+    await person.view.getByRole("button", {name:"Switch to Pilot", exact:true}).waitFor();
+    const tools = person.view.getByRole("button", {name:"Handler desk", exact:true});
+    if (await tools.isVisible()) await tools.click();
+    await person.view.getByRole("button", {name:"Open Handler Plays", exact:true}).click();
+    return person.view.getByRole("dialog", {name:"Handler Plays", exact:true});
+  }
+
+  async function startScopedPlay(desk, room, play) {
+    const start = desk.locator("[data-handler-start]");
+    await start.getByLabel("Original scene", {exact:true}).selectOption(room);
+    await start.getByLabel("Scene Handler Play", {exact:true}).selectOption(play);
+    await start.getByRole("checkbox").check();
+    await desk.getByRole("button", {name:"Start Handler Play", exact:true}).click();
   }
 
   async function toggleHandler(view, enabled) {
@@ -189,6 +216,201 @@ async function run(fixture, phase) {
       return;
     }
     const pilot = await enter("invited");
+    if (["deferred", "basic"].includes(phase)) {
+      const lead = await enter("handler");
+      const outsider = await enter("other");
+      const pathControl = "/api/campaign-opening/session-zero";
+      const desk = await handlerPlaybook(lead);
+      if (fixture.play === "off_duty") {
+        await desk.getByRole("button", {name:"Prepare Off-Duty", exact:true}).click();
+        await desk.getByText("Off-Duty period · preparing", {exact:true}).waitFor();
+      }
+      if (phase === "deferred") await startScopedPlay(desk, fixture.room, fixture.play);
+      const preparation = (phase === "basic" ? desk.locator(`[data-handler-room="${fixture.room}"]`) : desk)
+        .locator(`[data-handler-approval="${fixture.play}"]`);
+      const grant = await preparation.evaluate((form, mode) => mode === "basic"
+        ? form.closest("[data-handler-basic-grant]").dataset.handlerBasicGrant
+        : form.closest("[data-handler-task]").dataset.handlerTask, phase);
+      const resource = "/api/activity/handler-" + fixture.play.replaceAll("_", "-") + "/" + grant;
+      for (const [label, value] of Object.entries(fixture.fields)) {
+        await preparation.getByLabel(label, {exact:true}).fill(value);
+      }
+      if (fixture.play === "sensors") {
+        await preparation.getByRole("checkbox", {name:"These answers are known to the Handler and may be shared with this Pilot."}).check();
+        if (fixture.consequence) {
+          await preparation.getByLabel("Original Handler choice", {exact:true}).selectOption(fixture.consequence);
+        }
+      }
+      await desk.getByRole("button", {name:"Approve for the AI Handler", exact:true}).click();
+      await desk.getByText("Approved. Return control to HarpyEngine for the Pilot’s release.", {exact:true}).waitFor();
+      const open = person => person.view.getByRole("button", {name:"Private AI Handler approvals", exact:true});
+      assert.equal(await open(outsider).isVisible(), false);
+      assert.equal((await outsider.read(resource)).status, 403);
+      assert.equal((await pilot.read(resource)).status, 403);
+      const prior = await (await lead.read(pathControl)).json();
+      await lead.post(pathControl + "-handler-control", {revision:prior.handler_controller.revision,
+        controller:fixture.application});
+      const refreshed = await enter("invited");
+      await open(refreshed).click();
+      const approval = refreshed.view.getByRole("dialog", {name:"Private AI Handler approvals", exact:true});
+      await approval.getByText(fixture.preview ?? fixture.fields["Fictional account"], {exact:true}).waitFor();
+      await approval.getByRole("button", {name:"Release approved Play", exact:true}).click();
+      await approval.getByText("Waiting for the AI Handler’s choice.", {exact:true}).waitFor();
+      await setClock(fixture.time + 120);
+      await waitForRead(refreshed, resource, body => body.status === "filed");
+      await approval.getByRole("button", {name:"Refresh approvals", exact:true}).click();
+      await approval.getByText(fixture.play === "off_duty"
+        ? "Native link filed. Assigned Off-Duty work remains." : "The AI Handler filed this Play.",
+      {exact:true}).waitFor();
+      assert.equal((await outsider.read(resource)).status, 403);
+      const receipt = (await (await refreshed.read(resource)).json()).receipt;
+      await fs.writeFile(fixture.runtime + "/candidate-browser-receipt.json", JSON.stringify({grant, receipt}));
+      return;
+    }
+    if (phase === "native-brief") {
+      const lead = await enter("handler");
+      const outsider = await enter("other");
+      const scene = fixture.briefRoom;
+      const resource = sharedPath(scene);
+      await openRoom(pilot.view, scene);
+      await openRoom(lead.view, scene);
+      const allow = person => person.view.getByRole("button", {name:"Allow this shared Brief", exact:true});
+      await allow(pilot).click();
+      await withdraw(pilot.view).waitFor();
+      assert.equal((await (await pilot.read(resource)).json()).line, null);
+      assert.equal((await outsider.read(resource)).status, 403);
+      await allow(lead).click();
+      await withdraw(lead.view).waitFor();
+      await setClock(fixture.time + 120);
+      await waitForRead(pilot, resource, body => body.line?.line === fixture.opening);
+      for (const person of [lead, pilot]) {
+        await person.view.getByRole("button", {name:"Synchronize terminal"}).click();
+        await person.view.locator("#scene-handler-reply").getByText(fixture.opening, {exact:true}).waitFor();
+      }
+      assert.equal((await outsider.read(resource)).status, 403);
+      return;
+    }
+    if (phase === "high-flirt-brief") {
+      const lead = await enter("handler");
+      const bystander = await enter("other");
+      const resource = "/api/activity/handler-flirt-brief/" + fixture.choice;
+      const open = person => person.view.getByRole("button", {name:"Private AI Handler approvals", exact:true});
+      assert.equal(await open(bystander).isVisible(), false);
+      assert.equal((await bystander.read(resource)).status, 403);
+      const dialog = async person => {
+        await open(person).click();
+        return person.view.getByRole("dialog", {name:"Private AI Handler approvals", exact:true});
+      };
+      const first = await dialog(pilot);
+      await first.getByText(fixture.wording, {exact:true}).waitFor();
+      await first.getByRole("button", {name:"Release approved Play", exact:true}).click();
+      await first.getByText("Waiting for the other original Pilot’s approval.", {exact:true}).waitFor();
+      const second = await dialog(lead);
+      await second.getByText(fixture.wording, {exact:true}).waitFor();
+      await second.getByRole("button", {name:"Release approved Play", exact:true}).click();
+      await second.getByText("Waiting for the AI Handler’s choice.", {exact:true}).waitFor();
+      await setClock(fixture.time + 120);
+      await waitForRead(pilot, resource, body => body.status === "filed");
+      for (const approved of [first, second]) {
+        await approved.getByRole("button", {name:"Refresh approvals", exact:true}).click();
+        await approved.getByText("The AI Handler filed this Play.", {exact:true}).waitFor();
+      }
+      assert.equal((await bystander.read(resource)).status, 403);
+      return;
+    }
+    if (phase === "punish") {
+      let grant = fixture.grant;
+      const control = "/api/campaign-opening/session-zero";
+      if (fixture.author) {
+        const author = await enter("handler");
+        const desk = await handlerPlaybook(author);
+        await startScopedPlay(desk, fixture.author.room, "punish");
+        const prepare = desk.locator('form[data-draft-action="Prepare AI Punish ruling"]');
+        grant = await prepare.evaluate(form => form.closest("[data-handler-task]").dataset.handlerTask);
+        await prepare.getByLabel("Original executor", {exact:true}).selectOption(fixture.author.executor);
+        await prepare.getByLabel("Fictional situation", {exact:true}).fill(fixture.account);
+        await prepare.getByLabel("Offer to reduce the existing Bond with the executor").check();
+        await desk.getByRole("button", {name:"Prepare AI Punish ruling", exact:true}).click();
+        await desk.getByText("Prepared. See AI Punish rulings.", {exact:true}).waitFor();
+        const current = await (await author.read(control)).json();
+        await author.post(control + "-handler-control", {revision:current.handler_controller.revision,
+          controller:fixture.application});
+        await pilot.page.close();
+      }
+      const originalPilot = fixture.author ? await enter("invited") : pilot;
+      const resource = "/api/activity/handler-punish/" + grant;
+      const open = person => person.view.getByRole("button", {name:"AI Punish rulings", exact:true});
+      const dialog = person => person.view.getByRole("dialog", {name:"AI Punish rulings", exact:true});
+      await open(originalPilot).click();
+      await dialog(originalPilot).getByText(fixture.account, {exact:true}).waitFor();
+      await dialog(originalPilot).getByRole("button", {name:"Release these options to the AI Handler"}).click();
+      await dialog(originalPilot).getByText("Awaiting the AI Handler ruling", {exact:true}).waitFor();
+      const outsider = await enter("other");
+      assert.equal(await open(outsider).isVisible(), false);
+      assert.equal((await outsider.read(resource)).status, 403);
+      await setClock(fixture.time + 120);
+      await waitForRead(originalPilot, resource, body => body.status === "ready");
+      const lead = await enter("handler");
+      const prior = await (await lead.read(control)).json();
+      await lead.post(control + "-handler-control", {revision:prior.handler_controller.revision,
+        controller:users.handler});
+      await open(lead).click();
+      await dialog(lead).getByRole("button", {name:"Refresh rulings"}).click();
+      await dialog(lead).getByRole("button", {name:"File signed native instructions"}).click();
+      await waitForRead(lead, resource, body => body.receipt?.state === "awaiting_effect");
+      assert.equal((await outsider.read(resource)).status, 403);
+      if (fixture.author) {
+        const {receipt} = await (await lead.read(resource)).json();
+        await fs.writeFile(fixture.runtime + "/candidate-punish-receipt.json", JSON.stringify({grant, receipt}));
+      }
+      console.log("Signed Pilot release and Handler filing reached one unperformed native case.");
+      return;
+    }
+    if (phase === "observation") {
+      const resource = "/api/activity/handler-observation/" + fixture.period;
+      const open = person => person.view.getByRole("button", {name:"Off-Duty assignments", exact:true});
+      const sceneFolder = pilot.view.getByRole("button", {name:"Scenes", exact:true});
+      if (await sceneFolder.getAttribute("aria-current") !== "page") await sceneFolder.click();
+      const setup = await (await pilot.read("/api/player-setup")).json();
+      assert.equal(setup.off_duty?.period, fixture.period);
+      const outsider = await enter("other");
+      assert.equal((await outsider.read(resource)).status, 403);
+      assert.equal(await outsider.view.getByText("Private AI Handler Observation selection", {exact:true}).count(), 0);
+      await open(pilot).click();
+      const dialog = pilot.view.getByRole("dialog", {name:"Off-Duty assignments", exact:true});
+      await dialog.getByText(fixture.count === 1 ? "One Handler selection" : "Two distinct Handler selections", {exact:true}).waitFor();
+      assert.equal(await dialog.getByText(fixture.privateContext, {exact:true}).count(), 0);
+      await dialog.getByRole("button", {name:"Authorize AI Handler selections", exact:true}).click();
+      await dialog.getByText("Waiting for the appointed Handler’s selections.", {exact:true}).waitFor();
+      await setClock(fixture.time + 120);
+      await waitForRead(pilot, resource, body => body.status === "filed");
+      await dialog.getByRole("button", {name:"Refresh Observation", exact:true}).click();
+      await dialog.getByText("The Handler’s selections were filed. Assigned follow-up work remains.", {exact:true}).waitFor();
+      assert.equal((await outsider.read(resource)).status, 403);
+      console.log("Signed Off-Duty control reached the original native Observation selection.");
+      return;
+    }
+    if (phase === "discovery") {
+      const resource = "/api/activity/handler-discovery/" + fixture.choice;
+      const name = "Private refusal disclosures";
+      const open = person => person.view.getByRole("button", {name, exact:true});
+      const outsider = await enter("other");
+      assert.equal(await open(outsider).isVisible(), false);
+      assert.equal((await outsider.read(resource)).status, 403);
+      await open(pilot).click();
+      const dialog = pilot.view.getByRole("dialog", {name, exact:true});
+      await dialog.getByText(fixture.order, {exact:true}).waitFor();
+      assert.equal(await dialog.getByText(fixture.privateContext, {exact:true}).count(), 0);
+      await dialog.getByRole("button", {name:"Tell the AI Handler I disobeyed", exact:true}).click();
+      await dialog.getByText("Waiting for the Handler’s discovery choice.", {exact:true}).waitFor();
+      await setClock(fixture.time + 120);
+      await waitForRead(pilot, resource, body => body.status === "filed");
+      await dialog.getByRole("button", {name:"Refresh disclosures", exact:true}).click();
+      await dialog.getByText("The Handler recorded discovery in the native refusal receipt.", {exact:true}).waitFor();
+      assert.equal((await outsider.read(resource)).status, 403);
+      console.log("Signed Pilot disclosure reached one private native Handler discovery.");
+      return;
+    }
     if (phase === "escalation") {
       const {view} = pilot;
       await openRoom(view, rooms.private);
@@ -196,6 +418,7 @@ async function run(fixture, phase) {
       await view.getByRole("button", {name:"Ask Handler", exact:true}).click();
       const dialog = view.getByRole("dialog", {name:"Ask Handler"});
       const choice = dialog.getByRole("checkbox", {name:"Allow one AI Handler escalation for this report"});
+      const privateReply = dialog.getByRole("checkbox", {name:"Request a private AI Handler reply"});
       const type = dialog.getByLabel("Request type");
       const source = dialog.getByLabel("My transmission");
       await type.selectOption("report");
@@ -206,6 +429,11 @@ async function run(fixture, phase) {
       await type.selectOption("question");
       assert.equal(await choice.isVisible(), false);
       await type.selectOption("report");
+      assert.equal(await choice.isChecked(), false);
+      await privateReply.check();
+      await choice.check();
+      assert.equal(await privateReply.isChecked(), false);
+      await privateReply.check();
       assert.equal(await choice.isChecked(), false);
       await choice.check();
       await dialog.getByRole("button", {name:"Send to Handler", exact:true}).click();

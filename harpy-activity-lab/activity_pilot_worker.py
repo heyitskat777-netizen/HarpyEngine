@@ -18,6 +18,7 @@ from activity_pilot_battle import (
 )
 from activity_pilot_forms import (
     battlefield_owned_form,
+    flirt_prompt,
     only_tag_pass,
     owned_form,
     project,
@@ -336,6 +337,11 @@ class PilotRunner:
                     choices.append("SENSORS")
                 if self.binding.basic_plays:
                     heat = tuple(available_heat(sheet))
+                    # With M3 Plays active, Engage requires an explicit Battlefield opponent.
+                    # An ordinary room cue cannot supply one.
+                    approval = self.store.policy.m3_approval
+                    if approval is not None and "plays" in approval.subsystems:
+                        available.pop("engage", None)
                     choices.extend(
                         choice
                         for choice in ("KEEP", "ENGAGE", "FLIRT")
@@ -769,6 +775,23 @@ class PilotRunner:
                 )
             elif self.binding.basic_plays:
                 play = action["data"]["play"]
+                heard = ""
+                if card["kind"] == "target_flirt":
+                    # Target answers require the independently scoped scene assignment below.
+                    continue
+                if card["kind"] == "actor_flirt_answer":
+                    heard = flirt_prompt(
+                        action, card["kind"], self.binding.actor, row["participants"]
+                    )
+                    if heard is None:
+                        continue
+                elif card["kind"] in ("beneath_select", "dive_select", "dive_effect"):
+                    lines = self.q.knowledge.heard(
+                        c, row["id"], source.source_id, self.binding.actor
+                    )
+                    if len(lines) != 1:
+                        continue
+                    heard = lines[0]
                 form = (
                     battlefield_owned_form(self.game, viewer, card)
                     if self.binding.battlefield
@@ -779,7 +802,7 @@ class PilotRunner:
                 m = Menu(
                     scope_key=key,
                     stage="owned",
-                    heard="",
+                    heard=heard,
                     choices=("WAIT", "ANSWER"),
                     play=play,
                     fields=project(form),
@@ -803,6 +826,11 @@ class PilotRunner:
         heard = ""
         if play == PERSON:
             kind = "mockingbird_person_tag"
+        elif play == "flirt":
+            kind = "target_flirt"
+            heard = flirt_prompt(root, kind, actor, row["participants"])
+            if heard is None:
+                return None
         elif play == OLDGEN_ADVICE and not root["parent_id"]:
             oldgen = data["oldgen"]
             if (

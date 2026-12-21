@@ -18,13 +18,21 @@ import mission_lab
 import pytest
 from activity_handler_launcher import CONFIG_ENV, KEY_ENV, load_handler_activity
 from activity_release import FILES, MANIFEST, ROOTS, SDK, digest, runtime_path
+from activity_scene_work import HANDLER_ESCALATION_CONSENT
 from campaign_registry import CampaignBinding, CampaignRegistry
-from ordinary_handler_reply import CONSENT_FIELD, HandlerChoice, OrdinaryReplyPrompt
+from ordinary_handler_reply import (
+    CONSENT_FIELD,
+    HandlerChoice,
+    HighFlirtBriefPrompt,
+    OrdinaryReplyPrompt,
+    SharedBriefDecision,
+)
 from PIL import __file__ as pillow_file
 from test_activity_live_sol import reply
 from test_activity_scene_work import WORK, resolve, select_campaign
 from test_campaign_role_access import CONFIG, request, role_activity
 from test_facilitator_handler_sheet import SETUP
+from test_handler_escalation_handoff import prepare_grant
 from test_handler_pilot_view import login
 from test_managed_handler_scene import LINE, OPENING, consent, status
 from test_managed_handler_scene import prepare as prepare_opening
@@ -89,7 +97,8 @@ def post(req, timeout):
     assert data["store"] is False
     assert "HARPY_ACTIVITY_HANDLER_SOL_API_KEY" not in os.environ
     assert "HARPY_ACTIVITY_LIVE_SOL_API_KEY" not in os.environ
-    packet = json.loads(data["input"][1]["content"])["packet"]
+    supplied = json.loads(data["input"][1]["content"])
+    packet = supplied["packet"]
     with (runtime / "launcher-model-calls").open("a", encoding="utf-8") as log:
         print(json.dumps(packet), file=log)
     if decision == "hold":
@@ -104,10 +113,88 @@ def post(req, timeout):
         "Foundation gets the open hatch on record. Leave your sign-off pending."
     )
     result = {"choice": "SAY", "line": line}
+    if decision.startswith("expectation"):
+        assert supplied["contract"]["additionalProperties"] is False
+        assert supplied["contract"]["required"] == ["choice"]
+        assert set(supplied["contract"]["properties"]) == {"choice"}
+        result = {"choice": "EXPECTATION"}
+        if decision == "expectation-invalid":
+            result["detail"] = "Replace the original tally."
+    if decision.startswith("support"):
+        assert supplied["contract"]["additionalProperties"] is False
+        assert supplied["contract"]["required"] == ["choice"]
+        assert supplied["contract"]["properties"]["choice"]["enum"] == ["SUPPORT", "WAIT"]
+        assert set(supplied["contract"]["properties"]) == {"choice"}
+        result = {"choice": "SUPPORT"}
+        if decision == "support-invalid":
+            result["location"] = "A substituted private location"
+    if decision.startswith(("mess", "off-duty")):
+        choice, forbidden = (
+            ("TAG", "tag") if decision.startswith("mess") else ("LINK_OFF_DUTY", "period")
+        )
+        assert supplied["contract"]["additionalProperties"] is False
+        assert supplied["contract"]["required"] == ["choice"]
+        assert set(supplied["contract"]["properties"]) == {"choice"}
+        assert supplied["contract"]["properties"]["choice"]["enum"] == [choice, "WAIT"]
+        result = {"choice": choice}
+        if decision.endswith("-invalid"):
+            result[forbidden] = "Substitute the original approved text or target."
+    if decision.startswith("punish"):
+        assert set(supplied["contract"]["properties"]) == {"choice"}
+        assert supplied["contract"]["additionalProperties"] is False
+        assert supplied["contract"]["required"] == ["choice"]
+        assert supplied["contract"]["properties"]["choice"]["enum"] == packet["choices"]
+        punishing_option = {
+            "punish-wait": "WAIT",
+            "punish-quality-time": "QUALITY_TIME",
+        }.get(decision, "REDUCED_SOCIALIZATION")
+        result = {"choice": punishing_option}
+        if decision == "punish-invalid":
+            result["executor"] = "An unauthorized substitution"
+    if decision == "brief":
+        assert packet["choices"] == ["BRIEF", "WAIT"]
+        assert set(supplied["contract"]["properties"]) == {"choice"}
+        result = {"choice": "BRIEF"}
+    if decision.startswith("observation"):
+        assert set(packet) == {"count", "effects", "choices"}
+        assert set(supplied["contract"]["properties"]) == {"choice"}
+        assert supplied["contract"]["properties"]["choice"]["enum"] == packet["choices"]
+        assert supplied["contract"]["additionalProperties"] is False
+        assert packet["choices"][-1] == "WAIT"
+        observation_choice = {
+            "observation-mid": "assigned_observer",
+            "observation-wait": "WAIT",
+            "observation-duplicate": "hospital_stay+hospital_stay",
+        }.get(decision, packet["choices"][0])
+        result = {"choice": observation_choice}
+    if decision.startswith("discovery"):
+        assert set(supplied["contract"]["properties"]) == {"choice"}
+        assert supplied["contract"]["properties"]["choice"]["enum"] == ["DISCOVER", "WAIT"]
+        assert supplied["contract"]["additionalProperties"] is False
+        result = {"choice": "WAIT" if decision == "discovery-wait" else "DISCOVER"}
+        if decision == "discovery-invalid":
+            result["target"] = "a fabricated other person"
+    if decision in ("order", "sensors"):
+        action = "ISSUE_ORDER" if decision == "order" else "ANSWER_SENSORS"
+        expected = {"choices", "instruction"} if decision == "order" else {
+            "choices", "answers", "consequence"
+        }
+        assert set(packet) == expected
+        assert packet["choices"] == [action, "WAIT"]
+        assert set(supplied["contract"]["properties"]) == {"choice"}
+        assert supplied["contract"]["properties"]["choice"]["enum"] == packet["choices"]
+        assert supplied["contract"]["additionalProperties"] is False
+        result = {"choice": action}
     if decision == "wait":
         result = {"choice": "WAIT", "line": ""}
     if decision == "invalid":
         result["choice"] = "BRIEF"
+    if decision == "escalate":
+        result = {
+            "choice": "ESCALATE", "account": "The return inspection is urgent.",
+            "detail": "The next crew will check the hatch first.",
+            "stakes": "The unchecked hatch holds up their work.",
+        }
     return json.dumps({
         "status": "completed", "model": data["model"], "service_tier": data["service_tier"],
         "output": [{"type": "message", "role": "assistant", "content": [
@@ -289,12 +376,14 @@ def expected_portrayal():
     return {"voice": notes["voice"], "foundation_priority": notes["priority"]}
 
 
+@pytest.mark.parametrize("cue", ["question", "report"])
 def test_normal_launcher_preserves_private_request_and_signed_readback(
-    tmp_path, monkeypatch, verified_release
+    tmp_path, monkeypatch, verified_release, cue
 ):
     runtime, query, other_campaign, question, manual = prepare(tmp_path)
     config = registered_config(runtime, query, monkeypatch)
-    request_data = question | {CONSENT_FIELD: True}
+    message = QUESTION if cue == "question" else "The inspection crew is waiting at the hatch."
+    request_data = question | {"cue": cue, "text": message, CONSENT_FIELD: True}
     other_query = "?campaign=" + other_campaign
     path = f"/api/communications/handler-{CONFIG.client_id}"
     with launch(verified_release, runtime) as host:
@@ -316,6 +405,21 @@ def test_normal_launcher_preserves_private_request_and_signed_readback(
         request(host, ASK + query, pilot, request_data, HTTPStatus.CONFLICT)
         request(host, POLICY + query, pilot, {"enabled": True, "revision": 0}, HTTPStatus.CONFLICT)
         enable_handler(host, query)
+        if cue == "report":
+            request(
+                host,
+                ASK + query,
+                pilot,
+                request_data | {HANDLER_ESCALATION_CONSENT: True},
+                HTTPStatus.BAD_REQUEST,
+            )
+            request(
+                host,
+                ASK + query,
+                pilot,
+                request_data | {"source": question["source"] + 1},
+                HTTPStatus.CONFLICT,
+            )
         item = request(host, ASK + query, pilot, request_data, key="launch-private")["work"]
         set_clock(runtime, 1619)
         assert not calls(runtime)
@@ -325,6 +429,7 @@ def test_normal_launcher_preserves_private_request_and_signed_readback(
         receive = request(host, path + query, pilot)["entries"]
         assert [(row["id"], row["body"]) for row in receive] == [(rows[0][2], ANSWER)]
         setup = request(host, SETUP + query, pilot)
+        assert not setup.get("handler_notices")
         assert any(
             contact["id"] == f"handler-{CONFIG.client_id}" for contact in setup["communications"]
         )
@@ -343,7 +448,38 @@ def test_normal_launcher_preserves_private_request_and_signed_readback(
             "choices": ["SAY", "WAIT"],
             **expected_portrayal(),
             "transmission": TEXT,
-            "question": QUESTION,
+            cue: message,
+        }
+    ]
+
+
+def test_normal_launcher_files_the_signed_report_escalation(
+    tmp_path, monkeypatch, verified_release
+):
+    runtime, query, _, question, _ = prepare(tmp_path)
+    config = registered_config(runtime, query, monkeypatch)
+    report = "The hatch is still unchecked and the next crew has arrived."
+    data = question | {"cue": "report", "text": report, HANDLER_ESCALATION_CONSENT: True}
+    with launch(verified_release, runtime, config, decision="escalate") as host:
+        lead = enable_handler(host, query)
+        pilot = login(host, "invited")
+        grant = prepare_grant(host, lead, query, question["room"], CONFIG.invited_user_id)
+        saved = request(host, ASK + query, pilot, data, key="launch-escalate")
+        set_clock(runtime, 1620)
+        notices = wait_for(lambda: request(host, SETUP + query, pilot)["handler_notices"], bool)
+        assert [(notice["id"], notice["play"], notice["state"]) for notice in notices] == [
+            (grant, "escalate", "complete")
+        ]
+        assert notices[0]["detail"] == "The next crew will check the hatch first."
+        assert request(host, ASK + query, pilot, data, key="launch-escalate") == saved
+        assert not request(host, SETUP + query, lead).get("handler_notices")
+    assert calls(runtime) == [
+        {
+            "choices": ["ESCALATE", "WAIT"],
+            "voice": "",
+            "foundation_priority": "",
+            "transmission": TEXT,
+            "report": report,
         }
     ]
 
@@ -571,6 +707,41 @@ def test_chooser_accepts_native_character_limits_with_escaped_unicode(
     assert 8192 < size <= 49_152
 
 
+@pytest.mark.parametrize(
+    "answer", [{"choice": "BRIEF"}, {"choice": "WAIT"}, {"choice": "BRIEF", "recipient": "change"}]
+)
+def test_launcher_high_flirt_only_receives_the_exact_reminder(
+    tmp_path, monkeypatch, synthetic_binding, answer
+):
+    binding, registry = synthetic_binding
+    path = tmp_path / "handler.json"
+    path.write_text(json.dumps(config_for(binding, "synthetic-incarnation")), encoding="utf-8")
+    prompt = HighFlirtBriefPrompt("Channel check. An earlier shared transmission included me.")
+    attempts = []
+
+    def post(req, _timeout):
+        body = json.loads(req.data)
+        attempts.append(json.loads(body["input"][1]["content"])["packet"])
+        return reply(decision=answer)
+
+    monkeypatch.setattr(
+        activity_handler_launcher,
+        "OpenAIResponses",
+        lambda **options: OpenAIResponses(post=post, **options),
+    )
+    enrollment = load_handler_activity(
+        path,
+        release=tmp_path / "release",
+        registry=registry,
+        discord=CONFIG,
+        key=KEY,
+        pilot_key=PILOT_KEY,
+    )
+    response = enrollment.choose(prompt)
+    assert attempts == [{"choices": ["BRIEF", "WAIT"], "briefing": prompt.wording}]
+    assert response == (None if "recipient" in answer else SharedBriefDecision(**answer))
+
+
 @pytest.mark.skipif(
     os.getenv("HARPY_ACTIVITY_HANDLER_BROWSER") != "1",
     reason="Run the isolated browser smoke with HARPY_ACTIVITY_HANDLER_BROWSER=1.",
@@ -672,3 +843,525 @@ def test_browser_handler_controls_use_the_signed_installed_activity(
     with launch(verified_release, runtime, config) as host:
         browser(host, "rejoin")
     assert len(calls(runtime)) == 2
+
+
+@pytest.mark.parametrize("choice", ["expectation", "expectation-invalid"])
+def test_normal_launcher_cannot_rewrite_a_signed_expectation(
+    tmp_path, monkeypatch, verified_release, choice
+):
+    from test_deferred_handler_expectation import EFFECT, prepare_expectation
+    from test_managed_handler_native_dispatch import change_control
+
+    runtime, query, _, question, _ = prepare(tmp_path)
+    config = registered_config(runtime, query, monkeypatch)
+    with launch(verified_release, runtime, config, decision=choice) as host:
+        lead = enable_handler(host, query)
+        pilot = login(host, "invited")
+        grant, path, draft = prepare_expectation(host, query, question["room"], lead)
+        approved = request(host, path, lead, draft)
+        change_control(host, lead, query, CONFIG.client_id)
+        request(host, path, pilot, {"action": "release", "approval": approved["approval"]})
+        assert calls(runtime) == []
+        set_clock(runtime, 1620)
+        expected = "filed" if choice == "expectation" else "unavailable"
+        receipt = wait_for(
+            lambda: request(host, path, pilot), lambda body: body["status"] == expected
+        )
+        notices = request(host, SETUP + query, pilot)["handler_notices"]
+        if choice == "expectation":
+            assert receipt["receipt"]["id"] == grant["id"] and len(notices) == 1
+            assert {field: notices[0][field] for field in EFFECT} == EFFECT
+        else:
+            assert notices == []
+    assert calls(runtime) == [{"choices": ["EXPECTATION", "WAIT"], "expectation": EFFECT}]
+
+
+@pytest.mark.parametrize("decision", ["support", "support-invalid"])
+def test_normal_launcher_can_choose_but_cannot_rewrite_signed_support(
+    tmp_path, monkeypatch, verified_release, decision
+):
+    from test_deferred_handler_support import (
+        DOSSIER,
+        approve_support_fixture,
+        native_receipts,
+        native_state,
+        prepare_support,
+    )
+    from test_managed_handler_native_dispatch import change_control
+
+    runtime, query, _, question, _ = prepare(tmp_path)
+    approve_support_fixture(runtime, query)
+    config = registered_config(runtime, query, monkeypatch)
+    with launch(verified_release, runtime, config, decision=decision) as host:
+        lead = enable_handler(host, query)
+        pilot = login(host, "invited")
+        grant, path, draft = prepare_support(host, query, question["room"], lead, runtime)
+        approved = request(host, path, lead, draft)
+        change_control(host, lead, query, CONFIG.client_id)
+        request(host, path, pilot, {"action": "release", "approval": approved["approval"]})
+        assert calls(runtime) == []
+        before = native_state(runtime, query)["world"]
+        set_clock(runtime, 1620)
+        expected = "filed" if decision == "support" else "unavailable"
+        receipt = wait_for(
+            lambda: request(host, path, pilot), lambda body: body["status"] == expected
+        )
+        after = native_state(runtime, query)["world"]
+        if decision == "support":
+            assert (
+                receipt["receipt"]["id"] == grant
+                and len(native_receipts(runtime, query, grant)) == 1
+            )
+            assert [
+                staff["name"] for staff in after["npcs"] if staff["id"] == "support-" + grant
+            ] == [DOSSIER["name"]]
+        else:
+            assert after == before and native_receipts(runtime, query, grant) == []
+    assert calls(runtime) == [{"choices": ["SUPPORT", "WAIT"], "support": DOSSIER}]
+
+
+@pytest.mark.parametrize("decision", ["mess", "mess-invalid", "off-duty", "off-duty-invalid"])
+def test_normal_launcher_uses_only_the_approved_tag_or_period_link(
+    tmp_path, monkeypatch, verified_release, decision
+):
+    from test_deferred_handler_tag_off_duty import (
+        MESS,
+        OFF_DUTY,
+        approve_rules,
+        period_snapshot,
+        prepare_period,
+        receipts,
+        start_play,
+    )
+    from test_managed_handler_native_dispatch import change_control
+
+    play = "mess" if decision.startswith("mess") else "off_duty"
+    authored, choice = (MESS, "TAG") if play == "mess" else (OFF_DUTY, "LINK_OFF_DUTY")
+    runtime, query, _, question, _ = prepare(tmp_path)
+    approve_rules(runtime, query, play)
+    config = registered_config(runtime, query, monkeypatch)
+    with launch(verified_release, runtime, config, decision=decision) as host:
+        lead = enable_handler(host, query)
+        pilot = login(host, "invited")
+        change_control(host, lead, query, CONFIG.handler_user_id)
+        period = prepare_period(host, query, lead, pilot) if play == "off_duty" else None
+        before = period_snapshot(runtime, query)
+        grant, path, draft, _ = start_play(host, query, question["room"], lead, play)
+        draft |= authored | ({"period": period} if period else {})
+        approved = request(host, path, lead, draft)
+        change_control(host, lead, query, CONFIG.client_id)
+        request(host, path, pilot, {"action": "release", "approval": approved["approval"]})
+        assert not calls(runtime)
+        set_clock(runtime, 1620)
+        valid = not decision.endswith("-invalid")
+        expected = "filed" if valid else "unavailable"
+        result = wait_for(
+            lambda: request(host, path, pilot), lambda body: body["status"] == expected
+        )
+        if valid:
+            state = "complete" if play == "mess" else "awaiting_effect"
+            assert (result["receipt"]["id"], result["receipt"]["state"]) == (grant, state)
+        assert len(receipts(runtime, query, play, grant)) == int(valid)
+        assert period_snapshot(runtime, query) == before
+    assert calls(runtime) == [{"choices": [choice, "WAIT"], play: authored}]
+
+
+@pytest.mark.parametrize(
+    "decision", ["punish", "punish-quality-time", "punish-wait", "punish-invalid"]
+)
+def test_installed_launcher_proposes_punish_without_filing_an_effect(
+    tmp_path, monkeypatch, verified_release, decision
+):
+    from test_deferred_handler_tag_off_duty import approve_rules, native_state, receipts
+    from test_managed_punish_rulings import (
+        ACCOUNT,
+        BOND_TERMS,
+        DEBRIEF_ACCOUNT,
+        MINOR_WAIT_ACCOUNT,
+        TAG,
+        begin,
+        debrief_draft,
+        prepare_independent_executor,
+        release,
+    )
+
+    independent = decision == "punish-quality-time"
+    if independent:
+        runtime, query, room = prepare_independent_executor(tmp_path)
+        account, choice, terms = DEBRIEF_ACCOUNT, "QUALITY_TIME", TAG
+    else:
+        runtime, query, _, question, _ = prepare(tmp_path)
+        room = question["room"]
+        account = MINOR_WAIT_ACCOUNT if decision == "punish-wait" else ACCOUNT
+        choice, terms = "REDUCED_SOCIALIZATION", BOND_TERMS
+    approve_rules(runtime, query, "punish")
+    config = registered_config(runtime, query, monkeypatch)
+    with launch(verified_release, runtime, config, decision=decision) as host:
+        lead = enable_handler(host, query)
+        pilot = login(host, "invited")
+        if independent:
+            grant, path, draft = debrief_draft(host, runtime, query, room, lead, pilot)
+        else:
+            grant, path, draft = begin(host, runtime, query, room, lead, account=account)
+        approved = request(host, path, lead, draft)
+        before = native_state(runtime, query)
+        release(host, query, path, lead, pilot, approved)
+        assert not calls(runtime)
+        set_clock(runtime, 1620)
+        expected = {
+            "punish": "ready",
+            "punish-quality-time": "facilitator_review",
+            "punish-wait": "waiting",
+            "punish-invalid": "unavailable",
+        }
+        result = wait_for(
+            lambda: request(host, path, pilot), lambda row: row["status"] == expected[decision]
+        )
+        if independent:
+            executor = login(host, "other")
+            request(host, path, executor, status=HTTPStatus.FORBIDDEN)
+        if decision == "punish-wait":
+            assert "proposal" not in result
+        assert native_state(runtime, query) == before
+        assert not receipts(runtime, query, "punish", grant)
+    assert calls(runtime) == [
+        {
+            "account": account,
+            "choices": [choice, "WAIT"],
+            "options": [{"choice": choice, "severity": "minor", "terms": terms}],
+        }
+    ]
+
+
+@pytest.mark.parametrize("decision", ["discovery", "discovery-wait", "discovery-invalid"])
+def test_installed_launcher_selects_only_the_original_discovery(
+    tmp_path, monkeypatch, verified_release, decision
+):
+    from test_handler_discovery import (
+        ORDER,
+        ROUTE,
+        control,
+        debts,
+        prepare,
+        prepare_refusal,
+        scoped_review,
+    )
+
+    runtime, query, _, room = prepare(tmp_path)
+    scoped_review(runtime, query)
+    with role_activity(tmp_path, rolls=[(4, 5)], **OPTIONS) as host:
+        lead, pilot = (login(host, name) for name in ("handler", "invited"))
+        _, child, native = prepare_refusal(host, runtime, query, room, lead, pilot)
+        control(host, query, lead, CONFIG.client_id)
+    config = registered_config(runtime, query, monkeypatch)
+    with launch(verified_release, runtime, config, decision=decision) as host:
+        enable_handler(host, query)
+        pilot = login(host, "invited")
+        path = ROUTE + native["id"] + query
+        preview = request(host, path, pilot)
+        request(host, path, pilot, {"action": "disclose", "scope": preview["scope"]})
+        assert not calls(runtime) and not debts(runtime, query, child)
+        set_clock(runtime, 1620)
+        expected = {
+            "discovery": "filed",
+            "discovery-wait": "waiting",
+            "discovery-invalid": "unavailable",
+        }
+        wait_for(
+            lambda: request(host, path, pilot), lambda row: row["status"] == expected[decision]
+        )
+        assert len(debts(runtime, query, child)) == int(decision == "discovery")
+    assert calls(runtime) == [
+        {"choices": ["DISCOVER", "WAIT"], "order": ORDER, "disclosure": "I disobeyed this order."},
+    ]
+
+
+@pytest.mark.parametrize(
+    "decision", ["observation", "observation-duplicate", "observation-mid", "observation-wait"]
+)
+def test_installed_launcher_offers_only_complete_native_observation_ballots(
+    tmp_path, monkeypatch, verified_release, decision
+):
+    from test_handler_observation import (
+        HOSPITAL,
+        MEDICAL,
+        OBSERVER,
+        ROUTE,
+        managed_receipts,
+        manual_pilot_choice,
+        period_observation,
+        release,
+        seed_observation,
+    )
+
+    mid = decision in {"observation-mid", "observation-wait"}
+    observer = decision == "observation-mid"
+    runtime, query, _, period = seed_observation(
+        tmp_path,
+        monkeypatch,
+        faces=(4, 5) if mid else (5, 6),
+        observer=observer,
+        signed_roll=mid,
+    )
+    config = registered_config(runtime, query, monkeypatch)
+    with launch(verified_release, runtime, config, decision=decision) as host:
+        enable_handler(host, query)
+        pilot = login(host, "invited")
+        path = ROUTE + period + query
+        if observer:
+            manual_pilot_choice(host, query, pilot)  # The original Pilot owns this choice.
+        assert not calls(runtime)
+        scope = request(host, path, pilot)["scope"]
+        signed = release(host, path, pilot)
+        set_clock(runtime, 1620)
+        expected = {
+            "observation": "filed",
+            "observation-duplicate": "unavailable",
+            "observation-mid": "filed",
+            "observation-wait": "waiting",
+        }[decision]
+        wait_for(lambda: request(host, path, pilot), lambda row: row["status"] == expected)
+        assert (
+            request(
+                host,
+                path,
+                pilot,
+                {"action": "release", "scope": scope},
+                key="pilot-authorizes-observation",
+            )
+            == signed
+        )
+        observation = period_observation(runtime, query, period)
+        if expected == "filed":
+            assert observation["handler_choices"] == ([OBSERVER] if mid else [MEDICAL, HOSPITAL])
+            assert all(not row["resolved"] for row in observation["outcomes"])
+        else:
+            assert observation["handler_choices"] is None
+        assert observation["actor_choices"] == ([MEDICAL] if observer else None)
+        assert len(managed_receipts(runtime, query, period)) == int(expected == "filed")
+    available = [OBSERVER, HOSPITAL] if observer else [MEDICAL, HOSPITAL]
+    labels = {
+        OBSERVER: "Assign a Junior Handler or Guard",
+        MEDICAL: "Scientists and Doctors examine you",
+        HOSPITAL: "An extended hospital stay",
+    }
+    assert calls(runtime) == [
+        {
+            "count": 1 if mid else 2,
+            "effects": [{"key": key, "label": labels[key]} for key in available],
+            "choices": [*(available if mid else [f"{MEDICAL}+{HOSPITAL}"]), "WAIT"],
+        },
+    ]
+
+
+def candidate_browser(host, runtime, query, phase, values):
+    fixture = runtime / "candidate-browser-fixture.json"
+    fixture.write_text(
+        json.dumps(
+            host
+            | {
+                "runtime": str(runtime),
+                "campaign": query.removeprefix("?campaign="),
+                "guild": CONFIG.guild_id,
+                "application": CONFIG.client_id,
+                "users": {
+                    "handler": CONFIG.handler_user_id,
+                    "invited": CONFIG.invited_user_id,
+                    "other": CONFIG.other_user_id,
+                },
+            }
+            | values
+        ),
+        encoding="utf-8",
+    )
+    executable = Path(__file__).with_name("verify-handler-activity.cjs")
+    result = subprocess.run(
+        ["node", str(executable), str(fixture), phase],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=100,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(
+    os.getenv("HARPY_ACTIVITY_HANDLER_BROWSER") != "1",
+    reason="Run signed Chromium explicitly.",
+)
+@pytest.mark.parametrize("play", ["order", "sensors"])
+def test_basic_browser_approves_releases_and_files_from_installed_launcher(
+    tmp_path, monkeypatch, verified_release, play
+):
+    from test_basic_handler_actions import (
+        ORDER,
+        authorize_basic_fixture,
+        native_filing,
+        start_sensors,
+    )
+    from test_handler_discovery import prepare as prepare_basic
+    from test_managed_handler_native_dispatch import change_control
+
+    runtime, query, _, room = prepare_basic(tmp_path)
+    authorize_basic_fixture(runtime, query)
+    if play == "order":
+        fields = {"Exact addressed Order": ORDER}
+        consequence = ""
+    else:
+        with role_activity(tmp_path, ordinary_handler="sensors", rolls=[(5, 6)], **OPTIONS) as host:
+            lead = enable_handler(host, query)
+            pilot = login(host, "invited")
+            change_control(host, lead, query, CONFIG.handler_user_id)
+            start_sensors(
+                host,
+                query,
+                room,
+                lead,
+                pilot,
+                {
+                    "options": ["foundation_destination", "enemy_activity"],
+                    "fields": {"q1": "Is the inspection gate lit?"},
+                },
+            )
+            change_control(host, lead, query, CONFIG.client_id)
+        fields = {
+            "Where does the Foundation want us to go?": "Stay near the signal house.",
+            "What do the satellites say the enemy is doing?": "No change in the western sector.",
+            "Is the inspection gate lit?": "I cannot confirm every lamp.",
+        }
+        consequence = "incomplete_information"
+    config = registered_config(runtime, query, monkeypatch)
+    with launch(verified_release, runtime, config, decision=play) as host:
+        lead = enable_handler(host, query)
+        change_control(host, lead, query, CONFIG.handler_user_id)
+        candidate_browser(
+            host,
+            runtime,
+            query,
+            "basic",
+            {
+                "play": play,
+                "room": room,
+                "fields": fields,
+                "preview": next(iter(fields.values())),
+                "consequence": consequence,
+                "time": 1500,
+            },
+        )
+        journal = json.loads((runtime / "candidate-browser-receipt.json").read_bytes())
+        grant = journal["grant"]
+        [(actor, kind, _)] = native_filing(runtime, query, play, grant)
+        assert actor == CONFIG.client_id
+        assert kind == ("m3.ranked_order_issued" if play == "order" else "m2.choice_resolved")
+        [packet] = calls(runtime)
+        if play == "order":
+            assert packet == {"choices": ["ISSUE_ORDER", "WAIT"], "instruction": ORDER}
+        else:
+            assert packet == {
+                "choices": ["ANSWER_SENSORS", "WAIT"],
+                "consequence": consequence,
+                "answers": [[question, answer] for question, answer in fields.items()],
+            }
+
+
+@pytest.mark.skipif(
+    os.getenv("HARPY_ACTIVITY_HANDLER_BROWSER") != "1",
+    reason="Run signed Chromium explicitly.",
+)
+@pytest.mark.parametrize("play", ["expectation", "support", "mess", "off_duty"])
+def test_candidate_browser_authors_and_releases_existing_handler_grants(
+    tmp_path, monkeypatch, verified_release, play
+):
+    from test_deferred_handler_expectation import EFFECT
+    from test_deferred_handler_support import STAFF, approve_support_fixture, open_support_world
+    from test_deferred_handler_tag_off_duty import MESS, OFF_DUTY, approve_rules, receipts
+    from test_managed_handler_native_dispatch import change_control
+
+    fields = {
+        "expectation": {
+            "Fictional account": EFFECT["account"],
+            "Exact expectation": EFFECT["detail"],
+            "Exact stakes": EFFECT["stakes"],
+        },
+        "support": {
+            "Fictional account": STAFF["account"],
+            "Employee name": STAFF["name"],
+            "Employee description": STAFF["description"],
+        },
+        "mess": {"Fictional account": MESS["account"], "Exact Tag": MESS["tag"]},
+        "off_duty": {"Fictional account": OFF_DUTY["account"]},
+    }[play]
+    runtime, query, _, question, _ = prepare(tmp_path)
+    if play == "support":
+        approve_support_fixture(runtime, query)
+    elif play in ("mess", "off_duty"):
+        approve_rules(runtime, query, play)
+    if play == "support":
+        with role_activity(tmp_path, **OPTIONS) as host:
+            lead = login(host, "handler")
+            open_support_world(host, query, lead)
+            change_control(host, lead, query, CONFIG.client_id)
+    config = registered_config(runtime, query, monkeypatch)
+    with launch(verified_release, runtime, config, decision=play.replace("_", "-")) as host:
+        lead = enable_handler(host, query)
+        change_control(host, lead, query, CONFIG.handler_user_id)
+        candidate_browser(
+            host,
+            runtime,
+            query,
+            "deferred",
+            {
+                "play": play,
+                "room": question["room"],
+                "fields": fields,
+                "time": 1500,
+            },
+        )
+        journal = json.loads((runtime / "candidate-browser-receipt.json").read_bytes())
+        grant, receipt = journal["grant"], journal["receipt"]
+        assert receipt["state"] == ("awaiting_effect" if play == "off_duty" else "complete")
+        [(actor, _)] = receipts(runtime, query, play, grant)
+        assert actor == CONFIG.client_id and len(calls(runtime)) == 1
+    with launch(verified_release, runtime, config, decision=play.replace("_", "-")) as host:
+        assert len(receipts(runtime, query, play, grant)) == 1
+        assert len(calls(runtime)) == 1
+        path = "/api/activity/handler-" + play.replace("_", "-") + "/" + grant + query
+        assert request(host, path, login(host, "invited")) == {
+            "status": "filed",
+            "receipt": receipt,
+        }
+
+
+@pytest.mark.skipif(
+    os.getenv("HARPY_ACTIVITY_HANDLER_BROWSER") != "1",
+    reason="Run signed Chromium explicitly.",
+)
+def test_candidate_browser_and_installed_launcher_file_the_original_shared_brief(
+    tmp_path, monkeypatch, verified_release
+):
+    from test_managed_shared_brief import file_target_grant, native_events
+
+    runtime, query, room, _, _, now = prepare_opening(tmp_path)
+    config = registered_config(runtime, query, monkeypatch)
+    with launch(verified_release, runtime, config, decision="brief") as host:
+        lead = enable_handler(host, query)
+        grant = file_target_grant(
+            host, lead, query, room, {CONFIG.invited_user_id, CONFIG.handler_user_id}
+        )
+        candidate_browser(
+            host,
+            runtime,
+            query,
+            "native-brief",
+            {
+                "briefRoom": {"title": "Survey register", "id": room},
+                "opening": OPENING,
+                "time": now,
+            },
+        )
+        [receipt] = native_events(runtime, query, grant)
+        assert calls(runtime) == [{"choices": ["BRIEF", "WAIT"], "opening": OPENING}]
+    with launch(verified_release, runtime, config, decision="brief") as host:
+        pilot = login(host, "invited")
+        assert request(host, POLICY + "/" + room + query, pilot)["line"]["line"] == OPENING
+        assert native_events(runtime, query, grant) == [receipt]

@@ -7,7 +7,7 @@ from uuid import UUID
 
 import sqlalchemy as sa
 from activity_pilot_battle import native_turn
-from activity_pilot_worker import Choice, FormValue, Menu, PilotBinding, Selection
+from activity_pilot_worker import DECLARATIONS, Choice, FormValue, Menu, PilotBinding, Selection
 from p2_scene import ReviewedActivityObservation, activity_review_viewer
 from pydantic import Field
 
@@ -34,8 +34,7 @@ INSTRUCTIONS = (
     "in-character line to the speaker, using only the provided comms and voice. Do not invent "
     "facts, outcomes, player choices, other characters' speech, or off-screen knowledge. "
     "For ASK, use exactly the requested number of distinct listed questions. "
-    "For a Play, put the Pilot's short declaration of its actual fictional trigger and intent "
-    "in text. FLIRT, BENEATH and FOLLOW_THROUGH refer only to the speaker of the cue. "
+    "FLIRT, BENEATH and FOLLOW_THROUGH refer only to the speaker of the cue. "
     "CONVERSE means Bad at Being a Person and ADVISE means Old Dog, New Pups, both with "
     "the speaker as the original counterpart. DIVE "
     "means Dive Deep, OFF_DUTY means Go Off-Duty, and VOID_OBSERVE means Void Observation. "
@@ -90,6 +89,17 @@ def choose(client: OpenAIResponses, menu: Menu) -> Selection:
             for key, label, low, high, narrative, options in menu.fields
         ]
     instructions = INSTRUCTIONS + instructions_for_attack
+    if declarations := tuple(choice for choice in menu.choices if choice in DECLARATIONS):
+        instructions += (
+            f" For {', '.join(declarations)}, put the Pilot's short declaration of its actual "
+            "fictional trigger and intent in text."
+        )
+    if "SENSORS" in menu.choices:
+        instructions += (
+            " SENSORS starts Check Sensors using the supplied cue as its trigger. Return only "
+            'the choice for this step, for example {"choice":"SENSORS"}. Leave text, questions, '
+            "values, and heat empty or omitted. Select questions only if ASK is offered later."
+        )
     if menu.background:
         instructions += (
             " The supplied line is ordinary shared scene activity. Take one natural turn "

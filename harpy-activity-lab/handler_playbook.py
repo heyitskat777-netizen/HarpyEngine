@@ -68,6 +68,24 @@ RULES = {
 }
 
 
+def support_effect(identity, controller, account, fields, cell):
+    """The exact revealed employee introduced by the signed native form."""
+    return Effect(
+        kind="support",
+        account=account,
+        npc=Npc(
+            id="support-" + identity,
+            name=fields["name"],
+            jobs=(fields["department"],),
+            detail=fields["description"],
+            controller=controller,
+            cell=tuple(cell),
+            revealed=True,
+            employment="foundation",
+        ),
+    )
+
+
 class HandlerPlaybook:
     def __init__(self, store, registry, periods):
         self.service = HandlerPlayService(store)
@@ -337,17 +355,7 @@ class HandlerPlaybook:
             )
             if location is None or fields["department"] not in SUPPORT_JOBS:
                 raise ValueError("Choose a campaign location and a support department.")
-            employee = Npc(
-                id="support-" + identity,
-                name=fields["name"],
-                jobs=(fields["department"],),
-                detail=fields["description"],
-                controller=viewer.user_id,
-                cell=tuple(location["cell"]),
-                revealed=True,
-                employment="foundation",
-            )
-            return Effect(kind="support", account=account, npc=employee)
+            return support_effect(identity, viewer.user_id, account, fields, location["cell"])
         if play == "punish" and fields.keys() == {"target", "executor"}:
             return Effect(
                 kind="punish",

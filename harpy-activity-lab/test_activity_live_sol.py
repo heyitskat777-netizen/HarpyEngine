@@ -261,7 +261,8 @@ def test_scoped_pilot_comms_uses_native_worker_and_survives_restart(tmp_path, le
         cold.store.engine.dispose()
 
 
-def test_normal_room_http_accepts_explicit_pilot_comms(tmp_path, ledger, monkeypatch):
+@pytest.mark.parametrize("choice", ["SAY", "SENSORS"])
+def test_normal_room_http_accepts_explicit_pilot_comms(tmp_path, ledger, monkeypatch, choice):
     from http import HTTPStatus
     from http.cookiejar import CookieJar
     from queue import Queue
@@ -275,9 +276,29 @@ def test_normal_room_http_accepts_explicit_pilot_comms(tmp_path, ledger, monkeyp
 
     native = enrolled(ledger, observe=False)
     calls = []
+    sensor_questions = ["foundation_destination"]
+    if choice == "SENSORS":
+        native.dice.faces = (2, 3)
 
     def fake_post(request, _timeout):
-        calls.append(request)
+        provider_input = json.loads(request.data)["input"]
+        instructions = provider_input[0]["content"]
+        menu = json.loads(provider_input[1]["content"])["packet"]
+        calls.append(menu["stage"])
+        if choice == "SENSORS":
+            if menu["stage"] == "cue":
+                assert {"SENSORS", "KEEP"} <= set(menu["choices"])
+                assert menu["heard"] == "Comms check."
+                assert 'the choice for this step, for example {"choice":"SENSORS"}' in instructions
+                assert "Leave text, questions, values, and heat empty or omitted" in instructions
+                declarations = next(
+                    line for line in instructions.split(". ") if "fictional trigger" in line
+                )
+                assert "KEEP" in declarations and "SENSORS" not in declarations
+                return reply(decision={"choice": "SENSORS"})
+            assert menu["stage"] == "questions" and menu["count"] == 1
+            assert set(sensor_questions) <= set(menu["questions"])
+            return reply(decision={"choice": "ASK", "questions": sensor_questions})
         return reply()
 
     live = settings(native.store.campaign_id, native.actor.entity, fake_post)
@@ -377,6 +398,50 @@ def test_normal_room_http_accepts_explicit_pilot_comms(tmp_path, ledger, monkeyp
         post = activity("/api/player-setup/room-post", payload, key="pilot-http-native")
         assert post == activity("/api/player-setup/room-post", payload, key="pilot-http-native")
         native.idle()
+        if choice == "SENSORS":
+            await_effect(lambda: len(finished(native, "SENSORS")) == 1)
+            (started,) = finished(native, "SENSORS")
+            action = started["action"]
+            with native.store.engine.connect() as c:
+                declaration = native.game.action(c, action)["data"]
+            assert declaration["play"] == "check_sensors"
+            assert declaration["prepared"]["trigger_reason"] == payload["text"]
+
+            def active_tags():
+                with native.store.engine.connect() as c:
+                    cards = native.game.pending(c, action)
+                return len(cards) == 3 and all(card["kind"] == "tag_window" for card in cards)
+
+            await_effect(active_tags)
+            for human in (ADMIN, PLAYER, OTHER):
+                (tag,) = [
+                    card
+                    for card in native.game.choices(human)
+                    if card["kind"] == "tag_window" and card["action_id"] == action
+                ]
+                native.game.respond(
+                    human,
+                    f"pilot-http-pass-{human.user_id}",
+                    tag["id"],
+                    tag["revision"],
+                    ChoiceAnswer(options=("pass",)),
+                )
+            await_effect(
+                lambda: any(
+                    card["action_id"] == action and card["kind"] == "handler_sensors"
+                    for card in native.game.choices(ADMIN)
+                )
+            )
+            (pending,) = [
+                card for card in native.game.choices(ADMIN) if card["action_id"] == action
+            ]
+            assert pending["kind"] == "handler_sensors"
+            with native.store.engine.connect() as c:
+                current = native.game.action(c, action)
+            assert current["data"]["result"]["questions"] == sensor_questions
+            assert calls == ["cue", "questions"]
+            assert native.dice.calls == 1 and len(finished(native, "SENSORS")) == 1
+            return
         await_effect(lambda: len(finished(native, "SAY")) == 1)
         lines = activity("/api/rooms/relay/transcript")["entries"]
         assert [entry["body"] for entry in lines].count("Comms check.") == 1
@@ -450,10 +515,15 @@ def test_basic_sol_play_commits_once_with_native_owner_choices(tmp_path, ledger,
             elif play == "KEEP":
                 values = {"options": ["tough", "vicious"], "denied": ["in_control"]}
             elif play in ("ENGAGE", "ILLEGAL_ENGAGE"):
+                assert [field["key"] for field in packet["fields"]] == [
+                    "options",
+                    "first_asset",
+                    "second_asset",
+                ]
                 values = {
                     "options": ["pin", "cover"],
-                    "fields.pin": ["asset_999" if play == "ILLEGAL_ENGAGE" else "asset_1"],
-                    "fields.cover": ["asset_1"],
+                    "first_asset": ["asset_999" if play == "ILLEGAL_ENGAGE" else "asset_1"],
+                    "second_asset": ["asset_1"],
                 }
             else:
                 values = {"options": ["name"]}
