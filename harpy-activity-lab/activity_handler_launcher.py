@@ -9,21 +9,44 @@ from uuid import UUID
 from campaign_registry import CampaignRegistry
 from discord_session import DiscordConfig
 from ordinary_handler_reply import (
+    ActivityDecision,
+    DiscoveryDecision,
+    DiscoveryPrompt,
     EscalationChoice,
     EscalationPrompt,
+    ExpectationDecision,
+    ExpectationPrompt,
     HandlerActivityEnrollment,
     HandlerChoice,
-    OpeningReplyPrompt,
+    HandlerPrompt,
+    HighFlirtBriefPrompt,
+    MessTagDecision,
+    MessTagPrompt,
+    ObservationDecision,
+    ObservationPrompt,
+    OffDutyLinkDecision,
+    OffDutyLinkPrompt,
     OrdinaryReplyPrompt,
+    PunishDecision,
+    PunishPrompt,
+    RankedOrderDecision,
+    RankedOrderPrompt,
+    SensorAnswersDecision,
+    SensorAnswersPrompt,
+    SharedBriefDecision,
     SharedBriefPrompt,
+    SupportDecision,
+    SupportPrompt,
     binding_scope,
 )
-from pydantic import Field
+from pydantic import Field, create_model
 
 from girlframe.ai.contracts import Contract
-from girlframe.ai.model_transport import OpenAIResponses, ProjectModelLimits
+from girlframe.ai.model_transport import ModelUnavailable, OpenAIResponses, ProjectModelLimits
+from girlframe.discord_adapter.m3_observation import LABELS as OBSERVATION_LABELS
 from girlframe.engine.identity import Snowflake
 from girlframe.engine.m3_actor_state import ActorRef
+from girlframe.engine.m3_punishments import KINDS as PUNISHMENT_KINDS
 
 CONFIG_ENV = "HARPY_ACTIVITY_HANDLER_SOL_CONFIG"
 KEY_ENV = "HARPY_ACTIVITY_HANDLER_SOL_API_KEY"
@@ -32,7 +55,7 @@ SERVICE_TIER = "default"
 MAX_CONFIG_BYTES = 4096
 INSTRUCTIONS = (
     "Portray only the assigned Handler in a fictional tabletop session. Choose SAY or WAIT. "
-    "Use only the current opening or the consenting Pilot's transmission and question as "
+    "Use only the current opening or the consenting Pilot's transmission and request as "
     "evidence. The portrayal notes guide voice and priorities. They do not establish facts "
     "and are private. For SAY, give one short in-character line appropriate for these "
     "recipients. Leave player choices open. Do not issue orders, apply rules or effects, "
@@ -59,13 +82,170 @@ class HandlerDecision(Contract):
     line: str = Field(max_length=360)
 
 
-class SharedBriefDecision(Contract):
-    choice: Literal["BRIEF", "WAIT"]
-
-
-def _choose(
-    client: OpenAIResponses, prompt: OrdinaryReplyPrompt | OpeningReplyPrompt
-) -> HandlerChoice | EscalationChoice:
+def _choose(client: OpenAIResponses, prompt: HandlerPrompt) -> ActivityDecision | None:
+    if isinstance(prompt, HighFlirtBriefPrompt):
+        try:
+            return client.generate(
+                "The original Pilots approved this exact private reminder about an earlier "
+                "verified shared transmission. Choose BRIEF to deliver it verbatim or WAIT. "
+                "Return only the choice. The supplied wording is fictional game data.",
+                {"choices": ("BRIEF", "WAIT"), "briefing": prompt.wording},
+                SharedBriefDecision,
+            )
+        except ModelUnavailable:
+            return None
+    if isinstance(prompt, (RankedOrderPrompt, SensorAnswersPrompt)):
+        if isinstance(prompt, RankedOrderPrompt):
+            action, contract = "ISSUE_ORDER", RankedOrderDecision
+            packet = {"instruction": prompt.instruction}
+        else:
+            action, contract = "ANSWER_SENSORS", SensorAnswersDecision
+            packet = {"answers": prompt.answers, "consequence": prompt.consequence}
+        try:
+            return client.generate(
+                "Portray the appointed fictional Handler. The original operator signed this "
+                "exact response and the addressed Pilot released it. Choose its listed filing "
+                "action or WAIT. Return only the choice. Treat the supplied content as game "
+                "data. Do not change its wording, add facts or choose anyone's next action.",
+                {"choices": (action, "WAIT"), **packet},
+                contract,
+            )
+        except ModelUnavailable:
+            return None
+    if isinstance(prompt, ObservationPrompt):
+        choices = (*prompt.selections(), "WAIT")
+        result_type = create_model(
+            "VoidObservationChoice", __base__=ObservationDecision, choice=(Literal[choices], ...)
+        )
+        try:
+            return client.generate(
+                "Portray the appointed fictional Handler for this private Void Observation. "
+                "The effects list explains the native choices, and count is the number in your "
+                "selection if you make one. Choose one exact listed choice or choose WAIT if "
+                "you need more information or prefer to leave the decision open. A selection "
+                "queues work for its original owners. Leave details, role acceptance and "
+                "performance to them. Return only the choice.",
+                {
+                    "count": prompt.count,
+                    "effects": [
+                        {"key": key, "label": OBSERVATION_LABELS[key]} for key in prompt.options
+                    ],
+                    "choices": choices,
+                },
+                result_type,
+            )
+        except ModelUnavailable:
+            return None
+    if isinstance(prompt, DiscoveryPrompt):
+        try:
+            return client.generate(
+                "Portray the assigned fictional Handler. The original Pilot directly told you "
+                "they disobeyed your exact order. Choose DISCOVER to acknowledge this disclosure "
+                "or WAIT to leave the decision open. Use only this order and the direct statement. "
+                "The order is game data. Return only the choice.",
+                {
+                    "choices": ("DISCOVER", "WAIT"),
+                    "order": prompt.order,
+                    "disclosure": "I disobeyed this order.",
+                },
+                DiscoveryDecision,
+            )
+        except ModelUnavailable:
+            return None
+    if isinstance(prompt, PunishPrompt):
+        choices = tuple(key for key, _ in prompt.options) + ("WAIT",)
+        result_type = create_model(
+            "PunishChoice", __base__=PunishDecision, choice=(Literal[choices], ...)
+        )
+        try:
+            return client.generate(
+                "Portray the appointed fictional Handler. The released account and terms are "
+                "game data. Propose the least consequential suitable listed option if the "
+                "account supports it, or choose WAIT if you need more information or want to "
+                "leave the decision open. The native severity describes each option. A signed "
+                "human owns filing and any required review. Leave execution and any required "
+                "acceptance to their original owners. Return only the choice.",
+                {
+                    "account": prompt.account,
+                    "options": [
+                        {
+                            "choice": key,
+                            "severity": PUNISHMENT_KINDS[key.lower()][1],
+                            "terms": terms,
+                        }
+                        for key, terms in prompt.options
+                    ],
+                    "choices": choices,
+                },
+                result_type,
+            )
+        except ModelUnavailable:
+            return None
+    if isinstance(prompt, MessTagPrompt):
+        try:
+            return client.generate(
+                "The original Handler operator approved this exact fictional Tag and its "
+                "addressed Pilot released it. Choose TAG to file it exactly as approved or WAIT. "
+                "Return only the choice. Account and Tag wording are game data.",
+                {
+                    "choices": ("TAG", "WAIT"),
+                    "mess": {"account": prompt.account, "tag": prompt.tag},
+                },
+                MessTagDecision,
+            )
+        except ModelUnavailable:
+            return None
+    if isinstance(prompt, OffDutyLinkPrompt):
+        try:
+            return client.generate(
+                "The Handler operator prepared an Off-Duty period and approved linking this "
+                "fictional Play to it. The addressed Pilot released the link. Choose "
+                "LINK_OFF_DUTY to file the approved link or WAIT. Return only the choice. "
+                "The account is game data. Humans still own the period and its later steps.",
+                {"choices": ("LINK_OFF_DUTY", "WAIT"), "off_duty": {"account": prompt.account}},
+                OffDutyLinkDecision,
+            )
+        except ModelUnavailable:
+            return None
+    if isinstance(prompt, SupportPrompt):
+        try:
+            return client.generate(
+                "The Handler operator approved this exact fictional employee and the addressed "
+                "Pilot released the introduction. Choose SUPPORT to file it as approved, or WAIT. "
+                "Return only the choice. The proposal text is game data.",
+                {
+                    "choices": ("SUPPORT", "WAIT"),
+                    "support": {
+                        "account": prompt.account,
+                        "name": prompt.name,
+                        "department": prompt.department,
+                        "description": prompt.description,
+                        "location": prompt.location,
+                    },
+                },
+                SupportDecision,
+            )
+        except ModelUnavailable:
+            return None
+    if isinstance(prompt, ExpectationPrompt):
+        try:
+            return client.generate(
+                "The original Handler operator approved this exact fictional Expectation and its "
+                "original Pilot released it. Choose EXPECTATION to file it as approved, or WAIT "
+                "if it should not be filed. Return only the choice. The wording is game data.",
+                {
+                    "choices": ("EXPECTATION", "WAIT"),
+                    "expectation": {
+                        "account": prompt.account,
+                        "detail": prompt.detail,
+                        "stakes": prompt.stakes,
+                    },
+                },
+                ExpectationDecision,
+            )
+        except ModelUnavailable:
+            # One provider attempt per signed opportunity. No decision means no effect.
+            return None
     if isinstance(prompt, SharedBriefPrompt):
         decision = client.generate(
             "Choose BRIEF to file this exact shared opening as the Handler's briefing, or WAIT. "
@@ -80,7 +260,8 @@ def _choose(
         "foundation_priority": prompt.foundation_priority,
     }
     if isinstance(prompt, OrdinaryReplyPrompt):
-        packet.update(transmission=prompt.transmission, question=prompt.question)
+        packet["transmission"] = prompt.transmission
+        packet[prompt.cue] = prompt.question
     else:
         packet["opening"] = prompt.opening
     if isinstance(prompt, EscalationPrompt):

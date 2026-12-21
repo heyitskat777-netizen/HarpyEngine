@@ -140,6 +140,7 @@
       <div class="terminal-panel">
       <div class="terminal-line"><span>Foundation / Recovery ledger</span><span class="terminal-state">ASSIGNED WORK</span></div>
       <p id="off-duty-result" role="status" hidden></p>
+      <div id="handler-observation-cards"></div>
       <div id="off-duty-options"></div>
       </div>
     </dialog>
@@ -291,7 +292,28 @@
       <button data-scene-work type="button" aria-haspopup="dialog" hidden>Scene briefs and Handler replies</button>
       <button id="open-handler-plays" type="button" aria-haspopup="dialog" hidden>Open Handler Plays</button>
     </section>
+    <button id="open-handler-discoveries" type="button" aria-haspopup="dialog" hidden>Private refusal disclosures</button>
+    <dialog id="handler-discoveries" class="activity-dialog terminal-dialog" aria-labelledby="handler-discoveries-title">
+      <header class="record-heading"><h2 id="handler-discoveries-title">Private refusal disclosures</h2><form method="dialog"><button aria-label="Close refusal disclosures">×</button></form></header>
+      <div id="handler-discovery-cards" class="terminal-panel"></div>
+      <p id="handler-discovery-feedback" role="status"></p>
+      <button id="handler-discovery-refresh" type="button">Refresh disclosures</button>
+    </dialog>
     <button id="open-punishment-work" type="button" aria-haspopup="dialog" hidden>Punishment assignments</button>
+    <button id="open-handler-approvals" type="button" aria-haspopup="dialog" hidden>Private AI Handler approvals</button>
+    <dialog id="handler-approvals" class="activity-dialog terminal-dialog" aria-labelledby="handler-approvals-title">
+      <header class="record-heading"><h2 id="handler-approvals-title">Private AI Handler approvals</h2><form method="dialog"><button aria-label="Close Handler approvals">×</button></form></header>
+      <div id="handler-approval-cards" class="terminal-panel"></div>
+      <p id="handler-approval-feedback" role="status"></p>
+      <button id="handler-approval-refresh" type="button">Refresh approvals</button>
+    </dialog>
+    <button id="open-punish-rulings" type="button" aria-haspopup="dialog" hidden>AI Punish rulings</button>
+    <dialog id="punish-rulings" class="activity-dialog terminal-dialog" aria-labelledby="punish-rulings-title">
+      <header class="record-heading"><h2 id="punish-rulings-title">AI Punish rulings</h2><form method="dialog"><button aria-label="Close AI Punish rulings">×</button></form></header>
+      <div id="punish-ruling-cards" class="terminal-panel"></div>
+      <p id="punish-ruling-feedback" role="status"></p>
+      <button id="punish-ruling-refresh" type="button">Refresh rulings</button>
+    </dialog>
     <dialog id="punishment-work" class="activity-dialog terminal-dialog" aria-labelledby="punishment-title">
       <header class="record-heading"><h2 id="punishment-title">Punishment assignments</h2><form method="dialog"><button aria-label="Close Punishment assignments">×</button></form></header>
       <div class="terminal-panel">
@@ -569,7 +591,7 @@ function startupFailed(error) {
   status.textContent = "Personnel terminal unavailable. " + (error?.message ?? "Reload the terminal to retry.");
   retryActivity.hidden = false;
 }
-const [{createEnrollment, renderPlayerSetup, renderScenePlays, renderPortrayedPlay, renderOffDuty, renderHandlerPlaybook, renderHandlerSceneChoices, renderHandlerPunishments, renderVoidOperations, punishmentActions, renderPilotBondSetup, renderLiveBondMail, renderEnrollmentChoices, startingBondStatus}, {foundationUI, playName, decisionName, focusDecision, renderRecordMetadata}, {tacticalUI}, {communicationsUI}, {artworkUI}, {mailSpool}, {renderMissions, missionStatus}] = await Promise.all([
+const [{createEnrollment, renderPlayerSetup, renderScenePlays, renderPortrayedPlay, renderOffDuty, renderHandlerPlaybook, renderHandlerHandoffs, renderHandlerSceneChoices, renderHandlerPunishments, renderPunishRulings, renderVoidOperations, punishmentActions, renderPilotBondSetup, renderLiveBondMail, renderEnrollmentChoices, startingBondStatus}, {foundationUI, playName, decisionName, focusDecision, renderRecordMetadata}, {tacticalUI}, {communicationsUI}, {artworkUI}, {mailSpool}, {renderMissions, missionStatus}] = await Promise.all([
   import("/player-setup.js"),
   import("/foundation-ui.js"),
   import("/battlefield-ui.js"),
@@ -807,6 +829,24 @@ function openCreationChoices(id) {
 }
 for (const link of creationLinks) link.addEventListener("click", () => openCreationChoices());
 const handlerPlaysButton = document.getElementById("open-handler-plays");
+const handlerApprovalsButton = document.getElementById("open-handler-approvals");
+const handlerApprovalsDialog = document.getElementById("handler-approvals");
+const handlerApprovalFeedback = document.getElementById("handler-approval-feedback");
+let displayedHandlerApprovals;
+function openHandlerApprovals(play) {
+  if (!handlerApprovalsDialog.open) handlerApprovalsDialog.showModal();
+  if (play) handlerApprovalsDialog.querySelector(`[data-handler-handoff="${CSS.escape(play)}"]`)?.focus();
+}
+handlerApprovalsButton.addEventListener("click", () => openHandlerApprovals());
+document.getElementById("handler-approval-refresh").addEventListener("click", () =>
+  refreshScene().catch(error => { handlerApprovalFeedback.textContent = error.message; }));
+const punishRulingsButton = document.getElementById("open-punish-rulings");
+const punishRulingsDialog = document.getElementById("punish-rulings");
+let displayedPunishRulings;
+punishRulingsButton.addEventListener("click", () => punishRulingsDialog.showModal());
+document.getElementById("punish-ruling-refresh").addEventListener("click", () => refreshScene().catch(error => {
+  document.getElementById("punish-ruling-feedback").textContent = error.message;
+}));
 handlerPlaysButton.addEventListener("click", () => {
   delete handlerPlaysDialog.dataset.suggestedPlay;
   delete handlerPlaysDialog.dataset.suggestedRoom;
@@ -1511,7 +1551,7 @@ function askHandler(scene, sources, opener, latestSource) {
   privateReply.type = "checkbox";
   const consent = reviewElement("label", "Request a private AI Handler reply");
   consent.className = "field";
-  const notice = reviewElement("p", "The AI Handler receives this question and selected transmission. Read the reply in your private Communications.");
+  const notice = reviewElement("p", "The AI Handler receives this request and selected transmission. Read the reply in your private Communications.");
   privateReply.setAttribute("aria-describedby", "private-handler-notice");
   notice.id = "private-handler-notice";
   consent.prepend(privateReply);
@@ -1527,7 +1567,7 @@ function askHandler(scene, sources, opener, latestSource) {
     scene.kind === "lobby" && scene.archived_at == null && scene.handler_present &&
     scene.pilot_ids?.length === 1 && source.value &&
     Number(source.value) === latestSource;
-  const canRequestPrivate = () => canUseHandler() && cue.value === "question";
+  const canRequestPrivate = () => canUseHandler() && ["question", "report"].includes(cue.value);
   const canRequestEscalation = () => canUseHandler() && cue.value === "report";
   function changeSource() {
     text.required = !source.value;
@@ -1538,6 +1578,12 @@ function askHandler(scene, sources, opener, latestSource) {
   }
   source.addEventListener("change", changeSource);
   cue.addEventListener("change", changeSource);
+  privateReply.addEventListener("change", () => {
+    if (privateReply.checked) escalation.checked = false;
+  });
+  escalation.addEventListener("change", () => {
+    if (escalation.checked) privateReply.checked = false;
+  });
   changeSource();
   const send = reviewElement("button", "Send to Handler");
   send.className = "primary";
@@ -2851,6 +2897,174 @@ async function sendRecord(step, data, key = crypto.randomUUID(), refresh = true)
   return result;
 }
 
+async function sendHandlerApproval(play, id, data) {
+  const authoring = data.action === "approve";
+  const feedback = authoring ? document.getElementById("handler-play-feedback") : handlerApprovalFeedback;
+  const url = "/api/activity/handler-" + play.replaceAll("_", "-") + "/" + encodeURIComponent(id);
+  const intent = JSON.stringify(data);
+  const key = intentKey({id, revision:data.revision ?? data.approval}, intent);
+  feedback.textContent = "Saving…";
+  try {
+    await responseData(await activityFetch(url, {
+      method:"POST", headers:{"Content-Type":"application/json","Idempotency-Key":key}, body:intent,
+    }));
+    await refreshScene();
+    feedback.textContent = authoring ? "Approved. Return control to HarpyEngine for the Pilot’s release." : "Saved.";
+  } catch (error) {
+    feedback.textContent = error.message;
+  }
+}
+
+async function sendPunishRuling(id, data) {
+  const feedback = document.getElementById(data.action === "approve" ? "handler-play-feedback" : "punish-ruling-feedback");
+  feedback.textContent = "Saving…";
+  try {
+    await responseData(await activityFetch("/api/activity/handler-punish/" + encodeURIComponent(id), {
+      method:"POST", headers:{"Content-Type":"application/json","Idempotency-Key":crypto.randomUUID()}, body:JSON.stringify(data),
+    }));
+    await refreshScene();
+    feedback.textContent = data.action === "approve" ? "Prepared. See AI Punish rulings." : "Saved.";
+  } catch (error) {
+    feedback.textContent = error.message;
+  }
+}
+
+const discoveryButton = document.getElementById("open-handler-discoveries");
+const discoveryDialog = document.getElementById("handler-discoveries");
+const discoveryFeedback = document.getElementById("handler-discovery-feedback");
+let displayedDiscoveries;
+discoveryButton.addEventListener("click", () => discoveryDialog.showModal());
+document.getElementById("handler-discovery-refresh").addEventListener("click", () =>
+  refreshScene().catch(error => { discoveryFeedback.textContent = error.message; }));
+
+function renderDiscoveries(cards) {
+  const snapshot = JSON.stringify(cards);
+  if (displayedDiscoveries === snapshot) return;
+  displayedDiscoveries = snapshot;
+  discoveryButton.hidden = !cards.length;
+  if (!cards.length && discoveryDialog.open) discoveryDialog.close();
+  const status = {
+    available:"You can tell the original AI Handler that you disobeyed this order. If the Handler records discovery, the rules create one Punishment obligation.",
+    released:"Waiting for the Handler’s discovery choice.",
+    chosen:"The Handler chose discovery. Waiting for the native receipt.",
+    filed:"The Handler recorded discovery in the native refusal receipt.",
+    waiting:"The Handler waited. The original discovery choice is still open.",
+    withdrawn:"You withdrew the disclosure before the Handler could file it.",
+    unavailable:"The Handler left the original discovery choice open.",
+    expired:"The signed disclosure expired. The original discovery choice remains open.",
+    blocked:"The original decision or permission changed. Check the native refusal receipt.",
+  };
+  document.getElementById("handler-discovery-cards").replaceChildren(...cards.map(row => {
+    const card = document.createElement("article");
+    card.className = "record-card";
+    const title = document.createElement("h3");
+    title.textContent = "Disobey Orders";
+    const explanation = document.createElement("p");
+    explanation.textContent = status[row.status];
+    card.append(title, explanation);
+    if (row.order) {
+      const order = document.createElement("blockquote");
+      order.textContent = row.order;
+      card.append(order);
+    }
+    const data = row.status === "available" ? {action:"disclose", scope:row.scope}
+      : row.disclosure ? {action:"withdraw", disclosure:row.disclosure} : null;
+    if (data) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = data.action === "disclose" ? "Tell the AI Handler I disobeyed" : "Withdraw disclosure";
+      const key = crypto.randomUUID();
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        discoveryFeedback.textContent = "Saving…";
+        try {
+          await responseData(await activityFetch("/api/activity/handler-discovery/" + encodeURIComponent(row.id), {
+            method:"POST", headers:{"Content-Type":"application/json", "Idempotency-Key":key}, body:JSON.stringify(data),
+          }));
+          await refreshScene();
+          discoveryFeedback.textContent = "Saved.";
+        } catch (error) {
+          discoveryFeedback.textContent = error.message;
+        } finally {
+          button.disabled = false;
+        }
+      });
+      card.append(button);
+    }
+    return card;
+  }));
+}
+
+const observationCards = document.getElementById("handler-observation-cards");
+let displayedObservations;
+
+function renderHandlerObservations(records) {
+  const snapshot = JSON.stringify(records);
+  if (snapshot === displayedObservations) return;
+  displayedObservations = snapshot;
+  const status = {
+    available: "You can authorize the appointed AI Handler to make its own selections from these options. Follow-up work stays with its assigned participants.",
+    released: "Waiting for the appointed Handler’s selections.",
+    chosen: "Waiting for the native Observation receipt.",
+    filed: "The Handler’s selections were filed. Assigned follow-up work remains.",
+    waiting: "The Handler waited. The original selection is still open.",
+    withdrawn: "You withdrew permission before the selections were filed.",
+    unavailable: "The original Handler selection remains open.",
+    expired: "Permission expired. The original Handler selection remains open.",
+    blocked: "The available choices or permission changed. Check the native Observation record.",
+  };
+  observationCards.replaceChildren(...records.map(row => {
+    const card = document.createElement("section");
+    card.className = "record-card";
+    const title = document.createElement("h3");
+    title.textContent = "Private AI Handler Observation selection";
+    const feedback = document.createElement("p");
+    feedback.setAttribute("role", "status");
+    feedback.textContent = status[row.status];
+    const refresh = document.createElement("button");
+    refresh.type = "button";
+    refresh.textContent = "Refresh Observation";
+    refresh.addEventListener("click", () => refreshScene().catch(error => {
+      feedback.textContent = error.message;
+    }));
+    card.append(title, feedback, refresh);
+    if (row.options) {
+      const count = document.createElement("p");
+      count.textContent = row.count === 1 ? "One Handler selection" : "Two distinct Handler selections";
+      const list = document.createElement("ul");
+      list.replaceChildren(...row.options.map(text => {
+        const item = document.createElement("li");
+        item.textContent = text;
+        return item;
+      }));
+      card.append(count, list);
+    }
+    const data = row.status === "available" ? {action:"release", scope:row.scope}
+      : row.disclosure ? {action:"withdraw", disclosure:row.disclosure} : null;
+    if (data) {
+      const button = document.createElement("button");
+      const key = crypto.randomUUID();
+      button.type = "button";
+      button.textContent = data.action === "release" ? "Authorize AI Handler selections" : "Withdraw Observation permission";
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        try {
+          await responseData(await activityFetch("/api/activity/handler-observation/" + encodeURIComponent(row.id), {
+            method:"POST", headers:{"Content-Type":"application/json", "Idempotency-Key":key}, body:JSON.stringify(data),
+          }));
+          await refreshScene();
+        } catch (error) {
+          feedback.textContent = error.message;
+        } finally {
+          button.disabled = false;
+        }
+      });
+      card.append(button);
+    }
+    return card;
+  }));
+}
+
 async function readTranscript(room) {
   const resource = encodeURIComponent(room);
   const scene = currentPlayer?.directory?.rooms.find(item => item.id === room);
@@ -2988,15 +3202,40 @@ async function refreshScene({roleChange = false, room, background = false} = {})
     return sendRecord("live-bond-decision", payload, key);
   }, id => sendRecord("live-bond-ai-response", {id}));
   renderHandlerSceneChoices(document.getElementById("handler-choices"), player.handler_choices, saveSetup);
+  renderDiscoveries(player.handler_discoveries ?? []);
+  renderHandlerObservations(player.handler_observations ?? []);
   ui.renderCancellations(document.getElementById("handler-cancellations"),player.scene_cancellations ?? []);
-  const playbook = JSON.stringify(player.handler_playbook);
+  const preparations = player.handler_play_preparations;
+  const handlerRooms = player.handler_playbook ? (player.directory?.rooms ?? [])
+    .filter(room => room.kind === "lobby" && room.handler_joined && room.archived_at == null) : [];
+  const playbook = JSON.stringify([player.handler_playbook, player.handler_punish_preparations,
+    preparations, handlerRooms.map(room => [room.id, room.name, room.pilot_ids])]);
   if (playbook !== displayedHandlerPlaybook) {
     handlerPlaysButton.hidden = !player.handler_playbook;
     if (!player.handler_playbook && handlerPlaysDialog.open) handlerPlaysDialog.close();
-    renderHandlerPlaybook(document.getElementById("handler-playbook"), player.handler_playbook, saveSetup);
+    renderHandlerPlaybook(document.getElementById("handler-playbook"), player.handler_playbook, saveSetup,
+      player.handler_punish_preparations, sendPunishRuling, {
+        preparations, sendApproval:sendHandlerApproval, rooms:handlerRooms,
+      });
     displayedHandlerPlaybook = playbook;
   }
+  const handlerApprovals = player.handler_play_approvals ?? [];
+  const approvalSnapshot = JSON.stringify(handlerApprovals);
+  if (displayedHandlerApprovals !== approvalSnapshot) {
+    handlerApprovalsButton.hidden = !handlerApprovals.length;
+    if (handlerApprovalsDialog.open && !handlerApprovals.length) handlerApprovalsDialog.close();
+    renderHandlerHandoffs(document.getElementById("handler-approval-cards"), handlerApprovals, sendHandlerApproval);
+    displayedHandlerApprovals = approvalSnapshot;
+  }
   const punishments = player.handler_punishments ?? [];
+  const rulings = player.handler_punish_rulings ?? [];
+  const rulingView = JSON.stringify(rulings);
+  if (rulingView !== displayedPunishRulings) {
+    punishRulingsButton.hidden = !rulings.length;
+    if (!rulings.length && punishRulingsDialog.open) punishRulingsDialog.close();
+    renderPunishRulings(document.getElementById("punish-ruling-cards"), rulings, sendPunishRuling);
+    displayedPunishRulings = rulingView;
+  }
   const punishmentView = JSON.stringify(punishments);
   if (punishmentView !== displayedPunishments) {
     renderHandlerPunishments(document.getElementById("punishment-cases"), punishments, saveSetup);
@@ -3166,6 +3405,11 @@ async function refreshScene({roleChange = false, room, background = false} = {})
         if (source) openBeneathWork(source);
         else ui.openPunishmentCase(card.id);
       },
+    })),
+    ...handlerApprovals.filter(row => row.actions.includes("release")).map(row => ({
+      id:`handler-approval:${row.id}`, sender:"Handler", required:true,
+      subject:moveNames[row.play] + " · Approval to review", actionLabel:"Review approval",
+      open() { openInbox(false); openHandlerApprovals(row.play); },
     })),
     ...notices.map(notice => ({
       id:`handler-notice:${notice.id}:${notice.state}`, file:"handler-notice:" + notice.id,

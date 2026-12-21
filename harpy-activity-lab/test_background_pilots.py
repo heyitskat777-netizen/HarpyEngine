@@ -42,13 +42,22 @@ TRANSCRIPT = "/api/rooms/relay/transcript"
 
 @contextmanager
 def activity_server(
-    monkeypatch, native, live, binding, *, reverse=None, battlefield=False, bound_roster=False
+    monkeypatch,
+    native,
+    live,
+    binding,
+    *,
+    reverse=None,
+    battlefield=False,
+    bound_roster=False,
+    signed_runtime=None,
 ):
     sessions = Queue()
     servers = []
     counters = []
     runtime_cls, server_cls = mission_lab.ActivityCampaign, mission_lab.ActivityHTTPServer
     runtimes = []
+    discord = None
 
     def runtime(*args, **kwargs):
         current = runtime_cls(*args, **kwargs)
@@ -85,6 +94,7 @@ def activity_server(
                 MissionService(native.store),
                 0,
                 False,
+                discord=discord,
                 scene_dice=native.dice,
                 pilot_worker_enabled=True,
                 pilot_worker_resolver=resolve,
@@ -94,6 +104,16 @@ def activity_server(
             sessions.put(error)
 
     with monkeypatch.context() as m:
+        if signed_runtime is not None:
+            from discord_session import DiscordSessions
+            from discord_test_host import CONFIG, offline_discord_request
+            from test_artwork_activity import sign_in
+
+            sdk = "discord-sdk/embedded-app.js"
+            (signed_runtime / sdk).parent.mkdir(parents=True, exist_ok=True)
+            (signed_runtime / sdk).write_bytes((mission_lab.RUNTIME / sdk).read_bytes())
+            m.setattr(mission_lab, "RUNTIME", signed_runtime)
+            discord = DiscordSessions(CONFIG, offline_discord_request)
         m.setattr(mission_lab, "OTHER", OTHER)
         m.setattr(mission_lab, "ActivityCampaign", runtime)
         m.setattr(mission_lab, "ActivityHTTPServer", listener)
@@ -107,11 +127,20 @@ def activity_server(
             if isinstance(boot, Exception):
                 raise boot
             browser = build_opener(HTTPCookieProcessor(CookieJar()))
-            with browser.open(boot["pilots"]["Other pilot"], timeout=5):
-                pass
+            tokens = {}
+            if discord is None:
+                with browser.open(boot["pilots"]["Other pilot"], timeout=5):
+                    pass
 
-            def request(path, data=None, *, key=None):
+            def request(path, data=None, *, key=None, role="other"):
                 headers = {"Origin": boot["origin"]}
+                if discord is not None:
+                    if role not in tokens:
+                        tokens[role] = sign_in(boot, role)
+                    headers = {
+                        "Origin": boot["discord_activity_origin"],
+                        "Authorization": "Bearer " + tokens[role],
+                    }
                 if data is not None:
                     headers |= {
                         "Content-Type": "application/json",

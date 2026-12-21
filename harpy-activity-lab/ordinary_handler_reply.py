@@ -9,6 +9,7 @@ from collections.abc import Callable
 from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from hashlib import sha256
+from itertools import combinations
 from threading import Thread
 from typing import Literal
 from uuid import UUID
@@ -64,6 +65,7 @@ class OrdinaryReplyPrompt:
     voice: str
     foundation_priority: str
     choices: tuple[str, ...] = ("SAY", "WAIT")
+    cue: Literal["question", "report"] = "question"
 
 
 @dataclass(frozen=True)
@@ -82,9 +84,19 @@ class SharedBriefPrompt(OpeningReplyPrompt):
     choices: tuple[str, ...] = ("BRIEF", "WAIT")
 
 
+class SharedBriefDecision(Contract):
+    choice: Literal["BRIEF", "WAIT"]
+
+
+@dataclass(frozen=True)
+class HighFlirtBriefPrompt:
+    wording: str
+
+
 @dataclass(frozen=True)
 class EscalationPrompt(OrdinaryReplyPrompt):
     choices: tuple[str, ...] = ("ESCALATE", "WAIT")
+    cue: Literal["question", "report"] = "report"
 
 
 class EscalationChoice(Contract):
@@ -95,9 +107,133 @@ class EscalationChoice(Contract):
 
 
 @dataclass(frozen=True)
+class ExpectationPrompt:
+    account: str
+    detail: str
+    stakes: str
+
+
+class ExpectationDecision(Contract):
+    choice: Literal["EXPECTATION", "WAIT"]
+
+
+@dataclass(frozen=True)
+class SupportPrompt:
+    account: str
+    name: str
+    department: str
+    description: str
+    location: str
+
+
+class SupportDecision(Contract):
+    choice: Literal["SUPPORT", "WAIT"]
+
+
+@dataclass(frozen=True)
+class MessTagPrompt:
+    account: str
+    tag: str
+
+
+class MessTagDecision(Contract):
+    choice: Literal["TAG", "WAIT"]
+
+
+@dataclass(frozen=True)
+class OffDutyLinkPrompt:
+    account: str
+
+
+class OffDutyLinkDecision(Contract):
+    choice: Literal["LINK_OFF_DUTY", "WAIT"]
+
+
+@dataclass(frozen=True)
+class PunishPrompt:
+    account: str
+    options: tuple[tuple[str, str], ...]
+
+
+class PunishDecision(Contract):
+    choice: Literal["QUALITY_TIME", "REDUCED_SOCIALIZATION", "STRICT_REGULATIONS", "WAIT"]
+
+
+@dataclass(frozen=True)
+class DiscoveryPrompt:
+    order: str
+
+
+class DiscoveryDecision(Contract):
+    choice: Literal["DISCOVER", "WAIT"]
+
+
+@dataclass(frozen=True)
+class ObservationPrompt:
+    options: tuple[str, ...]
+    count: int
+
+    def selections(self):
+        return {"+".join(values): values for values in combinations(self.options, self.count)}
+
+
+class ObservationDecision(Contract):
+    choice: str
+
+
+@dataclass(frozen=True)
+class RankedOrderPrompt:
+    instruction: str
+
+
+class RankedOrderDecision(Contract):
+    choice: Literal["ISSUE_ORDER", "WAIT"]
+
+
+@dataclass(frozen=True)
+class SensorAnswersPrompt:
+    answers: tuple[tuple[str, str], ...]
+    consequence: str
+
+
+class SensorAnswersDecision(Contract):
+    choice: Literal["ANSWER_SENSORS", "WAIT"]
+
+
+@dataclass(frozen=True)
 class HandlerChoice:
     choice: Literal["SAY", "BRIEF", "WAIT"]
     line: str = ""
+
+
+HandlerPrompt = (
+    OrdinaryReplyPrompt
+    | OpeningReplyPrompt
+    | HighFlirtBriefPrompt
+    | ExpectationPrompt
+    | SupportPrompt
+    | MessTagPrompt
+    | OffDutyLinkPrompt
+    | PunishPrompt
+    | DiscoveryPrompt
+    | ObservationPrompt
+    | RankedOrderPrompt
+    | SensorAnswersPrompt
+)
+ActivityDecision = (
+    HandlerChoice
+    | SharedBriefDecision
+    | EscalationChoice
+    | ExpectationDecision
+    | SupportDecision
+    | MessTagDecision
+    | OffDutyLinkDecision
+    | PunishDecision
+    | DiscoveryDecision
+    | ObservationDecision
+    | RankedOrderDecision
+    | SensorAnswersDecision
+)
 
 
 @dataclass(frozen=True)
@@ -105,7 +241,10 @@ class HandlerActivityEnrollment:
     binding: CampaignBinding
     actor: ActorRef
     facilitator: int
-    choose: Callable[[OrdinaryReplyPrompt | OpeningReplyPrompt], HandlerChoice | EscalationChoice]
+    choose: Callable[
+        [HandlerPrompt],
+        ActivityDecision | None,
+    ]
     provider_scope: str | None = None
 
     def __post_init__(self):
@@ -217,7 +356,7 @@ class OrdinaryHandlerReplies:
             raise WorkflowError("The current Facilitator has not enabled Handler activity.")
         return revision
 
-    def _actor(self, c):
+    def _actor(self, c, *, controller=None):
         if not self.current() or not self.store._binding_matches(c):
             raise WorkflowError("The original campaign binding is unavailable.")
         state = load_state(c, self.store.campaign_id)
@@ -230,7 +369,7 @@ class OrdinaryHandlerReplies:
             or persona is None
             or persona.owner != bot
             or self.enrollment.actor.entity != str(bot)
-            or controlled_by != bot
+            or controlled_by != (bot if controller is None else controller)
             or viewer.user_id != bot
             or viewer.ai_pilot
             or viewer.is_administrator
@@ -284,18 +423,19 @@ class OrdinaryHandlerReplies:
         bot = viewer.user_id
         payload, room, pilot = json.loads(row["payload"]), row["room"], row["owner"]
         escalation = payload.get(HANDLER_ESCALATION_CONSENT) is True
+        cue = payload["cue"]
         if (
             row["kind"] != "reply"
             or row["result"]
             or row["revision"] != 0
             or row["generation_key"] is not None
             or (not escalation and not payload.get(CONSENT_FIELD))
-            or payload["cue"] != ("report" if escalation else "question")
+            or cue not in (("report",) if escalation else ("question", "report"))
             or not payload["source"]
             or pilot == bot
         ):
             raise WorkflowError(
-                "Require an unchanged, consented question with its own transmission."
+                "Require an unchanged, consented question or report with its own transmission."
             )
         self.work.current(c, db, viewer, row, 0)
         if self.setup.records._is_introduction(db, room):
@@ -346,6 +486,7 @@ class OrdinaryHandlerReplies:
             payload["text"],
             notes.voice if notes else "",
             (notes.priority or notes.obligation) if notes else "",
+            cue=cue,
         )
         native = {}
         if escalation:
@@ -676,11 +817,32 @@ def start_handler_activity_worker(snapshot, activity_work, *, interval=1):
                     work = active.ordinary_handler
                     if work is None or active.retired or active.resetting:
                         continue
-                    claim = work.claim()
-                    executor = work
+                    try:
+                        claim = None
+                        with stop.commit():
+                            for executor in active.deferred_plays.values():
+                                claim = executor.claim()
+                                if claim is not None:
+                                    break
+                    except WorkflowError:
+                        if stop.is_set():
+                            return
+                        raise
+                    if claim is None:
+                        executor = work
+                        claim = executor.claim()
                     if claim is None:
                         executor = active.shared_handler
                         claim = executor.claim()
+                    for selection in (
+                        active.handler_discovery,
+                        active.handler_observation,
+                        active.handler_flirt_brief,
+                    ):
+                        if claim is None and selection is not None:
+                            executor = selection
+                            with stop.commit():
+                                claim = executor.claim()
                 if claim is None or stop.is_set():
                     continue
                 identity, packet = claim

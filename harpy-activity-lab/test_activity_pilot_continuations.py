@@ -10,6 +10,7 @@ import pytest
 from activity_live_sol import CAMPAIGN, ENV, LiveSolPilots
 from campaign_registry import CampaignBinding
 from m3_policy_scenario import configure_m3_fixture
+from rulebook_text import FLIRT_QUESTION_TEXT
 from test_activity_live_sol import reply
 from test_activity_pilot_worker import await_effect, enrolled, finished
 from test_background_pilots import SETUP, activity_server
@@ -19,6 +20,7 @@ from test_physical_operations import place
 from test_world import initial
 
 from girlframe.ai.observation import ObservationPolicy
+from girlframe.engine.ai_pilot_intake import ai_pilot_id
 from girlframe.engine.m2 import ChoiceAnswer
 from girlframe.engine.m3_off_duty import Period
 from girlframe.services.m2_state import load_state
@@ -28,27 +30,33 @@ from girlframe.services.scene_safety import SceneSafety
 ledger = ledger_fixture
 
 
-def pilot_fixture(ledger, monkeypatch, provider):
-    native = enrolled(ledger, observe=False)
+def pilot_fixture(ledger, monkeypatch, provider, *, ordinary_rules=False, extras=()):
+    native = enrolled(ledger, observe=False, activate_extras=extras)
     monkeypatch.setenv(
         "GIRLFRAME_RULES_REGISTRY", str(mission_lab.ENGINE / "rules" / "registry.json")
     )
-    configure_m3_fixture(native.store)
-    consent = native.store.policy.m3_approval
-    native.store.policy = native.store.policy.model_copy(
-        update={
-            "m3_approval": consent.model_copy(
-                update={"subsystems": consent.subsystems | {"plays", "playbooks", "world"}}
-            ),
-            "owner_table_outcomes": "gm_discretion",
-        }
-    )
+    if not ordinary_rules:
+        configure_m3_fixture(native.store)
+        consent = native.store.policy.m3_approval
+        native.store.policy = native.store.policy.model_copy(
+            update={
+                "m3_approval": consent.model_copy(
+                    update={"subsystems": consent.subsystems | {"plays", "playbooks", "world"}}
+                ),
+                "owner_table_outcomes": "gm_discretion",
+            }
+        )
     campaign = native.store.campaign_id
     binding = CampaignBinding(UUID(campaign).hex, "1", "2", "3", "4", CAMPAIGN, "5")
     live = LiveSolPilots.from_environment(
         {
             ENV + "CAMPAIGN": campaign,
-            ENV + "PILOTS": native.actor.entity,
+            ENV + "PILOTS": ",".join(
+                [
+                    native.actor.entity,
+                    *(str(ai_pilot_id(campaign, callsign)) for callsign in extras),
+                ]
+            ),
             ENV + "PROJECT": "proj_synthetic_activity",
             ENV + "API_KEY": "synthetic-rehearsal",
             ENV + "BACKGROUND": "1",
@@ -91,13 +99,19 @@ def pass_human_tags(native):
                 )
 
 
-def test_background_pilot_answers_only_the_original_flirt_followthrough(ledger, monkeypatch):
+def test_background_pilot_answers_only_the_original_flirt_followthrough(
+    ledger, monkeypatch, tmp_path
+):
     seen = []
 
     def provider(request, _timeout):
         envelope = json.loads(request.data)
         packet = json.loads(envelope["input"][1]["content"])["packet"]
         seen.append(packet)
+        if packet["play"] == "flirt":
+            assert packet["heard"] == FLIRT_QUESTION_TEXT["name"]
+            assert {field["key"] for field in packet["fields"]} == {"text", "options"}
+            return reply(decision={"choice": "ANSWER", "values": {"text": "Join me on the watch"}})
         assert packet["play"] == "flirt_followthrough"
         assert "Join me on the watch" in packet["heard"] and "I take the watch" in packet["heard"]
         return reply(
@@ -109,7 +123,12 @@ def test_background_pilot_answers_only_the_original_flirt_followthrough(ledger, 
 
     native, live, binding = pilot_fixture(ledger, monkeypatch, provider)
     native.dice.faces = (4, 5)
-    with activity_server(monkeypatch, native, live, binding) as (request, settle, _, runtime):
+    with activity_server(monkeypatch, native, live, binding, signed_runtime=tmp_path) as (
+        request,
+        settle,
+        _,
+        runtime,
+    ):
         authorize_fixture(
             native, runtime.pilot_background, request, SETUP + "pilot-background-settings"
         )
@@ -131,7 +150,6 @@ def test_background_pilot_answers_only_the_original_flirt_followthrough(ledger, 
         pass_human_tags(native)
         submit(ai, "tag_window", ChoiceAnswer(options=("pass",)))
         submit(OTHER, "actor_flirt", ChoiceAnswer(options=("name",)))
-        submit(ai, "target_flirt", ChoiceAnswer(text="Join me on the watch"))
         await_effect(
             lambda: not runtime.setup.view(OTHER, scene_id="relay")["active_scene"]["locked"]
         )
@@ -151,7 +169,8 @@ def test_background_pilot_answers_only_the_original_flirt_followthrough(ledger, 
         assert native.game.inspect(OTHER, action)["result"]["confirmed"] is True
         assert request(request_path, body, key="original-followthrough") == result
         settle()
-        assert len(seen) == 1 and native.dice.calls == 1
+        assert [packet["play"] for packet in seen] == ["flirt", "flirt_followthrough"]
+        assert native.dice.calls == 1
 
 
 @pytest.mark.parametrize("play", ("assault", "core"))

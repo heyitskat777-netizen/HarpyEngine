@@ -12,10 +12,10 @@ from test_facilitator_handler_sheet import ROOT, SETUP, ZERO, prepare_handler_ca
 from test_handler_pilot_view import login
 
 
-def file_handler(host, owner, query):
+def file_handler(host, owner, query, *, preset_name="Mara", starting_depths=(2, 1)):
     model = request(host, ROOT + FACILITATOR_HANDLER_READ + query, owner)
     sheet = model["sheet"]
-    preset = next(row for row in model["presets"] if row["name"] == "Mara")
+    preset = next(row for row in model["presets"] if row["name"] == preset_name)
     starting = [
         {
             "pilot": pilot["ref"],
@@ -23,7 +23,7 @@ def file_handler(host, owner, query):
             "depth": depth,
             "history": "Opened the relay together.",
         }
-        for pilot, rank, depth in zip(sheet["pilots"], ("ace", "dog"), (2, 1), strict=True)
+        for pilot, rank, depth in zip(sheet["pilots"], ("ace", "dog"), starting_depths, strict=True)
     ]
     request(
         host,

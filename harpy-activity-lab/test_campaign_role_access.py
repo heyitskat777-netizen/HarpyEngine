@@ -319,8 +319,15 @@ if ordinary_handler:
     from threading import Event
     from time import monotonic
     from ordinary_handler_reply import (
-        EscalationChoice, EscalationPrompt, HandlerActivityEnrollment, HandlerChoice,
+        DiscoveryDecision, DiscoveryPrompt, EscalationChoice, EscalationPrompt,
+        HandlerActivityEnrollment, HandlerChoice,
         OpeningReplyPrompt, OrdinaryHandlerReplies, SharedBriefPrompt,
+        ExpectationDecision, ExpectationPrompt, SupportDecision, SupportPrompt,
+        MessTagDecision, MessTagPrompt, OffDutyLinkDecision, OffDutyLinkPrompt,
+        PunishDecision, PunishPrompt,
+        ObservationDecision, ObservationPrompt,
+        RankedOrderDecision, RankedOrderPrompt, SensorAnswersDecision, SensorAnswersPrompt,
+        HighFlirtBriefPrompt, SharedBriefDecision,
     )
     from girlframe.engine.m3_handler_consequences import active_handler
     from girlframe.services.m2_state import load_state
@@ -348,7 +355,139 @@ if ordinary_handler:
 
         OrdinaryHandlerReplies._file_escalation = fail_ack
 
+    if ordinary_handler in (
+        'expectation-crash', 'support-crash', 'mess-crash', 'off-duty-crash',
+        'order-crash', 'sensors-crash',
+    ):
+        from deferred_handler_play import DeferredHandlerPlay
+
+        def fail_dispatch(*_):
+            raise OSError('Synthetic process failure after saving the choice')
+
+        DeferredHandlerPlay._dispatch = fail_dispatch
+
+    if ordinary_handler == 'discovery-crash':
+        from handler_discovery import HandlerDiscoveries
+
+        def fail_discovery(*_):
+            raise OSError('Synthetic restart before the native discovery response')
+
+        HandlerDiscoveries._dispatch = fail_discovery
+
+    if ordinary_handler == 'observation-crash':
+        from handler_observation import HandlerObservations
+
+        def fail_observation(*_):
+            raise OSError('Synthetic crash after recording the original Observation selection')
+
+        HandlerObservations._dispatch = fail_observation
+
     def choose(packet):
+        if isinstance(packet, HighFlirtBriefPrompt):
+            assert ordinary_handler.startswith('flirt-brief')
+            with (runtime / 'flirt-brief-calls').open('a', encoding='utf-8') as log:
+                print(json.dumps({'briefing': packet.wording}), file=log)
+            if ordinary_handler.endswith('-hold'):
+                deadline = monotonic() + 12
+                while not (runtime / 'ordinary-release').exists() and monotonic() < deadline:
+                    Event().wait(0.025)
+                assert (runtime / 'ordinary-release').exists()
+            action = 'WAIT' if ordinary_handler.endswith('-wait') else 'BRIEF'
+            return SharedBriefDecision(choice=action)
+        if isinstance(packet, (RankedOrderPrompt, SensorAnswersPrompt)):
+            from dataclasses import asdict
+
+            if isinstance(packet, RankedOrderPrompt):
+                play, action, contract = 'order', 'ISSUE_ORDER', RankedOrderDecision
+            else:
+                play, action, contract = 'sensors', 'ANSWER_SENSORS', SensorAnswersDecision
+            assert ordinary_handler.startswith(play)
+            with (runtime / 'basic-handler-calls').open('a', encoding='utf-8') as log:
+                print(json.dumps(asdict(packet)), file=log)
+            if ordinary_handler.endswith('-hold'):
+                deadline = monotonic() + 12
+                while not (runtime / 'ordinary-release').exists() and monotonic() < deadline:
+                    Event().wait(0.025)
+                assert (runtime / 'ordinary-release').exists()
+            return contract(choice='WAIT' if ordinary_handler.endswith('-wait') else action)
+        if isinstance(packet, ObservationPrompt):
+            assert ordinary_handler.startswith('observation')
+            choices = tuple(packet.selections())
+            with (runtime / 'observation-calls').open('a', encoding='utf-8') as log:
+                print(json.dumps({'count': packet.count, 'choices': choices}), file=log)
+            if ordinary_handler == 'observation-hold':
+                deadline = monotonic() + 12
+                while not (runtime / 'ordinary-release').exists() and monotonic() < deadline:
+                    Event().wait(0.025)
+                assert (runtime / 'ordinary-release').exists()
+            return ObservationDecision(choice={
+                'observation-duplicate': 'medical_probing+medical_probing',
+                'observation-wait': 'WAIT',
+            }.get(ordinary_handler, choices[0]))
+        if isinstance(packet, DiscoveryPrompt):
+            assert ordinary_handler.startswith('discovery')
+            with (runtime / 'discovery-calls').open('a', encoding='utf-8') as log:
+                print(json.dumps({'order': packet.order}), file=log)
+            if ordinary_handler == 'discovery-hold':
+                deadline = monotonic() + 12
+                while not (runtime / 'ordinary-release').exists() and monotonic() < deadline:
+                    Event().wait(0.025)
+                assert (runtime / 'ordinary-release').exists()
+            choice = 'WAIT' if ordinary_handler == 'discovery-wait' else 'DISCOVER'
+            return DiscoveryDecision(choice=choice)
+        if isinstance(packet, PunishPrompt):
+            from dataclasses import asdict
+
+            assert ordinary_handler.startswith('punish')
+            with (runtime / 'punish-calls').open('a', encoding='utf-8') as log:
+                print(json.dumps(asdict(packet)), file=log)
+            return PunishDecision(choice={
+                'punish-wait': 'WAIT', 'punish-moderate': 'STRICT_REGULATIONS',
+                'punish-reduced': 'REDUCED_SOCIALIZATION',
+                'punish-invalid': 'QUALITY_TIME',
+            }.get(ordinary_handler, 'QUALITY_TIME'))
+        if isinstance(packet, (MessTagPrompt, OffDutyLinkPrompt)):
+            from dataclasses import asdict
+
+            if isinstance(packet, MessTagPrompt):
+                route, typed, choice = 'mess', MessTagDecision, 'TAG'
+            else:
+                route, typed, choice = 'off-duty', OffDutyLinkDecision, 'LINK_OFF_DUTY'
+            assert ordinary_handler.startswith(route)
+            with (runtime / (route + '-calls')).open('a', encoding='utf-8') as log:
+                print(json.dumps(asdict(packet)), file=log)
+            if ordinary_handler == route + '-hold':
+                deadline = monotonic() + 12
+                while not (runtime / 'ordinary-release').exists() and monotonic() < deadline:
+                    Event().wait(0.025)
+                assert (runtime / 'ordinary-release').exists()
+            return typed(choice='WAIT' if ordinary_handler == route + '-wait' else choice)
+        if isinstance(packet, SupportPrompt):
+            from dataclasses import asdict
+
+            assert ordinary_handler.startswith('support')
+            with (runtime / 'support-calls').open('a', encoding='utf-8') as log:
+                print(json.dumps(asdict(packet)), file=log)
+            if ordinary_handler == 'support-hold':
+                deadline = monotonic() + 12
+                while not (runtime / 'ordinary-release').exists() and monotonic() < deadline:
+                    Event().wait(0.025)
+                assert (runtime / 'ordinary-release').exists()
+            return SupportDecision(
+                choice='WAIT' if ordinary_handler == 'support-wait' else 'SUPPORT'
+            )
+        if isinstance(packet, ExpectationPrompt):
+            assert ordinary_handler.startswith('expectation')
+            with (runtime / 'expectation-calls').open('a', encoding='utf-8') as log:
+                print(json.dumps([packet.account, packet.detail, packet.stakes]), file=log)
+            if ordinary_handler == 'expectation-hold':
+                deadline = monotonic() + 12
+                while not (runtime / 'ordinary-release').exists() and monotonic() < deadline:
+                    Event().wait(0.025)
+                assert (runtime / 'ordinary-release').exists()
+            return ExpectationDecision(
+                choice='WAIT' if ordinary_handler == 'expectation-wait' else 'EXPECTATION'
+            )
         if isinstance(packet, EscalationPrompt):
             assert packet.actor == actor and packet.choices == ('ESCALATE', 'WAIT')
             with (runtime / 'ordinary-reply-calls').open('a', encoding='utf-8') as log:

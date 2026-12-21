@@ -37,7 +37,7 @@ from girlframe.services.read_only_bot import GuildViewer
 
 if TYPE_CHECKING:
     from girlframe.engine.m3_off_duty import Period
-    from girlframe.engine.m3_role_punishment_state import RolePunishment
+    from girlframe.engine.m3_role_punishment_state import Instruction, RolePunishment
     from girlframe.services.m2_game import GameService
 
 
@@ -795,6 +795,35 @@ def validate_role_case(
         and not _answered_dress_order(game, c, grant)
     ):
         raise WorkflowError("Resolve the original demeaning Order before its final Punishment")
+    if case.instruction_event is not None:
+        from girlframe.services.m3_role_punishments import managed_ruling
+
+        if managed_ruling(c, game, case) is not None:
+            scene = grant.scope.scene_id
+            game.scene_unpaused(c, scene)
+            scenes = t.m2["m2_scenes"]
+            channel = c.scalar(
+                sa.select(scenes.c.channel_id).where(
+                    scenes.c.campaign_id == game.store.campaign_id,
+                    scenes.c.id == scene,
+                    scenes.c.open.is_(True),
+                )
+            )
+            if channel is None or set(game.scene(c, channel)["participants"]) != {
+                case.chooser_controller,
+                case.subject_controller,
+                case.executor_controller,
+            }:
+                raise WorkflowError("Recover the same original signed Punishment scene and cast.")
+            if c.scalar(
+                sa.select(t.events.c.id).where(
+                    t.events.c.campaign_id == game.store.campaign_id,
+                    t.events.c.command_key == f"activity.handler_punish_closed:{grant.id}",
+                    t.events.c.kind == "activity.handler_punish_closed",
+                    sa.func.json_extract(t.events.c.payload_json, "$.status") == "withdrawn",
+                )
+            ):
+                raise WorkflowError("A signed participant withdrew from this managed ruling.")
 
 
 def _answered_dress_order(game: "GameService", c: Connection, grant: HandlerPlay) -> bool:
@@ -1877,8 +1906,11 @@ class HandlerPlayService:
         effect: Effect,
         *,
         performed: bool = False,
+        managed_ruling: tuple[str, "Instruction"] | None = None,
     ) -> dict[str, Any]:
         effect = Effect.model_validate_json(effect.model_dump_json())
+        if managed_ruling is not None and (play != "punish" or effect.kind != "punish"):
+            raise WorkflowError("File a managed instruction only on its original Punishment.")
         if effect.dress_needs_performance and not performed:
             from girlframe.services.m3_dogrunner_dress import DressPerformanceService
 
@@ -2077,6 +2109,13 @@ class HandlerPlayService:
                 from girlframe.services.m3_role_punishments import synchronize
 
                 synchronize(self.game, c, None, event)
+                if managed_ruling is not None:
+                    from girlframe.services.m3_role_punishments import file_managed_instruction
+
+                    ruling, instruction = managed_ruling
+                    state = file_managed_instruction(
+                        c, self.game, viewer, key, grant, instruction, ruling
+                    )
             elif effect.kind == "damage":
                 from girlframe.services.m3_battle import synchronize_damage
 
@@ -2084,7 +2123,10 @@ class HandlerPlayService:
             actual = rules.record(state, identity)
             if actual.state == "complete":
                 finish_callback(self.game, c, actual, event, viewer, key)
-            return dict(id=identity, state=actual.state, game_revision=state.revision)
+            receipt = dict(id=identity, state=actual.state, game_revision=state.revision)
+            if managed_ruling is not None:
+                receipt["case"] = actual.followups[0]
+            return receipt
 
         try:
             return self.store._write(
@@ -2092,7 +2134,15 @@ class HandlerPlayService:
                 key,
                 "m3.handler_play_applied",
                 dict(
-                    id=identity, expected=expected, play=play, effect=effect.model_dump(mode="json")
+                    id=identity,
+                    expected=expected,
+                    play=play,
+                    effect=effect.model_dump(mode="json"),
+                    **(
+                        {"ruling": managed_ruling[0], "instruction": managed_ruling[1].model_dump()}
+                        if managed_ruling is not None
+                        else {}
+                    ),
                 ),
                 operation,
                 auto_audit=False,
