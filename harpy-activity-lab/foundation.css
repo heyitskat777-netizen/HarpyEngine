@@ -1012,3 +1012,16 @@ textarea { min-height: 72px; font: inherit; color: inherit; }
   flex-basis: 100%;
   min-width: 0;
 }
+
+/* Keep the campaign disclosure visible even when the controls are closed. */
+.campaign-reply-controls, #scene-pilot-comms-settings .ai-disclosure {
+  min-inline-size: 0;
+  max-inline-size: 68ch;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.campaign-reply-controls summary { cursor: pointer; padding-block: 6px; font-weight: bold; }
+.campaign-reply-controls summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.campaign-reply-controls p, #scene-pilot-comms-settings .ai-disclosure { margin-block: 4px 6px; }
+#scene-pilot-comms-settings .ai-disclosure { font-size: .875rem; }
+.campaign-reply-controls button { min-height: 40px; margin: 0 6px 5px 0; }

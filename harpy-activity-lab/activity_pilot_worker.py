@@ -818,6 +818,9 @@ class PilotRunner:
         if not lock or lock["state"] != "held" or has_pending_point(c, self.q.observer, row):
             return None
         root = self.game.action(c, lock["action_id"])
+        policy = getattr(self.q.observer, "reply_policy", None)
+        if policy is not None and not policy.new_play(c, row["id"], root["id"]):
+            return None
         if root["scene_id"] != row["id"]:
             return None
         data = root["data"]

@@ -299,7 +299,8 @@ def test_ordinary_dialogue_reserves_one_current_pilot_turn(ledger, monkeypatch):
         )
         with pytest.raises(HTTPError) as error:
             settings(request, "consent", room=intro)
-        assert error.value.code == 409
+        with error.value as response:
+            assert response.code == 409
 
         intended = min(actors)
         other = max(actors)
@@ -705,8 +706,9 @@ def test_mockingbird_background_uses_actual_speaker_and_hands_off_to_activity(le
             "character_revision": start["character_revision"],
             "context": "I reply about our watch.",
         }
-        with pytest.raises(HTTPError):
+        with pytest.raises(HTTPError) as invalid:
             request(SETUP + "scene-start", data | {"target": ["pilot:invented"]})
+        invalid.value.close()
         source = request(
             SETUP + "scene-start",
             data | {"target": [native.actor.token]},

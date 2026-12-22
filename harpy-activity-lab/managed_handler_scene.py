@@ -301,6 +301,13 @@ class ManagedHandlerScenes:
             raise ValueError("Choose shared Handler dialogue for the current opening.")
         with self.store.transaction() as c, self.work.write() as db:
             self._access(c, db, viewer, room)
+            if self.handler.reply_policy is not None:
+                db.execute(
+                    """INSERT INTO handler_scene_stops VALUES (?,?,?,1)
+                       ON CONFLICT(room,actor) DO UPDATE SET stopped=excluded.stopped,
+                       revision=revision+1""",
+                    (room, viewer.user_id, not data["consent"]),
+                )
             if not data["consent"]:
                 db.execute(
                     "DELETE FROM handler_opening_consents WHERE room=? AND actor=?",

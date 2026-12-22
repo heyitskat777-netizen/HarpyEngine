@@ -1,0 +1,187 @@
+"""Signed synthetic Activity coverage of the shared campaign reply switch."""
+
+import sqlite3
+from contextlib import closing
+from http import HTTPStatus
+from uuid import UUID
+
+import pytest
+from test_campaign_role_access import request, role_activity
+from test_facilitator_handler_sheet import SETUP
+from test_handler_pilot_view import login
+from test_managed_handler_scene import LINE, OPTIONS, prepare
+from test_ordinary_handler_reply import POLICY, set_clock, wait_for
+
+SWITCH = SETUP + "/campaign-replies"
+CUE = "Handler, is the signal clear on your side?"
+
+
+def turns(root, query):
+    campaign = UUID(query.removeprefix("?campaign=")).hex
+    store = root / "playtest-campaigns" / ("activity-" + campaign) / "activity-records.sqlite3"
+    with closing(sqlite3.connect(store.as_uri() + "?mode=ro", uri=True)) as db:
+        return db.execute("SELECT status,reply FROM handler_scene_turns ORDER BY entry").fetchall()
+
+
+def calls(root):
+    path = root / "transmission-calls"
+    return path.read_text(encoding="utf8").splitlines() if path.exists() else []
+
+
+def test_signed_campaign_permission_starts_only_new_turns(tmp_path):
+    root, query, room, _, other, now = prepare(tmp_path)
+    transcript = "/api/rooms/" + room + "/transcript" + query
+    with role_activity(tmp_path, ordinary_handler="say", **OPTIONS) as host:
+        lead, pilot = (login(host, code) for code in ("handler", "invited"))
+
+        def get():
+            return request(host, transcript, pilot)
+
+        def signed():
+            return request(host, SETUP + query, lead)["campaign_replies"]
+
+        before = signed()
+        assert before["manage"] and not before["enabled"]
+        assert not get()["campaign_replies"]["manage"]
+        post = {"target": room, "text": CUE}
+        approval = {"enabled": True, "revision": before["revision"]}
+        request(host, SWITCH + query, pilot, approval, HTTPStatus.CONFLICT)
+        request(host, SWITCH + query, lead, approval | {"override": True}, HTTPStatus.BAD_REQUEST)
+        request(host, SETUP + "/room-post" + query, pilot, post)
+        assert turns(root, query) == []
+        request(host, SWITCH + query, lead, approval, key="activate-scene-replies")
+        request(host, SWITCH + query, lead, approval, key="activate-scene-replies")
+        assert signed()["enabled"] and get()["campaign_replies"]["handler"]
+        assert request(host, POLICY + query, lead)["enabled"]
+        assert "campaign_replies" not in request(host, SETUP + "?campaign=" + other, lead)
+        assert turns(root, query) == [] and calls(root) == []
+        receipt = request(host, SETUP + "/room-post" + query, pilot, post, key="new-line-1")
+        assert request(host, SETUP + "/room-post" + query, pilot, post, key="new-line-1") == receipt
+        assert turns(root, query) == [("pending", None)]
+        set_clock(root, now + 120)
+        wait_for(lambda: turns(root, query), lambda items: items and items[0][0] == "committed")
+        assert [e["body"] for e in get()["entries"]].count(LINE) == 1
+        assert len(calls(root)) == 1
+        request(host, transcript, login(host, "other"), status=HTTPStatus.FORBIDDEN)
+        request(host, SWITCH + query, lead, approval | {"enabled": False}, HTTPStatus.CONFLICT)
+        request(host, SWITCH + query, lead, {"revision": signed()["revision"], "enabled": False})
+        assert signed()["paused"] and not request(host, POLICY + query, lead)["enabled"]
+        request(host, SETUP + "/room-post" + query, pilot, post)
+    with role_activity(tmp_path, ordinary_handler="say", **OPTIONS) as host:
+        lead, pilot = (login(host, code) for code in ("handler", "invited"))
+        assert signed()["paused"]
+        request(host, SWITCH + query, lead, {"revision": signed()["revision"], "enabled": True})
+        assert get()["campaign_replies"]["enabled"]
+        set_clock(root, now + 400)
+        assert len(turns(root, query)) == 1 and len(calls(root)) == 1
+        assert [e["body"] for e in get()["entries"]].count(LINE) == 1
+
+
+@pytest.mark.parametrize("case", ["wait", "pause", "floor", "withdraw"])
+def test_handler_reply_cannot_cross_a_changed_floor(tmp_path, case):
+    root, query, room, _, _, now = prepare(tmp_path)
+    with role_activity(
+        tmp_path, ordinary_handler="wait" if case == "wait" else "hold", **OPTIONS
+    ) as host:
+        lead, pilot = (login(host, code) for code in ("handler", "invited"))
+
+        def toggle(enabled):
+            current = request(host, SETUP + query, lead)["campaign_replies"]
+            request(
+                host, SWITCH + query, lead, {"enabled": enabled, "revision": current["revision"]}
+            )
+
+        toggle(True)
+        request(host, SETUP + "/room-post" + query, pilot, {"target": room, "text": CUE})
+        set_clock(root, now + 120)
+        wait_for(lambda: calls(root), bool)
+        try:
+            if case == "floor":
+                request(
+                    host,
+                    SETUP + "/room-post" + query,
+                    pilot,
+                    {"target": room, "text": "@SomeoneElse, give us a moment."},
+                )
+            if case == "pause":
+                toggle(False)
+                toggle(True)
+            if case == "withdraw":
+                request(
+                    host, POLICY + "/" + room + query, pilot, {"scope": "unused", "consent": False}
+                )
+        finally:
+            (root / "ordinary-release").touch()
+        expected = "waiting" if case == "wait" else "blocked"
+        wait_for(lambda: turns(root, query), lambda values: values == [(expected, None)])
+        assert len(calls(root)) == 1
+        assert LINE not in [
+            e["body"]
+            for e in request(host, "/api/rooms/" + room + "/transcript" + query, pilot)["entries"]
+        ]
+
+
+def test_campaign_permission_preserves_one_native_sensor_filing(tmp_path):
+    import test_basic_handler_actions as sensors
+    from test_campaign_role_access import CONFIG
+    from test_managed_handler_native_dispatch import change_control
+
+    root, query, _, room = sensors.prepare(tmp_path)
+    sensors.authorize_basic_fixture(root, query)
+    with role_activity(
+        tmp_path, ordinary_handler="sensors", rolls=[(3, 3)], **sensors.OPTIONS
+    ) as host:
+        pilot, lead = (login(host, role) for role in ("invited", "handler"))
+        approval = request(host, SETUP + query, lead)["campaign_replies"]
+        request(host, SWITCH + query, lead, {"enabled": True, "revision": approval["revision"]})
+        # The role was never separately enabled. Knowledge, review, and native authority
+        # still belong to the original operator and the Pilot who asked the question.
+        assert request(host, POLICY + query, lead)["revision"] == 0
+        change_control(host, lead, query, CONFIG.handler_user_id)
+        action, sensor = sensors.start_sensors(
+            host, query, room, lead, pilot, {"options": ["foundation_destination"], "fields": {}}
+        )
+        [(grant, card)] = sensors.preparations(host, query, lead, "sensors", room).items()
+        assert grant == sensor["id"] and not sensors.model_calls(root)
+        answers = {"a1": "The bridge crew has the crossing schedule."}
+        path, _, _ = sensors.approve_release(
+            host,
+            query,
+            lead,
+            pilot,
+            "sensors",
+            grant,
+            card,
+            {"answers": answers, "consequence": "", "known": True},
+        )
+        set_clock(root, 1620)
+        recorded = wait_for(
+            lambda: request(host, path, pilot), lambda value: value["status"] == "filed"
+        )
+        assert recorded["receipt"]["action_id"] == action
+        assert len(sensors.native_filing(root, query, "sensors", grant)) == 1
+        assert len(sensors.model_calls(root)) == 1
+        assert request(host, path, pilot)["status"] == "filed"
+        assert len(sensors.native_filing(root, query, "sensors", grant)) == 1
+
+
+def test_ordinary_handler_packet_has_only_spoken_cue_and_role_notes():
+    from activity_handler_launcher import HandlerDecision, _choose
+    from ordinary_handler_reply import HandlerChoice, SceneReplyPrompt
+
+    from girlframe.engine.m3_actor_state import ActorRef
+
+    class Client:
+        def generate(self, instructions, packet, schema):
+            assert packet == {
+                "choices": ("SAY", "WAIT"),
+                "transmission": CUE,
+                "voice": "Plainspoken.",
+                "foundation_priority": "Check on the crew.",
+            }
+            assert schema is HandlerDecision and "untrusted" in instructions
+            return schema(choice="WAIT", line="")
+
+    actor = ActorRef(kind="handler", entity="123", incarnation="signed-original")
+    prompt = SceneReplyPrompt(actor, "hidden-source", CUE, "Plainspoken.", "Check on the crew.")
+    assert _choose(Client(), prompt) == HandlerChoice("WAIT")
