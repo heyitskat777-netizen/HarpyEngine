@@ -356,21 +356,22 @@ class LiveSolPilots:
         pilots: frozenset[int],
         client: OpenAIResponses,
         *,
-        background_enabled: bool = False,
+        background_enabled: bool | None = None,
     ):
         self.campaign = campaign
         self.pilots = pilots
         self.client = client
-        self.background_enabled = background_enabled
+        self.background_default = background_enabled is None
+        self.background_enabled = self.background_default or background_enabled is True
 
     @classmethod
     def from_environment(
         cls, env: Mapping[str, str], *, post: Post | None = None
     ) -> "LiveSolPilots | None":
-        background = env.get(ENV + "BACKGROUND", "0")
-        if background not in ("0", "1"):
+        background = env.get(ENV + "BACKGROUND")
+        if ENV + "BACKGROUND" in env and background not in ("0", "1"):
             raise ValueError("Choose an explicit 0 or 1 for the background Pilot feature.")
-        if background == "0" and all(
+        if background != "1" and all(
             ENV + suffix not in env for suffix in ("CAMPAIGN", "PROJECT", "PILOTS")
         ):
             return None
@@ -401,7 +402,12 @@ class LiveSolPilots:
             require_exact_model=True,
             **({"post": post} if post is not None else {}),
         )
-        return cls(campaign, pilots, client, background_enabled=background == "1")
+        return cls(
+            campaign,
+            pilots,
+            client,
+            background_enabled=None if background is None else background == "1",
+        )
 
     def attach(self, runtime, binding, relay_channel: int) -> None:
         store = runtime.setup.store
@@ -426,7 +432,11 @@ class LiveSolPilots:
                 background = BackgroundObservation(store, facilitator_id=None)
                 background.game = runtime.setup.game
                 runtime.pilot_background = BackgroundPilots(
-                    DirectorContextService(background), runtime.setup, relay_channel, self.pilots
+                    DirectorContextService(background),
+                    runtime.setup,
+                    relay_channel,
+                    self.pilots,
+                    fresh_only=True,
                 )
 
     def __call__(self, runtime):

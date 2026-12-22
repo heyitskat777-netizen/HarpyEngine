@@ -484,6 +484,44 @@ def test_normal_launcher_files_the_signed_report_escalation(
     ]
 
 
+@pytest.mark.parametrize("shared", [False, True])
+def test_reconnecting_an_approved_handler_keeps_permission_without_sending_old_work(
+    tmp_path, monkeypatch, verified_release, shared
+):
+    if shared:
+        runtime, query, room, _, _, now = prepare_opening(tmp_path)
+    else:
+        runtime, query, _, question, _ = prepare(tmp_path)
+        room, now = question["room"], 1500
+    config = registered_config(runtime, query, monkeypatch)
+    with launch(verified_release, runtime, config) as host:
+        lead = enable_handler(host, query)
+        pilot = login(host, "invited")
+        if shared:
+            route = POLICY + "/" + room + query
+            consent(host, route, lead)
+            consent(host, route, pilot)
+            assert status(runtime, query, room) == ("pending", now + 120, None)
+        else:
+            item = request(host, ASK + query, pilot, question | {CONSENT_FIELD: True})["work"]
+            assert ledger(runtime) == ((item, "pending", None),)
+        assert not calls(runtime)
+    with launch(verified_release, runtime, config | {"responses": False}) as host:
+        request(host, POLICY + query, login(host, "handler"), status=HTTPStatus.NOT_FOUND)
+        assert not calls(runtime)
+    with launch(verified_release, runtime, config) as host:
+        policy = request(host, POLICY + query, login(host, "handler"))
+        assert policy["enabled"] and policy["revision"] == 1
+        set_clock(runtime, now + 120)
+        if shared:
+            wait_for(lambda: status(runtime, query, room), lambda row: row[0] == "blocked")
+            assert status(runtime, query, room)[2] is None
+        else:
+            wait_for(lambda: ledger(runtime), lambda rows: rows[0][1] == "blocked")
+            assert ledger(runtime) == ((item, "blocked", None),)
+        assert not calls(runtime)
+
+
 def test_normal_launcher_shared_opening_consent_and_project_change(
     tmp_path, monkeypatch, verified_release
 ):
@@ -621,6 +659,8 @@ def synthetic_binding():
         {"credential_ref": "HARPY_ACTIVITY_LIVE_SOL_API_KEY"},
         {"project": "malformed"},
         {"api_key": "do-not-use-inline-secrets"},
+        {"responses": "false"},
+        {"responses": None},
     ],
 )
 def test_config_requires_exact_binding_and_dedicated_secret(tmp_path, synthetic_binding, override):
@@ -640,6 +680,28 @@ def test_config_requires_exact_binding_and_dedicated_secret(tmp_path, synthetic_
             key=KEY,
             pilot_key=PILOT_KEY,
         )
+
+
+@pytest.mark.parametrize("preference", [{}, {"responses": True}, {"responses": False}])
+def test_enrolled_handler_reply_preference_requires_an_exact_connection(
+    tmp_path, synthetic_binding, preference
+):
+    binding, registry = synthetic_binding
+    release = tmp_path / "immutable"
+    release.mkdir()
+    path = tmp_path / "handler.json"
+    path.write_text(json.dumps(config_for(binding, "synthetic") | preference), encoding="utf-8")
+    options = dict(
+        release=release,
+        registry=registry,
+        discord=replace(CONFIG, multi_server=False),
+        pilot_key=PILOT_KEY,
+    )
+    with pytest.raises(ValueError):
+        load_handler_activity(path, key="", **options)
+    for _ in range(2):
+        enrollment = load_handler_activity(path, key=KEY, **options)
+        assert (enrollment is not None) == preference.get("responses", True)
 
 
 def test_config_does_not_read_an_enrollment_from_the_release_or_accept_duplicate_fields(tmp_path):

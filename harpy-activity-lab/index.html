@@ -1487,7 +1487,14 @@ async function openHandlerActivity(opener) {
     const toggle = reviewElement("button", policy.enabled ? "Stop AI Handler" : "Enable AI Handler");
     toggle.type = "button";
     toggle.className = "primary";
-    contents.replaceChildren(reviewElement("p", policy.enabled ? "AI Handler is enabled." : "AI Handler is off."), toggle);
+    const status = policy.enabled ? "AI Handler is enabled."
+      : policy.revision ? "AI Handler is off."
+      : "AI Handler replies are waiting for campaign approval.";
+    const guidance = !policy.enabled && policy.revision
+      ? "Check the current enrollment before enabling replies again."
+      : "Replies are on by default for an approved AI Handler.";
+    contents.replaceChildren(reviewElement("p", status), reviewElement("p",
+      guidance + " The requesting Pilot must agree to a private reply. Everyone in a shared scene must agree to a shared reply."), toggle);
     toggle.onclick = async () => {
       if (!current() || toggle.disabled) return;
       toggle.disabled = true;

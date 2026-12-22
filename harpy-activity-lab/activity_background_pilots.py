@@ -6,6 +6,7 @@ import re
 import sqlite3
 from functools import partial
 from threading import RLock
+from uuid import uuid4
 
 import sqlalchemy as sa
 from activity_live_sol import PilotComms, PilotObservation
@@ -52,11 +53,14 @@ class BackgroundObservation(PilotObservation):
 
 
 class BackgroundPilots(PilotComms):
-    def __init__(self, context, setup, relay_channel, pilots):
+    def __init__(self, context, setup, relay_channel, pilots, *, fresh_only=False):
         super().__init__(context, setup, relay_channel, pilots)
         # Serialize the ordinary room receipt and short native authorization/commit
         # across the two stores. Never hold this lock during a provider request.
         self.floor = RLock()
+        # Reconnecting a worker must never pick up an earlier session's cues.
+        # Only captures made by this binding can pass its claim and commit checks.
+        self.capture_epoch = uuid4().hex if fresh_only else None
         self.knowledge = DirectorKnowledgeService(context)
 
     def settings(self, c, viewer, row):
@@ -85,7 +89,8 @@ class BackgroundPilots(PilotComms):
                 sa.func.json_extract(t.events.c.payload_json, "$.scene") == row["id"],
             )
         )
-        return _digest((self.observer._guard(c, row, state), stop))
+        guard = (self.observer._guard(c, row, state), stop)
+        return _digest((*guard, self.capture_epoch) if self.capture_epoch else guard)
 
     def capture(self, viewer, room, text, entry):
         text = text.strip()

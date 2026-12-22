@@ -75,6 +75,8 @@ class HandlerLaunchConfig(Contract):
     facilitator_id: Snowflake
     project: str = Field(pattern=r"^proj_[A-Za-z0-9_-]{1,100}$")
     credential_ref: str
+    # A host preference, independent of campaign permission and individual consent.
+    responses: bool = True
 
 
 class HandlerDecision(Contract):
@@ -293,7 +295,7 @@ def load_handler_activity(
     discord: DiscordConfig,
     key: str,
     pilot_key: str,
-) -> HandlerActivityEnrollment:
+) -> HandlerActivityEnrollment | None:
     """Require the existing active binding and a dedicated, process-injected secret."""
     if not path.is_absolute():
         raise ValueError("Handler enrollment needs an absolute private config path.")
@@ -335,6 +337,8 @@ def load_handler_activity(
     ]
     if len(candidates) != 1:
         raise ValueError("Require one exact registered Handler campaign binding.")
+    if not config.responses:
+        return None
     client = OpenAIResponses(
         model=MODEL,
         api_key=key,

@@ -2763,6 +2763,18 @@ def serve(
                         record["handler_controller"] = self.handler_controller(
                             campaign, viewer, names
                         )
+                        if viewer.user_id == campaign_owner(campaign):
+                            # No enrollment identifiers or provider data leave this campaign.
+                            controller = record["handler_controller"]
+                            record["reply_connections"] = {
+                                "handler_ai": bool(
+                                    controller
+                                    and controller["current"]
+                                    == str(setup.store.policy.application_id)
+                                ),
+                                "pilots": campaign.pilot_background is not None,
+                                "handler": campaign.ordinary_handler is not None,
+                            }
                     if match[1] == "session-zero" and record.get("shared_campaign_setup"):
                         visible = set(record["members"]) | set(record.get("group_options", ()))
                         people = [

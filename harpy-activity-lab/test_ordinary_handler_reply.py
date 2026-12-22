@@ -112,6 +112,22 @@ def prepare(tmp_path):
     return runtime, query, neighboring, question, first["work"]
 
 
+def test_first_explicit_handler_stop_persists_without_creating_any_reply(tmp_path):
+    runtime, query, _, question, _ = prepare(tmp_path)
+    with role_activity(tmp_path, ordinary_handler="say", **OPTIONS) as host:
+        lead = login(host, "handler")
+        policy = request(host, POLICY + query, lead)
+        assert policy["revision"] == 0 and not policy["enabled"]
+        request(host, POLICY + query, lead, {"revision": 0, "enabled": False})
+    with role_activity(tmp_path, ordinary_handler="say", **OPTIONS) as host:
+        lead, pilot = (login(host, role) for role in ("handler", "invited"))
+        policy = request(host, POLICY + query, lead)
+        assert policy == {"revision": 1, "enabled": False, "facilitator": True}
+        request(host, POLICY + query, lead, {"revision": 0, "enabled": True}, HTTPStatus.CONFLICT)
+        request(host, ASK + query, pilot, question | {CONSENT_FIELD: True}, HTTPStatus.CONFLICT)
+        assert not log_calls(runtime)
+
+
 @pytest.mark.parametrize("choice", ["say", "wait"])
 def test_ordinary_handler_consent_only_reaches_its_signed_in_pilot(tmp_path, choice):
     runtime, query, neighboring, question, manual = prepare(tmp_path)

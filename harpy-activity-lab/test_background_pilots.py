@@ -236,8 +236,16 @@ def test_ordinary_dialogue_reserves_one_current_pilot_turn(ledger, monkeypatch):
         ENV + "PROJECT": "proj_synthetic_background",
         ENV + "API_KEY": "synthetic-background",
     }
-    assert not LiveSolPilots.from_environment(env, post=provider).background_enabled
-    live = LiveSolPilots.from_environment(env | {ENV + "BACKGROUND": "1"}, post=provider)
+    assert LiveSolPilots.from_environment({}) is None
+    assert LiveSolPilots.from_environment({ENV + "BACKGROUND": "0"}) is None
+    assert not LiveSolPilots.from_environment(env | {ENV + "BACKGROUND": "0"}).background_enabled
+    explicit = LiveSolPilots.from_environment(env | {ENV + "BACKGROUND": "1"}, post=provider)
+    assert explicit.background_enabled and not explicit.background_default
+    for invalid in ({ENV + "API_KEY": ""}, {ENV + "BACKGROUND": ""}):
+        with pytest.raises(ValueError):
+            LiveSolPilots.from_environment(env | invalid, post=provider)
+    live = LiveSolPilots.from_environment(env, post=provider)
+    assert live.background_default and live.background_enabled
     binding = CampaignBinding(UUID(campaign).hex, "1", "2", "3", "4", CAMPAIGN, "5")
     foreign = SimpleNamespace(
         setup=SimpleNamespace(store=native.store),
@@ -393,10 +401,16 @@ def test_ordinary_dialogue_reserves_one_current_pilot_turn(ledger, monkeypatch):
         settle()
         expected_says = before_stale + 1
         assert len(finished(native, "SAY")) == expected_says
+        post(request, "A pending cue before disconnect.")
 
     cold = native.reopened()
     try:
         with activity_server(monkeypatch, cold, live, binding) as (request, settle, _, runtime):
+            cold.idle()
+            settle()
+            assert not any(
+                packet["heard"] == "A pending cue before disconnect." for packet in calls
+            )
             post(request, "Report the weather.", "ambiguous-background")
             cold.idle()
             settle()
