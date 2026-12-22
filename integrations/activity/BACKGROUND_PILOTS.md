@@ -1,8 +1,13 @@
 # Background AI Pilots
 
-The server can make this mode available to the reviewed campaign through
-`HARPY_ACTIVITY_LIVE_SOL_BACKGROUND=1` alongside the existing exact campaign,
-Pilot roster, and Sol project configuration. The server flag defaults to off.
+Selecting an AI Pilot enables replies by default on an enrolled host. The worker
+still requires its exact campaign, roster, credential and project. An omitted
+`HARPY_ACTIVITY_LIVE_SOL_BACKGROUND` enables the reply capability for a valid
+enrollment. Set it to `0` to disable background replies or `1` to select them
+explicitly. Starting without an enrollment cannot enable a worker. Reconnected
+workers accept only newly captured posts, even when an old cue is still pending.
+A saved campaign Stop remains in force across restarts.
+
 The campaign facilitator must separately enable the mode and prepare an ordinary
 scene. Every current human participant has to consent in that scene. Anonymous,
 private, intro, unbound, and historical room traffic is outside the capture path.
@@ -89,6 +94,15 @@ Sol run requires separate approval for this synthetic acceptance.
    and facilitator separation in any subsequent launch review.
 
 ## Handler startup on Windows
+
+The private Handler launch file accepts the optional boolean field
+`responses`. Leave it unset for the default, or set it to `false` to keep the
+Handler worker disconnected. A human controller keeps their turn. A matching
+AI seat still requires the exact activated sheet, facilitator approval and
+the original request or audience permissions. Changing the controller or
+restarting the worker does not grant them. A new connection will not send an old
+unclaimed question or shared opening. Filed replies remain in their original
+audience. Use **Stop AI Handler** to revoke campaign approval.
 
 The guarded native launcher loads Handler dialogue only when
 `HARPY_ACTIVITY_HANDLER_SOL_CONFIG` points to an absolute, private enrollment

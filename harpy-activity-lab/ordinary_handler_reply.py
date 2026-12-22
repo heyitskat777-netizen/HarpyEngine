@@ -296,6 +296,15 @@ class OrdinaryHandlerReplies:
                    )"""
             )
 
+            # Keep delivered lines and signed policy across startup. An unclaimed
+            # request from a previous connection must not be sent by a new one.
+            self.previous_questions = frozenset(
+                row[0]
+                for row in db.execute(
+                    "SELECT work_id FROM ordinary_handler_replies WHERE status='pending'"
+                )
+            )
+
     def _policy(self, db):
         row = db.execute("SELECT revision, enabled, scope FROM handler_activity_policy").fetchone()
         return (row[0], bool(row[1] and row[2] == self.policy_scope)) if row else (0, False)
@@ -335,7 +344,8 @@ class OrdinaryHandlerReplies:
             revision, enabled = self._policy(db)
             if data["revision"] != revision:
                 raise WorkflowError("The Handler activity policy changed.")
-            if data["enabled"] != enabled:
+            # Persist an explicit first Stop even if approval has never been given.
+            if revision == 0 or data["enabled"] != enabled:
                 if data["enabled"]:
                     self._actor(c)
                 revision, enabled = revision + 1, data["enabled"]
@@ -605,6 +615,8 @@ class OrdinaryHandlerReplies:
                 return None
             identity = record["work_id"]
             try:
+                if identity in self.previous_questions:
+                    raise WorkflowError("The Handler connection changed before this request.")
                 _, packet, _, _ = self._current_request(c, db, record)
             except WorkflowError:
                 self._finish(db, identity, "blocked")

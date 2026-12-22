@@ -255,7 +255,8 @@ function editAIPilot(panel, generator, controllers, draft, editing, registered, 
     dossier.append(element("p", "The facilitator reviews the campaign plan before this pilot can enter play."));
   } else {
     dossier.append(controllerLabel, element("p",
-      "AI Pilots make their own Bond choices once their portrayal is filed and AI is enabled."));
+      "AI Pilots make their own Bond choices once their portrayal is filed and AI is enabled."),
+      element("p", "AI Pilots reply by default once the host connects a provider, the campaign approves replies and everyone in the scene agrees. A human controller keeps the turn."));
   }
   const {input:concept} = inputRow(dossier, "concept", "Background", draft.concept, 400);
   const voicePair = element("div");
@@ -2156,6 +2157,8 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     select.addEventListener("change", sync);
     sync();
     form.append(label, submit);
+    if (handover) form.append(element("p",
+      "With HarpyEngine in control, AI Handler replies default to on after connection and campaign approval. Choosing a player keeps the Handler under human control. Changing control preserves Stop and consent settings."));
     return form;
   }
 
@@ -2182,6 +2185,15 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       ...(info?.sheet ? [["Handler sheet", [info.sheet.playbook, handlerSheetStatus[info.sheet.status]]
         .filter(Boolean).join(" · ")]] : []),
     ]));
+    const replies = result.reply_connections;
+    if (replies && result.ai_pilots.length && !replies.pilots) {
+      details.append(element("p",
+        "AI Pilot replies are unavailable. Ask the host to check the approved roster, connection and reply setting."));
+    }
+    if (replies?.handler_ai && !replies.handler) {
+      details.append(element("p",
+        "AI Handler replies are unavailable. Check the assigned Handler, connection and reply setting before approving them."));
+    }
     const goals = element("div");
     goals.className = "worksheet-line";
     goals.append(element("h5", "Short-term goals"),

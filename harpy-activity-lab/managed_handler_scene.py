@@ -54,6 +54,14 @@ class ManagedHandlerScenes:
                    )"""
             )
 
+            # A new connection can display filed openings but cannot send the backlog.
+            self.previous_openings = frozenset(
+                row[0]
+                for row in db.execute(
+                    "SELECT room FROM handler_opening_replies WHERE status='pending'"
+                )
+            )
+
     def _scope(self, c, db, room):
         state, persona, control = self.handler._actor(c)
         epoch = self.handler._enabled(c, db)
@@ -399,6 +407,8 @@ class ManagedHandlerScenes:
                 return None
             room = row["room"]
             try:
+                if room in self.previous_openings:
+                    raise WorkflowError("The Handler connection changed before this opening.")
                 packet, _ = self._current(c, db, row)
             except WorkflowError:
                 self._finish(db, room, "blocked")
