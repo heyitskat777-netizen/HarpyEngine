@@ -153,7 +153,7 @@ async function run(fixture, phase) {
 
   const privateThread = "/api/communications/handler-" + fixture.application;
   const sharedPath = room => policy + "/" + room.id;
-  const allow = view => view.getByRole("button", {name:"Allow AI Handler reply in this scene"});
+  const allow = view => view.getByRole("button", {name:"Share the earlier opening"});
   const withdraw = view => view.getByRole("button", {name:"Withdraw AI Handler consent"});
   async function waitForRead(person, resource, available) {
     const until = Date.now() + 8000;
@@ -168,6 +168,7 @@ async function run(fixture, phase) {
 
   async function sharedConsent(view, consent) {
     const update = view.locator("#scene-handler-reply");
+    if (consent && !(await allow(view).isVisible())) await update.locator("summary").click();
     await (consent ? allow(view) : withdraw(view)).click();
     await (consent ? withdraw(view) : allow(view)).waitFor();
     return update;
@@ -470,6 +471,19 @@ async function run(fixture, phase) {
     assert.equal(await outsider.view.locator("#facilitator-handler-activity").isVisible(), false);
 
     await toggleHandler(lead.view, true);
+    // Exercise the campaign control while no private or native work is outstanding.
+    const campaignToggle = lead.view.locator("#facilitator-replies");
+    if (!await campaignToggle.isVisible()) {
+      await lead.view.getByRole("button", {name:"Facilitator", exact:true}).click();
+    }
+    assert.equal(await pilot.view.locator("#facilitator-replies").isVisible(), false);
+    await campaignToggle.focus();
+    await campaignToggle.press("Enter");
+    await lead.view.getByRole("button", {name:"Resume campaign AI replies"}).waitFor();
+    assert.equal((await (await pilot.read(policy)).json()).enabled, false);
+    await campaignToggle.click();
+    await lead.view.getByRole("button", {name:"Pause campaign AI replies"}).waitFor();
+    assert.equal((await (await pilot.read(policy)).json()).enabled, true);
     // Reopen the Pilot's view so it obtains the new campaign policy and fresh room projection.
     await pilot.page.close();
     const member = await enter("invited");

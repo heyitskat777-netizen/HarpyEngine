@@ -1605,11 +1605,14 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
 
   function renderHandlerReply(roomId, reply) {
     if (sharedHandlerChange?.roomId === roomId && sharedHandlerChange.workspace === workspace) return;
+    const previous = handlerReplyPanel.querySelector("details[open]");
+    const wasOpen = previous?.dataset.room === roomId;
+    const restoreFocus = handlerReplyPanel.contains(document.activeElement) && wasOpen;
     clearHandlerReply();
     if (!reply) return;
     const feedback = element("p", undefined, "terminal-feedback");
     feedback.setAttribute("role", "status");
-    const allow = reply.brief ? "Allow this shared Brief" : "Allow AI Handler reply in this scene";
+    const allow = reply.brief ? "Allow this shared Brief" : "Share the earlier opening";
     const control = button(reply.consent ? "Withdraw AI Handler consent" : allow, async () => {
       if (!viewingScene(roomId) || !control.isConnected || control.disabled) return;
       const change = {roomId, workspace};
@@ -1634,17 +1637,29 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
         if (current()) clearHandlerReply();
       }
     });
-    handlerReplyPanel.append(element("h3", reply.brief ? "Shared Brief" : "Shared AI Handler reply"));
-    if (!reply.line) handlerReplyPanel.append(element("p", reply.brief
+    let panel = handlerReplyPanel;
+    if (!reply.brief) {
+      // Historical openings are never sent automatically. Keep the old signed release
+      // separate from new dialogue and from the native Brief grant.
+      panel = element("details");
+      panel.dataset.room = roomId;
+      panel.open = wasOpen || !!reply.line || !!reply.consent;
+      panel.append(element("summary", "Earlier opening"));
+      handlerReplyPanel.append(panel);
+    } else {
+      panel.append(element("h3", "Shared Brief"));
+    }
+    if (!reply.line) panel.append(element("p", reply.brief
       ? "Each Pilot addressed by the opening must consent before the Handler can file it as a Brief."
-      : "Everyone in this scene must consent before the AI Handler can use the opening and reply here."));
-    handlerReplyPanel.append(control, feedback);
+      : "This earlier opening stays out of automatic replies. Sharing it separately requires all original recipients."));
+    panel.append(control, feedback);
     if (reply.line) {
       const record = element("div", undefined, "dialogue-entry");
       record.append(element("strong", reply.line.callsign), element("p", reply.line.line));
       handlerReplyPanel.append(record);
     }
     handlerReplyPanel.hidden = false;
+    if (restoreFocus) control.focus({preventScroll:true});
   }
 
   function renderTranscript(room) {
@@ -1727,9 +1742,128 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     }
   }
 
+  function directedComms(host, room, settings, campaign) {
+    // An explicitly configured comms channel can outlive its ordinary reply connection.
+    if (!settings || campaign?.paused || (campaign && !settings.configured)) return;
+    if (!settings.configured && !settings.manage) return;
+    const panel = element("details", undefined, "campaign-reply-controls");
+    panel.append(element("summary", "Directed Pilot comms"));
+    const feedback = element("span");
+    feedback.setAttribute("role","status");
+    function change(text, action, revision) {
+      const control = button(text, async () => {
+        if (control.disabled || !control.isConnected || !viewingScene(room)) return;
+        const current = workspace;
+        control.disabled = true;
+        try {
+          await send("pilot-comms-settings", {target:room,action,revision}, crypto.randomUUID(), false);
+          if (workspace === current && viewingScene(room)) await refreshTranscript(room);
+        } catch (error) {
+          if (workspace === current && viewingScene(room)) feedback.textContent = error.message;
+        } finally {
+          control.disabled = false;
+        }
+      });
+      panel.append(control);
+    }
+    panel.append(element("p", "This separate channel sends only selected in-character comms to the configured AI provider."));
+    const original = settings.original_revision ?? settings.campaign_revision;
+    if (settings.manage && !settings.running) change("Enable directed comms", "enable", original);
+    if (settings.manage && settings.running && !settings.configured) change("Open directed comms", "prepare", settings.revision);
+    if (settings.configured) change(settings.consent ? "Leave directed comms" : "Join directed comms",
+      settings.consent ? "withdraw" : "consent", settings.revision);
+    if (settings.manage && settings.running) change("Turn off directed comms", "off", original);
+    panel.append(feedback);
+    host.hidden = false;
+    host.append(panel);
+  }
+
+  function replyPanel(host, room, campaign, background) {
+    const opened = host.querySelector("details[open]")?.dataset.room === room;
+    const focused = host.contains(document.activeElement) ? document.activeElement.dataset.replyAction : null;
+    host.replaceChildren();
+    host.hidden = !campaign;
+    if (!campaign) return;
+
+    const details = element("details", undefined, "campaign-reply-controls");
+    details.dataset.room = room;
+    details.open = opened;
+    const handler = campaign.handler_here;
+    const active = !!(background?.ready || campaign.handler_here);
+    const status = campaign.paused ? "Paused by facilitator"
+      : !campaign.enabled ? "Off"
+      : active ? "On for this scene"
+      : campaign.pilot_stop || campaign.handler_stop ? "A role is off"
+      : !campaign.handler_available && !campaign.pilot_available ? "Waiting for connection"
+      : "No eligible turn here";
+    const title = element("summary", "AI replies · " + status);
+    title.dataset.replyAction = "summary";
+    details.append(title);
+    const feedback = element("span", undefined, "terminal-feedback");
+    feedback.setAttribute("role", "status");
+
+    function command(label, step, data, action) {
+      const trigger = button(label, async () => {
+        if (trigger.disabled || !trigger.isConnected || !viewingScene(room)) return;
+        const current = workspace;
+        trigger.disabled = true;
+        try {
+          await send(step, data, crypto.randomUUID(), false);
+          if (workspace !== current || !viewingScene(room)) return;
+          transcriptSnapshot = undefined;
+          await refreshTranscript(room);
+        } catch (error) {
+          if (workspace === current && viewingScene(room)) feedback.textContent = error.message;
+        } finally {
+          if (trigger.isConnected) trigger.disabled = false;
+        }
+      });
+      trigger.dataset.replyAction = action;
+      details.append(trigger);
+    }
+
+    if (campaign.enabled) {
+      const guidance = active
+        ? "A new post of up to 1,000 characters can receive one reply after two quiet minutes. "
+          + (handler ? "Start with “Handler,” to address the Handler." : "Start with a callsign to address a Pilot.")
+        : "Only connected AI characters in this scene can respond. A withdrawal or safety pause blocks new turns.";
+      details.append(element("p", guidance));
+      if (campaign.pilot_stop) details.append(element("p", "Pilot replies were turned off separately."));
+      if (campaign.handler_opt_out) details.append(element("p", "You opted out of Handler replies in this scene."));
+    } else {
+      details.append(element("p", campaign.paused
+        ? "Resuming applies to new turns. Earlier posts and decisions stay on hold."
+        : "Turn on replies once for enrolled AI Pilots and the AI Handler. Human seats stay under player control."));
+    }
+    if (campaign.manage) {
+      command(campaign.enabled ? "Pause AI replies" : campaign.paused ? "Resume AI replies" : "Enable AI replies",
+        "campaign-replies", {enabled: !campaign.enabled, revision: campaign.revision}, "switch");
+      if (campaign.pilot_stop && background && !campaign.paused) {
+        command("Resume Pilot replies", "pilot-background-settings",
+          {target:room, action:"enable", revision:background.original_revision}, "pilots");
+      }
+      if (campaign.handler_stop) details.append(element("p", "The Handler is off. Review AI Handler in Facilitator tools."));
+    }
+    if (background?.configured) {
+      command(background.consent ? "Opt out in this scene" : "Undo my opt-out", "pilot-background-settings",
+        {target:room, action:background.consent ? "withdraw" : "consent", revision:background.revision}, "membership");
+    }
+    if (Number.isInteger(campaign.handler_stop_revision) && (campaign.handler_opt_out || (!background?.configured && campaign.handler_here))) {
+      command(campaign.handler_opt_out ? "Undo my Handler opt-out" : "Opt out of Handler replies here",
+        "handler-scene-preference", {target:room, participate:campaign.handler_opt_out, revision:campaign.handler_stop_revision}, "handler");
+    }
+    details.append(feedback);
+    host.append(details);
+    if (campaign.enabled || (campaign.manage && !campaign.paused)) {
+      host.append(element("p", "With AI replies on, shared scene text may go to the configured AI provider.", "ai-disclosure"));
+    }
+    if (focused) (Array.from(details.querySelectorAll("[data-reply-action]"))
+      .find(item => item.dataset.replyAction === focused) || title).focus({preventScroll:true});
+  }
+
   async function refreshTranscript(roomId, followLatest = false) {
     const request = ++transcriptFetch;
-    const {entries, receipts = [], cast = [], director, pilot_comms, pilot_settings, pilot_background_settings, brief = [],
+    const {entries, receipts = [], cast = [], director, pilot_comms, pilot_settings, pilot_background_settings, campaign_replies, brief = [],
       reply_sources = [], shared_handler} = await readTranscript(roomId);
     if (request !== transcriptFetch || transcriptRoom !== roomId || view.folder !== "scenes") return;
     if (!document.hidden && !transcriptArchived && selectedRoom()?.joined) {
@@ -1761,7 +1895,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     }
     const handlerChoices = (player.handler_choices ?? []).filter(card => card.room === roomId);
     const reviewLinks = (player.handler_review_links ?? []).filter(link => link.room === roomId);
-    const snapshot = JSON.stringify([entries, receipts, cast, director, pilot_settings, pilot_background_settings, handlerChoices, reviewLinks, brief, reply_sources, shared_handler]);
+    const snapshot = JSON.stringify([entries, receipts, cast, director, pilot_settings, pilot_background_settings, campaign_replies, handlerChoices, reviewLinks, brief, reply_sources, shared_handler]);
     if (snapshot === transcriptSnapshot) {
       focusTranscriptReceipt(roomId);
       return;
@@ -1769,51 +1903,8 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     transcriptSnapshot = snapshot;
     const settingsPanel = document.getElementById("scene-pilot-comms-settings");
     if (settingsPanel) {
-      settingsPanel.replaceChildren();
-      settingsPanel.hidden = !pilot_settings && !pilot_background_settings;
-      for (const [type, settings, label] of [
-        ["pilot-comms-settings", pilot_settings, "AI Pilot comms"],
-        ["pilot-background-settings", pilot_background_settings, "background AI Pilots"],
-      ]) {
-        if (!settings) continue;
-        const {manage, configured, running, campaign_revision, revision, consent, ready} = settings;
-        if (type === "pilot-background-settings" && (manage || configured)) {
-          const status = !running
-            ? (campaign_revision ? "Off for this campaign" : "Waiting for campaign approval")
-            : !configured ? "Scene setup required"
-            : !ready ? "Waiting for scene consent or an eligible Pilot"
-            : "On for this scene";
-          settingsPanel.append(element("p", "Background AI Pilots · " + status));
-          settingsPanel.append(element("p",
-            "AI Pilots can reply by default once approved. Sol can receive new posts of up to 1,000 characters after at least two quiet minutes. "
-            + "Every human participant must agree first."
-          ));
-        }
-        const feedback = element("span");
-        feedback.setAttribute("role", "status");
-        function control(label, action, revision) {
-          const trigger = button(label, async () => {
-            trigger.disabled = true;
-            try {
-              await send(type, {target:roomId,action,revision}, crypto.randomUUID(), false);
-              await refreshTranscript(roomId);
-            } catch (error) {
-              feedback.textContent = error.message;
-            } finally {
-              trigger.disabled = false;
-            }
-          });
-          settingsPanel.append(trigger);
-        }
-        if (manage && !running) control("Enable " + label, "enable", campaign_revision);
-        if (manage && running && !configured) control("Prepare this scene for " + label, "prepare", revision);
-        if (configured) {
-          control(consent ? "Withdraw consent" : "Allow " + label + " in this scene",
-            consent ? "withdraw" : "consent", revision);
-        }
-        if (manage && running) control("Turn off " + label, "off", campaign_revision);
-        settingsPanel.append(feedback);
-      }
+      replyPanel(settingsPanel, roomId, campaign_replies, pilot_background_settings);
+      directedComms(settingsPanel, roomId, pilot_settings, campaign_replies);
     }
     sceneCast = cast;
     renderScenePersonnel(selectedRoom());

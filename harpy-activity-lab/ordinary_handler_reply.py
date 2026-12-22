@@ -79,6 +79,11 @@ class OpeningReplyPrompt:
 
 
 @dataclass(frozen=True)
+class SceneReplyPrompt(OpeningReplyPrompt):
+    """A single new shared transmission, without a private request or native effect."""
+
+
+@dataclass(frozen=True)
 class SharedBriefPrompt(OpeningReplyPrompt):
     revision: int = 0
     choices: tuple[str, ...] = ("BRIEF", "WAIT")
@@ -246,6 +251,7 @@ class HandlerActivityEnrollment:
         ActivityDecision | None,
     ]
     provider_scope: str | None = None
+    ready: Callable[[], bool] = lambda: True
 
     def __post_init__(self):
         if (
@@ -268,6 +274,8 @@ class HandlerActivityEnrollment:
 
 
 class OrdinaryHandlerReplies:
+    reply_policy = None
+
     def __init__(self, setup, enrollment: HandlerActivityEnrollment, current: Callable[[], bool]):
         self.setup = setup
         self.store, self.game, self.work = setup.store, setup.game, setup.scene_work
@@ -323,6 +331,8 @@ class OrdinaryHandlerReplies:
         ):
             self.game.authorize(c, viewer, game=False)
             revision, enabled = self._policy(db)
+            if self.reply_policy is not None:
+                _, enabled = self.reply_policy.handler_policy(c, db)
             return {
                 "revision": revision,
                 "enabled": enabled,
@@ -358,7 +368,12 @@ class OrdinaryHandlerReplies:
             return {"revision": revision, "enabled": enabled}
 
     def _enabled(self, c, db):
-        revision, enabled = self._policy(db)
+        # Campaign permission grants the connection only. Every native dispatch
+        # continues to require its own exact operator, actor, grant and signed release.
+        if self.reply_policy is None:
+            revision, enabled = self._policy(db)
+        else:
+            revision, enabled = self.reply_policy.handler_policy(c, db)
         facilitator = GuildViewer(
             self.enrollment.facilitator, self.store.policy.guild_id, True, False
         )
@@ -847,6 +862,7 @@ def start_handler_activity_worker(snapshot, activity_work, *, interval=1):
                         executor = active.shared_handler
                         claim = executor.claim()
                     for selection in (
+                        active.scene_replies.managed_turns if active.scene_replies else None,
                         active.handler_discovery,
                         active.handler_observation,
                         active.handler_flirt_brief,

@@ -515,7 +515,12 @@ if ordinary_handler:
                 assert (runtime / 'ordinary-release').exists()
             return HandlerChoice('BRIEF')
         assert packet.actor == actor and packet.choices == ('SAY', 'WAIT')
-        if isinstance(packet, OpeningReplyPrompt):
+        from ordinary_handler_reply import SceneReplyPrompt
+        if isinstance(packet, SceneReplyPrompt):
+            assert packet.opening == 'Handler, is the signal clear on your side?'
+            log_name, source = 'transmission-calls', packet.source
+            line = 'Foundation can take an unchecked tally. Keep your signature pending.'
+        elif isinstance(packet, OpeningReplyPrompt):
             assert packet.opening == 'The register is damp. Its tally is still unchecked.'
             log_name, source = 'opening-calls', packet.source
             line = 'Foundation can take an unchecked tally. Keep your signature pending.'

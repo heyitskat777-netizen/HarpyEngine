@@ -111,6 +111,85 @@ def choose(client: OpenAIResponses, menu: Menu) -> Selection:
 
 class PilotObservation(ReviewedActivityObservation):
     reviewed_scope = "live_activity_pilots"
+    reply_policy = None
+
+    def original_policy(self, c):
+        return super()._activity_policy(c)
+
+    def _activity_policy(self, c, *, reviewed=False):
+        original = self.original_policy(c)
+        if self.reply_policy is None:
+            return original
+        return self.reply_policy.pilot_policy(
+            c, original, ordinary=self.reviewed_scope == "background_activity_pilots"
+        )
+
+    def configure_activity(self, viewer, key, revision, enabled):
+        # Preserve the role-specific Stop independently of a campaign pause.
+        if self.reply_policy is None:
+            return super().configure_activity(viewer, key, revision, enabled)
+        raw = type(self)(self.store, facilitator_id=self.facilitator_id)
+        raw.game = self.game
+        return raw.configure_activity(viewer, key, revision, enabled)
+
+    def _state(self, c, scene_id):
+        state = super()._state(c, scene_id)
+        if self.reply_policy is None:
+            return state
+        own = state.policy.scope == self.reviewed_scope
+        ordinary = self.reviewed_scope == "background_activity_pilots"
+        if state.policy_revision and (not own or state.policy.mode != "shadow"):
+            return state
+        # Never convert an unconfigured room into directed comms or pre-empt a reviewed scene.
+        if not ordinary and not state.policy_revision:
+            return state
+        policy = self._activity_policy(c)
+        if not policy["enabled"]:
+            return state
+        try:
+            scene = self._scene(c, scene_id)
+        except WorkflowError:
+            return state
+        audience = tuple(sorted(scene["participants"]))
+        if ordinary and (withdrawn := self.reply_policy.withdrawn(c, scene_id)):
+            state = state.model_copy(update={"consents": state.consents | withdrawn})
+        if state.activity_epoch == policy["revision"] and state.activity_audience == audience:
+            return state
+        # This projection is read-only until the first real, authorized input or withdrawal.
+        # Previously recorded withdrawals survive pauses and membership changes.
+        return state.model_copy(
+            update={
+                "policy": self._policy_for_scene(ObservationPolicy(mode="shadow")),
+                "policy_revision": state.policy_revision + 1,
+                "consents": {key: 0 for key, value in state.consents.items() if value == 0},
+                "consent_generation": state.consent_generation + 1,
+                "generation": state.generation + 1,
+                "activity_epoch": policy["revision"],
+                "capture_floor": state.sequence,
+                "native_cursor": self._native_head(c),
+                "reviewed_sequence": state.sequence,
+                "activity_audience": audience,
+            }
+        )
+
+    def _attendance_consent(self, c, scene):
+        if self.reply_policy is None or self.reviewed_scope != "background_activity_pilots":
+            return super()._attendance_consent(c, scene)
+        return self._activity_policy(c)["enabled"]
+
+    def _guard(self, c, scene, state):
+        result = super()._guard(c, scene, state)
+        if self.reply_policy is not None and (switch := self.reply_policy.switch(c)[0]):
+            return _digest((result, switch))
+        return result
+
+    def _consented(self, c, scene, state):
+        if self.reply_policy is not None and (
+            state.activity_audience != tuple(sorted(scene["participants"]))
+            or not self.reply_policy.pilot_ready()
+        ):
+            return False
+        return super()._consented(c, scene, state)
 
     def _activity_event(self, *, reviewed=False):
         return "activity.live_pilots_policy"
@@ -183,9 +262,24 @@ class PilotComms:
             "manage": reviewer.activity_review,
             "configured": current,
             "running": policy["enabled"],
-            "campaign_revision": policy["revision"],
+            "campaign_revision": (
+                observer.original_policy(c)["revision"]
+                if observer.reviewed_scope == "live_activity_pilots"
+                else policy["revision"]
+            ),
+            **(
+                {"original_revision": observer.original_policy(c)["revision"]}
+                if observer.reply_policy is not None
+                else {}
+            ),
             "revision": state.policy_revision,
-            "consent": state.consents.get(str(viewer.user_id)) == state.policy_revision,
+            "consent": bool(current)
+            and (
+                state.consents.get(str(viewer.user_id)) != 0
+                if observer.reply_policy is not None
+                and observer.reviewed_scope == "background_activity_pilots"
+                else state.consents.get(str(viewer.user_id)) == state.policy_revision
+            ),
             "ready": bool(
                 current
                 and any(int(actor.entity) in row["participants"] for actor in self.roster(c))
@@ -205,6 +299,12 @@ class PilotComms:
             reviewer = activity_review_viewer(observer, c, viewer)
         revision = data["revision"]
         action = data["action"]
+        if (
+            action == "prepare"
+            and observer.reply_policy is not None
+            and observer.reviewed_scope == "background_activity_pilots"
+        ):
+            raise WorkflowError("Ordinary replies are managed by the campaign.")
         if action in ("enable", "prepare", "off"):
             if not reviewer.activity_review:
                 raise WorkflowError("Only the campaign facilitator can manage Pilot comms.")

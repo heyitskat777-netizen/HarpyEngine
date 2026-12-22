@@ -1,0 +1,424 @@
+"""One ordinary, public-in-room Handler turn. Private requests use their own native route."""
+
+import json
+import logging
+import re
+import sqlite3
+from contextlib import closing
+from hashlib import sha256
+from uuid import uuid4
+
+import sqlalchemy as sa
+from activity_artwork import current_handler_subject
+from ordinary_handler_reply import (
+    MAX_AGE_SECONDS,
+    QUIET_SECONDS,
+    HandlerChoice,
+    SceneReplyPrompt,
+)
+
+from girlframe.ai.conversation import RULES_IN_PROSE
+from girlframe.ai.observation import SceneObservationState
+from girlframe.database import tables as t
+from girlframe.engine.ai_pilot_intake import is_ai_pilot_id
+from girlframe.services.activity_human_floor import has_pending_point
+from girlframe.services.m2_state import load_state
+from girlframe.services.m3_handler_creation import HandlerCreationService
+from girlframe.services.m3_scene_requisitions import audience as protected_audience
+from girlframe.services.onboarding import WorkflowError
+from girlframe.services.read_only_bot import GuildViewer
+
+LOG = logging.getLogger(__name__)
+
+
+def require(condition):
+    if not condition:
+        raise WorkflowError("This line is not eligible for an automatic Handler reply.")
+
+
+class HandlerSceneTurns:
+    def __init__(self, policy):
+        self.policy = policy
+        self.handler = policy.handler
+        self.setup, self.store = self.handler.setup, self.handler.store
+        self.work = self.handler.work
+        self.connection = uuid4().hex
+        with self.work.write() as db:
+            # Keep only a reference and a fingerprint. The dialogue ledger owns the message.
+            db.execute("""CREATE TABLE IF NOT EXISTS handler_scene_turns (
+                entry INTEGER PRIMARY KEY, room TEXT NOT NULL, connection TEXT NOT NULL,
+                stamp TEXT NOT NULL, ready REAL NOT NULL, status TEXT NOT NULL,
+                reply INTEGER)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS handler_scene_rotation (
+                room TEXT PRIMARY KEY, ordinal INTEGER NOT NULL, last_entry INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS handler_scene_stops (
+                room TEXT NOT NULL, actor INTEGER NOT NULL, stopped INTEGER NOT NULL,
+                revision INTEGER NOT NULL, PRIMARY KEY(room, actor))""")
+
+    def room_post(self, viewer, key, data, *, pilot_mode):
+        return self.setup.perform(
+            viewer,
+            key,
+            "room-post",
+            data,
+            pilot_mode=pilot_mode,
+            after_dialogue=lambda entry: self.capture(viewer, data["target"], data["text"], entry),
+        )
+
+    def capture(self, viewer, room, text, entry):
+        text = text.strip()
+        if viewer.ai_pilot or len(text) > 1000 or is_ai_pilot_id(viewer.user_id):
+            return
+        try:
+            if room == "relay" or not self.setup.records.handler_access(
+                room, self.setup.handler.user_id
+            ):
+                return self._pilot(viewer, room, text, entry)
+            with self.store.transaction() as c, self.work.write() as db:
+                self.setup.game.authorize(c, viewer, game=False)
+                self.setup.records.require_member(db, viewer, room)
+                # An explicit address never falls back to a different character.
+                state = load_state(c, self.store.campaign_id)
+                persona = state.handler_persona
+                addressed = any(
+                    re.match(r"^@?" + re.escape(label) + r"(?:[,:]|\s|$)", text, re.I)
+                    for label in ("Handler", persona.draft.name if persona else "")
+                    if label
+                )
+                pilots = self.policy.pilots
+                eligible = False
+                if pilots is not None:
+                    try:
+                        scene = pilots.scene(c, viewer, room)
+                        eligible = pilots.settings(c, viewer, scene)["ready"]
+                    except WorkflowError:
+                        pass
+                direct_pilot = any(
+                    sheet.callsign
+                    and re.match(r"^@?" + re.escape(sheet.callsign) + r"(?:[,:]|\s|$)", text, re.I)
+                    for sheet in state.sheets.values()
+                )
+                if addressed or (not direct_pilot and not text.startswith("@")):
+                    try:
+                        packet, stamp, _ = self._scope(c, db, room, entry)
+                        require(packet.opening == text)
+                    except WorkflowError:
+                        if addressed or not eligible:
+                            return
+                    else:
+                        handler_turn = True
+                        if eligible and not addressed:
+                            # Each fresh, undirected line invites one actor. The native
+                            # Pilot queue retains its own fair selection and legal menu.
+                            count = sum(
+                                int(actor.entity) in scene["participants"]
+                                for actor in pilots.roster(c)
+                            )
+                            previous = db.execute(
+                                """SELECT ordinal,last_entry FROM handler_scene_rotation
+                                   WHERE room=?""",
+                                (room,),
+                            ).fetchone()
+                            if previous and previous[1] >= entry:
+                                return
+                            ordinal = previous[0] if previous else 0
+                            handler_turn = ordinal % (count + 1) == 0
+                            db.execute(
+                                "INSERT OR REPLACE INTO handler_scene_rotation VALUES (?,?,?)",
+                                (room, ordinal + 1, entry),
+                            )
+                        if handler_turn:
+                            db.execute(
+                                """INSERT OR IGNORE INTO handler_scene_turns
+                                   VALUES (?,?,?,?,?,'pending',NULL)""",
+                                (
+                                    entry,
+                                    room,
+                                    self.connection,
+                                    stamp,
+                                    self.store.clock() + QUIET_SECONDS,
+                                ),
+                            )
+                            return
+            self._pilot(viewer, room, text, entry)
+        except WorkflowError:
+            return
+        except (sa.exc.SQLAlchemyError, sqlite3.Error, ValueError):
+            # A post is an independent human receipt. Never expose its contents in a log.
+            LOG.warning("The new room post was saved without an automatic reply.")
+
+    def _pilot(self, viewer, room, text, entry):
+        if self.policy.pilots is not None:
+            self.policy.pilots.capture(viewer, room, text, entry)
+
+    def status(self, c, viewer, room):
+        if room == "relay" or viewer.ai_pilot:
+            return {}
+        with closing(sqlite3.connect(self.work.records.path)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            if not self.work.records._handler_access(db, room, self.setup.handler.user_id):
+                return {}
+            try:
+                self.work.records.require_member(db, viewer, room)
+                if self.work.records._is_introduction(db, room):
+                    return {}
+            except WorkflowError:
+                return {}
+            row = db.execute(
+                "SELECT revision,stopped FROM handler_scene_stops WHERE room=? AND actor=?",
+                (room, viewer.user_id),
+            ).fetchone()
+            info = {
+                "handler_stop_revision": row[0] if row else 0,
+                "handler_opt_out": bool(row and row[1]),
+            }
+            try:
+                state, _, _ = self.handler._actor(c)
+                self.handler._enabled(c, db)
+                self._audience(c, db, room, state)
+            except WorkflowError:
+                return info
+            return info | {"handler_here": True}
+
+    def membership(self, viewer, data):
+        if data.keys() != {"target", "participate", "revision"} or (
+            type(data["participate"]) is not bool
+            or type(data["revision"]) is not int
+            or not isinstance(data["target"], str)
+            or viewer.ai_pilot
+            or is_ai_pilot_id(viewer.user_id)
+            or viewer.user_id == self.setup.handler.user_id
+        ):
+            raise ValueError("Use the current scene reply setting.")
+        room = data["target"]
+        with self.store.transaction() as c, self.work.write() as db:
+            self.setup.game.authorize(c, viewer, game=False)
+            self.work.records.require_member(db, viewer, room)
+            self.work.records.require_open(db, room)
+            require(self.policy.current() and self.store._binding_matches(c) and room != "relay")
+            require(self.work.records._handler_access(db, room, self.setup.handler.user_id))
+            require(not self.work.records._is_introduction(db, room))
+            row = db.execute(
+                "SELECT revision,stopped FROM handler_scene_stops WHERE room=? AND actor=?",
+                (room, viewer.user_id),
+            ).fetchone()
+            rev, stopped = tuple(row) if row else (0, False)
+            if rev != data["revision"] or bool(stopped) != data["participate"]:
+                raise WorkflowError("Refresh the scene to see the current reply setting.")
+            db.execute(
+                """INSERT INTO handler_scene_stops VALUES (?,?,?,?)
+                   ON CONFLICT(room,actor) DO UPDATE SET stopped=excluded.stopped,
+                   revision=excluded.revision""",
+                (room, viewer.user_id, not data["participate"], rev + 1),
+            )
+            return {"participate": data["participate"], "revision": rev + 1}
+
+    def _audience(self, c, db, room, state):
+        work, game = self.work, self.setup.game
+        require(self.handler.enrollment.ready())
+        game.unpaused(c)
+        work.records.require_open(db, room)
+        require(not work.records._is_introduction(db, room) and work.handler_room(c, db, room))
+        channel = db.execute("SELECT channel FROM room_channels WHERE room=?", (room,)).fetchone()
+        require(channel)
+        scene = game.scene(c, channel[0], check_slot=False)
+        game.scene_unpaused(c, scene["id"])
+        lock = game.lock(c, channel[0])
+        require(not lock or lock["state"] == "released")
+        require(protected_audience(c, self.store, scene["id"]) is None)
+        if self.policy.pilots is not None:
+            observer = self.policy.pilots.observer
+            require(not has_pending_point(c, observer, observer._scene(c, scene["id"])))
+        people = {r[0] for r in db.execute("SELECT actor FROM participants WHERE room=?", (room,))}
+        bot = self.setup.handler.user_id
+        require(
+            set(scene["participants"]) == people | {bot} and bot not in people and len(people) >= 2
+        )
+        cast = {}
+        for user in sorted(people):
+            sheet = state.sheets.get(str(user))
+            require(sheet and sheet.character_id)
+            if not is_ai_pilot_id(user):
+                game.authorize(
+                    c, GuildViewer(user, self.store.policy.guild_id, True, False), game=False
+                )
+            else:
+                require(
+                    self.policy.pilots
+                    and any(
+                        int(actor.entity) == user and actor.incarnation == sheet.character_id
+                        for actor in self.policy.pilots.roster(c)
+                    )
+                )
+            cast[str(user)] = sheet.character_id
+        # Preserve refusals from before campaign defaults and changes made while a call runs.
+        table = t.director["state"]
+        raw = c.scalar(
+            sa.select(table.c.body_json).where(
+                table.c.campaign_id == self.store.campaign_id, table.c.scene_id == scene["id"]
+            )
+        )
+        observation = (
+            SceneObservationState.model_validate_json(raw) if raw else SceneObservationState()
+        )
+        require(
+            not observation.policy_revision
+            or (
+                observation.policy.mode == "shadow"
+                and observation.policy.scope == "background_activity_pilots"
+                and all(observation.consents.get(str(actor)) != 0 for actor in people)
+            )
+        )
+        excluded = self.policy.withdrawn(c, scene["id"])
+        require(not any(str(actor) in excluded for actor in people))
+        stops = [
+            tuple(row)
+            for row in db.execute(
+                """SELECT actor,stopped,revision FROM handler_scene_stops
+                   WHERE room=? ORDER BY actor""",
+                (room,),
+            )
+        ]
+        require(not any(stopped and actor in people for actor, stopped, _ in stops))
+        require(
+            not db.execute(
+                """SELECT 1 FROM handler_opening_replies WHERE room=? AND status IN
+               ('blocked','pending','claimed')""",
+                (room,),
+            ).fetchone()
+        )
+        require(
+            not db.execute(
+                """SELECT 1 FROM ordinary_handler_replies
+                   WHERE room=? AND status IN ('pending','claimed')""",
+                (room,),
+            ).fetchone()
+        )
+        return scene, people, cast, observation, stops
+
+    def _scope(self, c, db, room, entry):
+        state, persona, control = self.handler._actor(c)
+        epoch = self.handler._enabled(c, db)
+        scene, people, cast, observation, stops = self._audience(c, db, room, state)
+        latest = db.execute(
+            """SELECT rowid, actor, body, author_character, portrayal_json FROM dialogue
+               WHERE room=? ORDER BY rowid DESC LIMIT 1""",
+            (room,),
+        ).fetchone()
+        require(
+            latest
+            and latest[0] == entry
+            and latest["actor"] in people
+            and not is_ai_pilot_id(latest["actor"])
+            and latest["portrayal_json"] is None
+            and 0 < len(latest["body"]) <= 1000
+        )
+        require(cast[str(latest["actor"])] == latest["author_character"])
+        actor = self.handler.enrollment.actor
+        notes = HandlerCreationService(self.store).active_notes(c, state, actor)
+        # No history, private messages, profile fields, orders, GM notes or actor IDs in the packet.
+        packet = SceneReplyPrompt(
+            actor,
+            str(entry),
+            latest["body"],
+            notes.voice if notes else "",
+            (notes.priority or notes.obligation) if notes else "",
+        )
+        stamp = sha256(
+            json.dumps(
+                [
+                    self.connection,
+                    self.handler.policy_scope,
+                    actor.token,
+                    control,
+                    self.handler._stop_revision(c, scene["id"]),
+                    self.handler._native_floor(c, scene["id"]),
+                    epoch,
+                    persona.source_event,
+                    scene["id"],
+                    scene["revision"],
+                    cast,
+                    stops,
+                    observation.generation,
+                    observation.consent_generation,
+                    room,
+                    entry,
+                    latest["actor"],
+                    packet.opening,
+                    packet.voice,
+                    packet.foundation_priority,
+                ],
+                sort_keys=True,
+            ).encode()
+        ).hexdigest()
+        return packet, stamp, state
+
+    def _current(self, c, db, turn):
+        try:
+            require(
+                turn["connection"] == self.connection
+                and turn["ready"] <= self.store.clock() <= turn["ready"] + MAX_AGE_SECONDS
+            )
+            packet, stamp, state = self._scope(c, db, turn["room"], turn["entry"])
+            require(stamp == turn["stamp"])
+            return packet, state
+        except (WorkflowError, ValueError):
+            return None, None
+
+    def claim(self):
+        with self.store.transaction() as c, self.work.write() as db:
+            turn = db.execute(
+                """SELECT * FROM handler_scene_turns WHERE connection=? AND status='pending'
+                   AND ready<=? ORDER BY ready, entry LIMIT 1""",
+                (self.connection, self.store.clock()),
+            ).fetchone()
+            if not turn:
+                return None
+            packet, _ = self._current(c, db, turn)
+            db.execute(
+                "UPDATE handler_scene_turns SET status=? WHERE entry=?",
+                ("claimed" if packet else "blocked", turn["entry"]),
+            )
+            if packet:
+                return turn["entry"], packet
+
+    def apply(self, entry, packet, choice):
+        with self.store.transaction() as c, self.work.write() as db:
+            turn = db.execute(
+                """SELECT * FROM handler_scene_turns WHERE entry=? AND connection=?
+                   AND status='claimed'""",
+                (entry, self.connection),
+            ).fetchone()
+            if not turn:
+                return
+            current, state = self._current(c, db, turn)
+            status, posted = "blocked", None
+            if current is not None and current == packet:
+                status = "unconfirmed"
+                if isinstance(choice, HandlerChoice) and isinstance(choice.line, str):
+                    text = choice.line.strip()
+                    if choice.choice == "WAIT" and not text:
+                        status = "waiting"
+                    elif (
+                        choice.choice == "SAY"
+                        and 0 < len(text) <= 360
+                        and not RULES_IN_PROSE.search(text)
+                    ):
+                        bot = self.setup.handler.user_id
+                        posted = self.work.records._append_dialogue(
+                            db,
+                            bot,
+                            f"scene-handler:{entry}",
+                            state.handler_persona.draft.name,
+                            turn["room"],
+                            text,
+                            current_handler_subject(state, bot) or "handler",
+                            response=False,
+                            connection=c,
+                        )["entry"]
+                        status = "committed"
+            db.execute(
+                "UPDATE handler_scene_turns SET status=?,reply=? WHERE entry=?",
+                (status, posted, entry),
+            )

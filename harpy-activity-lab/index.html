@@ -260,10 +260,12 @@
         </section>
         <section id="facilitator-tools" aria-labelledby="facilitator-tools-title" hidden>
           <h3 id="facilitator-tools-title">Desk controls</h3>
+          <p id="facilitator-replies-info" class="record-caption" role="status" hidden></p>
           <div class="actions facilitator-tools">
             <button id="facilitator-plan-file" type="button" aria-haspopup="dialog">Campaign plan</button>
             <button id="facilitator-ai-review" type="button" hidden>Review Handler and Director Plays</button>
             <button id="facilitator-handler-setup" type="button" aria-haspopup="dialog" hidden>Handler character sheet</button>
+            <button id="facilitator-replies" type="button" hidden>AI replies</button>
             <button id="facilitator-handler-activity" type="button" aria-haspopup="dialog" hidden>AI Handler</button>
             <button data-scene-work type="button" aria-haspopup="dialog">Scene briefs and Handler replies</button>
             <button id="facilitator-scene-updates" type="button" aria-haspopup="dialog" hidden>Scene notifications</button>
@@ -985,6 +987,34 @@ const facilitatorPlanFile = document.getElementById("facilitator-plan-file");
 const facilitatorAIReview = document.getElementById("facilitator-ai-review");
 const facilitatorSceneUpdates = document.getElementById("facilitator-scene-updates");
 const facilitatorHandlerSetup = document.getElementById("facilitator-handler-setup");
+const facilitatorReplies = document.getElementById("facilitator-replies");
+const facilitatorReplyInfo = document.getElementById("facilitator-replies-info");
+function displayReplies(settings) {
+  facilitatorReplies.hidden = facilitatorReplyInfo.hidden = !settings?.manage;
+  if (!settings?.manage) {
+    facilitatorReplyInfo.textContent = "";
+    return;
+  }
+  facilitatorReplies.textContent = settings.enabled ? "Pause campaign AI replies"
+    : settings.paused ? "Resume campaign AI replies" : "Enable campaign AI replies";
+  facilitatorReplyInfo.textContent = (settings.enabled ? "AI replies are on. "
+    : settings.paused ? "AI replies are paused. " : "AI replies are off. ")
+    + "Enrolled AI Pilots and the AI Handler can receive new shared scene text through the configured AI provider. "
+    + "Pausing keeps earlier work on hold. Individual stops remain in effect.";
+}
+facilitatorReplies.addEventListener("click", async () => {
+  const player = currentPlayer;
+  const settings = player?.campaign_replies;
+  if (!settings?.manage || facilitatorReplies.disabled) return;
+  facilitatorReplies.disabled = true;
+  try {
+    await sendRecord("campaign-replies", {enabled:!settings.enabled, revision:settings.revision});
+  } catch (error) {
+    if (player.workspace === currentPlayer?.workspace) facilitatorReplyInfo.textContent = error.message;
+  } finally {
+    facilitatorReplies.disabled = false;
+  }
+});
 const facilitatorHandlerActivity = document.getElementById("facilitator-handler-activity");
 facilitatorHandlerActivity.addEventListener("click", () => openHandlerActivity(facilitatorHandlerActivity));
 const handlerEnrollmentTrigger = document.getElementById("handler-enrollment-trigger");
@@ -1494,7 +1524,11 @@ async function openHandlerActivity(opener) {
       ? "Check the current enrollment before enabling replies again."
       : "Replies are on by default for an approved AI Handler.";
     contents.replaceChildren(reviewElement("p", status), reviewElement("p",
-      guidance + " The requesting Pilot must agree to a private reply. Everyone in a shared scene must agree to a shared reply."), toggle);
+      guidance + " New shared lines may go to the configured AI provider. A private request or a native filing keeps its own audience and release."), toggle);
+    if (currentPlayer?.campaign_replies?.paused) {
+      toggle.disabled = true;
+      feedback.textContent = "Campaign replies are paused in Facilitator tools.";
+    }
     toggle.onclick = async () => {
       if (!current() || toggle.disabled) return;
       toggle.disabled = true;
@@ -3172,6 +3206,7 @@ async function refreshScene({roleChange = false, room, background = false} = {})
   identifyDrafts(player.workspace ?? player.mailbox,player.perspective);
   renderRoleControls();
   facilitatorHandlerSetup.hidden = !player.can_file_handler_sheet;
+  displayReplies(player.campaign_replies);
   facilitatorHandlerActivity.hidden = !player.handler_activity?.facilitator;
   if (!player.can_file_handler_sheet || reviewContextChanged) {
     const sheetDialog = document.getElementById("facilitator-handler-sheet");

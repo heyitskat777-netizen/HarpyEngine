@@ -383,7 +383,8 @@ def test_normal_room_http_accepts_explicit_pilot_comms(tmp_path, ledger, monkeyp
                 "/api/player-setup/room-post",
                 {"target": "relay", "pilot_comms": True, "scene_revision": 1, "text": "Blocked."},
             )
-        assert exc.value.code == HTTPStatus.CONFLICT
+        with exc.value as response:
+            assert response.code == HTTPStatus.CONFLICT
         activity(
             "/api/player-setup/pilot-comms-settings",
             {"target": "relay", "action": "consent", "revision": 1},

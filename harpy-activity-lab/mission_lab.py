@@ -800,6 +800,7 @@ class ActivityCampaign:
     reviewed_director: P2Scene | None = None
     pilot_comms: object | None = None
     pilot_background: object | None = None
+    scene_replies: object | None = None
     ordinary_handler: OrdinaryHandlerReplies | None = None
     shared_handler: ManagedHandlerScenes | None = None
     deferred_plays: dict[str, DeferredHandlerPlay] = field(default_factory=dict)
@@ -1225,6 +1226,18 @@ def serve(
                     yield campaign.pilot_comms.observer
 
             campaign.handler_flirt_brief = ManagedFlirtBriefs(campaign.ordinary_handler, observers)
+        if campaign.pilot_background is not None or campaign.ordinary_handler is not None:
+            from campaign_replies import CampaignReplies
+
+            campaign.scene_replies = CampaignReplies(
+                campaign,
+                lambda: bool(
+                    pilot_worker_enabled
+                    and pilot_worker_resolver is not None
+                    and live_sol_pilots is not None
+                    and live_sol_pilots.client.ready()
+                ),
+            )
 
     def ai_bond_work(stopped):
         while not stopped.wait(2):
@@ -3122,6 +3135,8 @@ def serve(
                             )
                             if self.handler_operator or native_handler:
                                 state = load_state(connection, setup.store.campaign_id)
+                        if campaign.scene_replies is not None:
+                            record["campaign_replies"] = campaign.scene_replies.view(account)
                         if campaign.ordinary_handler is not None:
                             record["handler_activity"] = campaign.ordinary_handler.policy(account)
                             punish_rulings = campaign.deferred_plays["punish"]
@@ -3330,6 +3345,10 @@ def serve(
                     if campaign.pilot_background is not None:
                         transcript = campaign.pilot_background.transcript(
                             viewer, match[1], transcript
+                        )
+                    if campaign.scene_replies is not None and not transcript.get("archived_at"):
+                        transcript["campaign_replies"] = campaign.scene_replies.view(
+                            viewer, match[1]
                         )
                     self.send_json(HTTPStatus.OK, transcript)
                 except SignInError as error:
@@ -4315,6 +4334,7 @@ def serve(
                         "/api/player-setup/room-post",
                         "/api/player-setup/room-end",
                         "/api/player-setup/pilot-comms-settings",
+                        "/api/player-setup/campaign-replies",
                     )
                 )
             battle = BATTLEFIELD_ROUTE.fullmatch(path) if battlefield else None
@@ -4433,6 +4453,9 @@ def serve(
                             "share-intel",
                             "room-create",
                             "room-post",
+                            "campaign-replies",
+                            "handler-scene-preference",
+                            "pilot-background-settings",
                             "room-end",
                             "scene-invite-decision",
                             "invite-redeem",
@@ -4476,6 +4499,21 @@ def serve(
                                     "fictional_channel": data["fictional_channel"],
                                 },
                             )
+                        elif step == "handler-scene-preference":
+                            policy = campaign.scene_replies
+                            if (
+                                policy is None
+                                or policy.managed_turns is None
+                                or self.handler_operator is not None
+                            ):
+                                raise WorkflowError("Use your own Pilot seat.")
+                            receipt = policy.managed_turns.membership(session[1], data)
+                        elif step == "campaign-replies":
+                            if campaign.scene_replies is None or self.handler_operator is not None:
+                                raise WorkflowError(
+                                    "Use the signed facilitator in an enrolled campaign."
+                                )
+                            receipt = campaign.scene_replies.configure(session[1], key, data)
                         elif step == "pilot-comms-settings" and campaign.pilot_comms is not None:
                             receipt = campaign.pilot_comms.configure(session[1], key, data)
                         elif step == "pilot-background-settings":
@@ -4502,6 +4540,19 @@ def serve(
                                     data["text"].strip(),
                                     data["scene_revision"],
                                 ).model_dump(mode="json")
+                        elif (
+                            step == "room-post"
+                            and campaign.scene_replies is not None
+                            and campaign.scene_replies.managed_turns is not None
+                        ):
+                            background = campaign.pilot_background
+                            with (
+                                track_post("room-post", key),
+                                background.floor if background else nullcontext(),
+                            ):
+                                receipt = campaign.scene_replies.managed_turns.room_post(
+                                    session[1], key, data, pilot_mode=pilot_mode
+                                )
                         elif step == "room-post" and campaign.pilot_background is not None:
                             with track_post("room-post", key):
                                 receipt = campaign.pilot_background.room_post(

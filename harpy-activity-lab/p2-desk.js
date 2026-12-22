@@ -2892,7 +2892,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       if (state.first_briefing?.offered) {
         intro.append(element("p", "First mission offered."));
         if (state.first_briefing.ai_on && state.first_briefing.paired_ai_ready) {
-          intro.append(element("p", "AI GM and Handler enabled. Scene consent and review still apply."));
+          intro.append(element("p", "AI GM and Handler enabled. New shared scene text may go to the configured AI provider. Rules reviews still apply."));
         }
       }
       if (state.first_briefing?.ready) renderFirstMissionBriefing(intro, state);
@@ -3416,7 +3416,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         enable.checked = true;
         const label = element("label", "Enable AI GM and Handler after the offer");
         label.prepend(enable);
-        section.append(label, element("p", "Scene consent and review still apply."));
+        section.append(label, element("p", "New shared scene text may go to the configured AI provider. Rules reviews still apply."));
       } else if (!view.paired_ai_ready) {
         section.append(element("p", "Configure both models in AI setup to enable the AI GM and Handler."));
       }
@@ -5116,7 +5116,7 @@ export function mountActivityAISetup(parent, activityFetch, openReview, showStat
         setup.append(toggle);
       }
       if (view.provider) {
-        setup.append(element("p", "Scene consent and facilitator review still apply when AI assistance is on."));
+        setup.append(element("p", "New shared scene text can go to the configured AI provider for enrolled AI seats. Facilitators can pause campaign replies. Private requests and rules reviews keep their own permissions."));
         renderModelSelection(view.model_selection);
         if (openReview) {
           const review = element("button", "Review Handler and Director Plays");

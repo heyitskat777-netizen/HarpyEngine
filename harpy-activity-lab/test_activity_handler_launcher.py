@@ -1427,3 +1427,51 @@ def test_candidate_browser_and_installed_launcher_file_the_original_shared_brief
         pilot = login(host, "invited")
         assert request(host, POLICY + "/" + room + query, pilot)["line"]["line"] == OPENING
         assert native_events(runtime, query, grant) == [receipt]
+
+
+def test_installed_campaign_reply_is_one_fresh_shared_line(tmp_path, monkeypatch, verified_release):
+    runtime, query, room, _, other, now = prepare_opening(tmp_path)
+    config = registered_config(runtime, query, monkeypatch)
+    line = "Handler, is this transmission clear?"
+    post = {"target": room, "text": line}
+    replies = SETUP + "/campaign-replies" + query
+    transcript = f"/api/rooms/{room}/transcript" + query
+    with launch(verified_release, runtime, config) as host:
+        lead = login(host, "handler")
+        pilot = login(host, "invited")
+        outsider = login(host, "other")
+        policy = request(host, SETUP + query, lead)["campaign_replies"]
+        assert not policy["enabled"]
+        request(host, replies, lead, {"enabled": True, "revision": policy["revision"]})
+        new = request(host, transcript, pilot)["campaign_replies"]
+        assert new["handler_here"] and not new["manage"]
+        pref = SETUP + "/handler-scene-preference" + query
+        block = {"target": room, "participate": False, "revision": new["handler_stop_revision"]}
+        request(host, pref, outsider, block, HTTPStatus.CONFLICT)
+        request(host, pref, pilot, block)
+        request(host, SETUP + "/room-post" + query, pilot, post)
+        assert not request(host, transcript, pilot)["campaign_replies"].get("handler_here")
+        request(host, pref, pilot, block, HTTPStatus.CONFLICT)
+        request(host, pref, pilot, block | {"revision": 1, "participate": True})
+        assert request(host, transcript, pilot)["campaign_replies"]["handler_here"]
+        for _ in range(2):
+            request(host, SETUP + "/room-post" + query, pilot, post, key="fresh-post")
+        assert not calls(runtime)
+        set_clock(runtime, now + 120)
+        visible = wait_for(
+            lambda: request(host, transcript, pilot),
+            lambda record: any(e["body"] == ANSWER for e in record["entries"]),
+        )
+        assert [e["body"] for e in visible["entries"]].count(ANSWER) == 1
+        (packet,) = calls(runtime)
+        assert set(packet) == {"choices", "transmission", "voice", "foundation_priority"}
+        assert packet["transmission"] == line and packet["choices"] == ["SAY", "WAIT"]
+        assert OPENING not in json.dumps(packet) and QUESTION not in json.dumps(packet)
+        request(host, transcript, outsider, status=HTTPStatus.FORBIDDEN)
+        request(host, POLICY + "?campaign=" + other, pilot, status=HTTPStatus.NOT_FOUND)
+    with launch(verified_release, runtime, config) as host:
+        pilot = login(host, "invited")
+        request(host, SETUP + "/room-post" + query, pilot, post, key="fresh-post")
+        entries = request(host, transcript, pilot)["entries"]
+        assert [e["body"] for e in entries].count(ANSWER) == 1
+        assert len(calls(runtime)) == 1
