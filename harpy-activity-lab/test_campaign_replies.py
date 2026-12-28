@@ -339,7 +339,7 @@ def test_native_radio_keeps_clarification_separate_from_owed_replies(tmp_path):
             set_clock(root, now + sequence * 121)
             wait_for(
                 lambda: turns(root, query),
-                lambda rows: len(rows) == sequence and rows[-1][0] == expected,
+                lambda rows, n=sequence, status=expected: len(rows) == n and rows[-1][0] == status,
             )
             view = request(host, transcript, pilot)
             assert view["entries"][-1]["body"] == (reply or spoken)
