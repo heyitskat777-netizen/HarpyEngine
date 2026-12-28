@@ -70,6 +70,7 @@ from girlframe.services.ai_mission_briefings import DraftMissionBriefingService
 from girlframe.services.campaign_difficulty import review_facilitator as activity_facilitator
 from girlframe.services.campaign_opening import CampaignOpeningService, OpeningDraft
 from girlframe.services.director_context import DirectorContextService
+from girlframe.services.director_continuation import ContinuationDecision
 from girlframe.services.director_conversation import DirectorConversationService
 from girlframe.services.director_npc_delivery import NpcDeliveryService
 from girlframe.services.director_observation import DirectorObservationService
@@ -230,6 +231,7 @@ BOT_HANDLER_WRITES = frozenset(
         "mission-briefing-queue",
         "mission-briefing-run",
         "mission-briefing-offer",
+        "mission-continuation",
     }
 )
 REVIEW_WRITES = frozenset(
@@ -939,6 +941,13 @@ class P2Scene:
             return {"items": self.timing_reviews.view(viewer, scene)}
         if route == "reports":
             return self.session.handler_reports(viewer, scene)
+        if route == "pilot-handoffs" and scene and identity is None:
+            return {
+                "reports": [
+                    report.model_dump(mode="json")
+                    for report in self.session.pilot_handoffs(viewer, scene)
+                ]
+            }
         if route == "closeout" and identity is None:
             return self.session.closeout_options(viewer, scene)
         if route == "rules" and identity is not None:
@@ -1058,6 +1067,14 @@ class P2Scene:
             return self.mission_briefing.offer(
                 viewer, key, data["briefing_draft"], tuple(map(_snowflake, data["pilots"]))
             )
+        if route == "mission-continuation" and scene:
+            pilots = data.get("pilots", [])
+            if not isinstance(pilots, list):
+                raise ValueError("Choose the Pilots receiving the mission offer.")
+            decision = ContinuationDecision.model_validate_json(
+                json.dumps(data | {"pilots": list(map(_snowflake, pilots))})
+            )
+            return self.mission_briefing.continue_from_report(viewer, self.session, scene, decision)
         if route == "gm-answer" and data.keys() == {"source", "revision"}:
             if not isinstance(data["source"], str) or type(data["revision"]) is not int:
                 raise ValueError("Choose your current GM request.")

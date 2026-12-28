@@ -7,7 +7,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy import Connection
 
-from girlframe.ai.director import KnowledgeReference
+from girlframe.ai.director import KnowledgeReference, PilotHandoff
 from girlframe.ai.director_dossiers import HandlerExperience, HandlerExperienceSelection
 from girlframe.ai.observation import Observation
 from girlframe.database import tables as t
@@ -48,7 +48,12 @@ def _public_pilot_source(
                 table.c.id == source_id,
             )
         )
-        source_id = json.loads(raw)["source"]["id"] if raw else ""
+        acquisition = json.loads(raw) if raw else None
+        # A relay already has approved recipients. Listing the speaker among
+        # them does not give the public-report picker permission to add someone.
+        if not acquisition or acquisition["basis"] in ("report", "paraphrase"):
+            return None
+        source_id = acquisition["source"]["id"]
     source = observer._latest_source(c, source_id)
     inputs = t.director["inputs"]
     if (
@@ -71,6 +76,73 @@ def _public_pilot_source(
     return source
 
 
+def _pilot_relays(
+    context: DirectorContextService,
+    c: Connection,
+    scene: dict[str, Any],
+    handler: ActorRef,
+    refs: tuple[KnowledgeReference, ...],
+) -> dict[str, tuple[str, str]]:
+    """Match a confirmed Pilot perception to a later, Handler-only relay of it."""
+    from girlframe.services.director_knowledge import DirectorKnowledgeService
+
+    # Both callers use _current in this snapshot. It verifies the original source,
+    # revision, audience and confirmation of each acquisition, including the prior.
+    knowledge = DirectorKnowledgeService(context)
+    current = {ref.id: ref for ref in refs}
+    actors = None
+    cast = None
+    relays = {}
+    for ref in refs:
+        pilot = ref.reported_by
+        if (
+            pilot is None
+            or pilot.kind != "pilot"
+            or pilot.entity == handler.entity
+            or ref.known_by != (handler.token,)
+            or ref.classification != "reported_claim"
+            or ref.origin_scene is not None
+            or not ref.source_id.startswith("knowledge-acquired:")
+            or not ref.dependencies
+        ):
+            continue
+        # A relay places the speaker-known prior first. A mere relation to another
+        # account cannot turn testimony into a report.
+        prior = current.get(ref.dependencies[0])
+        if (
+            prior is None
+            or prior.origin_scene is not None
+            or prior.known_by != (pilot.token,)
+            or not prior.source_id.startswith("knowledge-acquired:")
+        ):
+            continue
+        spoken = knowledge._record(c, scene["id"], ref.source_id, "knowledge_acquisition")
+        seen = knowledge._record(c, scene["id"], prior.source_id, "knowledge_acquisition")
+        if spoken["basis"] not in ("report", "paraphrase") or seen["basis"] != "perception":
+            continue
+        source = context.observations._latest_source(c, seen["source"]["id"])
+        line = context.observations._latest_source(c, spoken["source"]["id"])
+        if actors is None:
+            actors = {x.ref: x.controller for x in knowledge._actor_views(c, scene)}
+            if context.observations._state(c, scene["id"]).activity_epoch is not None:
+                cast = {actor.token: owner for actor, owner in actors.items()}
+        if (
+            source
+            and line
+            and source.sequence < line.sequence
+            and source.actor == line.actor == pilot
+            and source.author_id == line.author_id == pilot.entity
+            and actors.get(pilot) == int(pilot.entity)
+            and actors.get(handler) == int(handler.entity)
+            and source.cast_controllers == line.cast_controllers == cast
+            and line.fictional_channel == "comms"
+            and not source.gm_addressed
+            and not line.gm_addressed
+        ):
+            relays[ref.id] = (source.source_id, line.source_id)
+    return relays
+
+
 def file_report(
     store: OnboardingStore,
     c: Connection,
@@ -79,7 +151,7 @@ def file_report(
     reports: tuple[str, ...],
     experience: HandlerExperienceSelection | None = None,
 ) -> int:
-    """Snapshot established references and selected public reports in the close transaction."""
+    """Seal Handler knowledge and explicitly approved reports in the close transaction."""
     observer = DirectorObservationService(store, synthetic=True)
     context = DirectorContextService(observer)
     identity = scene["id"]
@@ -104,6 +176,15 @@ def file_report(
             "HANDLER_EXPERIENCE_SOURCE: select a report approved for this closeout."
         )
     table = t.director_context["shadow"]
+    relays = _pilot_relays(context, c, scene, handler, refs) if selected else {}
+    filed = [key for key in reports if key in relays]
+    used: set[str] = set()
+    for key in filed:
+        if used.intersection(relays[key]):
+            raise WorkflowError(
+                "DUPLICATE_PILOT_REPORT: choose one report per observation and spoken turn."
+            )
+        used.update(relays[key])
     exported = []
     memory = None
     for ref in refs:
@@ -115,7 +196,10 @@ def file_report(
         if not known and ref.id not in selected:
             continue
         chosen = experience is not None and ref.id == experience.reference_id
-        if chosen or not known:
+        selected_acquisition = ref.id in selected and ref.source_id.startswith(
+            "knowledge-acquired:"
+        )
+        if chosen or not known or (selected_acquisition and ref.id not in relays):
             source = _public_pilot_source(observer, c, scene, ref)
             if source is None:
                 raise WorkflowError("SCENE_REPORT_SCOPE: select an accepted public pilot report.")
@@ -155,6 +239,7 @@ def file_report(
                     "people": scene["participants"],
                     "consent": policy.consent_generation,
                     "references": exported,
+                    **({"pilot_relays": filed} if filed else {}),
                     **({"experience": memory} if memory else {}),
                 },
                 sort_keys=True,
@@ -173,10 +258,12 @@ def closeout_options(
     handler = active_handler(load_state(c, context.store.campaign_id))
     if handler is None:
         return []
+    refs = context._current(c, scene["id"])
+    relays = _pilot_relays(context, c, scene, handler, refs)
     return [
-        {"id": ref.id, "text": ref.text}
-        for ref in context._current(c, scene["id"])
-        if _public_pilot_source(observer, c, scene, ref) is not None
+        {"id": ref.id, "text": "Private Pilot report" if ref.id in relays else ref.text}
+        for ref in refs
+        if ref.id in relays or _public_pilot_source(observer, c, scene, ref) is not None
     ]
 
 
@@ -258,6 +345,29 @@ def handler_reports(
     return context._actor_references(
         tuple(x.model_copy(update={"known_by": (actor.token,)}) for x in result[-100:]), actor
     )
+
+
+def pilot_handoffs(
+    context: DirectorContextService, c: Connection, handler: ActorRef
+) -> tuple[PilotHandoff, ...]:
+    """Project only explicitly filed relays from authorized, committed scene closes."""
+    result = []
+    for _, saved, retired in _authorized_reports(context, c, handler):
+        selected = set(saved.get("pilot_relays", ())) - retired
+        for item in saved["references"]:
+            if item["id"] not in selected:
+                continue
+            ref = KnowledgeReference.model_validate_json(json.dumps(item))
+            pilot = ref.reported_by
+            if (
+                pilot is not None
+                and pilot.kind == "pilot"
+                and pilot.entity != handler.entity
+                and ref.known_by == (handler.token,)
+                and ref.classification == "reported_claim"
+            ):
+                result.append(PilotHandoff(reference=ref.id, reporter=pilot.token, topic=ref.topic))
+    return tuple(result[-100:])
 
 
 def handler_experiences(
