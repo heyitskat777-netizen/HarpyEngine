@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
-from activity_pilot_worker import PilotBinding, RoomOffer, Selection
+from activity_pilot_worker import Menu, PilotBinding, RoomOffer, Selection, select
 from alembic import command as alembic
 from alembic.config import Config
 from mission_lab import serve
@@ -331,6 +331,15 @@ def test_default_off_and_no_qualified_chooser(monkeypatch, native, enabled, conf
         enabled=enabled,
     )
     assert not stored(native)
+
+
+def test_pilot_wait_requires_an_empty_result(native):
+    menu = Menu(scope_key="synthetic-wait", stage="cue", heard="Hold here.", choices=("WAIT", "SAY"))
+    binding = PilotBinding(
+        native.context, native.scene, native.actor, lambda cue: reply(cue, "WAIT", text=" \t")
+    )
+    with pytest.raises(WorkflowError, match="PILOT_WAIT_TEXT"):
+        select(binding, menu)
 
 
 def test_soft_turn_fifo_and_restart(monkeypatch, native):

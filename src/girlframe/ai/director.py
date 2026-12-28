@@ -17,6 +17,20 @@ class KnowledgeRelation(Contract):
     reference_id: str = Field(min_length=1, max_length=100)
 
 
+ReferenceTopic = Literal[
+    "general", "objective", "scope", "status", "briefing", "tactical", "debrief", "completion"
+]
+
+
+class PilotHandoff(Contract):
+    """A filed claim for the original Handler. No speech, private evidence or mission authority."""
+
+    reference: Identity
+    reporter: Identity
+    topic: ReferenceTopic
+    classification: Literal["reported_claim"] = "reported_claim"
+
+
 class KnowledgeReference(Contract):
     id: str
     source_id: str
@@ -30,9 +44,7 @@ class KnowledgeReference(Contract):
     )
     origin_scene: str | None = Field(default=None, exclude_if=lambda x: x is None)
     origin_reference: str | None = Field(default=None, exclude_if=lambda x: x is None)
-    topic: Literal[
-        "general", "objective", "scope", "status", "briefing", "tactical", "debrief", "completion"
-    ] = "general"
+    topic: ReferenceTopic = "general"
     classification: Literal[
         "reported_claim", "committed_play", "approved_outcome", "established_world"
     ]

@@ -3,7 +3,7 @@
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
 import sqlalchemy as sa
@@ -34,6 +34,10 @@ from girlframe.services.m2_state import load_state
 from girlframe.services.m3_missions import MissionService
 from girlframe.services.onboarding import OnboardingStore, WorkflowError
 from girlframe.services.read_only_bot import GuildViewer
+
+if TYPE_CHECKING:
+    from girlframe.services.director_continuation import ContinuationDecision
+    from girlframe.services.director_session import DirectorSessionService
 
 REQUEST = "ai.mission_briefing_requested"
 RESULT = "ai.mission_briefing_result"
@@ -460,6 +464,18 @@ class DraftMissionBriefingService:
             auto_audit=False,
             authorize=lambda c: self.canon._access(c, viewer, facilitator=True),
         )
+
+    def continue_from_report(
+        self,
+        viewer: GuildViewer,
+        session: "DirectorSessionService",
+        scene: str,
+        decision: "ContinuationDecision",
+    ) -> dict[str, Any]:
+        """Use one approved private report for the Handler's next briefing decision."""
+        from girlframe.services.director_continuation import continue_from_report
+
+        return continue_from_report(self, viewer, session, scene, decision)
 
     def offer(
         self,

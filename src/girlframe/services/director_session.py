@@ -7,6 +7,7 @@ import sqlalchemy as sa
 from sqlalchemy import Connection
 
 from girlframe.ai.conversation import RULES_IN_PROSE, HandlerNeedProvider
+from girlframe.ai.director import PilotHandoff
 from girlframe.ai.director_dossiers import HandlerExperienceSelection
 from girlframe.ai.knowledge import KnowledgeProvider
 from girlframe.ai.observation import AppendSceneInput, Observation
@@ -239,6 +240,17 @@ class DirectorSessionService:
                 "reports": closeout_options(self.context, c, row),
                 **({"offers": offers} if offers else {}),
             }
+
+    def pilot_handoffs(self, viewer: GuildViewer, scene: str) -> tuple[PilotHandoff, ...]:
+        """Read unconfirmed Pilot signals without disclosing the underlying testimony."""
+        from girlframe.services.director_closeout import pilot_handoffs
+
+        with self.store.engine.connect() as c:
+            c.exec_driver_sql("BEGIN")
+            _, _, handler = self.observer._authorize_input(c, viewer, scene, "handler")
+            self.game.unpaused(c)
+            self.game.scene_unpaused(c, scene)
+            return pilot_handoffs(self.context, c, handler)
 
     def handler_reports(self, viewer: GuildViewer, scene: str) -> dict[str, Any]:
         from girlframe.services.director_closeout import handler_reports

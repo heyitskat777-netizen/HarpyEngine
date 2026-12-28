@@ -156,6 +156,8 @@ def select(binding: PilotBinding, menu: Menu) -> Selection:
     if not isinstance(answer, Selection):
         raise WorkflowError("PILOT_CHOICE: use a typed result.")
     answer = Selection.model_validate_json(answer.model_dump_json())
+    if answer.choice == "WAIT" and answer.text:
+        raise WorkflowError("PILOT_WAIT_TEXT: WAIT requires an empty line.")
     can_spend = answer.choice in HEAT_STARTS or (
         answer.choice == "ANSWER" and menu.play == REFUSE and bool(menu.heat_options)
     )
