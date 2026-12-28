@@ -28,7 +28,7 @@ from campaign_inbox import (
 from scene_notifications import REMINDER_DELAY
 from test_activity_introduction import attach_sheets, file_handler
 from test_campaign_inbox import CAMPAIGN, ROLE, SECOND, sent_message
-from test_campaign_role_access import CONFIG, request, role_activity
+from test_campaign_role_access import CONFIG, keep_legacy_setup, request, role_activity
 from test_facilitator_handler_sheet import SETUP, ZERO, prepare_handler_campaign
 from test_handler_pilot_view import login
 
@@ -309,6 +309,8 @@ def test_introduction_notice_uses_approved_audience_and_human_handler_is_eligibl
     opts = dict(bot_handler=True, session_zero_setup=True, scene_dms=True)
     with role_activity(tmp_path, **opts) as host:
         lead, pilot, outside, query = setup_campaign(host)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            keep_legacy_setup(tmp_path, monkeypatch, query.removeprefix("?campaign="))
         # A human controlling the Handler can receive dialogue intended for that role
         # even when their own pilot has not joined this scene.
         state = request(host, ZERO + query, lead)
