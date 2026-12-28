@@ -15,13 +15,20 @@ from ordinary_handler_reply import (
     HandlerChoice,
     SceneReplyPrompt,
 )
-from scene_questions import Listener, addressed_person, reply_matches
+from scene_questions import (
+    PUBLIC_CLARIFICATIONS,
+    REQUEST,
+    SECOND_PERSON,
+    Listener,
+    addressed_person,
+)
 
 from girlframe.ai.conversation import RULES_IN_PROSE
 from girlframe.ai.observation import SceneObservationState
 from girlframe.database import tables as t
 from girlframe.engine.ai_pilot_intake import is_ai_pilot_id
 from girlframe.services.activity_human_floor import has_pending_point
+from girlframe.services.activity_pilot_queue import BACKGROUND_SOURCE
 from girlframe.services.m2_state import load_state
 from girlframe.services.m3_handler_creation import HandlerCreationService
 from girlframe.services.m3_scene_requisitions import audience as protected_audience
@@ -34,6 +41,55 @@ LOG = logging.getLogger(__name__)
 def require(condition):
     if not condition:
         raise WorkflowError("This line is not eligible for an automatic Handler reply.")
+
+
+def radio_outcome(prompt, choice, state, author):
+    """Validate a new choice against the original shared cue and current cast."""
+    if not isinstance(choice, HandlerChoice) or choice.choice not in prompt.choices:
+        return "unconfirmed"
+    line = choice.line
+    if not isinstance(line, str):
+        return "unconfirmed"
+    if choice.choice == "WAIT":
+        return "waiting" if line == "" else "unconfirmed"
+    if choice.choice == "CLARIFY_PUBLIC":
+        return "clarified" if line in PUBLIC_CLARIFICATIONS else "held"
+    if not line.strip() or len(line) > 360 or RULES_IN_PROSE.search(line):
+        return "unconfirmed"
+    if line.strip().casefold() in {item.casefold() for item in PUBLIC_CLARIFICATIONS}:
+        return "held"
+    request = REQUEST.search(line)
+    recipient = addressed_person(line, state, explicit=not request)
+    if recipient not in (None, str(author)):
+        return "held"
+    if (
+        request
+        and recipient is None
+        and not (prompt.source_listener and choice.choice == "REPLY" and SECOND_PERSON.search(line))
+    ):
+        return "held"
+    return "aside" if choice.choice == "SAY" and "REPLY" in prompt.choices else "committed"
+
+
+def interjections(db, room, entry, cast, state):
+    """Only fresh, undirected lines by the same shared cast leave the cue in place."""
+    rows = db.execute(
+        """SELECT rowid,actor,body,author_character,portrayal_json FROM dialogue
+           WHERE room=? AND rowid>? ORDER BY rowid LIMIT 25""",
+        (room, entry),
+    ).fetchall()
+    require(len(rows) < 25)
+    for row in rows:
+        require(
+            row["author_character"] is not None
+            and cast.get(str(row["actor"])) == row["author_character"]
+            and not is_ai_pilot_id(row["actor"])
+            and row["portrayal_json"] is None
+            and 0 < len(row["body"]) <= 1000
+            and addressed_person(row["body"], state) is None
+            and not REQUEST.search(row["body"])
+        )
+    return tuple(BACKGROUND_SOURCE + str(row[0]) for row in rows)
 
 
 class HandlerSceneTurns:
@@ -95,7 +151,22 @@ class HandlerSceneTurns:
                     if not eligible:
                         self._scope(c, db, room, entry)
                     return Listener("held", "", "", self._scene_id(c, db, room))
-                if addressed or recipient is None:
+                return_to_pilot = False
+                if recipient is None and not REQUEST.search(text):
+                    queued = db.execute(
+                        """SELECT * FROM handler_scene_turns WHERE room=? AND entry<?
+                           AND connection=? AND status='pending' ORDER BY entry LIMIT 1""",
+                        (room, entry, self.connection),
+                    ).fetchone()
+                    if queued:
+                        pending, _ = self._current(c, db, queued, wait_for_quiet=False)
+                        if pending and "REPLY" in pending.choices:
+                            # An aside may wake an independent Pilot, but it cannot
+                            # replace the Handler's still-valid queued reply.
+                            if not eligible:
+                                return
+                            return_to_pilot = True
+                if not return_to_pilot and (addressed or recipient is None):
                     try:
                         packet, stamp, _ = self._scope(c, db, room, entry)
                         require(packet.opening == text)
@@ -310,12 +381,11 @@ class HandlerSceneTurns:
         scene, people, cast, observation, stops = self._audience(c, db, room, state)
         latest = db.execute(
             """SELECT rowid, actor, body, author_character, portrayal_json FROM dialogue
-               WHERE room=? ORDER BY rowid DESC LIMIT 1""",
-            (room,),
+               WHERE room=? AND rowid=?""",
+            (room, entry),
         ).fetchone()
         require(
             latest
-            and latest[0] == entry
             and latest["actor"] in people
             and not is_ai_pilot_id(latest["actor"])
             and latest["portrayal_json"] is None
@@ -324,6 +394,46 @@ class HandlerSceneTurns:
         require(cast[str(latest["actor"])] == latest["author_character"])
         actor = self.handler.enrollment.actor
         notes = HandlerCreationService(self.store).active_notes(c, state, actor)
+        # The exact audience is already verified above. Labels are distinct
+        # within that audience and against the campaign-wide address index.
+        listeners = tuple(
+            state.sheets[str(user)].callsign
+            for user in sorted(people)
+            if addressed_person(state.sheets[str(user)].callsign, state) == str(user)
+        )
+        source_listener = state.sheets[str(latest["actor"])].callsign
+        address = addressed_person(latest["body"], state)
+        request = REQUEST.search(latest["body"]) is not None
+        owed = address == "handler" and request
+        generation = observation.generation
+        if owed:
+            newer = interjections(db, room, entry, cast, state)
+            if newer:
+                inputs = t.director["inputs"]
+                # An ordinary Pilot capture mirrors the same shared line once. It
+                # does not change Handler authority. Other observation changes do.
+                generation -= c.scalar(
+                    sa.select(sa.func.count())
+                    .select_from(inputs)
+                    .where(
+                        inputs.c.campaign_id == self.store.campaign_id,
+                        inputs.c.scene_id == scene["id"],
+                        inputs.c.source_id.in_(newer),
+                        inputs.c.source_revision == 1,
+                        inputs.c.kind == "message",
+                    )
+                )
+        else:
+            require(
+                not db.execute(
+                    "SELECT 1 FROM dialogue WHERE room=? AND rowid>? LIMIT 1", (room, entry)
+                ).fetchone()
+            )
+        choices = ("SAY", "WAIT")
+        if owed:
+            choices += ("REPLY",)
+        elif address is None and not request and len(listeners) >= 2:
+            choices += ("CLARIFY_PUBLIC",)
         # No history, private messages, profile fields, orders, GM notes or actor IDs in the packet.
         packet = SceneReplyPrompt(
             actor,
@@ -331,6 +441,9 @@ class HandlerSceneTurns:
             latest["body"],
             notes.voice if notes else "",
             (notes.priority or notes.obligation) if notes else "",
+            choices,
+            listeners,
+            source_listener if source_listener in listeners else "",
         )
         stamp = sha256(
             json.dumps(
@@ -347,7 +460,8 @@ class HandlerSceneTurns:
                     scene["revision"],
                     cast,
                     stops,
-                    observation.generation,
+                    generation,
+                    observation.policy_revision,
                     observation.consent_generation,
                     room,
                     entry,
@@ -355,17 +469,22 @@ class HandlerSceneTurns:
                     packet.opening,
                     packet.voice,
                     packet.foundation_priority,
+                    packet.choices,
+                    packet.listeners,
+                    packet.source_listener,
                 ],
                 sort_keys=True,
             ).encode()
         ).hexdigest()
         return packet, stamp, state
 
-    def _current(self, c, db, turn):
+    def _current(self, c, db, turn, *, wait_for_quiet=True):
         try:
+            now = self.store.clock()
             require(
                 turn["connection"] == self.connection
-                and turn["ready"] <= self.store.clock() <= turn["ready"] + MAX_AGE_SECONDS
+                and now <= turn["ready"] + MAX_AGE_SECONDS
+                and (not wait_for_quiet or turn["ready"] <= now)
             )
             packet, stamp, state = self._scope(c, db, turn["room"], turn["entry"])
             require(stamp == turn["stamp"])
@@ -403,37 +522,23 @@ class HandlerSceneTurns:
             status, posted = "blocked", None
             if current is not None and current == packet:
                 status = "unconfirmed"
-                if isinstance(choice, HandlerChoice) and isinstance(choice.line, str):
-                    text = choice.line.strip()
-                    if choice.choice == "WAIT" and not text:
-                        status = "waiting"
-                    elif (
-                        choice.choice == "SAY"
-                        and 0 < len(text) <= 360
-                        and not RULES_IN_PROSE.search(text)
-                    ):
-                        author = db.execute(
-                            "SELECT actor FROM dialogue WHERE rowid=?", (entry,)
-                        ).fetchone()[0]
-                        if not reply_matches(text, state, author):
-                            db.execute(
-                                "UPDATE handler_scene_turns SET status='held' WHERE entry=?",
-                                (entry,),
-                            )
-                            return
-                        bot = self.setup.handler.user_id
-                        posted = self.work.records._append_dialogue(
-                            db,
-                            bot,
-                            f"scene-handler:{entry}",
-                            state.handler_persona.draft.name,
-                            turn["room"],
-                            text,
-                            current_handler_subject(state, bot) or "handler",
-                            response=False,
-                            connection=c,
-                        )["entry"]
-                        status = "committed"
+                author = db.execute(
+                    "SELECT actor FROM dialogue WHERE rowid=?", (entry,)
+                ).fetchone()[0]
+                status = radio_outcome(current, choice, state, author)
+                if status in ("committed", "clarified", "aside"):
+                    bot = self.setup.handler.user_id
+                    posted = self.work.records._append_dialogue(
+                        db,
+                        bot,
+                        f"scene-handler:{entry}",
+                        state.handler_persona.draft.name,
+                        turn["room"],
+                        choice.line,
+                        current_handler_subject(state, bot) or "handler",
+                        response=False,
+                        connection=c,
+                    )["entry"]
             db.execute(
                 "UPDATE handler_scene_turns SET status=?,reply=? WHERE entry=?",
                 (status, posted, entry),

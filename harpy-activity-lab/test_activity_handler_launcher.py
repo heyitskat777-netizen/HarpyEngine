@@ -112,7 +112,7 @@ def post(req, timeout):
         if "opening" in packet else
         "Foundation gets the open hatch on record. Leave your sign-off pending."
     )
-    result = {"choice": "SAY", "line": line}
+    result = {"choice": "REPLY" if "REPLY" in packet.get("choices", ()) else "SAY", "line": line}
     if decision.startswith("expectation"):
         assert supplied["contract"]["additionalProperties"] is False
         assert supplied["contract"]["required"] == ["choice"]
@@ -1466,8 +1466,20 @@ def test_installed_campaign_reply_is_one_fresh_shared_line(tmp_path, monkeypatch
         )
         assert [e["body"] for e in visible["entries"]].count(ANSWER) == 1
         (packet,) = calls(runtime)
-        assert set(packet) == {"choices", "transmission", "voice", "foundation_priority"}
-        assert packet["transmission"] == line and packet["choices"] == ["SAY", "WAIT"]
+        assert set(packet) == {
+            "choices",
+            "transmission",
+            "voice",
+            "foundation_priority",
+            "listeners",
+            "source_listener",
+        }
+        assert packet["transmission"] == line and packet["choices"] == ["SAY", "WAIT", "REPLY"]
+        pilot_name = request(host, SETUP + query, pilot)["callsign"]
+        lead_pilot_name = request(host, SETUP + query + "&perspective=pilot", lead)["callsign"]
+        assert packet["source_listener"] == pilot_name
+        assert set(packet["listeners"]) == {pilot_name, lead_pilot_name}
+        assert not visible["campaign_replies"]["questions"]
         assert OPENING not in json.dumps(packet) and QUESTION not in json.dumps(packet)
         request(host, transcript, outsider, status=HTTPStatus.FORBIDDEN)
         request(host, POLICY + "?campaign=" + other, pilot, status=HTTPStatus.NOT_FOUND)
