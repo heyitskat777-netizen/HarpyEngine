@@ -2,7 +2,6 @@
 
 import json
 import logging
-import re
 import sqlite3
 from functools import partial
 from threading import RLock
@@ -12,10 +11,11 @@ import sqlalchemy as sa
 from activity_live_sol import PilotComms, PilotObservation
 from activity_pilot_worker import PilotBinding
 from pydantic import ValidationError
+from scene_questions import Listener, resolve_address
 
 from girlframe.ai.observation import Observation, ObservationPolicy
 from girlframe.database import tables as t
-from girlframe.services.activity_pilot_queue import BACKGROUND_SOURCE, PilotQueue, T
+from girlframe.services.activity_pilot_queue import ATTEMPT, BACKGROUND_SOURCE, PilotQueue, T
 from girlframe.services.director_knowledge import DirectorKnowledgeService
 from girlframe.services.director_observation import _digest
 from girlframe.services.m3_scene_requisitions import audience as protected_audience
@@ -23,19 +23,11 @@ from girlframe.services.onboarding import WorkflowError
 from girlframe.services.scene_safety import EVENT
 
 LOG = logging.getLogger(__name__)
-ADDRESS = re.compile(r"^(@?)([^,:\n]{1,60})[,:]")
 
 
 def addressed_actor(text, views):
-    """Resolve a leading callsign against the current native cast, without model inference."""
-    address = ADDRESS.match(text.lstrip())
-    if address is None:
-        return "" if text.lstrip().startswith("@") else None
-    written = address[2].strip().casefold()
-    matches = [view.ref.token for view in views if view.label.casefold() == written]
-    if len(matches) == 1:
-        return matches[0]
-    return "" if matches or address[1] else None
+    """An ambiguous address must not fall through to another Pilot."""
+    return resolve_address(text, [(v.label, v.ref.token) for v in views])
 
 
 class BackgroundObservation(PilotObservation):
@@ -132,16 +124,28 @@ class BackgroundPilots(PilotComms):
                 )
                 observer._append(c, row["id"], state, source)
                 guard = self._guard(c, row, observer._state(c, row["id"]))
+                recipient = addressed_actor(text, views)
                 c.execute(
                     T.insert().values(
                         campaign_id=store.campaign_id,
                         scene_id=row["id"],
                         id=source.source_id,
-                        body_json=json.dumps(
-                            {"guard": guard, "recipient": addressed_actor(text, views)}
-                        ),
+                        body_json=json.dumps({"guard": guard, "recipient": recipient}),
                     )
                 )
+                if recipient is None or any(a.token == recipient for a in self.roster(c)):
+                    label = next((v.label for v in views if v.ref.token == recipient), "")
+                    identity = ATTEMPT + _digest(
+                        (store.campaign_id, row["id"], row["binding_event"], source.source_id)
+                    )
+                    return Listener(
+                        "pilot",
+                        recipient or "",
+                        label,
+                        row["id"],
+                        identity,
+                        direct=recipient is not None,
+                    )
         except (WorkflowError, ValidationError):
             # The ordinary human post already committed. It remains valid with no AI wakeup.
             return

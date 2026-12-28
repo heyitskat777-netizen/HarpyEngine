@@ -1,4 +1,5 @@
 import {draftScope} from "/text-drafts.js";
+import {dmStatus} from "/mail-spool.js";
 
 export function communicationsUI(request, onUpdate, artwork, refreshDelivery) {
   const panel = document.getElementById("communications");
@@ -51,7 +52,10 @@ export function communicationsUI(request, onUpdate, artwork, refreshDelivery) {
 
   function paintDeliveries() {
     for (const [id, record] of rows) {
-      record.delivery.hidden = !record.outgoing || deliveries.get(id) !== "sent";
+      const state = deliveries.get(id);
+      record.delivery.hidden = !record.outgoing || !state;
+      record.delivery.textContent = record.delivery.hidden ? "" : dmStatus(state);
+      record.delivery.title = "This is the Discord alert status. Reading is unknown.";
     }
   }
 
@@ -110,7 +114,6 @@ export function communicationsUI(request, onUpdate, artwork, refreshDelivery) {
         const body=document.createElement("p");item.append(author,body);
         const delivery = document.createElement("small");
         delivery.className = "communication-delivery";
-        delivery.textContent = "✓ Discord alert sent";
         delivery.hidden = true;
         item.append(delivery);
         record={item,avatar,name,body,delivery};rows.set(String(entry.id),record);

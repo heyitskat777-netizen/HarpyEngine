@@ -8,6 +8,7 @@ from contextlib import closing
 from hashlib import sha256
 
 import sqlalchemy as sa
+from scene_questions import SceneQuestions
 
 from girlframe.database import tables as t
 from girlframe.services.campaign_difficulty import uses_single_intro_scene
@@ -43,6 +44,7 @@ class CampaignReplies:
         self.handler = runtime.ordinary_handler
         self.pilot_ready = pilot_ready
         self.managed_turns = None
+        self.questions = SceneQuestions(self)
         with self.store.engine.connect() as c:
             # A new worker must not wake a choice it never saw open.
             self.first_event = (
@@ -184,7 +186,48 @@ class CampaignReplies:
             result = self.read(c, viewer)
             if room is not None and self.managed_turns is not None:
                 result.update(self.managed_turns.status(c, viewer, room))
+            if room is not None and result["enabled"] and not result["paused"]:
+                try:
+                    result["questions"] = self.questions.visible(c, viewer, room)
+                except (WorkflowError, ValueError, sqlite3.Error, sa.exc.SQLAlchemyError):
+                    # Clearing a projection is safer than displaying a stale question.
+                    result["questions"] = None
             return result
+
+    def room_post(self, viewer, key, data, *, pilot_mode):
+        previous = data.get("question")
+        parent = None
+        if "question" in data:
+            if data.keys() != {"target", "text", "question"} or not isinstance(data["text"], str):
+                raise ValueError
+            if (
+                type(previous) is not int
+                or not 0 < previous < 2**63
+                or not isinstance(data["target"], str)
+            ):
+                raise ValueError
+            with closing(sqlite3.connect(self.setup.records.path)) as db:
+                saved = db.execute(
+                    """SELECT d.rowid FROM dialogue d JOIN scene_questions q ON q.entry=d.rowid
+                       WHERE d.actor=? AND d.room=? AND d.request_key=? AND d.body=?
+                         AND q.previous=?""",
+                    (viewer.user_id, data["target"], key, data["text"].strip(), previous),
+                ).fetchone()
+                if saved:
+                    return {"entry": saved[0]}
+            parent = self.questions.check(viewer, data["target"], previous, data["text"])
+            data = {"text": data["text"], "target": data["target"]}
+
+        def capture(entry):
+            route = self.managed_turns or self.pilots
+            if route:
+                target = route.capture(viewer, data["target"], data["text"], entry)
+                if target:
+                    self.questions.remember(viewer, data["target"], entry, target, parent)
+
+        return self.setup.perform(
+            viewer, key, "room-post", data, pilot_mode=pilot_mode, after_dialogue=capture
+        )
 
     def configure(self, viewer, key, data):
         if data.keys() != {"enabled", "revision"} or (

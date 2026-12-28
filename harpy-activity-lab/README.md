@@ -197,6 +197,34 @@ The bot records the Discord message reference for pending Inbox decisions and cl
 
 Scene dialogue, a newly filed Cadre brief, and public native roll receipts in a scene transcript can start one Discord alert for each eligible human participant. A same-scene transmission or public roll filed by that participant clears their reminder. If they have not replied 24 hours after delivery, they receive one reminder. Reading the transcript and posting elsewhere leave it pending.
 
+### Returning to a scene
+
+In Shift Handover, open the first unread entry. **Mark this entry read** saves that
+entry and focuses the next one. Opening a scene alone keeps the unread position.
+A failed save leaves the entry available for retry. Dialogue progress in managed
+campaigns follows the account. Play receipt markers remain local to the mailbox.
+A Discord alert marked **Accepted by Discord** has a transport receipt. Device
+notifications and reading are unknown.
+
+Ordinary dialogue can contain 1,200 characters. Automatic replies accept up to
+1,000 after trimming. The composer warns about a longer post and the filing
+receipt confirms that it did not queue an automatic response.
+
+In an eligible shared scene, begin a question with the Pilot's callsign or
+**Handler,**. Open **AI replies** to see your pending questions, a deliberate
+wait or an uncertain response. A reply to someone else cannot answer your
+question. A question in a verified AI reply is offered to the original speaker.
+To continue after an interruption, review the quoted context and add new words.
+Sending is a new public post in that scene. Nothing is resent on reconnect.
+The same cast must still have access for a question to follow you to another
+scene. The relay stays separate. Dismissing a question affects only your list.
+It does not make an agreement or resolve a Play.
+
+The Mission Desk distinguishes accepting an offer from dispatch. The Handler
+can see what is blocking the next action and open their own assigned work.
+Campaign Setup shows when a single introductory scene still needs closure or
+private bible review. Earlier campaigns retain their day-based introduction.
+
 Alerts link to the bound campaign channel and omit scene text. Facilitators can pause delivery from **Facilitator → Scene notifications**. Existing campaign opt-outs carry over, and activity from before activation is excluded. Private receipts and pending choices retain their existing access and Inbox handling.
 
 In the **Cadre introduction**, a facilitator who belongs to the approved group and has joined the room can use **Impersonate** to file dialogue for the current AI Handler. The transcript shows the Handler's name and credits the facilitator who filed the line.

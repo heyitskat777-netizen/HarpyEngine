@@ -1,5 +1,12 @@
 import {recordStatus} from "/popup-ui.js";
 
+export function dmStatus(state) {
+  return ({
+    queued:"Queued for Discord", sent:"Accepted by Discord",
+    skipped:"Skipped · no longer eligible", unavailable:"DM unavailable",
+  })[state] ?? "Delivery unconfirmed";
+}
+
 export function dispatchState(entry) {
   if (entry.required && entry.owned !== false) return "Your response required";
   if (entry.required || entry.waiting) {
@@ -116,8 +123,8 @@ export function mailSpool(inbox, list, reader, badge, pictureSender, onAssignmen
           check.className = "dm-delivery-mark";
           check.dataset.confirmed = "true";
           check.setAttribute("role", "img");
-          check.setAttribute("aria-label", "Discord confirmed send");
-          check.title = "Discord confirmed send";
+          check.setAttribute("aria-label", "Accepted by Discord. Reading is unknown.");
+          check.title = "Accepted by Discord. Reading is unknown.";
           check.textContent = " ✓";
           field.append(check);
         }

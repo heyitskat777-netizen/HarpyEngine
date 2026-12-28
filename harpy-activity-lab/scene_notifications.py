@@ -8,7 +8,7 @@ from functools import partial
 import sqlalchemy as sa
 from activity_records import RELAY
 from activity_scene_receipts import committed_rolls
-from campaign_inbox import SCENE_ACTIVITY, SCENE_REMINDER
+from campaign_inbox import SCENE_ACTIVITY, SCENE_REMINDER, delivery_state
 from handler_control import HandlerControl
 from scene_plays import play_filing_operator
 
@@ -278,6 +278,40 @@ class SceneNotifications:
     @staticmethod
     def record(room, entry, source="dialogue"):
         return f"{room}:{entry}" if source == "dialogue" else f"{room}:roll:{entry}"
+
+    def recipient_status(self, setup, viewer, joined):
+        """Read this member's current alerts without filing, claiming or resetting one."""
+        if not joined:
+            return {}
+        campaign, who = str(setup.store.campaign_id), str(viewer.user_id)
+        with closing(sqlite3.connect(self.path)) as notices:
+            policy = self._settings(notices, campaign)
+            if not policy["enabled"]:
+                return {}
+            with closing(sqlite3.connect(setup.records.path)) as records:
+                pending = records.execute(
+                    """SELECT room, entry, source FROM scene_awaiting_reply
+                       WHERE recipient=? AND revision=? AND room IN (SELECT value FROM json_each(?))
+                       AND NOT EXISTS (SELECT 1 FROM scene_archives a
+                                       WHERE a.room=scene_awaiting_reply.room)""",
+                    (who, policy["revision"], json.dumps(joined)),
+                ).fetchall()
+            keys = {self.record(room, entry, source): room for room, entry, source in pending}
+            if not keys:
+                return {}
+            statuses = {}
+            now = self.notices.clock()
+            for key, kind, first, due, finished, outcome in notices.execute(
+                """SELECT record, kind, first_attempt, next_attempt, finished, outcome
+                   FROM notices WHERE campaign=? AND recipient=? AND kind IN (?, ?)
+                   AND record IN (SELECT value FROM json_each(?))""",
+                (campaign, who, SCENE_ACTIVITY, SCENE_REMINDER, json.dumps(list(keys))),
+            ):
+                label = "alert" if kind == SCENE_ACTIVITY else "reminder"
+                statuses.setdefault(keys[key], {})[label] = delivery_state(
+                    now, first, due, finished, outcome
+                )
+            return statuses
 
     def scan(self, campaign, path):
         policy = self.view(campaign)

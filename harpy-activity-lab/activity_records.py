@@ -175,6 +175,14 @@ class ActivityRecords:
                     body TEXT NOT NULL, request_key TEXT NOT NULL UNIQUE, created INTEGER NOT NULL,
                     author_character TEXT, portrayal_json TEXT
                 );
+                CREATE TABLE IF NOT EXISTS scene_questions (
+                    entry INTEGER PRIMARY KEY, author INTEGER NOT NULL, room TEXT NOT NULL,
+                    role TEXT NOT NULL, listener TEXT NOT NULL, label TEXT NOT NULL,
+                    audience TEXT NOT NULL, scene TEXT NOT NULL, attempt TEXT,
+                    asked INTEGER NOT NULL, previous INTEGER UNIQUE, dismissed TEXT UNIQUE
+                );
+                CREATE INDEX IF NOT EXISTS questions_by_author
+                    ON scene_questions(author, entry);
                 CREATE TABLE IF NOT EXISTS scene_reads (
                     actor INTEGER NOT NULL, room TEXT NOT NULL, through INTEGER NOT NULL,
                     PRIMARY KEY (actor, room)

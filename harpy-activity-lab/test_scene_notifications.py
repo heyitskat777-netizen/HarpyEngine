@@ -268,6 +268,8 @@ def test_activity_scene_notifications_repeat_only_after_a_same_scene_reply(tmp_p
         (alert,) = dispatch(tmp_path, NOW + 1)
         assert alert["kind"] == SCENE_ACTIVITY and alert["to"] == LEAD
         assert alert["record"] == f"{room}:{first}"
+        assert request(host, SETUP + query, lead)["scene_dm_status"][room] == {"alert": "sent"}
+        assert room not in request(host, SETUP + query, pilot)["scene_dm_status"]
         assert "https://discord.com/channels/" in alert["body"]
         assert all(text not in alert["body"] for text in (secret, "Restricted drill", room))
         mark = f"/api/rooms/{room}/read" + query
@@ -294,8 +296,13 @@ def test_activity_scene_notifications_repeat_only_after_a_same_scene_reply(tmp_p
         (reminder,) = dispatch(tmp_path, NOW + REMINDER_DELAY + 1)
         assert reminder["kind"] == SCENE_REMINDER and reminder["to"] == LEAD
         assert reminder["record"] == alert["record"] and secret not in reminder["body"]
+        assert request(host, SETUP + query, lead)["scene_dm_status"][room] == {
+            "alert": "sent",
+            "reminder": "sent",
+        }
         assert dispatch(tmp_path, NOW + REMINDER_DELAY * 3) == []
         reply = post(host, query, lead, room, "Acknowledged.")
+        assert room not in request(host, SETUP + query, lead)["scene_dm_status"]
         (advance,) = dispatch(tmp_path, NOW + REMINDER_DELAY * 3 + 1)
         assert advance["to"] == PILOT and advance["record"] == f"{room}:{reply}"
         post(host, query, pilot, room, "Responding before my reminder.")

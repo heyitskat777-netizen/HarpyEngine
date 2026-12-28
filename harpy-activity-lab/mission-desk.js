@@ -161,7 +161,31 @@ function reactionForm(reaction, send) {
   return form;
 }
 
-export function renderMissions(target, data, {send, respond, responding, openOffDuty, openWork}) {
+// Reasons come from the same native readiness checks as the action itself.
+// Only the Handler gets the detailed blockers. Never turn one into permission.
+export function missionBlocker(mission) {
+  const action = {offered:"dispatch", active:"debrief", ending:"advance",
+    awaiting_consequences:"advance"}[mission.phase];
+  if (!action || !mission.actions || mission.actions.includes(action)) return;
+  const reason = mission.blocked?.[action];
+  if (typeof reason !== "string" || !reason.trim()) return "Status unavailable. Refresh Missions before continuing.";
+  if (action === "dispatch" && mission.answered < mission.offered) {
+    const left = mission.offered - mission.answered;
+    return "Dispatch is waiting for " + (left === 1 ? "one invited Pilot" : left + " invited Pilots") +
+      " to accept or decline. The Handler can dispatch after every response and eligibility check.";
+  }
+  if (action === "dispatch" && mission.accepted === 0) {
+    return "No Pilot accepted. The Handler can review the offer and cancel it when allowed.";
+  }
+  const label = action === "dispatch" ? "Dispatch" : action === "debrief" ? "Debrief"
+    : mission.phase === "ending" ? "Mission rewards" : "Close debrief";
+  const explanation = reason.replace(/^[A-Z][A-Z0-9_]+:\s*/, "");
+  return label + " is on hold. " + explanation +
+    (/[.!?]$/.test(explanation) ? " " : ". ") +
+    "The Handler can continue once the requirement clears.";
+}
+
+export function renderMissions(target, data, {send, respond, responding, openOffDuty, openWork, openInbox}) {
   target.replaceChildren();
   if (data.desk) {
     if (data.desk.off_duty) {
@@ -193,6 +217,11 @@ export function renderMissions(target, data, {send, respond, responding, openOff
     if (mission.hard_stake) card.append(element("p", mission.hard_stake));
     if (mission.response) {
       card.append(element("p", mission.response === "accept" ? "RESPONSE FILED · Accepted" : "RESPONSE FILED · Declined"));
+      if (!data.desk && mission.phase === "offered" && mission.response === "accept") {
+        card.append(element("p", mission.waiting_on === "invitees"
+          ? "Waiting for the other invited Pilots to answer. The Handler dispatches next."
+          : "Waiting for the Handler to dispatch. Your place is still pending.", "record-caption"));
+      }
     }
     if (mission.success !== null) {
       card.append(element("p", mission.success ? "Objective achieved" : "Objective failed"));
@@ -216,6 +245,13 @@ export function renderMissions(target, data, {send, respond, responding, openOff
       }
     }
     if (mission.actions) {
+      if (data.desk) {
+        const blocker = missionBlocker(mission);
+        if (blocker) {
+          card.append(element("p", blocker, "record-caption"));
+          if (openInbox) card.append(button("Check my assigned work", openInbox));
+        }
+      }
       card.append(element("p", `${mission.answered}/${mission.offered} responses · ${mission.accepted} accepted`));
       for (const action of mission.actions) {
         if (action === "debrief") {

@@ -16,6 +16,7 @@ from ordinary_handler_reply import (
     HandlerChoice,
     SceneReplyPrompt,
 )
+from scene_questions import Listener, reply_matches
 
 from girlframe.ai.conversation import RULES_IN_PROSE
 from girlframe.ai.observation import SceneObservationState
@@ -98,6 +99,8 @@ class HandlerSceneTurns:
                     and re.match(r"^@?" + re.escape(sheet.callsign) + r"(?:[,:]|\s|$)", text, re.I)
                     for sheet in state.sheets.values()
                 )
+                if addressed and direct_pilot:
+                    return  # An ambiguous callsign cannot grant either role the turn.
                 if addressed or (not direct_pilot and not text.startswith("@")):
                     try:
                         packet, stamp, _ = self._scope(c, db, room, entry)
@@ -139,17 +142,27 @@ class HandlerSceneTurns:
                                     self.store.clock() + QUIET_SECONDS,
                                 ),
                             )
-                            return
-            self._pilot(viewer, room, text, entry)
+                            return Listener(
+                                "handler",
+                                packet.actor.token,
+                                "Handler",
+                                self._scene_id(c, db, room),
+                                direct=addressed,
+                            )
+            return self._pilot(viewer, room, text, entry)
         except WorkflowError:
             return
         except (sa.exc.SQLAlchemyError, sqlite3.Error, ValueError):
             # A post is an independent human receipt. Never expose its contents in a log.
             LOG.warning("The new room post was saved without an automatic reply.")
 
+    def _scene_id(self, c, db, room):
+        channel = db.execute("SELECT channel FROM room_channels WHERE room=?", (room,)).fetchone()
+        return self.setup.game.scene(c, channel[0], check_slot=False)["id"]
+
     def _pilot(self, viewer, room, text, entry):
         if self.policy.pilots is not None:
-            self.policy.pilots.capture(viewer, room, text, entry)
+            return self.policy.pilots.capture(viewer, room, text, entry)
 
     def status(self, c, viewer, room):
         if room == "relay" or viewer.ai_pilot:
@@ -404,6 +417,13 @@ class HandlerSceneTurns:
                         choice.choice == "SAY"
                         and 0 < len(text) <= 360
                         and not RULES_IN_PROSE.search(text)
+                        and reply_matches(
+                            text,
+                            state,
+                            db.execute(
+                                "SELECT actor FROM dialogue WHERE rowid=?", (entry,)
+                            ).fetchone()[0],
+                        )
                     ):
                         bot = self.setup.handler.user_id
                         posted = self.work.records._append_dialogue(

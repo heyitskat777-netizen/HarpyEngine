@@ -31,6 +31,7 @@ from mockingbird_play import PERSON, person_start
 from oldgen_play import OLDGEN_ADVICE
 from pydantic import Field
 from scene_plays import BENEATH, DIVE, FOLLOW_THROUGH, OFF_DUTY_PLAYS, REJECT_TAG
+from scene_questions import reply_matches
 from snoop_play import SNOOP
 
 from girlframe.ai.contracts import Contract
@@ -571,6 +572,11 @@ class PilotRunner:
             if answer.choice == "WAIT":
                 self.q.finish(c, ident, cue, receipt, "WAIT")
             elif answer.choice == "SAY":
+                if self.binding.background and not reply_matches(
+                    answer.text, load_state(c, self.store.campaign_id), cue.author.entity
+                ):
+                    # Keep the single native claim. Do not publish or try another actor.
+                    raise WorkflowError("PILOT_RECIPIENT: reply is addressed to someone else.")
                 delivery = NpcDeliveryService(self.binding.context).deliver_pilot(
                     c,
                     self.binding.scene,

@@ -38,6 +38,8 @@ def test_new_activity_lines_only_after_campaign_permission(ledger, monkeypatch):
             entered.set()
             assert resume.wait(10)
             return reply(decision={"choice": "SAY", "text": "Superseded."})
+        if packet["heard"] == "TALLY, is the route clear?":
+            return reply(decision={"choice": "SAY", "text": "Which way are you going?"})
         return reply(decision={"choice": "SAY", "text": "The lights are still on."})
 
     store = native.store
@@ -106,6 +108,15 @@ def test_new_activity_lines_only_after_campaign_permission(ledger, monkeypatch):
         await_effect(lambda: len(finished(native, "SAY")) == 1)
         assert calls == ["Check the signal.", "Watch the eastern approach."]
         assert sum(e["body"] == "The lights are still on." for e in read()["entries"]) == 1
+        assert not read()["campaign_replies"]["questions"]
+        question = post("TALLY, is the route clear?")
+        (open_item,) = read()["campaign_replies"]["questions"]
+        assert open_item["entry"] == question["entry"] and open_item["status"] == "pending"
+        native.idle()
+        await_effect(lambda: len(finished(native, "SAY")) == 2)
+        (incoming,) = read()["campaign_replies"]["questions"]
+        assert incoming["entry"] == question["entry"] and incoming["status"] == "incoming"
+        assert incoming["text"] == "TALLY, you asked “Which way are you going?”"
         current = read()["pilot_background_settings"]
         request(
             SETUP + "pilot-background-settings",
@@ -117,7 +128,7 @@ def test_new_activity_lines_only_after_campaign_permission(ledger, monkeypatch):
         post("After withdrawal.")
         native.idle()
         settle()
-        assert len(calls) == 2
+        assert len(calls) == 3
 
 
 def test_old_scene_withdrawal_and_role_stop_remain_effective(ledger, monkeypatch):
