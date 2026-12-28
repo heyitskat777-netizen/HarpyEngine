@@ -1361,7 +1361,8 @@ class SessionZeroService:
                     },
                     "introduction": (
                         "complete"
-                        if record and (
+                        if record
+                        and (
                             current_close(c, self.store.campaign_id, record)
                             if record.single_intro_scene
                             else anchor and anchor[1].position.day >= record.first_mission_day

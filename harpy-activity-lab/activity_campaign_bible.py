@@ -236,7 +236,10 @@ class ActivityCampaignBible:
                 current_basis = None
             status = "draft" if proposal is not None and current_basis == basis else "unavailable"
             self.store._audit(
-                c, viewer.user_id, key, ATTEMPT,
+                c,
+                viewer.user_id,
+                key,
+                ATTEMPT,
                 body | {"status": status} | ({"proposal": proposal} if status == "draft" else {}),
                 event_index=1,
             )

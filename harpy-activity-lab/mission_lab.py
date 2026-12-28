@@ -4104,7 +4104,8 @@ def serve(
                     }:
                         lock = (
                             nullcontext()
-                            if route in {
+                            if route
+                            in {
                                 "session-zero-intro-draft",
                                 "session-zero-day-proposal",
                                 "session-zero-bible-retry",
