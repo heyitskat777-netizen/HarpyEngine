@@ -24,6 +24,13 @@ from girlframe.services.onboarding import WorkflowError
 LOG = logging.getLogger(__name__)
 ADDRESS = re.compile(r"^(@?)([^,:\n]{1,60})[,:]")
 MISSING = "This question is no longer available. Refresh the scene."
+PUBLIC_CLARIFICATIONS = ("Who should I ask?", "Who was that for?", "Who should answer?")
+REQUEST = re.compile(
+    r"\?|\bplease\b|^\s*(?:check|tell|confirm|report|tell me|show me|give me|could you|"
+    r"would you|can you|will you)\b",
+    re.I,
+)
+SECOND_PERSON = re.compile(r"\b(?:you|your|yours|yourself)\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -36,7 +43,7 @@ class Listener:
     direct: bool = True
 
 
-def resolve_address(text, people):
+def resolve_address(text, people, *, explicit=False):
     """A known addressee, an unsafe explicit address, or an undirected line."""
     text = text.lstrip()
     match = ADDRESS.match(text)
@@ -49,25 +56,25 @@ def resolve_address(text, people):
             len(parts) > 1 and all(part.lstrip("@") in names for part in parts)
         ):
             return ""
-    if not matches:
+    if not matches and (not explicit or text.startswith("@")):
         # Also recognize a leading @name followed by a space. Do not redirect a
         # partial match to one of two possible listeners.
-        matches = {
-            identity
-            for label, identity in people
-            if label and re.match(r"^@?" + re.escape(label) + r"(?:\s|$)", text, re.I)
-        }
+        for label, identity in people:
+            if label and (prefix := re.match(r"^@?" + re.escape(label) + r"(?:\s+|$)", text, re.I)):
+                if re.match(r"^(?:@|(?:and|or|&|/)\s)", text[prefix.end() :], re.I):
+                    return ""
+                matches.add(identity)
     if len(matches) == 1:
         return next(iter(matches))
     return "" if matches or text.startswith("@") else None
 
 
-def addressed_person(text, state):
+def addressed_person(text, state, *, explicit=False):
     people = [(sheet.callsign, str(uid)) for uid, sheet in state.sheets.items()]
     people.append(("Handler", "handler"))
     if state.handler_persona:
         people.append((state.handler_persona.draft.name, "handler"))
-    return resolve_address(text, people)
+    return resolve_address(text, people, explicit=explicit)
 
 
 def reply_matches(text, state, author):
@@ -196,34 +203,39 @@ class SceneQuestions:
             or db.execute("SELECT 1 FROM scene_archives WHERE room=?", (room,)).fetchone()
         )
         if row["role"] == "handler":
+            turns = self.policy.managed_turns
             turn = db.execute(
-                "SELECT status, connection, reply FROM handler_scene_turns "
-                "WHERE entry=? AND room=?",
+                "SELECT * FROM handler_scene_turns WHERE entry=? AND room=?",
                 (entry, room),
             ).fetchone()
             if not turn:
                 return "unconfirmed"
-            if turn[0] == "committed" and turn[2]:
+            status = turn["status"]
+            if status in ("committed", "clarified", "aside") and turn["reply"]:
                 reply = db.execute(
                     """SELECT body FROM dialogue WHERE rowid=? AND room=? AND actor=?
                        AND request_key=? AND portrayal_json IS NULL""",
-                    (turn[2], room, self.setup.handler.user_id, f"scene-handler:{entry}"),
+                    (turn["reply"], room, self.setup.handler.user_id, f"scene-handler:{entry}"),
                 ).fetchone()
                 if not reply:
                     return "unconfirmed"
+                if status == "clarified":
+                    if not row["asked"] and reply[0] in PUBLIC_CLARIFICATIONS:
+                        return "waiting"
+                    return "unconfirmed"
+                if status == "aside":
+                    return "waiting"
                 row["reply"] = reply[0]
                 return "answered"
-            if turn[0] == "held":
+            if status == "held":
                 return "held"
-            if turn[0] == "waiting":
+            if status == "waiting":
                 return "waiting"
-            if turn[0] in ("claimed", "unconfirmed"):
+            if status in ("claimed", "unconfirmed"):
                 return "unconfirmed"
-            if (
-                turn[0] == "blocked"
-                or interrupted
-                or turn[1] != self.policy.managed_turns.connection
-            ):
+            if status == "blocked" or turn["connection"] != turns.connection:
+                return "interrupted"
+            if interrupted and not turns._current(c, db, turn, wait_for_quiet=False)[0]:
                 return "interrupted"
             return "pending"
 

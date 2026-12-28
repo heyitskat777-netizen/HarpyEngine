@@ -82,6 +82,9 @@ class OpeningReplyPrompt:
 class SceneReplyPrompt(OpeningReplyPrompt):
     """A single new shared transmission, without a private request or native effect."""
 
+    listeners: tuple[str, ...] = ()
+    source_listener: str = ""
+
 
 @dataclass(frozen=True)
 class SharedBriefPrompt(OpeningReplyPrompt):
@@ -207,7 +210,7 @@ class SensorAnswersDecision(Contract):
 
 @dataclass(frozen=True)
 class HandlerChoice:
-    choice: Literal["SAY", "BRIEF", "WAIT"]
+    choice: Literal["SAY", "BRIEF", "WAIT", "REPLY", "CLARIFY_PUBLIC"]
     line: str = ""
 
 

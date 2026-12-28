@@ -35,9 +35,12 @@ def test_only_the_addressed_person_can_answer():
     assert not reply_matches("@Unknown, yes.", state, 1)
     assert not reply_matches("Handler, yes.", state, 1)
     assert not reply_matches("Opal and Lark, which route?", state, 1)
+    assert not reply_matches("Opal and Lark which route?", state, 1)
+    assert not reply_matches("@Opal @Lark which route?", state, 1)
     assert not reply_matches("@Opal, @Lark, which route?", state, 1)
     assert resolve_address("Lark, what next?", [("Lark", "a"), ("Lark", "b")]) == ""
     assert resolve_address("@Lark what next?", [("Lark", "b")]) == "b"
+    assert resolve_address("Lark what next?", [("Lark", "b")]) == "b"
     assert resolve_address("I hear a bird.", [("Lark", "b")]) is None
 
 
