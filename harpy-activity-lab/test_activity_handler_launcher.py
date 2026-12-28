@@ -397,13 +397,14 @@ def test_normal_launcher_preserves_private_request_and_signed_readback(
         lead, pilot, other = (login(host, code) for code in ("handler", "invited", "other"))
         assert request(host, POLICY + query, lead) == {
             "facilitator": True,
-            "enabled": False,
+            "enabled": True,
             "revision": 0,
         }
         request(host, POLICY + query, status=HTTPStatus.UNAUTHORIZED)
         request(host, POLICY + other_query, lead, status=HTTPStatus.NOT_FOUND)
+        request(host, POLICY + query, pilot, {"enabled": False, "revision": 0}, HTTPStatus.CONFLICT)
+        request(host, POLICY + query, lead, {"enabled": False, "revision": 0})
         request(host, ASK + query, pilot, request_data, HTTPStatus.CONFLICT)
-        request(host, POLICY + query, pilot, {"enabled": True, "revision": 0}, HTTPStatus.CONFLICT)
         enable_handler(host, query)
         if cue == "report":
             request(
@@ -495,7 +496,8 @@ def test_reconnecting_an_approved_handler_keeps_permission_without_sending_old_w
         room, now = question["room"], 1500
     config = registered_config(runtime, query, monkeypatch)
     with launch(verified_release, runtime, config) as host:
-        lead = enable_handler(host, query)
+        lead = login(host, "handler")
+        request(host, POLICY + query, lead, {"revision": 0, "enabled": True})
         pilot = login(host, "invited")
         if shared:
             route = POLICY + "/" + room + query

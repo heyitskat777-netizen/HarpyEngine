@@ -208,7 +208,6 @@ def test_intro_reply_keeps_the_exact_source_and_files_only_after_review(tmp_path
             {
                 "revision": state["revision"],
                 "introduction": "Bring the previous watch's report.",
-                "days": 2,
             },
         )
         room = opening["room"]

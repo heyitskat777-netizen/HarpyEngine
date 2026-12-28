@@ -117,7 +117,7 @@ def test_first_explicit_handler_stop_persists_without_creating_any_reply(tmp_pat
     with role_activity(tmp_path, ordinary_handler="say", **OPTIONS) as host:
         lead = login(host, "handler")
         policy = request(host, POLICY + query, lead)
-        assert policy["revision"] == 0 and not policy["enabled"]
+        assert policy["revision"] == 0 and policy["enabled"]
         request(host, POLICY + query, lead, {"revision": 0, "enabled": False})
     with role_activity(tmp_path, ordinary_handler="say", **OPTIONS) as host:
         lead, pilot = (login(host, role) for role in ("handler", "invited"))
@@ -248,7 +248,8 @@ def test_after_claim_ordinary_handler_yields_to_existing_human_writes(tmp_path, 
 def test_handler_opt_in_cannot_be_reused_for_another_enrollment(tmp_path):
     runtime, query, _, _, _ = prepare(tmp_path)
     with role_activity(tmp_path, ordinary_handler="say", **OPTIONS) as host:
-        owner = enable_handler(host, query)
+        owner = login(host, "handler")
+        request(host, POLICY + query, owner, {"revision": 0, "enabled": True})
         assert request(host, POLICY + query, owner)["enabled"]
     with role_activity(tmp_path, ordinary_handler="wrong-enrollment", **OPTIONS) as host:
         owner = login(host, "handler")

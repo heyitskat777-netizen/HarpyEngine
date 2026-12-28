@@ -256,19 +256,21 @@ def test_ordinary_handler_packet_has_only_spoken_cue_and_role_notes():
 
 
 def test_role_defaults_require_new_setup_and_preserve_saved_stops(monkeypatch):
-    current = SimpleNamespace(new=True, pilot_ready=True, handler_ready=True, human=False)
+    current = SimpleNamespace(new=True, pilot_ready=True, handler_ready=True, assigned=True)
     policy = campaign_replies.CampaignReplies.__new__(campaign_replies.CampaignReplies)
     policy.store = SimpleNamespace(campaign_id="synthetic")
     policy.pilot_ready = lambda: current.pilot_ready
     policy.pilots = SimpleNamespace(roster=lambda c: ("enrolled-pilot",))
 
-    def current_handler(c):
-        if current.human:
-            raise WorkflowError("The Handler is human-controlled.")
+    def current_handler(c, *, controller):
+        assert controller == 123
+        if not current.assigned:
+            raise WorkflowError("Require the original AI Handler assignment.")
 
     policy.handler = SimpleNamespace(
         _policy=lambda db: db,
         _actor=current_handler,
+        control=SimpleNamespace(current=lambda c: (0, 123)),
         enrollment=SimpleNamespace(ready=lambda: current.handler_ready),
     )
     policy.switch = lambda c: (0, None)
@@ -286,9 +288,9 @@ def test_role_defaults_require_new_setup_and_preserve_saved_stops(monkeypatch):
 
     assert pilot() and handler()
     assert not pilot(stopped) and not handler((1, False))
-    current.human = True
+    current.assigned = False
     assert not handler()
-    current.human = False
+    current.assigned = True
     current.pilot_ready = current.handler_ready = False
     assert not pilot() and not handler()
     current.pilot_ready = current.handler_ready = True
