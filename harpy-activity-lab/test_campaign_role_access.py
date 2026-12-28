@@ -571,9 +571,19 @@ if ordinary_handler:
                     Event().wait(0.025)
                 assert (runtime / 'ordinary-release').exists()
             return HandlerChoice('BRIEF')
-        assert packet.actor == actor and packet.choices == ('SAY', 'WAIT')
+        assert packet.actor == actor and packet.choices[:2] == ('SAY', 'WAIT')
         from ordinary_handler_reply import SceneReplyPrompt
         if isinstance(packet, SceneReplyPrompt):
+            if ordinary_handler == 'radio':
+                decisions = {
+                    'I hear static.': ('CLARIFY_PUBLIC', 'Who should I ask?'),
+                    'The hatch is visible.': ('SAY', 'Could you check the lower rail?'),
+                    'Handler, can you check the light?': ('REPLY', 'Could you check your side?'),
+                    'Handler, is the signal strong?': ('SAY', 'I hear the wind.'),
+                    'Handler, is the signal steady?': ('WAIT', ''),
+                    'Handler, is the signal weak?': ('WAIT', ' '),
+                }
+                return HandlerChoice(*decisions[packet.opening])
             assert packet.opening == 'Handler, is the signal clear on your side?'
             log_name, source = 'transmission-calls', packet.source
             line = 'Foundation can take an unchecked tally. Keep your signature pending.'
@@ -595,7 +605,7 @@ if ordinary_handler:
             assert (runtime / 'ordinary-release').exists()
         if ordinary_handler == 'wait':
             return HandlerChoice('WAIT')
-        return HandlerChoice('SAY', line)
+        return HandlerChoice('REPLY' if 'REPLY' in packet.choices else 'SAY', line)
 
     enrolled_actor = (
         actor.model_copy(update={'incarnation': 'retired-fixture-handler'})

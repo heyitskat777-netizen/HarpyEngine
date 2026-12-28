@@ -315,3 +315,44 @@ def test_signed_new_setup_enables_the_enrolled_handler(tmp_path):
         facilitator = login(reopened, "handler")
         saved = request(reopened, SETUP + query, facilitator)["campaign_replies"]
         assert saved["paused"] and not saved["handler"]
+
+
+def test_native_radio_keeps_clarification_separate_from_owed_replies(tmp_path):
+    root, query, room, _, _, now = prepare(tmp_path)
+    transcript = "/api/rooms/" + room + "/transcript" + query
+    cases = (
+        ("I hear static.", "clarified", "Who should I ask?"),
+        ("The hatch is visible.", "held", None),
+        ("Handler, can you check the light?", "committed", "Could you check your side?"),
+        ("Handler, is the signal strong?", "aside", "I hear the wind."),
+        ("Handler, is the signal steady?", "waiting", None),
+        ("Handler, is the signal weak?", "unconfirmed", None),
+    )
+    with role_activity(tmp_path, ordinary_handler="radio", **OPTIONS) as host:
+        lead, pilot = (login(host, name) for name in ("handler", "invited"))
+        before = request(host, SETUP + query, lead)["campaign_replies"]
+        request(host, SWITCH + query, lead, {"revision": before["revision"], "enabled": True})
+        for sequence, (spoken, expected, reply) in enumerate(cases, 1):
+            source = request(
+                host, SETUP + "/room-post" + query, pilot, {"target": room, "text": spoken}
+            )["entry"]
+            set_clock(root, now + sequence * 121)
+            wait_for(
+                lambda: turns(root, query),
+                lambda rows: len(rows) == sequence and rows[-1][0] == expected,
+            )
+            view = request(host, transcript, pilot)
+            assert view["entries"][-1]["body"] == (reply or spoken)
+            if expected in ("aside", "waiting"):
+                assert any(
+                    item["entry"] == source and item["status"] == "waiting"
+                    for item in view["campaign_replies"]["questions"]
+                )
+            if expected == "clarified":
+                assert not view["campaign_replies"]["questions"]
+
+    with role_activity(tmp_path, ordinary_handler="radio", **OPTIONS) as host:
+        pilot = login(host, "invited")
+        view = request(host, transcript, pilot)
+        assert [row["body"] for row in view["entries"]].count("Who should I ask?") == 1
+        assert [status for status, _ in turns(root, query)] == [row[1] for row in cases]

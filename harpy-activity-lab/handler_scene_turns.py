@@ -15,7 +15,13 @@ from ordinary_handler_reply import (
     HandlerChoice,
     SceneReplyPrompt,
 )
-from scene_questions import Listener, addressed_person, reply_matches
+from scene_questions import (
+    PUBLIC_CLARIFICATIONS,
+    REQUEST,
+    SECOND_PERSON,
+    Listener,
+    addressed_person,
+)
 
 from girlframe.ai.conversation import RULES_IN_PROSE
 from girlframe.ai.observation import SceneObservationState
@@ -34,6 +40,33 @@ LOG = logging.getLogger(__name__)
 def require(condition):
     if not condition:
         raise WorkflowError("This line is not eligible for an automatic Handler reply.")
+
+
+def radio_outcome(prompt, choice, state, author):
+    """Validate a new choice against the original shared cue and current cast."""
+    if not isinstance(choice, HandlerChoice) or choice.choice not in prompt.choices:
+        return "unconfirmed"
+    line = choice.line
+    if not isinstance(line, str):
+        return "unconfirmed"
+    if choice.choice == "WAIT":
+        return "waiting" if line == "" else "unconfirmed"
+    if choice.choice == "CLARIFY_PUBLIC":
+        return "clarified" if line in PUBLIC_CLARIFICATIONS else "held"
+    if not line.strip() or len(line) > 360 or RULES_IN_PROSE.search(line):
+        return "unconfirmed"
+    if line.strip().casefold() in {item.casefold() for item in PUBLIC_CLARIFICATIONS}:
+        return "held"
+    recipient = addressed_person(line, state, explicit=True)
+    if recipient not in (None, str(author)):
+        return "held"
+    if REQUEST.search(line) and recipient is None and not (
+        prompt.source_listener
+        and choice.choice == "REPLY"
+        and SECOND_PERSON.search(line)
+    ):
+        return "held"
+    return "aside" if choice.choice == "SAY" and "REPLY" in prompt.choices else "committed"
 
 
 class HandlerSceneTurns:
@@ -324,6 +357,21 @@ class HandlerSceneTurns:
         require(cast[str(latest["actor"])] == latest["author_character"])
         actor = self.handler.enrollment.actor
         notes = HandlerCreationService(self.store).active_notes(c, state, actor)
+        # The exact audience is already verified above. Labels are distinct
+        # within that audience and against the campaign-wide address index.
+        listeners = tuple(
+            state.sheets[str(user)].callsign
+            for user in sorted(people)
+            if addressed_person(state.sheets[str(user)].callsign, state) == str(user)
+        )
+        source_listener = state.sheets[str(latest["actor"])].callsign
+        address = addressed_person(latest["body"], state)
+        request = REQUEST.search(latest["body"]) is not None
+        choices = ("SAY", "WAIT")
+        if address == "handler" and request:
+            choices += ("REPLY",)
+        elif address is None and not request and len(listeners) >= 2:
+            choices += ("CLARIFY_PUBLIC",)
         # No history, private messages, profile fields, orders, GM notes or actor IDs in the packet.
         packet = SceneReplyPrompt(
             actor,
@@ -331,6 +379,9 @@ class HandlerSceneTurns:
             latest["body"],
             notes.voice if notes else "",
             (notes.priority or notes.obligation) if notes else "",
+            choices,
+            listeners,
+            source_listener if source_listener in listeners else "",
         )
         stamp = sha256(
             json.dumps(
@@ -355,6 +406,9 @@ class HandlerSceneTurns:
                     packet.opening,
                     packet.voice,
                     packet.foundation_priority,
+                    packet.choices,
+                    packet.listeners,
+                    packet.source_listener,
                 ],
                 sort_keys=True,
             ).encode()
@@ -403,37 +457,23 @@ class HandlerSceneTurns:
             status, posted = "blocked", None
             if current is not None and current == packet:
                 status = "unconfirmed"
-                if isinstance(choice, HandlerChoice) and isinstance(choice.line, str):
-                    text = choice.line.strip()
-                    if choice.choice == "WAIT" and not text:
-                        status = "waiting"
-                    elif (
-                        choice.choice == "SAY"
-                        and 0 < len(text) <= 360
-                        and not RULES_IN_PROSE.search(text)
-                    ):
-                        author = db.execute(
-                            "SELECT actor FROM dialogue WHERE rowid=?", (entry,)
-                        ).fetchone()[0]
-                        if not reply_matches(text, state, author):
-                            db.execute(
-                                "UPDATE handler_scene_turns SET status='held' WHERE entry=?",
-                                (entry,),
-                            )
-                            return
-                        bot = self.setup.handler.user_id
-                        posted = self.work.records._append_dialogue(
-                            db,
-                            bot,
-                            f"scene-handler:{entry}",
-                            state.handler_persona.draft.name,
-                            turn["room"],
-                            text,
-                            current_handler_subject(state, bot) or "handler",
-                            response=False,
-                            connection=c,
-                        )["entry"]
-                        status = "committed"
+                author = db.execute(
+                    "SELECT actor FROM dialogue WHERE rowid=?", (entry,)
+                ).fetchone()[0]
+                status = radio_outcome(current, choice, state, author)
+                if status in ("committed", "clarified", "aside"):
+                    bot = self.setup.handler.user_id
+                    posted = self.work.records._append_dialogue(
+                        db,
+                        bot,
+                        f"scene-handler:{entry}",
+                        state.handler_persona.draft.name,
+                        turn["room"],
+                        choice.line,
+                        current_handler_subject(state, bot) or "handler",
+                        response=False,
+                        connection=c,
+                    )["entry"]
             db.execute(
                 "UPDATE handler_scene_turns SET status=?,reply=? WHERE entry=?",
                 (status, posted, entry),

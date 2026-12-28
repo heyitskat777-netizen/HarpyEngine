@@ -24,6 +24,13 @@ from girlframe.services.onboarding import WorkflowError
 LOG = logging.getLogger(__name__)
 ADDRESS = re.compile(r"^(@?)([^,:\n]{1,60})[,:]")
 MISSING = "This question is no longer available. Refresh the scene."
+PUBLIC_CLARIFICATIONS = ("Who should I ask?", "Who was that for?", "Who should answer?")
+REQUEST = re.compile(
+    r"\?|\bplease\b|^\s*(?:check|tell|confirm|report|tell me|show me|give me|could you|"
+    r"would you|can you|will you)\b",
+    re.I,
+)
+SECOND_PERSON = re.compile(r"\b(?:you|your|yours|yourself)\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -36,7 +43,7 @@ class Listener:
     direct: bool = True
 
 
-def resolve_address(text, people):
+def resolve_address(text, people, *, explicit=False):
     """A known addressee, an unsafe explicit address, or an undirected line."""
     text = text.lstrip()
     match = ADDRESS.match(text)
@@ -49,7 +56,7 @@ def resolve_address(text, people):
             len(parts) > 1 and all(part.lstrip("@") in names for part in parts)
         ):
             return ""
-    if not matches:
+    if not matches and (not explicit or text.startswith("@")):
         # Also recognize a leading @name followed by a space. Do not redirect a
         # partial match to one of two possible listeners.
         matches = {
@@ -62,12 +69,12 @@ def resolve_address(text, people):
     return "" if matches or text.startswith("@") else None
 
 
-def addressed_person(text, state):
+def addressed_person(text, state, *, explicit=False):
     people = [(sheet.callsign, str(uid)) for uid, sheet in state.sheets.items()]
     people.append(("Handler", "handler"))
     if state.handler_persona:
         people.append((state.handler_persona.draft.name, "handler"))
-    return resolve_address(text, people)
+    return resolve_address(text, people, explicit=explicit)
 
 
 def reply_matches(text, state, author):
@@ -203,7 +210,7 @@ class SceneQuestions:
             ).fetchone()
             if not turn:
                 return "unconfirmed"
-            if turn[0] == "committed" and turn[2]:
+            if turn[0] in ("committed", "clarified", "aside") and turn[2]:
                 reply = db.execute(
                     """SELECT body FROM dialogue WHERE rowid=? AND room=? AND actor=?
                        AND request_key=? AND portrayal_json IS NULL""",
@@ -211,6 +218,12 @@ class SceneQuestions:
                 ).fetchone()
                 if not reply:
                     return "unconfirmed"
+                if turn[0] == "clarified":
+                    if not row["asked"] and reply[0] in PUBLIC_CLARIFICATIONS:
+                        return "waiting"
+                    return "unconfirmed"
+                if turn[0] == "aside":
+                    return "waiting"
                 row["reply"] = reply[0]
                 return "answered"
             if turn[0] == "held":
