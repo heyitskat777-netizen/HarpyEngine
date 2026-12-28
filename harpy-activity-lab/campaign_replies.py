@@ -8,7 +8,6 @@ from contextlib import closing
 from hashlib import sha256
 
 import sqlalchemy as sa
-from handler_control import HandlerControl
 
 from girlframe.database import tables as t
 from girlframe.services.campaign_difficulty import uses_single_intro_scene
@@ -108,16 +107,21 @@ class CampaignReplies:
         # A credential change, Controller Stop or old unmatched scope is never an unset seat.
         if not revision:
             if active is None:
-                control = HandlerControl(self.store)
-                enabled = (
-                    self.handler.enrollment.ready()
-                    and uses_single_intro_scene(c, self.store.campaign_id)
-                    and control.supported(c)
-                    and not control.human_control(c)
-                )
+                enabled = self.handler_default(c)
             else:
                 enabled = active
         return (epoch(number, revision) if number else revision), enabled and active is not False
+
+    def handler_default(self, c):
+        if not self.handler.enrollment.ready() or not uses_single_intro_scene(
+            c, self.store.campaign_id
+        ):
+            return False
+        try:
+            self.handler._actor(c)
+        except WorkflowError:
+            return False
+        return True
 
     def withdrawn(self, c, scene_id):
         # Legacy consent=False may have been acknowledged without storing a zero

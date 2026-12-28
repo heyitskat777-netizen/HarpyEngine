@@ -7,7 +7,7 @@ from http import HTTPStatus
 from uuid import UUID, uuid4
 
 from p2_scene import FACILITATOR_HANDLER_READ
-from test_campaign_role_access import CONFIG, request, role_activity
+from test_campaign_role_access import CONFIG, keep_legacy_setup, request, role_activity
 from test_facilitator_handler_sheet import ROOT, SETUP, ZERO, prepare_handler_campaign
 from test_handler_pilot_view import login
 
@@ -53,34 +53,6 @@ def attach_sheets(host, people, query):
     for uid in people:
         state = request(host, ZERO + query, uid)
         request(host, ZERO + "-attach" + query, uid, {"revision": state["revision"]})
-
-
-def keep_legacy_setup(tmp_path, monkeypatch, campaign):
-    """Simulate a saved setup revision from before single-scene introductions."""
-    import mission_lab
-    from campaign_registry import CampaignRegistry
-
-    from girlframe.services.session_zero import EVENT, SessionZeroService
-
-    runtime = tmp_path / "role-runtime"
-    catalog = CampaignRegistry(
-        runtime / "playtest-campaigns" / "discord-offline-single-role" / "managed-fixture.sqlite3"
-    )
-    binding = next(
-        row for row in catalog.bindings(CONFIG.client_id, CONFIG.guild_id) if row.id == campaign
-    )
-    with monkeypatch.context() as patch:
-        patch.setattr(mission_lab, "RUNTIME", runtime)
-        service = mission_lab.open_managed_campaign(binding, initialize=False)
-    try:
-        with service.store.transaction() as c:
-            state = SessionZeroService(service.store)._latest(c)
-            pre_upgrade = state.model_dump(mode="json", exclude={"single_intro_scene"})
-            service.store._audit(
-                c, int(CONFIG.handler_user_id), "synthetic-pre-upgrade", EVENT, pre_upgrade
-            )
-    finally:
-        service.store.engine.dispose()
 
 
 def test_setup_progress_follows_sheet_attachments_and_the_manual_introduction(

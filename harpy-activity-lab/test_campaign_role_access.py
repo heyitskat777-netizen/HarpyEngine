@@ -127,6 +127,34 @@ def test_campaign_connection_requires_no_saved_persona_roster():
     assert config.handler_user_id is None
 
 
+def keep_legacy_setup(tmp_path, monkeypatch, campaign):
+    """Simulate a saved setup revision from before single-scene introductions."""
+    import mission_lab
+    from campaign_registry import CampaignRegistry
+
+    from girlframe.services.session_zero import EVENT, SessionZeroService
+
+    runtime = tmp_path / "role-runtime"
+    catalog = CampaignRegistry(
+        runtime / "playtest-campaigns" / "discord-offline-single-role" / "managed-fixture.sqlite3"
+    )
+    binding = next(
+        row for row in catalog.bindings(CONFIG.client_id, CONFIG.guild_id) if row.id == campaign
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(mission_lab, "RUNTIME", runtime)
+        service = mission_lab.open_managed_campaign(binding, initialize=False)
+    try:
+        with service.store.transaction() as c:
+            state = SessionZeroService(service.store)._latest(c)
+            pre_upgrade = state.model_dump(mode="json", exclude={"single_intro_scene"})
+            service.store._audit(
+                c, int(CONFIG.handler_user_id), "synthetic-pre-upgrade", EVENT, pre_upgrade
+            )
+    finally:
+        service.store.engine.dispose()
+
+
 @contextmanager
 def role_activity(
     tmp_path,
