@@ -131,8 +131,7 @@ class ActivityCampaignBible:
         packet = {
             "finalized_intro": lines,
             "characters": [
-                {key: value for key, value in sheet.items() if key != "profile"}
-                for sheet in sheets
+                {key: value for key, value in sheet.items() if key != "profile"} for sheet in sheets
             ],
         }
         return bible.digest(snapshot), packet, consents
@@ -238,8 +237,7 @@ class ActivityCampaignBible:
             status = "draft" if proposal is not None and current_basis == basis else "unavailable"
             self.store._audit(
                 c, viewer.user_id, key, ATTEMPT,
-                body | {"status": status}
-                | ({"proposal": proposal} if status == "draft" else {}),
+                body | {"status": status} | ({"proposal": proposal} if status == "draft" else {}),
                 event_index=1,
             )
         return {"status": status}

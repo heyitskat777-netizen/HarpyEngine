@@ -3421,7 +3421,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       awaiting_review:"The private bible is in preparation or review.",
       queued:"The intro closed. The campaign bible is queued.",
       running:"Preparing the private campaign bible.",
-      unavailable:"The model could not prepare a valid bible. You can retry.",
+      unavailable:"The model could not prepare a valid bible. Check the campaign AI settings and retry.",
       retry:"The previous generation did not finish. You can retry.",
       draft:"The campaign bible is ready for private review.",
       ready:"Campaign bible reviewed. The Handler can prepare the first mission offer.",

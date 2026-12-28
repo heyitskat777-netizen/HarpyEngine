@@ -58,11 +58,9 @@ def attach_sheets(host, people, query):
 def keep_legacy_setup(tmp_path, monkeypatch, campaign):
     """Simulate a saved setup revision from before single-scene introductions."""
     import mission_lab
-    import sqlalchemy as sa
     from campaign_registry import CampaignRegistry
 
-    from girlframe.database import tables
-    from girlframe.services.session_zero import EVENT
+    from girlframe.services.session_zero import EVENT, SessionZeroService
 
     runtime = tmp_path / "role-runtime"
     catalog = CampaignRegistry(
@@ -76,17 +74,10 @@ def keep_legacy_setup(tmp_path, monkeypatch, campaign):
         service = mission_lab.open_managed_campaign(binding, initialize=False)
     try:
         with service.store.transaction() as c:
-            c.execute(
-                tables.events.update()
-                .where(
-                    tables.events.c.campaign_id == service.store.campaign_id,
-                    tables.events.c.kind == EVENT,
-                )
-                .values(
-                    payload_json=sa.func.json_remove(
-                        tables.events.c.payload_json, "$.single_intro_scene"
-                    )
-                )
+            state = SessionZeroService(service.store)._latest(c)
+            pre_upgrade = state.model_dump(mode="json", exclude={"single_intro_scene"})
+            service.store._audit(
+                c, int(CONFIG.handler_user_id), "synthetic-pre-upgrade", EVENT, pre_upgrade
             )
     finally:
         service.store.engine.dispose()
@@ -454,9 +445,7 @@ def test_existing_introduction_can_be_filed_with_earlier_posts(tmp_path, monkeyp
 def test_single_intro_closes_once_and_gates_native_first_offer(tmp_path):
     runtime = tmp_path / "role-runtime"
     model_calls = runtime / "bible-model-calls.jsonl"
-    with role_activity(
-        tmp_path, bot_handler=True, session_zero_setup=True, scene_ai=True
-    ) as host:
+    with role_activity(tmp_path, bot_handler=True, session_zero_setup=True, scene_ai=True) as host:
         owner, pilot, outside = (login(host, name) for name in ("handler", "invited", "other"))
         query = "?campaign=" + request(host, "/api/campaigns", owner)["campaigns"][0]["id"]
         prepare_handler_campaign(host, owner, pilot, query)
@@ -475,17 +464,29 @@ def test_single_intro_closes_once_and_gates_native_first_offer(tmp_path):
         close_form = {"room": opened["room"]}
         request(host, SETUP + "/room-end" + query, pilot, close_form, HTTPStatus.CONFLICT)
         request(
-            host, ZERO + "-advance" + query, owner,
-            {"anchor": state["opening_anchor"]}, HTTPStatus.CONFLICT,
+            host,
+            ZERO + "-advance" + query,
+            owner,
+            {"anchor": state["opening_anchor"]},
+            HTTPStatus.CONFLICT,
         )
         grant = {"scene": state["opening"]["scene"], "allow": True}
         for who in (owner, pilot):
             request(host, ZERO + "-bible-consent" + query, who, grant)
         request(
-            host, SETUP + "/room-post" + query, pilot,
+            host,
+            SETUP + "/room-post" + query,
+            pilot,
             {"target": opened["room"], "text": "I can take the service path."},
         )
         assert not model_calls.exists()
+        ai_settings = request(host, "/api/activity/ai-setup" + query, owner)
+        request(
+            host,
+            "/api/activity/ai-settings" + query,
+            owner,
+            {"revision": ai_settings["policy"]["revision"], "enabled": True},
+        )
         failure = runtime / "bible-model-failure"
         failure.touch()
         closed = request(host, SETUP + "/room-end" + query, owner, close_form)
@@ -513,11 +514,15 @@ def test_single_intro_closes_once_and_gates_native_first_offer(tmp_path):
         assert objective == "Bring the relay battery to its caretaker."
         pilots = [str(CONFIG.invited_user_id)]
         booking = request(
-            host, ZERO + "-briefing-review" + query, owner,
+            host,
+            ZERO + "-briefing-review" + query,
+            owner,
             {"anchor": state["opening_anchor"], "objective": objective, "pilots": pilots},
         )
         request(
-            host, ZERO + "-briefing-offer" + query, owner,
+            host,
+            ZERO + "-briefing-offer" + query,
+            owner,
             {"review": booking["id"], "enable_ai": False},
         )
         offered = request(host, ZERO + query, owner)
@@ -527,18 +532,24 @@ def test_single_intro_closes_once_and_gates_native_first_offer(tmp_path):
         (offer,) = request(host, "/api/mission-offers" + query, pilot)["offers"]
         assert offer["phase"] == "offered" and offer["response"] is None
         accepted = request(
-            host, f"/api/mission-offers/{offer['id']}/response" + query, pilot,
+            host,
+            f"/api/mission-offers/{offer['id']}/response" + query,
+            pilot,
             {"expected_revision": offer["revision"], "response": "accept"},
         )
         request(
-            host, ZERO + "-handler-control" + query, owner,
+            host,
+            ZERO + "-handler-control" + query,
+            owner,
             {
                 "revision": offered["handler_controller"]["revision"],
                 "controller": CONFIG.handler_user_id,
             },
         )
         dispatch = request(
-            host, "/api/mission-desk" + query + "&perspective=handler", owner,
+            host,
+            "/api/mission-desk" + query + "&perspective=handler",
+            owner,
             {"action": "dispatch", "id": offer["id"], "revision": accepted["revision"]},
         )
         assert dispatch["phase"] == "active" and dispatch["scene"] != state["opening"]["scene"]

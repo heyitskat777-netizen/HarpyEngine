@@ -5,8 +5,8 @@ from datetime import datetime
 from hashlib import sha256
 
 import sqlalchemy as sa
-from activity_campaign_bible import ActivityCampaignBible
 from activity_artwork import current_handler_subject
+from activity_campaign_bible import ActivityCampaignBible
 from handler_control import HandlerControl
 from pydantic import Field
 

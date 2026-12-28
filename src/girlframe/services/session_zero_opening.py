@@ -248,7 +248,7 @@ def dispatch_scene(
         {
             "scene": binding["scene"],
             "channel": record.channel,
-            "chapter": current.chapter,
+            "chapter": "First Mission" if record.single_intro_scene else current.chapter,
             "plan": plan.model_dump(mode="json"),
         },
         event_index=2,

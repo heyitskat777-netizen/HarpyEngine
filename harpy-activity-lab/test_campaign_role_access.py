@@ -267,7 +267,9 @@ if introduction_ai or bond_ai or scene_ai:
             else:
                 source = {'sheet': 'sheet-1', 'intro': 'line-2'}
                 draft = {
-                    'themes': [source | {'tension': 'Duty and care', 'counterpoint': 'Ask for help'}],
+                    'themes': [
+                        source | {'tension': 'Duty and care', 'counterpoint': 'Ask for help'}
+                    ],
                     'arcs': [source | {'trigger': 'The relay falls silent',
                              'player_choice': 'Who gets the spare battery?',
                              'possible_consequences': ['The relay stays on', 'The clinic stays on'],
