@@ -57,7 +57,7 @@ class BibleProposal(Contract):
     first_mission: FirstMission
 
     def uses_sources(self, sheets: set[str], lines: set[str]) -> bool:
-        items: tuple[Theme | Arc | FirstMission, ...] = (*self.themes, *self.arcs, self.first_mission)
+        items: list[Theme | Arc | FirstMission] = [*self.themes, *self.arcs, self.first_mission]
         return all(item.sheet in sheets and item.intro in lines for item in items)
 
 
