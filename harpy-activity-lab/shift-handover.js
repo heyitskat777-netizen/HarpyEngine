@@ -68,9 +68,10 @@ export function handoverSceneRows(player, markers = new Map()) {
     const seenReceipts = new Set(saved?.receipts);
     const receipts = receiptsByRoom.get(room.id) ?? [];
     const entries = player.handover_dialogue?.[room.id] ?? [];
+    const more = entries.find(entry => entry.more_unread > 0);
     const timeline = [
       ...entries.filter(entry => entryId(entry.id)).map(entry => ({
-        source:{entry:entry.id}, author:entry.callsign, portrait:entry.portrait, portrayedBy:entry.portrayed_by,
+        source:entry.more_unread ? {entry:entry.id, reload:true} : {entry:entry.id}, author:entry.callsign, portrait:entry.portrait, portrayedBy:entry.portrayed_by,
         time:activityTime(entry.created), unread:entry.id > (saved?.entry ?? 0),
       })),
       ...receipts.map(receipt => ({
@@ -78,7 +79,11 @@ export function handoverSceneRows(player, markers = new Map()) {
         time:activityTime(receipt.updated ?? receipt.created), unread:!seenReceipts.has(receiptCursor(receipt)),
       })),
     ].sort((a,b) => b.time - a.time || (b.source.entry ?? 0) - (a.source.entry ?? 0));
-    const unread = timeline.filter(item => item.unread);
+    // The newest preview must never let a reader jump over the next page.
+    const unread = timeline.filter(item => item.unread && (!more || item.bot || item.source.entry <= more.id));
+    const firstLine = unread.filter(item => !item.bot).sort((a,b) => a.source.entry - b.source.entry)[0];
+    const firstPlay = unread.findLast(item => item.bot);
+    const next = !firstLine || (firstPlay && firstPlay.time <= firstLine.time) ? firstPlay : firstLine;
     const pending = receipts.flatMap(receipt => (receipt.pending ?? []).map(choice => ({
       receipt:receipt.id, id:choice.id, play:receipt.play, kind:choice.kind,
     })));
@@ -89,7 +94,7 @@ export function handoverSceneRows(player, markers = new Map()) {
     }).filter(Boolean))];
     return {
       id:room.id, name:room.name, artwork:room.artwork, location:room.location_name || places.get(room.location) || "Unassigned",
-      latest:timeline[0], firstUnread:unread.at(-1)?.source, unread:unread.length, pending, waiting,
+      latest:timeline[0], firstUnread:next?.source, unread:unread.length + (more?.more_unread ?? 0), pending, waiting,
       delivery:player.scene_dm_status?.[room.id],
     };
   }).sort((a,b) => (b.latest?.time ?? 0) - (a.latest?.time ?? 0) || a.name.localeCompare(b.name));
@@ -246,6 +251,12 @@ export function createShiftHandover(target, {openScene, artwork, saveRead}) {
         assignedRows.replaceChildren();
         pilot.textContent = "";
       }
+      if (record.scene_read_positions) {
+        for (const [room, saved] of markers) {
+          // A previous browser-only preview must not supersede the server cursor.
+          markers.set(room, marker(serverReads.get(room) ?? 0, saved.receipts));
+        }
+      }
       for (const [room, value] of Object.entries(record.scene_read_positions ?? {})) {
         const through = Math.max(serverReads.get(room) ?? 0, entryId(value));
         serverReads.set(room, through);
@@ -280,6 +291,7 @@ export function createShiftHandover(target, {openScene, artwork, saveRead}) {
           const result = await saveRead(roomId, current.entry);
           if (reads !== serverReads || entryId(result.through) < current.entry) return false;
           reads.set(roomId, Math.max(reads.get(roomId) ?? 0, entryId(result.through)));
+          current.entry = reads.get(roomId);
         } catch {
           return false;
         } finally {
@@ -294,7 +306,11 @@ export function createShiftHandover(target, {openScene, artwork, saveRead}) {
       if (mailbox) {
         const key = markerPrefix + mailbox;
         const stored = loadMarkers(key);
-        for (const [room, seen] of markers) stored.set(room,mergeMarkers(stored.get(room),seen));
+        for (const [room, seen] of markers) {
+          const merged = mergeMarkers(stored.get(room),seen);
+          if (player.scene_read_positions) merged.entry = serverReads.get(room) ?? 0;
+          stored.set(room,merged);
+        }
         markers = stored;
         try { localStorage.setItem(key,JSON.stringify([...markers])); } catch {}
       }

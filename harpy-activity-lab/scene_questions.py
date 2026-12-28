@@ -18,6 +18,7 @@ from girlframe.engine.ai_pilot_intake import is_ai_pilot_id
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.services.activity_pilot_queue import BACKGROUND_SOURCE, T
 from girlframe.services.m2_state import load_state
+from girlframe.services.m3_scene_requisitions import audience as protected_audience
 from girlframe.services.onboarding import WorkflowError
 
 LOG = logging.getLogger(__name__)
@@ -41,6 +42,13 @@ def resolve_address(text, people):
     match = ADDRESS.match(text)
     written = match[2].strip().casefold() if match else None
     matches = {identity for label, identity in people if label and label.casefold() == written}
+    if match:
+        parts = re.split(r"\s+(?:and|or|&|/)\s+", written)
+        names = {label.casefold() for label, _ in people if label}
+        if ((matches or text.startswith("@")) and text[match.end() :].lstrip().startswith("@")) or (
+            len(parts) > 1 and all(part.lstrip("@") in names for part in parts)
+        ):
+            return ""
     if not matches:
         # Also recognize a leading @name followed by a space. Do not redirect a
         # partial match to one of two possible listeners.
@@ -54,13 +62,17 @@ def resolve_address(text, people):
     return "" if matches or text.startswith("@") else None
 
 
-def reply_matches(text, state, author):
-    """A native reply cannot address a different listener, even after an interruption."""
+def addressed_person(text, state):
     people = [(sheet.callsign, str(uid)) for uid, sheet in state.sheets.items()]
     people.append(("Handler", "handler"))
     if state.handler_persona:
         people.append((state.handler_persona.draft.name, "handler"))
-    return resolve_address(text, people) in (None, str(author))
+    return resolve_address(text, people)
+
+
+def reply_matches(text, state, author):
+    """A native reply cannot address a different listener, even after an interruption."""
+    return addressed_person(text, state) in (None, str(author))
 
 
 def audience(db, state, room):
@@ -201,6 +213,8 @@ class SceneQuestions:
                     return "unconfirmed"
                 row["reply"] = reply[0]
                 return "answered"
+            if turn[0] == "held":
+                return "held"
             if turn[0] == "waiting":
                 return "waiting"
             if turn[0] in ("claimed", "unconfirmed"):
@@ -256,9 +270,12 @@ class SceneQuestions:
                     except WorkflowError:
                         history[scene] = {}
                 item = history[scene].get(outcome["delivery"])
-                if item and item.get("actor") == claim["actor"]:
-                    row["reply"] = item["text"]
+                if not item or item.get("actor") != claim["actor"] or not item.get("text"):
+                    return "unconfirmed"
+                row["reply"] = item["text"]
                 return "answered"
+            if outcome["decision"] == "SAY":
+                return "unconfirmed"
             return "waiting" if outcome["decision"] == "WAIT" else "interrupted"
         if interrupted or not pilot_scene or pilot_scene["id"] != row["scene"]:
             return "interrupted"
@@ -267,6 +284,25 @@ class SceneQuestions:
         if records[source].get("guard") != pilots._guard(c, pilot_scene, state):
             return "interrupted"
         return "pending"
+
+    def _source_visible(self, c, db, state, viewer, row, scope):
+        room, scene = row["room"], row["scene"]
+        try:
+            self.records.require_member(db, viewer, room)
+            self.setup.game.scene_unpaused(c, scene)
+            if (
+                audience(db, state, room) != scope
+                or self.policy.withdrawn(c, scene)
+                or protected_audience(c, self.store, scene) is not None
+            ):
+                return False
+        except WorkflowError:
+            return False
+        if row["role"] == "handler":
+            return not db.execute(
+                "SELECT 1 FROM handler_scene_stops WHERE room=? AND stopped=1", (room,)
+            ).fetchone()
+        return True
 
     def visible(self, c, viewer, room, *, only=None):
         if viewer.ai_pilot or is_ai_pilot_id(viewer.user_id):
@@ -280,51 +316,51 @@ class SceneQuestions:
             self.records.require_open(db, room)
             if self.records._is_introduction(db, room):
                 return []
-            rows = db.execute(
-                """SELECT q.*, d.body, d.author_character FROM scene_questions q
-                   JOIN dialogue d ON d.rowid=q.entry AND d.actor=q.author AND d.room=q.room
-                   WHERE q.author=? AND q.dismissed IS NULL AND d.portrayal_json IS NULL
-                     AND (? IS NULL OR q.entry=?)
-                     AND NOT EXISTS (SELECT 1 FROM scene_questions next WHERE next.previous=q.entry)
-                   ORDER BY q.entry DESC LIMIT 75""",
-                (viewer.user_id, only, only),
-            ).fetchall()
-            if not rows:
+            if not db.execute(
+                "SELECT 1 FROM scene_questions WHERE author=? LIMIT 1", (viewer.user_id,)
+            ).fetchone():
                 return []
             state = load_state(c, self.store.campaign_id)
             sheet = state.sheets.get(str(viewer.user_id))
             scope = audience(db, state, room)
+            # A later unrelated conversation must not age an open question out
+            # of the normal 75-line transcript window.
+            rows = db.execute(
+                """SELECT q.*, d.body, d.author_character FROM scene_questions q
+                   JOIN dialogue d ON d.rowid=q.entry AND d.actor=q.author AND d.room=q.room
+                   WHERE q.author=? AND q.dismissed IS NULL AND d.portrayal_json IS NULL
+                     AND q.audience=? AND (? IS NULL OR q.entry=?)
+                     AND NOT EXISTS (SELECT 1 FROM scene_questions next WHERE next.previous=q.entry)
+                   ORDER BY q.entry DESC""",
+                (viewer.user_id, scope, only, only),
+            )
             listeners, pilot_scene = self._listeners(c, db, viewer, room)
-            result, history = [], {}
+            if not listeners:
+                return []
+            result, history, allowed = [], {}, {}
             for saved in rows:
                 row = dict(saved)
                 if (
                     not sheet
                     or sheet.character_id != row["author_character"]
-                    or row["audience"] != scope
                     or (row["listener"] and listeners.get(row["listener"]) != row["label"])
                     or (row["role"] == "pilot" and pilot_scene is None)
                 ):
                     continue
                 original = row["room"]
                 if original != room:
-                    if "relay" in (room, original):
+                    if "relay" in (room, original) or row["role"] == "held":
                         continue
-                    self.records.require_member(db, viewer, original)
-                    if audience(db, state, original) != scope or self.policy.withdrawn(
-                        c, row["scene"]
-                    ):
+                    key = (original, row["scene"], row["role"])
+                    if key not in allowed:
+                        allowed[key] = self._source_visible(c, db, state, viewer, row, scope)
+                    if not allowed[key]:
                         continue
-                    if (
-                        row["role"] == "handler"
-                        and db.execute(
-                            "SELECT 1 FROM handler_scene_stops WHERE room=? AND stopped=1",
-                            (original,),
-                        ).fetchone()
-                    ):
-                        continue
-                status = self._status(c, db, row, pilot_scene, viewer, history)
-                label = listeners.get(row["listener"])
+                if row["role"] == "held":
+                    status, label = "held", "No single listener"
+                else:
+                    status = self._status(c, db, row, pilot_scene, viewer, history)
+                    label = listeners.get(row["listener"])
                 if not label:
                     continue
                 if status == "answered":
@@ -345,8 +381,6 @@ class SceneQuestions:
                         "earlier_scene": original != room,
                     }
                 )
-                if len(result) == 8:
-                    break
             return result
 
     def check(self, viewer, room, source, text=None):
@@ -355,7 +389,10 @@ class SceneQuestions:
         with self.store.engine.connect() as c:
             c.exec_driver_sql("BEGIN")
             items = self.visible(c, viewer, room, only=source)
-        if not items or items[0]["status"] not in ("waiting", "interrupted", "incoming"):
+        allowed = {"waiting", "interrupted", "incoming"}
+        if text is None:
+            allowed.add("held")
+        if not items or items[0]["status"] not in allowed:
             raise WorkflowError(MISSING)
         if text is not None:
             original = items[0]["text"]

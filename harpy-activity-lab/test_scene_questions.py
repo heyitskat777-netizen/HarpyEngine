@@ -34,6 +34,8 @@ def test_only_the_addressed_person_can_answer():
     assert not reply_matches("Lark, yes.", state, 1)
     assert not reply_matches("@Unknown, yes.", state, 1)
     assert not reply_matches("Handler, yes.", state, 1)
+    assert not reply_matches("Opal and Lark, which route?", state, 1)
+    assert not reply_matches("@Opal, @Lark, which route?", state, 1)
     assert resolve_address("Lark, what next?", [("Lark", "a"), ("Lark", "b")]) == ""
     assert resolve_address("@Lark what next?", [("Lark", "b")]) == "b"
     assert resolve_address("I hear a bird.", [("Lark", "b")]) is None
@@ -53,7 +55,16 @@ def test_crossed_reply_and_restart_keep_the_original_author_and_cast(tmp_path, m
     author = NS(user_id=1, ai_pilot=False)
     other = NS(user_id=2, ai_pilot=False)
     store = NS(engine=sa.create_engine("sqlite://"), campaign_id="synthetic")
-    game = NS(authorize=lambda *args, **kw: None, unpaused=lambda c: None)
+    paused = set()
+
+    def check_pause(c, scene):
+        if scene in paused:
+            raise WorkflowError("Scene is paused.")
+
+    game = NS(
+        authorize=lambda *args, **kw: None, unpaused=lambda c: None, scene_unpaused=check_pause
+    )
+    monkeypatch.setattr("scene_questions.protected_audience", lambda *args: None)
     policy = NS(
         setup=NS(game=game, records=records, handler=NS(user_id=9)),
         store=store,
@@ -90,6 +101,9 @@ def test_crossed_reply_and_restart_keep_the_original_author_and_cast(tmp_path, m
         assert open_item["status"] == "interrupted"
         assert questions.visible(c, other, "two") == []
         assert questions.visible(c, author, "three") == []
+        paused.add("s1")
+        assert questions.visible(c, author, "two") == []
+        paused.clear()
         state.sheets["2"].character_id = "replacement"
         assert questions.visible(c, author, "two") == []
         state.sheets["2"].character_id = "lark"
@@ -114,6 +128,40 @@ def test_crossed_reply_and_restart_keep_the_original_author_and_cast(tmp_path, m
         assert question_to_me["text"] == "Handler, you asked “Opal, where is the lamp?”"
         assert questions.visible(c, other, "two") == []
     store.engine.dispose()
+
+
+def test_unread_pages_do_not_advance_over_older_dialogue(tmp_path):
+    records = ActivityRecords(tmp_path / "busy.db", 1)
+    viewer = NS(user_id=1, ai_pilot=False)
+    with closing(sqlite3.connect(records.path)) as db, db:
+        db.executemany(
+            """INSERT INTO dialogue(room, actor, callsign, body, request_key, created)
+               VALUES ('relay',2,'Wren','A line',?,?)""",
+            [(str(number), number) for number in range(1, 154)],
+        )
+        db.execute("INSERT INTO participants VALUES ('other',2)")
+    with pytest.raises(WorkflowError):
+        records.unread_page(viewer, "other")
+
+    def page():
+        return records.handover_dialogue(viewer, ["relay"], relay_joined=True, page_unread=True)[
+            "relay"
+        ]
+
+    items = page()
+    assert [item["id"] for item in items] == [*range(1, 76), 153]
+    assert items[74]["more_unread"] == 78
+    visible = records.unread_page(viewer, "relay")
+    assert [item["id"] for item in visible] == list(range(1, 76))
+    assert not any("actor" in item or "legacy_author" in item for item in visible)
+    with pytest.raises(WorkflowError):
+        records.mark_scene_read(viewer, "relay", 153, next_only=True)
+    assert records.scene_read_positions(viewer) == {}
+    for entry in (1, 1, *range(2, 76)):
+        assert records.mark_scene_read(viewer, "relay", entry, next_only=True) == entry
+    assert page()[0]["id"] == 76 and page()[74]["more_unread"] == 3
+    assert records.unread_page(viewer, "relay")[0]["id"] == 76
+    assert records.scene_read_positions(NS(user_id=2)) == {}
 
 
 def test_personal_scene_alert_is_not_a_read_receipt(tmp_path):

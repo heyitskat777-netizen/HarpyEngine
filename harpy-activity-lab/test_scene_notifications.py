@@ -274,6 +274,7 @@ def test_activity_scene_notifications_repeat_only_after_a_same_scene_reply(tmp_p
         assert all(text not in alert["body"] for text in (secret, "Restricted drill", room))
         mark = f"/api/rooms/{room}/read" + query
         request(host, mark, outside, {"through": late}, HTTPStatus.FORBIDDEN)
+        request(host, mark + "&next=1", lead, {"through": late}, HTTPStatus.FORBIDDEN)
         assert request(host, mark, lead, {"through": late}) == {"through": late}
         elsewhere = open_room(host, query, lead, "Another scene")
         post(host, query, lead, elsewhere, "This reply is in a different scene.")

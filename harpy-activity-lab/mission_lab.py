@@ -3092,7 +3092,10 @@ def serve(
                             if room["joined"] and room.get("archived_at") is None
                         ]
                         record["handover_dialogue"] = setup.records.handover_dialogue(
-                            viewer, joined, relay_joined="relay" in joined
+                            viewer,
+                            joined,
+                            relay_joined="relay" in joined,
+                            page_unread=campaign.managed,
                         )
                         if campaign.managed:
                             record["scene_read_positions"] = setup.records.scene_read_positions(
@@ -3292,6 +3295,7 @@ def serve(
             elif match := TRANSCRIPT_ROUTE.fullmatch(path):
                 try:
                     _, viewer = self.session()
+                    acting_handler = False
                     if director_room(match[1]):
                         timeline = fixture_director.timeline(viewer, director_scene)
                         transcript = (
@@ -3360,6 +3364,22 @@ def serve(
                         transcript = campaign.pilot_background.transcript(
                             viewer, match[1], transcript
                         )
+                    if (
+                        campaign.managed
+                        and "director" not in transcript
+                        and not acting_handler
+                        and not transcript.get("archived_at")
+                        and len(transcript["entries"]) >= 75
+                    ):
+                        # Keep catch-up separate from the native context used by AI turns.
+                        visible = {e["id"] for e in transcript["entries"]}
+                        earlier = [
+                            e
+                            for e in setup.records.unread_page(viewer, match[1])
+                            if e["id"] not in visible
+                        ]
+                        if earlier:
+                            transcript["earlier_unread"] = earlier
                     if campaign.scene_replies is not None and not transcript.get("archived_at"):
                         transcript["campaign_replies"] = campaign.scene_replies.view(
                             viewer, match[1]
@@ -3504,7 +3524,12 @@ def serve(
                         raise ValueError
                     viewer = session[1]
                     setup.check_room(viewer, match[1])
-                    entry = setup.records.mark_scene_read(viewer, match[1], through)
+                    entry = setup.records.mark_scene_read(
+                        viewer,
+                        match[1],
+                        through,
+                        next_only=parse_qs(request_path.query).get("next") == ["1"],
+                    )
                     self.send_json(HTTPStatus.OK, {"through": entry})
                 except WorkflowError:
                     self.send_json(

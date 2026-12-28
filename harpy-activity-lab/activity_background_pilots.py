@@ -11,13 +11,14 @@ import sqlalchemy as sa
 from activity_live_sol import PilotComms, PilotObservation
 from activity_pilot_worker import PilotBinding
 from pydantic import ValidationError
-from scene_questions import Listener, resolve_address
+from scene_questions import Listener, addressed_person, resolve_address
 
 from girlframe.ai.observation import Observation, ObservationPolicy
 from girlframe.database import tables as t
 from girlframe.services.activity_pilot_queue import ATTEMPT, BACKGROUND_SOURCE, PilotQueue, T
 from girlframe.services.director_knowledge import DirectorKnowledgeService
 from girlframe.services.director_observation import _digest
+from girlframe.services.m2_state import load_state
 from girlframe.services.m3_scene_requisitions import audience as protected_audience
 from girlframe.services.onboarding import WorkflowError
 from girlframe.services.scene_safety import EVENT
@@ -125,6 +126,12 @@ class BackgroundPilots(PilotComms):
                 observer._append(c, row["id"], state, source)
                 guard = self._guard(c, row, observer._state(c, row["id"]))
                 recipient = addressed_actor(text, views)
+                if (
+                    recipient is None
+                    and addressed_person(text, load_state(c, store.campaign_id)) is not None
+                ):
+                    # A character outside this scene cannot yield a turn to a substitute.
+                    recipient = ""
                 c.execute(
                     T.insert().values(
                         campaign_id=store.campaign_id,
@@ -133,6 +140,8 @@ class BackgroundPilots(PilotComms):
                         body_json=json.dumps({"guard": guard, "recipient": recipient}),
                     )
                 )
+                if recipient == "" and "?" in text:
+                    return Listener("held", "", "", row["id"])
                 if recipient is None or any(a.token == recipient for a in self.roster(c)):
                     label = next((v.label for v in views if v.ref.token == recipient), "")
                     identity = ATTEMPT + _digest(

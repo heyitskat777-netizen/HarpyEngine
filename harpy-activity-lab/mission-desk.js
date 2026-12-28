@@ -169,12 +169,12 @@ export function missionBlocker(mission) {
   if (!action || !mission.actions || mission.actions.includes(action)) return;
   const reason = mission.blocked?.[action];
   if (typeof reason !== "string" || !reason.trim()) return "Status unavailable. Refresh Missions before continuing.";
-  if (action === "dispatch" && mission.answered < mission.offered) {
+  if (action === "dispatch" && /every offered player must answer/i.test(reason) && mission.answered < mission.offered) {
     const left = mission.offered - mission.answered;
     return "Dispatch is waiting for " + (left === 1 ? "one invited Pilot" : left + " invited Pilots") +
       " to accept or decline. The Handler can dispatch after every response and eligibility check.";
   }
-  if (action === "dispatch" && mission.accepted === 0) {
+  if (action === "dispatch" && /requires accepted/i.test(reason) && mission.accepted === 0) {
     return "No Pilot accepted. The Handler can review the offer and cancel it when allowed.";
   }
   const label = action === "dispatch" ? "Dispatch" : action === "debrief" ? "Debrief"
@@ -185,7 +185,20 @@ export function missionBlocker(mission) {
     "The Handler can continue once the requirement clears.";
 }
 
-export function renderMissions(target, data, {send, respond, responding, openOffDuty, openWork, openInbox}) {
+export function myScenePlay(player) {
+  if (player?.stage === "handler") {
+    const card = player.handler_choices?.find(item => item.choice?.id);
+    if (card) return [card.room, card.receipt ?? card.root, card.choice.id];
+  } else {
+    for (const record of player?.scene_mail ?? []) {
+      if (record.archived_at != null) continue;
+      const choice = record.pending?.find(item => item.id && item.owner !== "handler");
+      if (choice) return [record.room, record.id, choice.id];
+    }
+  }
+}
+
+export function renderMissions(target, data, {send, respond, responding, openOffDuty, openWork, player, openPlay, openInbox}) {
   target.replaceChildren();
   if (data.desk) {
     if (data.desk.off_duty) {
@@ -232,7 +245,7 @@ export function renderMissions(target, data, {send, respond, responding, openOff
       for (const followup of mission.followups ?? []) {
         card.append(button(followup.label, () => openWork(followup)));
       }
-      if (data.desk) card.append(button("Open assigned work", () => openWork()));
+      if (data.desk && (mission.reactions?.length || mission.followups?.length)) card.append(button("Open assigned work", () => openWork()));
     }
     const actions = element("div", undefined, "actions");
     if (mission.needs_response) {
@@ -244,14 +257,20 @@ export function renderMissions(target, data, {send, respond, responding, openOff
         actions.append(control);
       }
     }
+    const blocker = data.desk && missionBlocker(mission);
+    if (blocker) card.append(element("p", blocker, "record-caption"));
+    const play = myScenePlay(player);
+    const playRelevant = data.desk ? /pending scene Play/i.test(blocker || "") :
+      mission.response === "accept" && ["offered", "active", "ending", "awaiting_consequences"].includes(mission.phase);
+    const ownsWork = mission.reactions?.length || mission.followups?.length;
+    if (play && playRelevant && openPlay) {
+      card.append(element("p", "Your scene Play needs a response before the Handler can continue.", "record-caption"));
+      card.append(button("Open my pending Play", () => openPlay(...play)));
+    }
+    if (openInbox && (ownsWork || (play && playRelevant))) {
+      card.append(button("Review my assignments in Inbox", openInbox));
+    }
     if (mission.actions) {
-      if (data.desk) {
-        const blocker = missionBlocker(mission);
-        if (blocker) {
-          card.append(element("p", blocker, "record-caption"));
-          if (openInbox) card.append(button("Check my assigned work", openInbox));
-        }
-      }
       card.append(element("p", `${mission.answered}/${mission.offered} responses · ${mission.accepted} accepted`));
       for (const action of mission.actions) {
         if (action === "debrief") {

@@ -3116,7 +3116,7 @@ async function readTranscript(room) {
 }
 
 async function saveSceneRead(room, through) {
-  return responseData(await activityFetch(`/api/rooms/${encodeURIComponent(room)}/read`, {
+  return responseData(await activityFetch(`/api/rooms/${encodeURIComponent(room)}/read?next=1`, {
     method:"POST", headers:{"Content-Type":"application/json"},
     body:JSON.stringify({through}), keepalive:true,
   }));
@@ -3816,10 +3816,23 @@ function openMissionAssignment(followup, mission) {
   }
 }
 
+let offerRequest = 0;
 async function refreshOffers() {
+  const request = ++offerRequest;
   const mailbox = currentPlayer?.mailbox;
-  const data = await responseData(await activityFetch("/api/mission-offers"));
-  if (mailbox !== currentPlayer?.mailbox) return;
+  const current = () => request === offerRequest && mailbox === currentPlayer?.mailbox;
+  let data;
+  try {
+    data = await responseData(await activityFetch("/api/mission-offers"));
+  } catch (error) {
+    if (!current()) return;
+    document.getElementById("mission-desk").textContent = "Mission status unavailable. Refresh before continuing.";
+    offers.replaceChildren();
+    spool.replace("missions", []);
+    spool.replace("mission-work", []);
+    throw error;
+  }
+  if (!current()) return;
   renderOffers(data);
   renderMissions(document.getElementById("mission-desk"), data, {
     send: sendMission,
@@ -3827,7 +3840,14 @@ async function refreshOffers() {
     responding: id => pendingMissionResponses.has(id),
     openOffDuty: ui.openOffDuty,
     openWork:openMissionAssignment,
+    player:currentPlayer,
+    openPlay(...source) {
+      if (!current() || !ui.openSceneReceipt(...source)) {
+        document.getElementById("mission-result").textContent = "Play status unavailable. Refresh your Inbox.";
+      }
+    },
     openInbox() {
+      if (!current()) return;
       openInbox(true);
       const assigned = document.getElementById("dispatch-decisions");
       assigned.click();

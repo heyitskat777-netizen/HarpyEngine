@@ -146,25 +146,46 @@ def test_open_question_needs_a_fresh_post_and_wait_does_not_close_it(tmp_path):
         receipt = request(host, post, pilot, long_post, key="long-scene-line")
         assert receipt["automatic_reply"] == "too_long" and not turns(root, query)
         assert request(host, post, pilot, long_post, key="long-scene-line") == receipt
+        # Two identical questions can have different outcomes. A WAIT belongs to
+        # the exact first entry, even after another question or an interruption.
+        earlier = request(host, post, pilot, {"target": room, "text": CUE})["entry"]
+        set_clock(root, now + 120)
+        wait_for(questions, lambda rows: rows and rows[0]["status"] == "waiting")
+        assert calls(root) == [str(earlier)]
         first = request(host, post, pilot, {"target": room, "text": CUE})["entry"]
         request(host, post, pilot, {"target": room, "text": "@Other, one moment."})
-        (question,) = questions()
+        question, waiting = questions()
         assert question["entry"] == first and question["status"] == "interrupted"
+        assert waiting["entry"] == earlier and waiting["status"] == "waiting"
         follow = {"target": room, "question": first, "text": CUE + " I can hear it now."}
         request(host, post, lead, follow, HTTPStatus.CONFLICT)
         request(host, post, pilot, follow | {"text": "Other, redirect?"}, HTTPStatus.CONFLICT)
         new = request(host, post, pilot, follow, key="continue-question")
         assert request(host, post, pilot, follow, key="continue-question") == new
-        assert [q["entry"] for q in questions()] == [new["entry"]]
-        set_clock(root, now + 120)
-        wait_for(questions, lambda rows: rows and rows[0]["status"] == "waiting")
-        assert len(calls(root)) == 1
+        fresh, old = questions()
+        assert fresh["entry"] == new["entry"] and fresh["status"] == "pending"
+        assert fresh["text"] == follow["text"] and old == waiting
+        request(host, post, pilot, {"target": room, "text": "@Other, one moment."})
+        assert questions()[0]["status"] == "interrupted"
         close = {"target": room, "question": new["entry"]}
         path = SETUP + "/close-question" + query
         request(host, path, lead, close, HTTPStatus.CONFLICT)
         for _ in range(2):
             assert request(host, path, pilot, close, key="close-one") == {"closed": True}
-        assert questions() == [] and len(calls(root)) == 1
+        assert questions() == [waiting]
+        request(host, path, pilot, close | {"question": earlier})
+        assert questions() == [] and calls(root) == [str(earlier)]
+        unclear = {"target": room, "text": "@Unknown, any signal?"}
+        held = request(host, post, pilot, unclear)
+        (notice,) = questions()
+        assert notice["entry"] == held["entry"] and notice["status"] == "held"
+        assert request(host, transcript, lead)["campaign_replies"]["questions"] == []
+        retry = close | {"question": held["entry"]}
+        request(
+            host, post, pilot, retry | {"text": unclear["text"] + " Again."}, HTTPStatus.CONFLICT
+        )
+        request(host, path, pilot, retry)
+        assert questions() == [] and calls(root) == [str(earlier)]
 
 
 def test_campaign_permission_preserves_one_native_sensor_filing(tmp_path, monkeypatch):

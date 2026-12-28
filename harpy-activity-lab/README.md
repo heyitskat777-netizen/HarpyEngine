@@ -201,19 +201,24 @@ Scene dialogue, a newly filed Cadre brief, and public native roll receipts in a 
 
 In Shift Handover, open the first unread entry. **Mark this entry read** saves that
 entry and focuses the next one. Opening a scene alone keeps the unread position.
-A failed save leaves the entry available for retry. Dialogue progress in managed
+A failed save leaves the entry available for retry. A long backlog starts at the
+oldest unread entry in a page of up to 75, even if newer posts have arrived.
+Dialogue progress in managed
 campaigns follows the account. Play receipt markers remain local to the mailbox.
 A Discord alert marked **Accepted by Discord** has a transport receipt. Device
 notifications and reading are unknown.
 
 Ordinary dialogue can contain 1,200 characters. Automatic replies accept up to
 1,000 after trimming. The composer warns about a longer post and the filing
-receipt confirms that it did not queue an automatic response.
+receipt confirms that it did not queue an automatic response. A draft over the
+posting limit remains available for editing without truncating a paste.
 
 In an eligible shared scene, begin a question with the Pilot's callsign or
 **Handler,**. Open **AI replies** to see your pending questions, a deliberate
 wait or an uncertain response. A reply to someone else cannot answer your
 question. A question in a verified AI reply is offered to the original speaker.
+An unknown @address or conflicting names hold an AI turn. Dismiss the notice or
+start a fresh post with one listener. The original post stays in its scene.
 To continue after an interruption, review the quoted context and add new words.
 Sending is a new public post in that scene. Nothing is resent on reconnect.
 The same cast must still have access for a question to follow you to another

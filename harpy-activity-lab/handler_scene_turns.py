@@ -2,7 +2,6 @@
 
 import json
 import logging
-import re
 import sqlite3
 from contextlib import closing
 from hashlib import sha256
@@ -16,7 +15,7 @@ from ordinary_handler_reply import (
     HandlerChoice,
     SceneReplyPrompt,
 )
-from scene_questions import Listener, reply_matches
+from scene_questions import Listener, addressed_person, reply_matches
 
 from girlframe.ai.conversation import RULES_IN_PROSE
 from girlframe.ai.observation import SceneObservationState
@@ -80,12 +79,8 @@ class HandlerSceneTurns:
                 self.setup.records.require_member(db, viewer, room)
                 # An explicit address never falls back to a different character.
                 state = load_state(c, self.store.campaign_id)
-                persona = state.handler_persona
-                addressed = any(
-                    re.match(r"^@?" + re.escape(label) + r"(?:[,:]|\s|$)", text, re.I)
-                    for label in ("Handler", persona.draft.name if persona else "")
-                    if label
-                )
+                recipient = addressed_person(text, state)
+                addressed = recipient == "handler"
                 pilots = self.policy.pilots
                 eligible = False
                 if pilots is not None:
@@ -94,14 +89,13 @@ class HandlerSceneTurns:
                         eligible = pilots.settings(c, viewer, scene)["ready"]
                     except WorkflowError:
                         pass
-                direct_pilot = any(
-                    sheet.callsign
-                    and re.match(r"^@?" + re.escape(sheet.callsign) + r"(?:[,:]|\s|$)", text, re.I)
-                    for sheet in state.sheets.values()
-                )
-                if addressed and direct_pilot:
-                    return  # An ambiguous callsign cannot grant either role the turn.
-                if addressed or (not direct_pilot and not text.startswith("@")):
+                if recipient == "":
+                    if "?" not in text:
+                        return
+                    if not eligible:
+                        self._scope(c, db, room, entry)
+                    return Listener("held", "", "", self._scene_id(c, db, room))
+                if addressed or recipient is None:
                     try:
                         packet, stamp, _ = self._scope(c, db, room, entry)
                         require(packet.opening == text)
@@ -417,14 +411,16 @@ class HandlerSceneTurns:
                         choice.choice == "SAY"
                         and 0 < len(text) <= 360
                         and not RULES_IN_PROSE.search(text)
-                        and reply_matches(
-                            text,
-                            state,
-                            db.execute(
-                                "SELECT actor FROM dialogue WHERE rowid=?", (entry,)
-                            ).fetchone()[0],
-                        )
                     ):
+                        author = db.execute(
+                            "SELECT actor FROM dialogue WHERE rowid=?", (entry,)
+                        ).fetchone()[0]
+                        if not reply_matches(text, state, author):
+                            db.execute(
+                                "UPDATE handler_scene_turns SET status='held' WHERE entry=?",
+                                (entry,),
+                            )
+                            return
                         bot = self.setup.handler.user_id
                         posted = self.work.records._append_dialogue(
                             db,
