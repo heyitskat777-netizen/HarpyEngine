@@ -1853,8 +1853,9 @@ export function createEnrollment(dialog, trigger, artwork, send, refresh, {aiPil
   }, true);
 
   function update(state, inboxBonds) {
-    trigger.hidden = !state.enrollment;
-    if (!state.enrollment) {
+    const enrolling = state.stage !== "active" && Boolean(state.enrollment);
+    trigger.hidden = !enrolling;
+    if (!enrolling) {
       if (dialog.open) {
         dialog.close();
         if (!aiPilot) document.querySelector('[data-folder="profile"]').click();
@@ -2338,7 +2339,8 @@ function renderStartingBonds(bondTarget, state, send, emphasize = false, canResp
 function renderBondComposer(target, setup, send, choices) {
   const count = element("p", `Starting Bond slots · ${2 - setup.slots} / 2 in use`);
   count.className = "eyebrow";
-  target.append(count, element("p", setup.role === "Mentor"
+  target.append(count);
+  if (!choices?.primary) target.append(element("p", setup.role === "Mentor"
     ? "A countersigned Bond with the assigned Mentor counts for the primary slot."
     : "File a countersigned primary starting Bond."));
   target.append(element("p", choices?.second_required

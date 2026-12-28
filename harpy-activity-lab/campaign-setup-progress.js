@@ -22,6 +22,13 @@ function workflow(state) {
   const {active, registered} = progress.ai_sheets;
   const ownSheet = state.sheets?.[state.viewer];
   const ownApproval = state.can_approve_plan && !state.own_plan_approval;
+  const handlerStep = state.bot_managed ? "Waiting for the configured Handler to be ready."
+    : state.handler_review?.status === "unassigned" ? "The campaign owner must assign a Facilitator."
+      : !state.proposal ? "A Session Zero group member must file the Handler proposal."
+      : state.approved || state.handler_review?.status === "approved"
+        ? "A campaign administrator must appoint the approved Handler."
+        : state.handler_review ? "The designated Facilitator must review the Handler proposal."
+          : "The Session Zero group must approve the Handler proposal.";
   const phases = [
     {
       id:group, done:started || progress.group_filed && progress.handler_ready,
@@ -36,7 +43,7 @@ function workflow(state) {
     {
       id:sheets, done:started || required > 0 && attached === required && active === registered,
       title:"Pilot sheets pending",
-      dependency:attached < required ? "Current pilot sheets" : "AI Pilot activation",
+      dependency:!required ? "Pilot roster" : attached < required ? "Current pilot sheets" : "AI Pilot activation",
     },
     {
       id:intro, done:progress.introduction === "complete",
@@ -51,13 +58,17 @@ function workflow(state) {
     if (!progress.group_filed) {
       notices.push(state.can_set_group ? "File the Session Zero group to begin." : "Waiting for the setup organizer to file the Session Zero group.");
     } else {
-      notices.push("The current Handler appointment must be ready before the group can open the introduction.");
+      notices.push(handlerStep);
     }
-    if (state.can_set_group || state.handler_review?.can_decide || state.can_appoint ||
+    if (state.can_set_group || state.handler_review?.can_decide || state.can_appoint || state.appointed === state.viewer ||
         state.in_group && progress.group_filed && !state.bot_managed) {
       action = {label:"Open Session Zero", target:group};
     }
   } else if (!started) {
+    if (state.appointed && ["unfiled", "draft"].includes(state.profile?.sheet?.status)) {
+      notices.push("The appointed Handler still needs to activate their sheet.");
+      if (state.appointed === state.viewer) action = {label:"Open Handler enrollment", target:group};
+    }
     if (!phases[1].done) {
       notices.push(progress.plan === "filed"
         ? (ownApproval ? "The campaign plan is ready for your approval."

@@ -1876,7 +1876,7 @@ export async function mountHandlerSheet(contents, feedback, request, current, ch
   await refresh();
 }
 
-export function mountDirectorDesk(parent, scene, activityFetch, activityShadow = false, liveTrial = false, reviewOnly = false, openNativePlay, picture, openRecordedScene, handlerEnrollment, setupPresentation) {
+export function mountDirectorDesk(parent, scene, activityFetch, activityShadow = false, liveTrial = false, reviewOnly = false, openNativePlay, picture, openRecordedScene, handlerEnrollment, setupPresentation, refreshMissions, openMissions) {
   const desk = draftScope(element(scene ? "details" : "div"),"director-desk",scene);
   if (scene) desk.append(element("summary", "Director work"));
   const body = element("div");
@@ -2313,11 +2313,29 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       parent.append(element("h5", "Handler day proposal"), element("p", proposal.text),
         recordStatus("Facilitator review"));
     }
+    let daySaved = false;
     const advance = button(proposal ? "Approve and advance one day" : "Advance one introductory day", async key => {
-      await write("session-zero-advance", {
-        anchor:state.opening_anchor, ...(proposal ? {proposal:proposal.id} : {}),
-      }, key);
-      await refresh();
+      if (!daySaved) {
+        await write("session-zero-advance", {
+          anchor:state.opening_anchor, ...(proposal ? {proposal:proposal.id} : {}),
+        }, key);
+        daySaved = true;
+      }
+      let setup, missions;
+      try {
+        setup = await refresh();
+        missions = await refreshMissions?.();
+      } catch {
+        advance.textContent = "Refresh campaign setup and Missions";
+        status.textContent = "Day advanced. Refresh to retrieve the saved records.";
+        return;
+      }
+      if (setup?.setup_progress?.introduction === "complete" && openMissions) {
+        const canOffer = missions?.desk?.can_offer;
+        const note = canOffer ? "Day advanced. " : "Introduction complete. The Handler files the first offer. ";
+        status.replaceChildren(element("span", note),
+          button(canOffer ? "Open Missions to make an offer" : "Open Missions", openMissions));
+      }
     });
     advance.classList.add("primary");
     parent.append(advance);
@@ -2584,7 +2602,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         panel.append(campaignFacts(separateSheets.map(([id, value]) => [member(id), "Sheet " + value])));
       }
       if (sheetSection && eligible && !canAttach && !attached) {
-        panel.append(element("p", "Complete enrollment and file your sheet review from Pilot Profile."));
+        panel.append(element("p", "Your sheet cannot be attached yet. Check the setup requirements above."));
       }
       if (canAttach) {
         if (!sheetSection || !attached) {
@@ -4837,6 +4855,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     if (!work || !gm) renderTimingReviews(body, timingReview?.items);
     body.append(button(scene ? "Refresh Director work" : "Refresh campaign setup", refresh));
     setupPresentation?.render(sessionZero, previousFocus);
+    return sessionZero;
   }
 
   const loadDesk = () =>

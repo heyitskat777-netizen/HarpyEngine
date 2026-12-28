@@ -14,7 +14,8 @@ const WAITING = {
   dispatch: "Awaiting Handler dispatch",
   handler_review: "Awaiting Handler review",
 };
-export const missionStatus = mission => WAITING[mission.waiting_on] ?? PHASES[mission.phase] ?? mission.phase;
+export const missionStatus = mission => mission.response === "decline" ? "You declined"
+  : WAITING[mission.waiting_on] ?? PHASES[mission.phase] ?? mission.phase;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -80,7 +81,7 @@ function offerForm(desk, send) {
     field(form, "Harpy to capture and convert", target);
   }
   const choices = element("fieldset");
-  choices.append(element("legend", "Assigned pilot roster"));
+  choices.append(element("legend", "Invite Pilots"));
   for (const [id, callsign] of desk.pilots) {
     const input = element("input");
     input.type = "checkbox";
@@ -92,14 +93,14 @@ function offerForm(desk, send) {
     line.append(label);
     choices.append(line);
   }
-  form.append(choices);
+  form.append(choices, element("p", "Everyone invited must reply. The Handler dispatches volunteers separately."));
   const validate = () => {
     const first = choices.querySelector("input");
     first?.setCustomValidity(choices.querySelector("input:checked") ? "" : "Assign at least one pilot.");
   };
   choices.addEventListener("change",validate);
   validate();
-  submit(form, "File mission offer", send, values => ({
+  submit(form, "Send offer", send, values => ({
     action: "offer", objective: values.get("objective"), pilots: values.getAll("pilots"),
     ...(captureTargets ? {capture_target: values.get("capture_target")} : {}),
     ...(desk.requires_hard_stake ? {hard_stake: values.get("hard_stake")} : {}),
@@ -121,7 +122,8 @@ function debriefForm(ref, send) {
   const report = element("textarea");
   report.name = "debrief";
   report.maxLength = 1200;
-  field(form, "Debrief · assigned pilots may read", report);
+  form.append(element("p", "The current Handler and all invited Pilots can read this debrief, including those who declined."));
+  field(form, "Shared debrief", report);
   submit(form, "File outcome", send, values => ({
     ...ref, action: "debrief", success: values.get("outcome") === "success", debrief: values.get("debrief"),
   }));
@@ -194,6 +196,11 @@ export function renderMissions(target, data, {send, respond, responding, openOff
     if (mission.response) {
       card.append(element("p", mission.response === "accept" ? "RESPONSE FILED · Accepted" : "RESPONSE FILED · Declined"));
     }
+    if (mission.response === "decline") {
+      card.append(element("p", "You declined this invitation and are not on the mission."));
+    } else if (mission.response === "accept" && mission.phase === "offered") {
+      card.append(element("p", "You volunteered. The Handler has not dispatched the mission."));
+    }
     if (mission.success !== null) {
       card.append(element("p", mission.success ? "Objective achieved" : "Objective failed"));
     }
@@ -208,7 +215,7 @@ export function renderMissions(target, data, {send, respond, responding, openOff
     const actions = element("div", undefined, "actions");
     if (mission.needs_response) {
       for (const choice of ["accept", "decline"]) {
-        const control = button(choice === "accept" ? "Accept mission" : "Decline mission",
+        const control = button(choice === "accept" ? "Accept invitation" : "Decline invitation",
           () => respond(mission, choice), choice === "accept");
         control.dataset.missionResponse = mission.id;
         control.disabled = responding(mission.id);

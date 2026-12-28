@@ -244,22 +244,28 @@ export function createShiftHandover(target, {openScene, artwork, saveRead}) {
       assignments = next;
       render();
     },
-    markRead(roomId, entries, receipts = []) {
-      if (!player?.directory?.rooms.some(room => room.id === roomId && room.joined && room.archived_at == null)) return;
+    async markRead(roomId, entries, receipts = []) {
+      if (!player?.directory?.rooms.some(room => room.id === roomId && room.joined && room.archived_at == null)) return false;
       const current = marker(Math.max(0,...entries.map(entry => entryId(entry.id))),receipts.map(receiptCursor));
-      if (saveRead && player.scene_read_positions && current.entry > (serverReads.get(roomId) ?? 0)
-        && !readInFlight.has(roomId)) {
+      if (saveRead && player.scene_read_positions && current.entry > (serverReads.get(roomId) ?? 0)) {
         const reads = serverReads;
         const inflight = readInFlight;
+        if (inflight.has(roomId)) return false;
         inflight.add(roomId);
-        saveRead(roomId, current.entry).then(result => {
+        try {
+          const result = await saveRead(roomId, current.entry);
+          if (reads !== serverReads || entryId(result.through) < current.entry) return false;
           reads.set(roomId, Math.max(reads.get(roomId) ?? 0, entryId(result.through)));
-        }).catch(() => {}).finally(() => inflight.delete(roomId));
+        } catch {
+          return false;
+        } finally {
+          inflight.delete(roomId);
+        }
       }
       const previous = markers.get(roomId);
       const combined = mergeMarkers(previous,current);
       if (combined.entry === (previous?.entry ?? 0)
-        && combined.receipts.every((id,index) => id === previous?.receipts[index])) return;
+        && combined.receipts.every((id,index) => id === previous?.receipts[index])) return true;
       markers.set(roomId,combined);
       if (mailbox) {
         const key = markerPrefix + mailbox;
@@ -269,6 +275,7 @@ export function createShiftHandover(target, {openScene, artwork, saveRead}) {
         try { localStorage.setItem(key,JSON.stringify([...markers])); } catch {}
       }
       render();
+      return true;
     },
   };
 }
