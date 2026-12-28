@@ -3092,12 +3092,23 @@ def serve(
                             if room["joined"] and room.get("archived_at") is None
                         ]
                         record["handover_dialogue"] = setup.records.handover_dialogue(
-                            viewer, joined, relay_joined="relay" in joined
+                            viewer,
+                            joined,
+                            relay_joined="relay" in joined,
+                            page_unread=campaign.managed,
                         )
                         if campaign.managed:
                             record["scene_read_positions"] = setup.records.scene_read_positions(
                                 viewer
                             )
+                            if scene_updates is not None and self.handler_operator is None:
+                                try:
+                                    record["scene_dm_status"] = scene_updates.recipient_status(
+                                        setup, viewer, joined
+                                    )
+                                except sqlite3.Error:
+                                    # A transport lookup must not block entry into the campaign.
+                                    record["scene_dm_status"] = None
                     if bound_roster:
                         record["bot_enrollment"] = setup.bot_enrollment.view(viewer)
                     if bound_roster and "communications" not in record:
@@ -3284,6 +3295,7 @@ def serve(
             elif match := TRANSCRIPT_ROUTE.fullmatch(path):
                 try:
                     _, viewer = self.session()
+                    acting_handler = False
                     if director_room(match[1]):
                         timeline = fixture_director.timeline(viewer, director_scene)
                         transcript = (
@@ -3352,6 +3364,22 @@ def serve(
                         transcript = campaign.pilot_background.transcript(
                             viewer, match[1], transcript
                         )
+                    if (
+                        campaign.managed
+                        and "director" not in transcript
+                        and not acting_handler
+                        and not transcript.get("archived_at")
+                        and len(transcript["entries"]) >= 75
+                    ):
+                        # Keep catch-up separate from the native context used by AI turns.
+                        visible = {e["id"] for e in transcript["entries"]}
+                        earlier = [
+                            e
+                            for e in setup.records.unread_page(viewer, match[1])
+                            if e["id"] not in visible
+                        ]
+                        if earlier:
+                            transcript["earlier_unread"] = earlier
                     if campaign.scene_replies is not None and not transcript.get("archived_at"):
                         transcript["campaign_replies"] = campaign.scene_replies.view(
                             viewer, match[1]
@@ -3496,7 +3524,12 @@ def serve(
                         raise ValueError
                     viewer = session[1]
                     setup.check_room(viewer, match[1])
-                    entry = setup.records.mark_scene_read(viewer, match[1], through)
+                    entry = setup.records.mark_scene_read(
+                        viewer,
+                        match[1],
+                        through,
+                        next_only=parse_qs(request_path.query).get("next") == ["1"],
+                    )
                     self.send_json(HTTPStatus.OK, {"through": entry})
                 except WorkflowError:
                     self.send_json(
@@ -4464,6 +4497,7 @@ def serve(
                             "share-intel",
                             "room-create",
                             "room-post",
+                            "close-question",
                             "campaign-replies",
                             "handler-scene-preference",
                             "pilot-background-settings",
@@ -4510,6 +4544,12 @@ def serve(
                                     "fictional_channel": data["fictional_channel"],
                                 },
                             )
+                        elif step == "close-question":
+                            if campaign.scene_replies is None or self.handler_operator is not None:
+                                raise WorkflowError("This question is unavailable.")
+                            receipt = campaign.scene_replies.questions.dismiss(
+                                session[1], key, data
+                            )
                         elif step == "handler-scene-preference":
                             policy = campaign.scene_replies
                             if (
@@ -4554,14 +4594,17 @@ def serve(
                         elif (
                             step == "room-post"
                             and campaign.scene_replies is not None
-                            and campaign.scene_replies.managed_turns is not None
+                            and (
+                                campaign.scene_replies.managed_turns is not None
+                                or campaign.pilot_background is not None
+                            )
                         ):
                             background = campaign.pilot_background
                             with (
                                 track_post("room-post", key),
                                 background.floor if background else nullcontext(),
                             ):
-                                receipt = campaign.scene_replies.managed_turns.room_post(
+                                receipt = campaign.scene_replies.room_post(
                                     session[1], key, data, pilot_mode=pilot_mode
                                 )
                         elif step == "room-post" and campaign.pilot_background is not None:
@@ -4630,6 +4673,15 @@ def serve(
                             # The proposal is already filed; an unavailable model or changed
                             # record leaves the response pending for the authorized party.
                             receipt["ai_status"] = "waiting"
+                    if (
+                        step == "room-post"
+                        and "entry" in receipt
+                        and "scene_revision" not in data
+                        and len(data["text"].strip()) > 1000
+                    ):
+                        # Ordinary dialogue accepts 1200. Neither automatic path captures
+                        # more than 1000. Retrying this same key returns the same result.
+                        receipt = receipt | {"automatic_reply": "too_long"}
                     if step in ("bond", "live-bond", "live-bond-ai-response", "scene-invite"):
                         receipt = self.queue_notice(
                             "live_bond"

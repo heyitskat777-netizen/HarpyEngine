@@ -175,6 +175,14 @@ class ActivityRecords:
                     body TEXT NOT NULL, request_key TEXT NOT NULL UNIQUE, created INTEGER NOT NULL,
                     author_character TEXT, portrayal_json TEXT
                 );
+                CREATE TABLE IF NOT EXISTS scene_questions (
+                    entry INTEGER PRIMARY KEY, author INTEGER NOT NULL, room TEXT NOT NULL,
+                    role TEXT NOT NULL, listener TEXT NOT NULL, label TEXT NOT NULL,
+                    audience TEXT NOT NULL, scene TEXT NOT NULL, attempt TEXT,
+                    asked INTEGER NOT NULL, previous INTEGER UNIQUE, dismissed TEXT UNIQUE
+                );
+                CREATE INDEX IF NOT EXISTS questions_by_author
+                    ON scene_questions(author, entry);
                 CREATE TABLE IF NOT EXISTS scene_reads (
                     actor INTEGER NOT NULL, room TEXT NOT NULL, through INTEGER NOT NULL,
                     PRIMARY KEY (actor, room)
@@ -649,8 +657,28 @@ class ActivityRecords:
             )
         return {"entry": result.lastrowid}
 
-    def handover_dialogue(self, viewer, room_ids, *, relay_joined=False):
-        """Return only the latest active dialogue metadata for the viewer's scenes."""
+    def unread_page(self, viewer, room):
+        """Return one page of authorized dialogue without private author identifiers."""
+        with closing(sqlite3.connect(self.path)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            self.require_member(db, viewer, room)
+            self.require_open(db, room)
+            rows = db.execute(
+                """SELECT d.rowid AS id, d.callsign, d.body, d.created, art.art_id AS portrait,
+                          json_extract(d.portrayal_json, '$.by') AS portrayed_by
+                   FROM dialogue d
+                   LEFT JOIN artwork art ON art.subject = d.author_character AND art.kind =
+                       CASE WHEN d.author_character GLOB 'handler:*' THEN 'handler' ELSE 'pilot' END
+                   WHERE d.room = ? AND d.rowid > coalesce(
+                       (SELECT through FROM scene_reads WHERE actor = ? AND room = ?), 0)
+                   ORDER BY d.rowid LIMIT 75""",
+                (room, viewer.user_id, room),
+            )
+            return [dict(row) for row in rows]
+
+    def handover_dialogue(self, viewer, room_ids, *, relay_joined=False, page_unread=False):
+        """Keep the newest preview and the first unread page in a busy room."""
         if not room_ids:
             return {}
         with closing(sqlite3.connect(self.path)) as db:
@@ -659,10 +687,13 @@ class ActivityRecords:
                        SELECT d.room, d.rowid AS id, d.callsign, d.created, art.art_id,
                               json_extract(d.portrayal_json, '$.by') AS portrayed_by,
                               ROW_NUMBER() OVER (PARTITION BY d.room ORDER BY d.rowid
-                                DESC) AS position
+                                DESC) AS position,
+                       count(*) FILTER (WHERE d.rowid > coalesce(seen.through, 0))
+                           OVER (PARTITION BY d.room) AS unread
                        FROM json_each(?) requested
                        JOIN dialogue d ON d.room = requested.value
                        LEFT JOIN rooms r ON r.id = d.room
+                       LEFT JOIN scene_reads seen ON seen.room = d.room AND seen.actor = ?
                        LEFT JOIN participants p ON p.room = r.id AND p.actor = ?
                        LEFT JOIN scene_archives a ON a.room = d.room
                        LEFT JOIN artwork art ON art.subject = d.author_character AND art.kind =
@@ -670,20 +701,29 @@ class ActivityRecords:
                               THEN 'handler' ELSE 'pilot' END
                        WHERE a.room IS NULL AND (p.actor IS NOT NULL OR (d.room = ? AND ?))
                    )
-                   SELECT room, id, callsign, created, art_id, portrayed_by FROM recent
-                   WHERE position <= 75 ORDER BY room, id""",
+                   SELECT room, id, callsign, created, art_id, portrayed_by,
+                          CASE WHEN ? AND unread > 75 AND position = unread - 74
+                               THEN unread - 75 END AS more_unread
+                   FROM recent
+                   WHERE position = 1 OR CASE WHEN ? AND unread > 75
+                       THEN position BETWEEN unread - 74 AND unread ELSE position <= 75 END
+                   ORDER BY room, id""",
                 (
                     json.dumps(list(dict.fromkeys(room_ids))),
                     viewer.user_id,
+                    viewer.user_id,
                     RELAY["id"],
                     relay_joined,
+                    page_unread,
+                    page_unread,
                 ),
             ).fetchall()
         scenes = {}
-        for room, identity, callsign, created, portrait, portrayed_by in rows:
+        for room, identity, callsign, created, portrait, portrayed_by, more in rows:
             scenes.setdefault(room, []).append(
                 {"id": identity, "callsign": callsign, "created": created, "portrait": portrait}
                 | ({"portrayed_by": portrayed_by} if portrayed_by is not None else {})
+                | ({"more_unread": more} if more else {})
             )
         return scenes
 
@@ -695,7 +735,7 @@ class ActivityRecords:
                 )
             )
 
-    def mark_scene_read(self, viewer, room, entry):
+    def mark_scene_read(self, viewer, room, entry, *, next_only=False):
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             self.require_open(db, room)
@@ -704,6 +744,19 @@ class ActivityRecords:
                 "SELECT 1 FROM dialogue WHERE room = ? AND rowid = ?", (room, entry)
             ).fetchone():
                 raise WorkflowError("This entry is outside the current scene.")
+            if next_only:
+                through = db.execute(
+                    "SELECT through FROM scene_reads WHERE actor=? AND room=?",
+                    (viewer.user_id, room),
+                ).fetchone()
+                previous = through[0] if through else 0
+                if entry > previous:
+                    first = db.execute(
+                        "SELECT min(rowid) FROM dialogue WHERE room=? AND rowid>?",
+                        (room, previous),
+                    ).fetchone()[0]
+                    if entry != first:
+                        raise WorkflowError("Refresh the first unread entry before continuing.")
             return db.execute(
                 """INSERT INTO scene_reads (actor, room, through) VALUES (?, ?, ?)
                    ON CONFLICT (actor, room) DO UPDATE SET through=max(through, excluded.through)

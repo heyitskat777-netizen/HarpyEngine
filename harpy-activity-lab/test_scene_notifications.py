@@ -28,7 +28,7 @@ from campaign_inbox import (
 from scene_notifications import REMINDER_DELAY
 from test_activity_introduction import attach_sheets, file_handler
 from test_campaign_inbox import CAMPAIGN, ROLE, SECOND, sent_message
-from test_campaign_role_access import CONFIG, request, role_activity
+from test_campaign_role_access import CONFIG, keep_legacy_setup, request, role_activity
 from test_facilitator_handler_sheet import SETUP, ZERO, prepare_handler_campaign
 from test_handler_pilot_view import login
 
@@ -268,10 +268,13 @@ def test_activity_scene_notifications_repeat_only_after_a_same_scene_reply(tmp_p
         (alert,) = dispatch(tmp_path, NOW + 1)
         assert alert["kind"] == SCENE_ACTIVITY and alert["to"] == LEAD
         assert alert["record"] == f"{room}:{first}"
+        assert request(host, SETUP + query, lead)["scene_dm_status"][room] == {"alert": "sent"}
+        assert room not in request(host, SETUP + query, pilot)["scene_dm_status"]
         assert "https://discord.com/channels/" in alert["body"]
         assert all(text not in alert["body"] for text in (secret, "Restricted drill", room))
         mark = f"/api/rooms/{room}/read" + query
         request(host, mark, outside, {"through": late}, HTTPStatus.FORBIDDEN)
+        request(host, mark + "&next=1", lead, {"through": late}, HTTPStatus.FORBIDDEN)
         assert request(host, mark, lead, {"through": late}) == {"through": late}
         elsewhere = open_room(host, query, lead, "Another scene")
         post(host, query, lead, elsewhere, "This reply is in a different scene.")
@@ -294,8 +297,13 @@ def test_activity_scene_notifications_repeat_only_after_a_same_scene_reply(tmp_p
         (reminder,) = dispatch(tmp_path, NOW + REMINDER_DELAY + 1)
         assert reminder["kind"] == SCENE_REMINDER and reminder["to"] == LEAD
         assert reminder["record"] == alert["record"] and secret not in reminder["body"]
+        assert request(host, SETUP + query, lead)["scene_dm_status"][room] == {
+            "alert": "sent",
+            "reminder": "sent",
+        }
         assert dispatch(tmp_path, NOW + REMINDER_DELAY * 3) == []
         reply = post(host, query, lead, room, "Acknowledged.")
+        assert room not in request(host, SETUP + query, lead)["scene_dm_status"]
         (advance,) = dispatch(tmp_path, NOW + REMINDER_DELAY * 3 + 1)
         assert advance["to"] == PILOT and advance["record"] == f"{room}:{reply}"
         post(host, query, pilot, room, "Responding before my reminder.")
@@ -309,6 +317,8 @@ def test_introduction_notice_uses_approved_audience_and_human_handler_is_eligibl
     opts = dict(bot_handler=True, session_zero_setup=True, scene_dms=True)
     with role_activity(tmp_path, **opts) as host:
         lead, pilot, outside, query = setup_campaign(host)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            keep_legacy_setup(tmp_path, monkeypatch, query.removeprefix("?campaign="))
         # A human controlling the Handler can receive dialogue intended for that role
         # even when their own pilot has not joined this scene.
         state = request(host, ZERO + query, lead)

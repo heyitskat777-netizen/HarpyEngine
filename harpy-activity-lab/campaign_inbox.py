@@ -72,6 +72,16 @@ def notice_label(label):
     return discord.utils.escape_mentions(discord.utils.escape_markdown(label[:80]))
 
 
+def delivery_state(now, first_attempt, next_attempt, finished, outcome):
+    """Report transport evidence only. Discord does not provide a read receipt."""
+    if outcome in ("sent", "skipped", "unavailable", "unconfirmed"):
+        return outcome
+    expired = (
+        first_attempt is not None and first_attempt < now - DELIVERY_WINDOW and next_attempt <= now
+    )
+    return "unconfirmed" if finished or expired or outcome else "queued"
+
+
 class InboxNotices:
     def __init__(self, path, *, clock=None):
         self.path = path
@@ -248,20 +258,7 @@ class InboxNotices:
             ).fetchall()
         now = self.clock()
         return [
-            (
-                recipient,
-                outcome
-                or (
-                    "unconfirmed"
-                    if finished
-                    or (
-                        first_attempt is not None
-                        and first_attempt < now - DELIVERY_WINDOW
-                        and next_attempt <= now
-                    )
-                    else "queued"
-                ),
-            )
+            (recipient, delivery_state(now, first_attempt, next_attempt, finished, outcome))
             for recipient, first_attempt, next_attempt, finished, outcome in rows
         ]
 

@@ -2,6 +2,24 @@ import {closePopup, popupAction, recordStatus} from "/popup-ui.js";
 import {createShiftHandover} from "/shift-handover.js";
 import {discardTextDraft, draftScope} from "/text-drafts.js";
 
+// Native limits count trimmed Unicode code points. A textarea maxlength counts
+// UTF-16 units and could silently drop the end of a pasted post before review.
+export function postLengthError(text, direct) {
+  const count = Array.from(text.trim()).length;
+  const maximum = direct ? 1000 : 1200;
+  if (count <= maximum) return "";
+  return count + " characters. Your full draft is still here. Remove " +
+    (count - maximum) + " to send within the " + (direct ? "1,000" : "1,200") + " character limit.";
+}
+
+export function automaticReplyNotice(text, ordinary) {
+  const body = text.trim();
+  const count = Array.from(body).length;
+  if (!ordinary || count <= 1000 || /^\/play(?:[ \t]+[^\r\n]+)?$/i.test(body)) return "";
+  return count + " characters. This post will be saved in full. " +
+    "Shorten it to 1,000 characters or fewer to allow an automatic AI reply.";
+}
+
 function element(tag, text, className) {
   const item = document.createElement(tag);
   if (text !== undefined) item.textContent = text;
@@ -1454,7 +1472,6 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     fields.id = "scene-composer-fields";
     const label = element("label", "Dialogue or narration", "field");
     const input = element("textarea");
-    input.maxLength = 1200;
     input.required = true;
     input.rows = 2;
     input.placeholder = "Record words or actions…";
@@ -1478,7 +1495,21 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const pilotSettings = element("div");
     pilotSettings.id = "scene-pilot-comms-settings";
     pilotSettings.hidden = true;
-    fields.append(label, mode, pilotCommsLabel, pilotSettings);
+    const limit = element("p", undefined, "record-caption");
+    limit.setAttribute("role", "status");
+    limit.id = "scene-reply-limit";
+    input.setAttribute("aria-describedby", limit.id);
+    const showLimit = () => {
+      const direct = Boolean(mode.dataset.revision || pilotComms.checked);
+      const issue = postLengthError(input.value, direct);
+      input.setCustomValidity(issue);
+      limit.textContent = issue || automaticReplyNotice(input.value, !handler && !introduction && !direct);
+      limit.hidden = !limit.textContent;
+      return !issue;
+    };
+    pilotComms.addEventListener("change", updateControls);
+    form.addEventListener("scene-limits-changed", updateControls);
+    fields.append(label, limit, mode, pilotCommsLabel, pilotSettings);
 
     const share = dialogButton("Share Intel", () => openShareIntel(selectedRoom()));
     share.id = "compose-share-intel";
@@ -1516,7 +1547,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       toggle.setAttribute("aria-expanded", String(!draft.collapsed));
       toggle.textContent = draft.collapsed ? "Open composer" : "Collapse composer";
       fields.hidden = submit.hidden = draft.collapsed;
-      submit.disabled = draft.pending || !valid;
+      submit.disabled = !showLimit() || draft.pending || !valid;
       submit.textContent = draft.pending ? "Filing…" : draft.filed && !valid ? "Transmission filed" : fileLabel;
       status.textContent = draft.feedback;
     }
@@ -1537,7 +1568,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     });
     form.addEventListener("submit", async event => {
       event.preventDefault();
-      if (draft.pending || draft.collapsed || form.hidden || !input.value.trim()) return;
+      if (draft.pending || draft.collapsed || form.hidden || !input.value.trim() || !showLimit()) return;
       const command = /^\/play(?:[ \t]+([^\r\n]+))?$/i.exec(input.value.trim());
       if (command && !introduction && !handler) {
         discardTextDraft(input);
@@ -1565,16 +1596,19 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       let filed = false;
       let cleared = false;
       try {
-        if (handler) await roleActions.transmitHandler(roomId, payload.text, draft.intent.key);
-        else await send("room-post", payload, draft.intent.key);
+        const receipt = handler
+          ? await roleActions.transmitHandler(roomId, payload.text, draft.intent.key)
+          : await send("room-post", payload, draft.intent.key);
         filed = draft.filed = true;
+        if (!introduction && receipt?.automatic_reply === "too_long" && draft.version === version) {
+          draft.feedback = "Saved in the scene. No automatic AI reply was queued for this long post.";
+        }
         if (draft.version === version && draft.text === payload.text) {
           draft.text = "";
           cleared = true;
         }
         if (pilotComms.checked) {
           pilotComms.checked = false;
-          pilotComms.onchange?.();
         }
         draft.intent = null;
       } catch (error) {
@@ -1591,7 +1625,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
         await refreshPlayer();
       } catch (error) {
         if (!draft.pending && draft.version === version) {
-          draft.feedback = "Scene refresh failed. " + error.message;
+          draft.feedback = [draft.feedback, "Scene refresh failed.", error.message].filter(Boolean).join(" ");
           updateSceneComposer?.(draft);
         }
       }
@@ -1721,6 +1755,11 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       clearHandlerReply();
       opening.hidden = true;
       opening.replaceChildren();
+      const settings = document.getElementById("scene-pilot-comms-settings");
+      if (settings) {
+        settings.hidden = false;
+        settings.replaceChildren(element("p", "AI status unavailable. Refresh the scene."));
+      }
       document.getElementById("dialogue-entries").replaceChildren(
         element("li", room.joined ? "Refresh records to retrieve the transmission log." : "Transmit to register participation and retrieve this log.")
       );
@@ -1778,6 +1817,101 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     host.append(panel);
   }
 
+  function questionRows(details, room, questions, feedback) {
+    if (!Array.isArray(questions) || !questions.length) return;
+    const draft = sceneDraft(room);
+    draft.questions ??= new Map();
+    for (const id of draft.questions.keys()) {
+      if (!questions.some(item => item.entry === id)) draft.questions.delete(id);
+    }
+    for (const item of questions) {
+      const card = element("details");
+      const status = {
+        incoming:"asked you a question",
+        held:"reply held · no automatic retry",
+        waiting:"chose to wait",
+        pending:"waiting for a quiet turn",
+        interrupted:"question still open",
+        unconfirmed:"reply unconfirmed · do not resend",
+      }[item.status] ?? "status unavailable";
+      const earlier = item.earlier_scene ? " · earlier scene" : "";
+      card.append(element("summary", item.label + " · " + status + earlier));
+      card.append(element("p", item.text));
+      details.append(card);
+      if (!["waiting", "interrupted", "incoming", "held"].includes(item.status)) continue;
+      if (item.status === "held") card.append(element("p", "No reply was posted. Start a new post with one callsign or address the Handler directly.", "record-caption"));
+      const current = workspace;
+      const active = () => workspace === current && card.isConnected && viewingScene(room);
+      if (!draft.questions.has(item.entry)) draft.questions.set(item.entry, {text:""});
+      const state = draft.questions.get(item.entry);
+      card.open = Boolean(state.text);
+      const remaining = 1000 - Array.from(item.text).length - 1;
+      const follow = element("input");
+      follow.type = "text";
+      follow.placeholder = item.status === "incoming" ? "Write your answer" : "Add a follow-up";
+      follow.setAttribute("aria-label", "New follow-up for " + item.label);
+      follow.value = state.text;
+      follow.dataset.replyAction = "question-" + item.entry;
+      follow.addEventListener("keydown", event => {
+        if (event.key === "Enter") event.preventDefault();
+      });
+      follow.addEventListener("input", () => {
+        state.text = follow.value;
+        update();
+      });
+      async function submit(close) {
+        if (!active() || state.pending) return;
+        const data = {target:room, question:item.entry};
+        if (!close) {
+          if (!state.text.trim() || Array.from(state.text.trim()).length > remaining) return;
+          data.text = item.text + " " + state.text.trim();
+        }
+        const intent = JSON.stringify(data);
+        if (state.intent !== intent) {
+          state.intent = intent;
+          state.key = crypto.randomUUID();
+        }
+        state.pending = true;
+        update();
+        try {
+          await send(close ? "close-question" : "room-post", data, state.key, false);
+          draft.questions.delete(item.entry);
+          if (workspace !== current || !viewingScene(room)) return;
+          card.remove();
+          transcriptSnapshot = undefined;
+          try {
+            await refreshTranscript(room, !close);
+          } catch {
+            feedback.textContent = "Saved. Refresh the scene to see the latest status.";
+          }
+        } catch (error) {
+          if (active()) feedback.textContent = error.message;
+        } finally {
+          state.pending = false;
+          if (active()) update();
+        }
+      }
+      const sendFollow = button(item.status === "incoming" ? "Answer in this scene" : "Send question and follow-up here", () => submit(false));
+      const dismiss = button(item.status === "held" ? "Dismiss notice" : item.status === "incoming" ? "Dismiss without answering" : "Close my question", () => submit(true));
+      function update() {
+        const length = Array.from(state.text.trim()).length;
+        follow.disabled = dismiss.disabled = Boolean(state.pending);
+        sendFollow.disabled = Boolean(state.pending) || !length || length > remaining;
+        follow.setAttribute("aria-invalid", String(length > remaining));
+        count.textContent = length > remaining ? "Remove " + (length - remaining) + " characters." : "";
+      }
+      const count = element("span", undefined, "record-caption");
+      count.setAttribute("role", "status");
+      if (remaining > 0 && item.status !== "held") {
+        card.append(element("p", "This will post the quoted context above and your new words to this scene. " +
+          "Only send if you want a fresh turn. Up to " + remaining + " more characters.", "record-caption"),
+          follow, count, sendFollow);
+      }
+      card.append(dismiss);
+      update();
+    }
+  }
+
   function replyPanel(host, room, campaign, background) {
     const opened = host.querySelector("details[open]")?.dataset.room === room;
     const focused = host.contains(document.activeElement) ? document.activeElement.dataset.replyAction : null;
@@ -1796,7 +1930,9 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       : campaign.pilot_stop || campaign.handler_stop ? "A role is off"
       : !campaign.handler_available && !campaign.pilot_available ? "Waiting for connection"
       : "No eligible turn here";
-    const title = element("summary", "AI replies · " + status);
+    const openQuestions = campaign.questions?.length ?? 0;
+    const summary = openQuestions === 1 ? " · 1 open question" : openQuestions ? " · " + openQuestions + " open questions" : "";
+    const title = element("summary", "AI replies · " + status + summary);
     title.dataset.replyAction = "summary";
     details.append(title);
     const feedback = element("span", undefined, "terminal-feedback");
@@ -1828,6 +1964,8 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
           + (handler ? "Start with “Handler,” to address the Handler." : "Start with a callsign to address a Pilot.")
         : "Only connected AI characters in this scene can respond. A withdrawal or safety pause blocks new turns.";
       details.append(element("p", guidance));
+      if (campaign.questions === null) details.append(element("p", "Question status unavailable. Refresh this scene."));
+      questionRows(details, room, campaign.questions, feedback);
       if (campaign.pilot_stop) details.append(element("p", "Pilot replies were turned off separately."));
       if (campaign.handler_opt_out) details.append(element("p", "You opted out of Handler replies in this scene."));
     } else {
@@ -1863,19 +2001,16 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
 
   async function refreshTranscript(roomId, followLatest = false) {
     const request = ++transcriptFetch;
-    const {entries, receipts = [], cast = [], director, pilot_comms, pilot_settings, pilot_background_settings, campaign_replies, brief = [],
+    const {entries:recent, earlier_unread = [], receipts = [], cast = [], director, pilot_comms, pilot_settings, pilot_background_settings, campaign_replies, brief = [],
       reply_sources = [], shared_handler} = await readTranscript(roomId);
+    const entries = [...earlier_unread, ...recent];
     if (request !== transcriptFetch || transcriptRoom !== roomId || view.folder !== "scenes") return;
-    if (!document.hidden && !transcriptArchived && selectedRoom()?.joined) {
-      handover.markRead(roomId, entries, receipts);
-    }
     const history = document.getElementById("dialogue-entries");
     const mode = document.getElementById("director-fictional-channel");
     if (mode) {
       mode.hidden = !director;
       mode.dataset.revision = director?.revision ?? "";
       const composer = mode.closest("form");
-      composer.querySelector("textarea").maxLength = director ? 1000 : 1200;
       composer.hidden = director?.open === false;
       reply.hidden = composer.hidden;
     }
@@ -1886,17 +2021,13 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       pilotComms.closest("label").hidden = !available;
       pilotComms.dataset.revision = available ? pilot_comms : "";
       if (!available) pilotComms.checked = false;
-      pilotComms.closest("form").querySelector("textarea").maxLength =
-        director || pilotComms.checked ? 1000 : 1200;
-      pilotComms.onchange = () => {
-        pilotComms.closest("form").querySelector("textarea").maxLength =
-          pilotComms.checked ? 1000 : 1200;
-      };
     }
+    mode?.closest("form")?.dispatchEvent(new Event("scene-limits-changed"));
     const handlerChoices = (player.handler_choices ?? []).filter(card => card.room === roomId);
     const reviewLinks = (player.handler_review_links ?? []).filter(link => link.room === roomId);
     const snapshot = JSON.stringify([entries, receipts, cast, director, pilot_settings, pilot_background_settings, campaign_replies, handlerChoices, reviewLinks, brief, reply_sources, shared_handler]);
     if (snapshot === transcriptSnapshot) {
+      showUnread(roomId, receipts);
       focusTranscriptReceipt(roomId);
       return;
     }
@@ -1959,10 +2090,57 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       rows.find(item => item.row.dataset[key] === marked.dataset[key])?.row.classList.add("transcript-target");
     }
     history.replaceChildren(...rows.map(item => item.row));
+    showUnread(roomId, receipts);
     const position = restoreScroll?.view === view ? restoreScroll : undefined;
     history.scrollTop = position?.transcriptTop ?? (followLatest ? 0 : scrollTop);
     if (position) restoreViewport("scenes");
     focusTranscriptReceipt(roomId);
+  }
+
+  function showUnread(roomId, receipts, advance = false) {
+    const scope = workspace;
+    const current = () => workspace === scope && viewingScene(roomId) && !transcriptArchived && selectedRoom()?.joined;
+    if (!current()) return;
+    const next = handover.firstUnread(roomId);
+    const old = roomPane.querySelector("[data-read-next]");
+    const row = next && roomPane.querySelector(next.entry != null
+      ? `[data-dialogue-entry="${CSS.escape(String(next.entry))}"]`
+      : `[data-scene-receipt="${CSS.escape(next.receipt)}"]`);
+    if (old && row?.contains(old)) return;
+    old?.remove();
+    if (!row) return;
+    const receipt = next.receipt && receipts.find(item => item.id === next.receipt);
+    const mark = button("Mark this entry read", async () => {
+      if (!current() || document.hidden || !mark.isConnected || mark.disabled) return;
+      mark.disabled = true;
+      const saved = await handover.markRead(roomId, next, receipt);
+      if (!current() || !mark.isConnected) return;
+      if (!saved) {
+        mark.textContent = "Read position not saved. Retry";
+        mark.disabled = false;
+        return;
+      }
+      if (next.reload) {
+        mark.textContent = "Read position saved. Loading more entries…";
+        try {
+          await refreshPlayer();
+          if (!current()) return;
+          transcriptTarget = {room:roomId, ...handover.firstUnread(roomId)};
+          await refreshTranscript(roomId);
+        } catch {
+          if (current() && mark.isConnected) mark.textContent = "Read position saved. Refresh the scene to continue.";
+        }
+        return;
+      }
+      mark.remove();
+      showUnread(roomId, receipts, true);
+    });
+    mark.dataset.readNext = "";
+    row.append(mark);
+    if (advance) {
+      transcriptTarget = {room:roomId, ...next};
+      focusTranscriptReceipt(roomId);
+    }
   }
 
   function transcriptHeading(label, date) {

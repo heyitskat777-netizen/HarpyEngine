@@ -3418,7 +3418,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       "session-zero-bible-consent", () => ({scene:state.opening.scene, allow:!bible.consent}));
     const status = {
       awaiting_close:"Waiting for the authorized scene close.",
-      awaiting_review:"The private bible is in preparation or review.",
+      awaiting_review:"The intro is closed. Any invitation for you will appear in Missions and your Inbox.",
       queued:"The intro closed. The campaign bible is queued.",
       running:"Preparing the private campaign bible.",
       unavailable:"The model could not prepare a valid bible. Check the campaign AI settings and retry.",
@@ -3497,6 +3497,9 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       const note = element("p");
       note.setAttribute("role", "status");
       const form = draftScope(element("section"),"first-mission",state.opening_anchor);
+      if (state.opening?.single_intro_scene) {
+        form.append(element("p", "The selected Pilots will see this objective. Include what changed in the intro, why it matters now and their first decision. Leave private notes out."));
+      }
       const objective = textArea(form, "First mission objective",
         view.review?.objective ?? view.proposed_objective, 1200);
       const recipients = element("fieldset");

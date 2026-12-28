@@ -2,7 +2,6 @@
 
 import json
 import logging
-import re
 import sqlite3
 from contextlib import closing
 from hashlib import sha256
@@ -16,6 +15,7 @@ from ordinary_handler_reply import (
     HandlerChoice,
     SceneReplyPrompt,
 )
+from scene_questions import Listener, addressed_person, reply_matches
 
 from girlframe.ai.conversation import RULES_IN_PROSE
 from girlframe.ai.observation import SceneObservationState
@@ -79,12 +79,8 @@ class HandlerSceneTurns:
                 self.setup.records.require_member(db, viewer, room)
                 # An explicit address never falls back to a different character.
                 state = load_state(c, self.store.campaign_id)
-                persona = state.handler_persona
-                addressed = any(
-                    re.match(r"^@?" + re.escape(label) + r"(?:[,:]|\s|$)", text, re.I)
-                    for label in ("Handler", persona.draft.name if persona else "")
-                    if label
-                )
+                recipient = addressed_person(text, state)
+                addressed = recipient == "handler"
                 pilots = self.policy.pilots
                 eligible = False
                 if pilots is not None:
@@ -93,12 +89,13 @@ class HandlerSceneTurns:
                         eligible = pilots.settings(c, viewer, scene)["ready"]
                     except WorkflowError:
                         pass
-                direct_pilot = any(
-                    sheet.callsign
-                    and re.match(r"^@?" + re.escape(sheet.callsign) + r"(?:[,:]|\s|$)", text, re.I)
-                    for sheet in state.sheets.values()
-                )
-                if addressed or (not direct_pilot and not text.startswith("@")):
+                if recipient == "":
+                    if "?" not in text:
+                        return
+                    if not eligible:
+                        self._scope(c, db, room, entry)
+                    return Listener("held", "", "", self._scene_id(c, db, room))
+                if addressed or recipient is None:
                     try:
                         packet, stamp, _ = self._scope(c, db, room, entry)
                         require(packet.opening == text)
@@ -139,17 +136,27 @@ class HandlerSceneTurns:
                                     self.store.clock() + QUIET_SECONDS,
                                 ),
                             )
-                            return
-            self._pilot(viewer, room, text, entry)
+                            return Listener(
+                                "handler",
+                                packet.actor.token,
+                                "Handler",
+                                self._scene_id(c, db, room),
+                                direct=addressed,
+                            )
+            return self._pilot(viewer, room, text, entry)
         except WorkflowError:
             return
         except (sa.exc.SQLAlchemyError, sqlite3.Error, ValueError):
             # A post is an independent human receipt. Never expose its contents in a log.
             LOG.warning("The new room post was saved without an automatic reply.")
 
+    def _scene_id(self, c, db, room):
+        channel = db.execute("SELECT channel FROM room_channels WHERE room=?", (room,)).fetchone()
+        return self.setup.game.scene(c, channel[0], check_slot=False)["id"]
+
     def _pilot(self, viewer, room, text, entry):
         if self.policy.pilots is not None:
-            self.policy.pilots.capture(viewer, room, text, entry)
+            return self.policy.pilots.capture(viewer, room, text, entry)
 
     def status(self, c, viewer, room):
         if room == "relay" or viewer.ai_pilot:
@@ -405,6 +412,15 @@ class HandlerSceneTurns:
                         and 0 < len(text) <= 360
                         and not RULES_IN_PROSE.search(text)
                     ):
+                        author = db.execute(
+                            "SELECT actor FROM dialogue WHERE rowid=?", (entry,)
+                        ).fetchone()[0]
+                        if not reply_matches(text, state, author):
+                            db.execute(
+                                "UPDATE handler_scene_turns SET status='held' WHERE entry=?",
+                                (entry,),
+                            )
+                            return
                         bot = self.setup.handler.user_id
                         posted = self.work.records._append_dialogue(
                             db,

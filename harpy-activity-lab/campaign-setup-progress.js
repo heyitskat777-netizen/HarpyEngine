@@ -13,9 +13,18 @@ const ai = "campaign-setup-ai";
 const ranks = "campaign-setup-enrollment-status";
 const input = "campaign-setup-input";
 
-function workflow(state) {
+export function workflow(state) {
   const progress = state.setup_progress;
   const started = progress.introduction !== "unopened";
+  // intro_scene_flow also exists on saved day-based setups. Only the actual
+  // opening flag distinguishes the one-scene workflow.
+  const single = state.opening?.single_intro_scene ?? state.single_intro_scene ?? false;
+  const bible = state.campaign_bible;
+  // Non-reviewers always receive awaiting_review after close, even after an
+  // offer. The private proposal is never evidence for a Pilot's assignment.
+  const review = bible && !["awaiting_close", "awaiting_review", "ready"].includes(bible.status);
+  const briefing = state.first_briefing;
+  const prepareOffer = bible?.status === "ready" && briefing?.ready && !briefing.offered;
   const facilitator = state.member_names?.[state.facilitator] ?? "the assigned facilitator";
   const operator = state.bot_managed ? facilitator : "the appointed Handler";
   const {attached, required} = progress.pilot_sheets;
@@ -39,9 +48,10 @@ function workflow(state) {
       dependency:attached < required ? "Current pilot sheets" : "AI Pilot activation",
     },
     {
-      id:intro, done:progress.introduction === "complete",
-      title:started ? "Cadre introduction under way" : "Cadre introduction ready",
-      dependency:started ? "Introduction days" : "Approved setup",
+      id:intro, done:progress.introduction === "complete" && !review && !prepareOffer,
+      title:prepareOffer ? "First mission offer pending" : review ? "Campaign bible pending"
+        : started ? "Cadre introduction under way" : "Cadre introduction ready",
+      dependency:started ? (single ? "Intro scene and review" : "Introduction days") : "Approved setup",
     },
   ];
   const current = phases.find(stage => !stage.done);
@@ -51,7 +61,10 @@ function workflow(state) {
     if (!progress.group_filed) {
       notices.push(state.can_set_group ? "File the Session Zero group to begin." : "Waiting for the setup organizer to file the Session Zero group.");
     } else {
-      notices.push("The current Handler appointment must be ready before the group can open the introduction.");
+      notices.push(state.handler_review?.can_decide ? "Review the proposed Handler in Session Zero."
+        : state.can_appoint ? "Appoint a Handler in Session Zero."
+        : state.bot_managed ? "Waiting for the facilitator to finish Handler setup."
+        : "Waiting for the group to confirm the Handler appointment.");
     }
     if (state.can_set_group || state.handler_review?.can_decide || state.can_appoint ||
         state.in_group && progress.group_filed && !state.bot_managed) {
@@ -94,13 +107,37 @@ function workflow(state) {
       if (state.can_open_introduction) action = {label:"Open introduction setup", target:intro};
     }
   } else if (current?.id === intro) {
-    if (state.intro_advance_blocker) notices.push(state.intro_advance_blocker);
+    if (prepareOffer) {
+      notices.push(briefing.review ? "Review the selected Pilots and offer the approved briefing once."
+        : "The private bible is reviewed. Prepare the first mission briefing and choose the invited Pilots.");
+      notices.push("Only share briefing details cleared for the selected Pilots.");
+    } else if (review) {
+      const next = {
+        blocked:"The facilitator needs to check the campaign bible requirements.",
+        queued:"The introductory scene is closed. The first proposal is queued.",
+        running:"Preparing the campaign bible. The first offer waits for review.",
+        unavailable:"The proposal could not be prepared. The facilitator can retry.",
+        retry:"The last attempt stopped. The facilitator can retry.",
+        draft:"Review the private proposal before the Handler offers a mission.",
+      };
+      notices.push(bible.reason || next[bible.status] || "Review status unavailable. Refresh Campaign Setup.");
+    } else if (state.intro_advance_blocker) notices.push(state.intro_advance_blocker);
     else if (state.can_file_introduction) notices.push("File the introduction in Scenes to begin roleplay.");
+    else if (single) notices.push("Finish roleplay in Scenes. An authorized participant can close the intro there.");
     else if (state.can_advance_introduction) notices.push("Advance the introductory day when ready.");
     else notices.push("Waiting for " + operator + " to advance the introduction.");
-    if (state.introduction_room || state.can_file_introduction || state.can_advance_introduction) {
-      action = {label:"Open Cadre introduction", target:intro};
+    if (bible && !bible.consent) notices.push("Review your own source permissions in the introduction.");
+    if (bible || state.introduction_room || state.can_file_introduction || state.can_advance_introduction) {
+      action = {label:prepareOffer ? "Open first mission briefing" : review ? "Check campaign bible" : "Open Cadre introduction", target:intro};
     }
+  } else if (bible?.status === "awaiting_review") {
+    notices.push("The intro is closed. Check Missions or your Inbox for an invitation. Only invited Pilots can answer.");
+    if (bible.consent === false) action = {label:"Review my source permissions", target:intro};
+  } else if (bible?.status === "ready") {
+    notices.push(briefing?.offered ? "The first mission offer is filed. Check Missions for responses and the next step."
+      : "The private bible is reviewed. Check Missions for the first offer and outstanding requirements.");
+  } else {
+    notices.push("Check the Mission Desk for offers and remaining requirements. Each invited Pilot answers independently.");
   }
   return {phases, current, notices, action};
 }
@@ -150,7 +187,7 @@ export function mountCampaignSetupProgress(panel, context, openProfile) {
     const {phases, current, notices, action} = workflow(state);
     const count = phases.filter(stage => stage.done).length;
     const heading = element("div", undefined, "setup-progress-heading");
-    heading.append(element("h3", current?.title ?? "Campaign ready"),
+    heading.append(element("h3", current?.title ?? "Setup complete"),
       element("span", count + " of " + phases.length + " complete", "file-stamp"));
     progress.replaceChildren(heading);
     if (notices.length) {

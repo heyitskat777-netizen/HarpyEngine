@@ -82,6 +82,7 @@
     <ul class="records" id="mail-entries" aria-label="Mail records"></ul>
     <section id="dm-delivery" aria-labelledby="dm-delivery-title" hidden>
       <h3 id="dm-delivery-title">Discord delivery</h3>
+      <p class="record-caption">Discord can confirm acceptance. Device notifications and reading are unknown.</p>
       <ul id="dm-delivery-records" class="records" aria-live="polite"></ul>
     </section>
   </div>
@@ -593,7 +594,7 @@ function startupFailed(error) {
   status.textContent = "Personnel terminal unavailable. " + (error?.message ?? "Reload the terminal to retry.");
   retryActivity.hidden = false;
 }
-const [{createEnrollment, renderPlayerSetup, renderScenePlays, renderPortrayedPlay, renderOffDuty, renderHandlerPlaybook, renderHandlerHandoffs, renderHandlerSceneChoices, renderHandlerPunishments, renderPunishRulings, renderVoidOperations, punishmentActions, renderPilotBondSetup, renderLiveBondMail, renderEnrollmentChoices, startingBondStatus}, {foundationUI, playName, decisionName, focusDecision, renderRecordMetadata}, {tacticalUI}, {communicationsUI}, {artworkUI}, {mailSpool}, {renderMissions, missionStatus}] = await Promise.all([
+const [{createEnrollment, renderPlayerSetup, renderScenePlays, renderPortrayedPlay, renderOffDuty, renderHandlerPlaybook, renderHandlerHandoffs, renderHandlerSceneChoices, renderHandlerPunishments, renderPunishRulings, renderVoidOperations, punishmentActions, renderPilotBondSetup, renderLiveBondMail, renderEnrollmentChoices, startingBondStatus}, {foundationUI, playName, decisionName, focusDecision, renderRecordMetadata}, {tacticalUI}, {communicationsUI}, {artworkUI}, {mailSpool, dmStatus}, {renderMissions, missionStatus}] = await Promise.all([
   import("/player-setup.js"),
   import("/foundation-ui.js"),
   import("/battlefield-ui.js"),
@@ -2653,7 +2654,6 @@ const dmSubjects = {
   introduction:"Cadre introduction", scene_activity:"Scene dispatch",
   communication:"Private transmission",
 };
-const dmStates = {queued:"Queued", skipped:"Skipped", unavailable:"Unavailable", unconfirmed:"Unconfirmed"};
 let dmDeliveryRequest = 0;
 let dmDeliveryPoll;
 let displayedDmDelivery;
@@ -2715,13 +2715,8 @@ async function refreshDmDelivery({background = true} = {}) {
           mark.className = "dm-delivery-mark";
           if (status === "sent") {
             mark.dataset.confirmed = "true";
-            mark.setAttribute("role", "img");
-            mark.setAttribute("aria-label", "Discord confirmed send");
-            mark.title = "Discord confirmed send";
-            mark.textContent = "✓";
-          } else {
-            mark.textContent = dmStates[status] ?? dmStates.unconfirmed;
           }
+          mark.textContent = dmStatus(status);
           recipient.append(name + " ", mark);
           row.append(recipient);
         }
@@ -3121,7 +3116,7 @@ async function readTranscript(room) {
 }
 
 async function saveSceneRead(room, through) {
-  return responseData(await activityFetch(`/api/rooms/${encodeURIComponent(room)}/read`, {
+  return responseData(await activityFetch(`/api/rooms/${encodeURIComponent(room)}/read?next=1`, {
     method:"POST", headers:{"Content-Type":"application/json"},
     body:JSON.stringify({through}), keepalive:true,
   }));
@@ -3821,10 +3816,23 @@ function openMissionAssignment(followup, mission) {
   }
 }
 
+let offerRequest = 0;
 async function refreshOffers() {
+  const request = ++offerRequest;
   const mailbox = currentPlayer?.mailbox;
-  const data = await responseData(await activityFetch("/api/mission-offers"));
-  if (mailbox !== currentPlayer?.mailbox) return;
+  const current = () => request === offerRequest && mailbox === currentPlayer?.mailbox;
+  let data;
+  try {
+    data = await responseData(await activityFetch("/api/mission-offers"));
+  } catch (error) {
+    if (!current()) return;
+    document.getElementById("mission-desk").textContent = "Mission status unavailable. Refresh before continuing.";
+    offers.replaceChildren();
+    spool.replace("missions", []);
+    spool.replace("mission-work", []);
+    throw error;
+  }
+  if (!current()) return;
   renderOffers(data);
   renderMissions(document.getElementById("mission-desk"), data, {
     send: sendMission,
@@ -3832,6 +3840,19 @@ async function refreshOffers() {
     responding: id => pendingMissionResponses.has(id),
     openOffDuty: ui.openOffDuty,
     openWork:openMissionAssignment,
+    player:currentPlayer,
+    openPlay(...source) {
+      if (!current() || !ui.openSceneReceipt(...source)) {
+        document.getElementById("mission-result").textContent = "Play status unavailable. Refresh your Inbox.";
+      }
+    },
+    openInbox() {
+      if (!current()) return;
+      openInbox(true);
+      const assigned = document.getElementById("dispatch-decisions");
+      assigned.click();
+      assigned.focus();
+    },
   });
   spool.replace("mission-work", data.offers.flatMap(mission => [
     ...(mission.reactions ?? []).map(reaction => ({

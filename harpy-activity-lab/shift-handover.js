@@ -1,4 +1,4 @@
-import {dispatchLabel, dispatchState} from "/mail-spool.js";
+import {dispatchLabel, dispatchState, dmStatus} from "/mail-spool.js";
 import {recordStatus} from "/popup-ui.js";
 
 const markerPrefix = "foundation-handover:";
@@ -68,9 +68,10 @@ export function handoverSceneRows(player, markers = new Map()) {
     const seenReceipts = new Set(saved?.receipts);
     const receipts = receiptsByRoom.get(room.id) ?? [];
     const entries = player.handover_dialogue?.[room.id] ?? [];
+    const more = entries.find(entry => entry.more_unread > 0);
     const timeline = [
       ...entries.filter(entry => entryId(entry.id)).map(entry => ({
-        source:{entry:entry.id}, author:entry.callsign, portrait:entry.portrait, portrayedBy:entry.portrayed_by,
+        source:entry.more_unread ? {entry:entry.id, reload:true} : {entry:entry.id}, author:entry.callsign, portrait:entry.portrait, portrayedBy:entry.portrayed_by,
         time:activityTime(entry.created), unread:entry.id > (saved?.entry ?? 0),
       })),
       ...receipts.map(receipt => ({
@@ -78,7 +79,11 @@ export function handoverSceneRows(player, markers = new Map()) {
         time:activityTime(receipt.updated ?? receipt.created), unread:!seenReceipts.has(receiptCursor(receipt)),
       })),
     ].sort((a,b) => b.time - a.time || (b.source.entry ?? 0) - (a.source.entry ?? 0));
-    const unread = timeline.filter(item => item.unread);
+    // The newest preview must never let a reader jump over the next page.
+    const unread = timeline.filter(item => item.unread && (!more || item.bot || item.source.entry <= more.id));
+    const firstLine = unread.filter(item => !item.bot).sort((a,b) => a.source.entry - b.source.entry)[0];
+    const firstPlay = unread.findLast(item => item.bot);
+    const next = !firstLine || (firstPlay && firstPlay.time <= firstLine.time) ? firstPlay : firstLine;
     const pending = receipts.flatMap(receipt => (receipt.pending ?? []).map(choice => ({
       receipt:receipt.id, id:choice.id, play:receipt.play, kind:choice.kind,
     })));
@@ -89,7 +94,8 @@ export function handoverSceneRows(player, markers = new Map()) {
     }).filter(Boolean))];
     return {
       id:room.id, name:room.name, artwork:room.artwork, location:room.location_name || places.get(room.location) || "Unassigned",
-      latest:timeline[0], firstUnread:unread.at(-1)?.source, unread:unread.length, pending, waiting,
+      latest:timeline[0], firstUnread:next?.source, unread:unread.length + (more?.more_unread ?? 0), pending, waiting,
+      delivery:player.scene_dm_status?.[room.id],
     };
   }).sort((a,b) => (b.latest?.time ?? 0) - (a.latest?.time ?? 0) || a.name.localeCompare(b.name));
 }
@@ -150,6 +156,11 @@ export function createShiftHandover(target, {openScene, artwork, saveRead}) {
     }
     copy.append(element("h4", room.name),meta);
     if (room.unread) copy.append(element("p", room.unread + " new", "record-caption"));
+    if (room.delivery) {
+      const notice = room.delivery.reminder ? "Your reminder" : "Your scene alert";
+      const delivery = dmStatus(room.delivery.reminder || room.delivery.alert);
+      copy.append(element("p", notice + " · " + delivery, "record-caption"));
+    }
     const awaiting = room.waiting.length > 0;
     const actionable = room.pending.length > 0;
     const status = actionable ? "Your response" : awaiting ? "Waiting" : undefined;
@@ -192,7 +203,7 @@ export function createShiftHandover(target, {openScene, artwork, saveRead}) {
     const label = player.stage === "active"
       ? [player.callsign, player.profile?.status, player.profile?.frame_name ?? player.profile?.frame].filter(Boolean).join(" · ")
       : player.callsign || (player.stage === "handler" ? "Handler" : "");
-    const signature = JSON.stringify([player.mailbox, label, rooms, assignments]);
+    const signature = JSON.stringify([player.mailbox, label, rooms, assignments, player.scene_dm_status === null]);
     if (signature === rendered) return;
     rendered = signature;
     const focused = document.activeElement;
@@ -202,7 +213,8 @@ export function createShiftHandover(target, {openScene, artwork, saveRead}) {
     pilot.textContent = label;
     pilot.hidden = !label;
     const count = rooms.reduce((sum,room) => sum + room.unread,0);
-    unread.textContent = count + " unread " + (count === 1 ? "entry" : "entries");
+    unread.textContent = count + " unread " + (count === 1 ? "entry" : "entries") +
+      (player.scene_dm_status === null ? " · DM status unavailable" : "");
     intro.hidden = !rooms.length && player.stage === "handler";
     sceneList.hidden = intro.hidden;
     sceneList.replaceChildren(...(rooms.length ? rooms.map(rowFor) : [
@@ -222,7 +234,12 @@ export function createShiftHandover(target, {openScene, artwork, saveRead}) {
     }
   }
 
+  function firstUnread(roomId) {
+    return handoverSceneRows(player, markers).find(room => room.id === roomId)?.firstUnread;
+  }
+
   return {
+    firstUnread,
     update(record) {
       if (mailbox !== record.mailbox) {
         mailbox = record.mailbox;
@@ -233,6 +250,12 @@ export function createShiftHandover(target, {openScene, artwork, saveRead}) {
         sceneList.replaceChildren();
         assignedRows.replaceChildren();
         pilot.textContent = "";
+      }
+      if (record.scene_read_positions) {
+        for (const [room, saved] of markers) {
+          // A previous browser-only preview must not supersede the server cursor.
+          markers.set(room, marker(serverReads.get(room) ?? 0, saved.receipts));
+        }
       }
       for (const [room, value] of Object.entries(record.scene_read_positions ?? {})) {
         const through = Math.max(serverReads.get(room) ?? 0, entryId(value));
@@ -250,31 +273,49 @@ export function createShiftHandover(target, {openScene, artwork, saveRead}) {
       assignments = next;
       render();
     },
-    markRead(roomId, entries, receipts = []) {
-      if (!player?.directory?.rooms.some(room => room.id === roomId && room.joined && room.archived_at == null)) return;
-      const current = marker(Math.max(0,...entries.map(entry => entryId(entry.id))),receipts.map(receiptCursor));
-      if (saveRead && player.scene_read_positions && current.entry > (serverReads.get(roomId) ?? 0)
-        && !readInFlight.has(roomId)) {
+    async markRead(roomId, source, receipt) {
+      // A fetch or scroll is not acknowledgement. Only advance the next unread row.
+      const next = firstUnread(roomId);
+      if (!next || next.entry !== source.entry || next.receipt !== source.receipt ||
+          readInFlight.has(roomId)) return false;
+      if (next.receipt) {
+        const latest = player.scene_mail?.find(item => item.room === roomId && item.id === next.receipt);
+        if (!receipt || !latest || receiptCursor(receipt) !== receiptCursor(latest)) return false;
+      }
+      const current = marker(next.entry, next.receipt ? [receiptCursor(receipt)] : []);
+      if (saveRead && player.scene_read_positions && current.entry > (serverReads.get(roomId) ?? 0)) {
         const reads = serverReads;
         const inflight = readInFlight;
         inflight.add(roomId);
-        saveRead(roomId, current.entry).then(result => {
+        try {
+          const result = await saveRead(roomId, current.entry);
+          if (reads !== serverReads || entryId(result.through) < current.entry) return false;
           reads.set(roomId, Math.max(reads.get(roomId) ?? 0, entryId(result.through)));
-        }).catch(() => {}).finally(() => inflight.delete(roomId));
+          current.entry = reads.get(roomId);
+        } catch {
+          return false;
+        } finally {
+          inflight.delete(roomId);
+        }
       }
       const previous = markers.get(roomId);
       const combined = mergeMarkers(previous,current);
       if (combined.entry === (previous?.entry ?? 0)
-        && combined.receipts.every((id,index) => id === previous?.receipts[index])) return;
+        && combined.receipts.every((id,index) => id === previous?.receipts[index])) return true;
       markers.set(roomId,combined);
       if (mailbox) {
         const key = markerPrefix + mailbox;
         const stored = loadMarkers(key);
-        for (const [room, seen] of markers) stored.set(room,mergeMarkers(stored.get(room),seen));
+        for (const [room, seen] of markers) {
+          const merged = mergeMarkers(stored.get(room),seen);
+          if (player.scene_read_positions) merged.entry = serverReads.get(room) ?? 0;
+          stored.set(room,merged);
+        }
         markers = stored;
         try { localStorage.setItem(key,JSON.stringify([...markers])); } catch {}
       }
       render();
+      return true;
     },
   };
 }
