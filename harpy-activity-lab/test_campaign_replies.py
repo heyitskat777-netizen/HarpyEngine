@@ -8,7 +8,7 @@ from uuid import UUID
 
 import campaign_replies
 import pytest
-from test_campaign_role_access import request, role_activity
+from test_campaign_role_access import keep_legacy_setup, request, role_activity
 from test_facilitator_handler_sheet import SETUP
 from test_handler_pilot_view import login
 from test_managed_handler_scene import LINE, OPTIONS, prepare
@@ -125,12 +125,13 @@ def test_handler_reply_cannot_cross_a_changed_floor(tmp_path, case):
         ]
 
 
-def test_campaign_permission_preserves_one_native_sensor_filing(tmp_path):
+def test_campaign_permission_preserves_one_native_sensor_filing(tmp_path, monkeypatch):
     import test_basic_handler_actions as sensors
     from test_campaign_role_access import CONFIG
     from test_managed_handler_native_dispatch import change_control
 
     root, query, _, room = sensors.prepare(tmp_path)
+    keep_legacy_setup(tmp_path, monkeypatch, query.removeprefix("?campaign="))
     sensors.authorize_basic_fixture(root, query)
     with role_activity(
         tmp_path, ordinary_handler="sensors", rolls=[(3, 3)], **sensors.OPTIONS
