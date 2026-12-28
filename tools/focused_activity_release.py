@@ -1,5 +1,6 @@
 """Select and run the minor release Activity checks for a PR or main push."""
 
+import argparse
 import os
 import subprocess
 import sys
@@ -7,6 +8,8 @@ from pathlib import Path
 
 ACTIVITY = "harpy-activity-lab/"
 INTEGRATION = "integrations/activity/tests/"
+INTRO_TEST = ACTIVITY + "test_activity_introduction.py"
+SIGNED_LIFECYCLE = INTRO_TEST + "::test_single_intro_closes_once_and_gates_native_first_offer"
 # Shared UI/HTTP paths need a workflow smoke in addition to matched specific checks.
 WORKSPACE = {
     ACTIVITY + "test_handler_pilot_view.py",
@@ -19,7 +22,7 @@ UPDATER = {
 }
 
 
-def select(paths):
+def select(paths, *, signed_lifecycle=False):
     tests = set()
     js = False
     for path in paths:
@@ -52,10 +55,15 @@ def select(paths):
             "tools/focused_activity_release.py",
         ):
             tests.update(UPDATER)
+    if signed_lifecycle and INTRO_TEST not in tests:
+        tests.add(SIGNED_LIFECYCLE)
     return sorted(tests), js
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--signed-lifecycle", action="store_true")
+    args = parser.parse_args()
     base = os.environ["COMPARE_BASE"]
     if len(base) != 40 or not set(base) <= set("0123456789abcdef") or not int(base, 16):
         raise SystemExit("An exact comparison base SHA is required for focused Activity checks.")
@@ -66,7 +74,7 @@ def main():
         .decode()
         .split("\0")
     )
-    tests, js = select(paths)
+    tests, js = select(paths, signed_lifecycle=args.signed_lifecycle)
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     print(
         f"Activity scope for {head} from {base}: {tests or 'no affected Activity paths'}",

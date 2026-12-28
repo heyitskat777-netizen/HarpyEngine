@@ -9,6 +9,7 @@ from sqlalchemy import Connection, Select
 from girlframe.database import tables as t
 from girlframe.engine.campaign_opening import Opening
 from girlframe.services import campaign_time_history as calendar
+from girlframe.services.campaign_bible import reviewed_objective
 from girlframe.services.campaign_difficulty import briefing, historical_mission, opening
 from girlframe.services.m2_game import GameService
 from girlframe.services.m2_state import load_state
@@ -101,10 +102,19 @@ class FirstMissionBriefing:
                 or self._characters(c, reviewed["pilots"]) != reviewed["characters"]
             ):
                 reviewed = None
+            proposed = (
+                reviewed_objective(c, self.store.campaign_id, record)
+                if record.single_intro_scene
+                else None
+            )
+            ready = anchor is not None and (
+                proposed is not None
+                if record.single_intro_scene
+                else anchor[1].position.day >= record.first_mission_day
+            )
             return {
-                "ready": anchor is not None
-                and anchor[1].position.day >= record.first_mission_day
-                and not offered,
+                "ready": ready and not offered,
+                **({"proposed_objective": proposed} if proposed else {}),
                 "offered": offered,
                 "pilots": [{"id": owner, "name": name} for owner, name in pilots.items()],
                 "review": {

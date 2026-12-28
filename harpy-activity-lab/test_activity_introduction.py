@@ -7,7 +7,7 @@ from http import HTTPStatus
 from uuid import UUID, uuid4
 
 from p2_scene import FACILITATOR_HANDLER_READ
-from test_campaign_role_access import CONFIG, request, role_activity
+from test_campaign_role_access import CONFIG, keep_legacy_setup, request, role_activity
 from test_facilitator_handler_sheet import ROOT, SETUP, ZERO, prepare_handler_campaign
 from test_handler_pilot_view import login
 
@@ -55,7 +55,9 @@ def attach_sheets(host, people, query):
         request(host, ZERO + "-attach" + query, uid, {"revision": state["revision"]})
 
 
-def test_setup_progress_follows_sheet_attachments_and_the_manual_introduction(tmp_path):
+def test_setup_progress_follows_sheet_attachments_and_the_manual_introduction(
+    tmp_path, monkeypatch
+):
     with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as host:
         facilitator, pilot, outside = (
             login(host, name) for name in ("handler", "invited", "other")
@@ -65,6 +67,7 @@ def test_setup_progress_follows_sheet_attachments_and_the_manual_introduction(tm
         progress = request(host, route, facilitator)["setup_progress"]
         assert not progress["group_filed"] and progress["plan"] == "unfiled"
         prepare_handler_campaign(host, facilitator, pilot, query)
+        keep_legacy_setup(tmp_path, monkeypatch, query.removeprefix("?campaign="))
         file_handler(host, facilitator, query)
         state = request(host, route, facilitator)
         progress = state["setup_progress"]
@@ -169,13 +172,14 @@ def test_setup_progress_follows_sheet_attachments_and_the_manual_introduction(tm
         assert request(host, route, outside)["setup_progress"]["introduction"] == "complete"
 
 
-def test_handler_draft_and_day_approval_with_private_scene_and_dm_queue(tmp_path):
+def test_handler_draft_and_day_approval_with_private_scene_and_dm_queue(tmp_path, monkeypatch):
     options = dict(bot_handler=True, session_zero_setup=True, introduction_ai=True, inbox=True)
     calls = tmp_path / "role-runtime" / "introduction-calls.jsonl"
     with role_activity(tmp_path, **options) as host:
         facilitator, pilot = (login(host, code) for code in ("handler", "invited"))
         query = "?campaign=" + request(host, "/api/campaigns", facilitator)["campaigns"][0]["id"]
         prepare_handler_campaign(host, facilitator, pilot, query)
+        keep_legacy_setup(tmp_path, monkeypatch, query.removeprefix("?campaign="))
         file_handler(host, facilitator, query)
         attach_sheets(host, (facilitator, pilot), query)
         state = request(host, ZERO + query, pilot)
@@ -322,6 +326,7 @@ def test_existing_introduction_can_be_filed_with_earlier_posts(tmp_path, monkeyp
         campaign = request(host, "/api/campaigns", facilitator)["campaigns"][0]["id"]
         query = "?campaign=" + campaign
         prepare_handler_campaign(host, facilitator, pilot, query)
+        keep_legacy_setup(tmp_path, monkeypatch, query.removeprefix("?campaign="))
         attach_sheets(host, (facilitator, pilot), query)
         runtime = tmp_path / "role-runtime"
         catalog = CampaignRegistry(
@@ -407,3 +412,122 @@ def test_existing_introduction_can_be_filed_with_earlier_posts(tmp_path, monkeyp
         )
         assert not any(row["id"] == filed["room"] for row in records.directory(outsider, {}))
         assert not records.introduction_notice_pending(outsider, filed["room"])
+
+
+def test_single_intro_closes_once_and_gates_native_first_offer(tmp_path):
+    runtime = tmp_path / "role-runtime"
+    model_calls = runtime / "bible-model-calls.jsonl"
+    with role_activity(
+        tmp_path, bot_handler=True, session_zero_setup=True, scene_ai="assigned"
+    ) as host:
+        owner, pilot, outside = (login(host, name) for name in ("handler", "invited", "other"))
+        query = "?campaign=" + request(host, "/api/campaigns", owner)["campaigns"][0]["id"]
+        prepare_handler_campaign(host, owner, pilot, query)
+        file_handler(host, owner, query)
+        attach_sheets(host, (owner, pilot), query)
+        state = request(host, ZERO + query, owner)
+        assert state["single_intro_scene"]
+        form = {"revision": state["revision"], "introduction": "The caretaker needs help."}
+        key = str(uuid4())
+        opened = request(host, ZERO + "-open" + query, owner, form, key=key)
+        assert request(host, ZERO + "-open" + query, owner, form, key=key)["room"] == opened["room"]
+        state = request(host, ZERO + query, owner)
+        assert not state["can_advance_introduction"]
+        assert not state["first_briefing"]["ready"]
+        start_day = state["opening_day"]
+        close_form = {"room": opened["room"]}
+        request(host, SETUP + "/room-end" + query, pilot, close_form, HTTPStatus.CONFLICT)
+        request(
+            host,
+            ZERO + "-advance" + query,
+            owner,
+            {"anchor": state["opening_anchor"]},
+            HTTPStatus.CONFLICT,
+        )
+        grant = {"scene": state["opening"]["scene"], "allow": True}
+        for who in (owner, pilot):
+            request(host, ZERO + "-bible-consent" + query, who, grant)
+        request(
+            host,
+            SETUP + "/room-post" + query,
+            pilot,
+            {"target": opened["room"], "text": "I can take the service path."},
+        )
+        assert not model_calls.exists()
+        ai_path = "/api/activity/ai-setup" + query
+        ai_settings = request(host, ai_path, owner)["policy"]
+        assert ai_settings["enabled"]
+        ai_write = "/api/activity/ai-settings" + query
+        request(host, ai_write, owner, {"revision": ai_settings["revision"], "enabled": False})
+        closed = request(host, SETUP + "/room-end" + query, owner, close_form)
+        assert not model_calls.exists()
+        paused = request(host, ai_path, owner)["policy"]
+        assert not paused["enabled"]
+        request(host, ai_write, owner, {"revision": paused["revision"], "enabled": True})
+        failure = runtime / "bible-model-failure"
+        failure.touch()
+        retry = request(host, ZERO + "-bible-retry" + query, owner, {})
+        assert retry["status"] == "unavailable"
+        assert closed["archived_at"] and closed["campaign_bible"] == "unavailable"
+        assert not request(host, ZERO + query, owner)["first_briefing"]["ready"]
+        duplicate = request(host, SETUP + "/room-end" + query, owner, close_form)
+        assert duplicate["archived_at"] == closed["archived_at"]
+        assert len(model_calls.read_text().splitlines()) == 1
+        failure.unlink()
+        request(host, ZERO + "-bible-retry" + query, owner, {})
+        state = request(host, ZERO + query, owner)
+        assert state["opening_day"] == start_day
+        assert state["introduction_room"]["id"] == opened["room"]
+        assert state["campaign_bible"]["status"] == "draft"
+        assert not state["first_briefing"]["ready"]
+        assert "draft" not in request(host, ZERO + query, pilot)["campaign_bible"]
+        assert "campaign_bible" not in request(host, ZERO + query, outside)
+        review = {"draft": state["campaign_bible"]["receipt"]}
+        request(host, ZERO + "-bible-approve" + query, pilot, review, HTTPStatus.CONFLICT)
+        request(host, ZERO + "-bible-approve" + query, owner, review)
+        request(host, ZERO + "-bible-approve" + query, owner, review)
+        state = request(host, ZERO + query, owner)
+        assert state["first_briefing"]["ready"]
+        objective = state["first_briefing"]["proposed_objective"]
+        assert objective == "Bring the relay battery to its caretaker."
+        pilots = [str(CONFIG.invited_user_id)]
+        booking = request(
+            host,
+            ZERO + "-briefing-review" + query,
+            owner,
+            {"anchor": state["opening_anchor"], "objective": objective, "pilots": pilots},
+        )
+        request(
+            host,
+            ZERO + "-briefing-offer" + query,
+            owner,
+            {"review": booking["id"], "enable_ai": False},
+        )
+        offered = request(host, ZERO + query, owner)
+        assert offered["first_briefing"]["offered"]
+        request(host, ZERO + "-bible-retry" + query, owner, {})
+        assert len(model_calls.read_text().splitlines()) == 2
+        (offer,) = request(host, "/api/mission-offers" + query, pilot)["offers"]
+        assert offer["phase"] == "offered" and offer["response"] is None
+        accepted = request(
+            host,
+            f"/api/mission-offers/{offer['id']}/response" + query,
+            pilot,
+            {"expected_revision": offer["revision"], "response": "accept"},
+        )
+        request(
+            host,
+            ZERO + "-handler-control" + query,
+            owner,
+            {
+                "revision": offered["handler_controller"]["revision"],
+                "controller": CONFIG.handler_user_id,
+            },
+        )
+        dispatch = request(
+            host,
+            "/api/mission-desk" + query + "&perspective=handler",
+            owner,
+            {"action": "dispatch", "id": offer["id"], "revision": accepted["revision"]},
+        )
+        assert dispatch["phase"] == "active" and dispatch["scene"] != state["opening"]["scene"]

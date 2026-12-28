@@ -10,6 +10,7 @@ from hashlib import sha256
 import sqlalchemy as sa
 
 from girlframe.database import tables as t
+from girlframe.services.campaign_difficulty import uses_single_intro_scene
 from girlframe.services.onboarding import WorkflowError
 
 SWITCH = "activity.campaign_replies"
@@ -84,7 +85,17 @@ class CampaignReplies:
 
     def pilot_policy(self, c, original, *, ordinary):
         number, enabled = self.switch(c)
-        active = original["enabled"] if original["revision"] or not ordinary else bool(enabled)
+        if original["revision"] or not ordinary:
+            active = original["enabled"]
+        elif enabled is None:
+            active = (
+                self.pilots is not None
+                and self.pilot_ready()
+                and uses_single_intro_scene(c, self.store.campaign_id)
+                and bool(self.pilots.roster(c))
+            )
+        else:
+            active = enabled
         return {
             "enabled": active and enabled is not False,
             "revision": epoch(number, original["revision"]) if number else original["revision"],
@@ -95,8 +106,22 @@ class CampaignReplies:
         number, active = self.switch(c)
         # A credential change, Controller Stop or old unmatched scope is never an unset seat.
         if not revision:
-            enabled = active is True
+            if active is None:
+                enabled = self.handler_default(c)
+            else:
+                enabled = active
         return (epoch(number, revision) if number else revision), enabled and active is not False
+
+    def handler_default(self, c):
+        if not self.handler.enrollment.ready() or not uses_single_intro_scene(
+            c, self.store.campaign_id
+        ):
+            return False
+        try:
+            self.handler._actor(c)
+        except WorkflowError:
+            return False
+        return True
 
     def withdrawn(self, c, scene_id):
         # Legacy consent=False may have been acknowledged without storing a zero

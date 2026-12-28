@@ -7272,6 +7272,7 @@ class GameService:
         *,
         director_scene: tuple[str, int] | None = None,
         report_ids: tuple[str, ...] = (),
+        expected_scene: str | None = None,
         experience: "HandlerExperienceSelection | None" = None,
     ) -> dict[str, Any]:
         if experience is not None and director_scene is None:
@@ -7284,6 +7285,8 @@ class GameService:
 
         def operation(c: Connection) -> dict[str, Any]:
             scene = self.scene(c, channel, check_slot=False)
+            if expected_scene is not None and scene["id"] != expected_scene:
+                raise WorkflowError("STALE_SCENE: reopen the original scene for closeout.")
             if director_scene is not None and director_scene != (scene["id"], scene["revision"]):
                 raise WorkflowError("STALE_SCENE: reopen the original scene for closeout.")
             self._require_scene_close(c, scene)
@@ -7315,6 +7318,7 @@ class GameService:
                     else {}
                 ),
                 **({"experience": experience.model_dump(mode="json")} if experience else {}),
+                **({"expected_scene": expected_scene} if expected_scene else {}),
             },
             operation,
             auto_audit=False,

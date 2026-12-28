@@ -1126,7 +1126,13 @@ def serve(
             def provider(instructions, packet, result_type):
                 return ai_trial.generate_introduction(store, instructions, packet, result_type)
 
-        return ActivityIntroduction(adapter.session_zero, campaign.setup, provider)
+        bible_provider = None
+        if ai_trial is not None:
+
+            def bible_provider(instructions, packet, result_type):
+                return ai_trial.generate_scene_text(store, "gm", instructions, packet, result_type)
+
+        return ActivityIntroduction(adapter.session_zero, campaign.setup, provider, bible_provider)
 
     participants = {
         secrets.token_urlsafe(32): (label, viewers[role])
@@ -4098,7 +4104,12 @@ def serve(
                     }:
                         lock = (
                             nullcontext()
-                            if route in {"session-zero-intro-draft", "session-zero-day-proposal"}
+                            if route
+                            in {
+                                "session-zero-intro-draft",
+                                "session-zero-day-proposal",
+                                "session-zero-bible-retry",
+                            }
                             else campaign.enrollment_lock
                         )
                         with (
@@ -4596,6 +4607,16 @@ def serve(
                             "bond-decision",
                         ):
                             setup.bot_enrollment.reconcile(owner=session[1].user_id)
+                    if step == "room-end" and setup.records.introduction_source(receipt["room"]):
+                        adapter, _ = campaign_opening(campaign, "session-zero-bible")
+                        flow = introduction_flow(campaign, adapter)
+                        try:
+                            receipt["campaign_bible"] = flow.bible.generate(
+                                session[1], target=receipt["room"]
+                            )["status"]
+                        except WorkflowError:
+                            # The authorized archive is independent of provider/review availability.
+                            pass
                     if (
                         step == "live-bond"
                         and receipt.get("ai_target")

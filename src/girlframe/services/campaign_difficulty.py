@@ -251,12 +251,18 @@ def briefing(
     if initial_mission_needed(c, campaign):
         if not set(players) <= set(applied.audience):
             raise WorkflowError("Invite introductory Pilots from the Session Zero group.")
-        anchor = calendar.anchor(c, campaign)
-        if anchor is None or anchor[1].position.day < applied.first_mission_day:
-            raise WorkflowError(
-                "Use the opening roleplay days first. "
-                f"The first mission starts on Day {applied.first_mission_day}."
-            )
+        if applied.single_intro_scene:
+            from girlframe.services.campaign_bible import reviewed_objective
+
+            if reviewed_objective(c, campaign, applied) is None:
+                raise WorkflowError("Close the introduction and review the campaign bible first.")
+        else:
+            anchor = calendar.anchor(c, campaign)
+            if anchor is None or anchor[1].position.day < applied.first_mission_day:
+                raise WorkflowError(
+                    "Use the opening roleplay days first. "
+                    f"The first mission starts on Day {applied.first_mission_day}."
+                )
         table = t.m3["m3_missions"]
         if c.scalar(
             sa.select(table.c.id)
@@ -295,3 +301,18 @@ def session_zero_pending(c: Connection, campaign: str) -> bool:
         calendar.query(campaign, SESSION_ZERO_SAVED).with_only_columns(t.events.c.id).limit(1)
     )
     return started is not None and not historical_mission(c, campaign)
+
+
+def uses_single_intro_scene(c: Connection, campaign: str) -> bool:
+    """Read the setup workflow selected when this campaign first filed its group."""
+    from girlframe.services.session_zero import EVENT as SESSION_ZERO_SAVED
+
+    flag = sa.func.json_extract(t.events.c.payload_json, "$.single_intro_scene")
+    return bool(
+        c.scalar(
+            calendar.query(campaign, SESSION_ZERO_SAVED)
+            .with_only_columns(flag)
+            .order_by(t.events.c.seq.desc())
+            .limit(1)
+        )
+    )

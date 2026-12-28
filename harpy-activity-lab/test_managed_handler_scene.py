@@ -9,7 +9,7 @@ from uuid import UUID
 import pytest
 from activity_maintenance import Gate
 from test_activity_scene_work import WORK, resolve, select_campaign
-from test_campaign_role_access import CONFIG, request, role_activity
+from test_campaign_role_access import CONFIG, keep_legacy_setup, request, role_activity
 from test_facilitator_handler_sheet import SETUP
 from test_handler_pilot_view import login
 from test_ordinary_handler_reply import POLICY, enable_handler, set_clock, wait_for
@@ -19,10 +19,13 @@ LINE = "Foundation can take an unchecked tally. Keep your signature pending."
 OPTIONS = {"bot_handler": True, "session_zero_setup": True}
 
 
-def prepare(tmp_path):
+def prepare(tmp_path, *, legacy=True):
     runtime = tmp_path / "role-runtime"
     with role_activity(tmp_path, **OPTIONS) as host:
         lead, pilot, query = select_campaign(host)
+        if legacy:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                keep_legacy_setup(tmp_path, monkeypatch, query.removeprefix("?campaign="))
         pending = request(
             host,
             SETUP + "/room-create" + query,

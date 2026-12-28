@@ -92,6 +92,7 @@ class HandlerProposalApproval(Model):
 
 class SessionZero(Model):
     revision: int = 0
+    single_intro_scene: bool = Field(default=False, exclude_if=lambda value: not value)
     members: tuple[Snowflake, ...] = ()
     proposal: str | None = None
     handler: HandlerProfile | PlayerHandlerReference | None = None

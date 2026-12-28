@@ -3,14 +3,18 @@
 import sqlite3
 from contextlib import closing
 from http import HTTPStatus
+from types import SimpleNamespace
 from uuid import UUID
 
+import campaign_replies
 import pytest
-from test_campaign_role_access import request, role_activity
+from test_campaign_role_access import keep_legacy_setup, request, role_activity
 from test_facilitator_handler_sheet import SETUP
 from test_handler_pilot_view import login
 from test_managed_handler_scene import LINE, OPTIONS, prepare
 from test_ordinary_handler_reply import POLICY, set_clock, wait_for
+
+from girlframe.services.onboarding import WorkflowError
 
 SWITCH = SETUP + "/campaign-replies"
 CUE = "Handler, is the signal clear on your side?"
@@ -121,12 +125,13 @@ def test_handler_reply_cannot_cross_a_changed_floor(tmp_path, case):
         ]
 
 
-def test_campaign_permission_preserves_one_native_sensor_filing(tmp_path):
+def test_campaign_permission_preserves_one_native_sensor_filing(tmp_path, monkeypatch):
     import test_basic_handler_actions as sensors
     from test_campaign_role_access import CONFIG
     from test_managed_handler_native_dispatch import change_control
 
     root, query, _, room = sensors.prepare(tmp_path)
+    keep_legacy_setup(tmp_path, monkeypatch, query.removeprefix("?campaign="))
     sensors.authorize_basic_fixture(root, query)
     with role_activity(
         tmp_path, ordinary_handler="sensors", rolls=[(3, 3)], **sensors.OPTIONS
@@ -185,3 +190,65 @@ def test_ordinary_handler_packet_has_only_spoken_cue_and_role_notes():
     actor = ActorRef(kind="handler", entity="123", incarnation="signed-original")
     prompt = SceneReplyPrompt(actor, "hidden-source", CUE, "Plainspoken.", "Check on the crew.")
     assert _choose(Client(), prompt) == HandlerChoice("WAIT")
+
+
+def test_role_defaults_require_new_setup_and_preserve_saved_stops(monkeypatch):
+    current = SimpleNamespace(new=True, pilot_ready=True, handler_ready=True, human=False)
+    policy = campaign_replies.CampaignReplies.__new__(campaign_replies.CampaignReplies)
+    policy.store = SimpleNamespace(campaign_id="synthetic")
+    policy.pilot_ready = lambda: current.pilot_ready
+    policy.pilots = SimpleNamespace(roster=lambda c: ("enrolled-pilot",))
+
+    def current_handler(c):
+        if current.human:
+            raise WorkflowError("The Handler is human-controlled.")
+
+    policy.handler = SimpleNamespace(
+        _policy=lambda db: db,
+        _actor=current_handler,
+        enrollment=SimpleNamespace(ready=lambda: current.handler_ready),
+    )
+    policy.switch = lambda c: (0, None)
+    monkeypatch.setattr(
+        campaign_replies, "uses_single_intro_scene", lambda c, campaign: current.new
+    )
+    unset = {"revision": 0, "enabled": False}
+    stopped = {"revision": 1, "enabled": False}
+
+    def pilot(settings=unset):
+        return policy.pilot_policy(None, settings, ordinary=True)["enabled"]
+
+    def handler(settings=(0, False)):
+        return policy.handler_policy(None, settings)[1]
+
+    assert pilot() and handler()
+    assert not pilot(stopped) and not handler((1, False))
+    current.human = True
+    assert not handler()
+    current.human = False
+    current.pilot_ready = current.handler_ready = False
+    assert not pilot() and not handler()
+    current.pilot_ready = current.handler_ready = True
+    current.new = False
+    assert not pilot() and not handler()
+    current.new = True
+    policy.switch = lambda c: (2, False)
+    assert not pilot() and not handler()
+
+
+def test_signed_new_setup_enables_the_enrolled_handler(tmp_path):
+    _, query, _, _, _, _ = prepare(tmp_path, legacy=False)
+    with role_activity(tmp_path, ordinary_handler="say", **OPTIONS) as host:
+        facilitator = login(host, "handler")
+        state = request(host, SETUP + query, facilitator)["campaign_replies"]
+        assert state["handler_available"] and state["handler"] and state["enabled"]
+        request(
+            host,
+            SWITCH + query,
+            facilitator,
+            {"revision": state["revision"], "enabled": False},
+        )
+    with role_activity(tmp_path, ordinary_handler="say", **OPTIONS) as reopened:
+        facilitator = login(reopened, "handler")
+        saved = request(reopened, SETUP + query, facilitator)["campaign_replies"]
+        assert saved["paused"] and not saved["handler"]

@@ -40,6 +40,7 @@ from girlframe.engine.session_zero import (
 from girlframe.services import campaign_time_history as calendar
 from girlframe.services import session_zero_opening as introduction
 from girlframe.services.ai_pilot_intake import AIPilotIntake
+from girlframe.services.campaign_bible import current_close
 from girlframe.services.campaign_difficulty import (
     bound_facilitator_record,
     historical_mission,
@@ -242,7 +243,11 @@ class SessionZeroService:
             if members == current.members:
                 raise WorkflowError("This group is already saved.")
             # A different audience requires fresh opt-in before sharing contributions.
-            updated = SessionZero(members=members)
+            updated = SessionZero(
+                members=members,
+                single_intro_scene=current.single_intro_scene
+                or (current.revision == 0 and self.store.managed_activity),
+            )
             if self.store.managed_activity:
                 intake = AIPilotIntake(self)
                 registered = intake.registered(c)
@@ -475,7 +480,12 @@ class SessionZeroService:
             or game.career_archives
             or game.handler_persona
             or setup != HandlerSetup(handler_id=setup.handler_id)
-            or current != SessionZero(revision=current.revision, members=current.members)
+            or current
+            != SessionZero(
+                revision=current.revision,
+                members=current.members,
+                single_intro_scene=current.single_intro_scene,
+            )
         ):
             return None
         members = {
@@ -1010,7 +1020,7 @@ class SessionZeroService:
         expected: int,
         channel: int,
         account: str,
-        days: int = introduction.DEFAULT_ROLEPLAY_DAYS,
+        days: int | None = introduction.DEFAULT_ROLEPLAY_DAYS,
         *,
         reuse_empty: bool = False,
         location: str | None = None,
@@ -1105,6 +1115,8 @@ class SessionZeroService:
             if record is None or anchor is None or anchor[0] != expected_anchor:
                 raise WorkflowError("STALE_INTRODUCTION: refresh the current introductory day.")
             day = anchor[1].position.day
+            if record.single_intro_scene:
+                raise WorkflowError("Post in the filed introductory scene.")
             if day >= record.first_mission_day:
                 raise WorkflowError("The introduction has ended. Continue in the mission scene.")
             member = str(viewer.user_id)
@@ -1349,7 +1361,12 @@ class SessionZeroService:
                     },
                     "introduction": (
                         "complete"
-                        if record and anchor and anchor[1].position.day >= record.first_mission_day
+                        if record
+                        and (
+                            current_close(c, self.store.campaign_id, record)
+                            if record.single_intro_scene
+                            else anchor and anchor[1].position.day >= record.first_mission_day
+                        )
                         else "open"
                         if record
                         else "unopened"
@@ -1456,6 +1473,7 @@ class SessionZeroService:
                     else None,
                     opening_day=anchor[1].position.day if anchor else None,
                     opening_anchor=anchor[0] if anchor else None,
+                    single_intro_scene=current.single_intro_scene,
                     can_open_introduction=record is None
                     and current.plan_approved
                     and viewer.user_id == self._opening_operator(c, current)
@@ -1464,6 +1482,7 @@ class SessionZeroService:
                     and self._ai_sheets_ready(c, current, campaign),
                     can_advance_introduction=record is not None
                     and anchor is not None
+                    and not record.single_intro_scene
                     and anchor[1].position.day < record.first_mission_day
                     and viewer.user_id == self._opening_operator(c, current),
                     opening_posts=self._intro_posts(c, record)

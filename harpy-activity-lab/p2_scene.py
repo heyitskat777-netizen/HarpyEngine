@@ -70,6 +70,7 @@ from girlframe.services.ai_mission_briefings import DraftMissionBriefingService
 from girlframe.services.campaign_difficulty import review_facilitator as activity_facilitator
 from girlframe.services.campaign_opening import CampaignOpeningService, OpeningDraft
 from girlframe.services.director_context import DirectorContextService
+from girlframe.services.director_continuation import ContinuationDecision
 from girlframe.services.director_conversation import DirectorConversationService
 from girlframe.services.director_npc_delivery import NpcDeliveryService
 from girlframe.services.director_observation import DirectorObservationService
@@ -230,6 +231,7 @@ BOT_HANDLER_WRITES = frozenset(
         "mission-briefing-queue",
         "mission-briefing-run",
         "mission-briefing-offer",
+        "mission-continuation",
     }
 )
 REVIEW_WRITES = frozenset(
@@ -284,11 +286,18 @@ def activity_review_viewer(
 
 
 class ReviewedActivityObservation(DirectorObservationService):
-    def __init__(self, store, *, facilitator_id, activity_records=None):
+    def __init__(self, store, *, facilitator_id, activity_records=None, ai_default=None):
         super().__init__(
             store, activity_shadow=True, reviewed_activity_trial=True, facilitator_id=facilitator_id
         )
         self.activity_records = activity_records
+        self.ai_default = ai_default
+
+    def _activity_policy(self, c, *, reviewed=False):
+        policy = super()._activity_policy(c, reviewed=reviewed)
+        if policy["revision"] == 0 and self.ai_default is not None:
+            return policy | {"enabled": self.ai_default(c)}
+        return policy
 
     def facilitator(self, c: Connection) -> int | None:
         return activity_facilitator(c, self.store, self.facilitator_id)
@@ -363,12 +372,14 @@ class P2Scene:
         planning_provider: DirectorPlanningProvider | None = None,
         review_models: OpenAIResponses | None = None,
         activity_records=None,
+        ai_default=None,
     ) -> "P2Scene":
         """Wire trusted role providers. The authenticated host owns entry and configuration."""
         observer = ReviewedActivityObservation(
             game.store,
             facilitator_id=facilitator_id,
             activity_records=activity_records,
+            ai_default=ai_default,
         )
         observer.game = game
         context = DirectorContextService(observer)
@@ -930,6 +941,13 @@ class P2Scene:
             return {"items": self.timing_reviews.view(viewer, scene)}
         if route == "reports":
             return self.session.handler_reports(viewer, scene)
+        if route == "pilot-handoffs" and scene and identity is None:
+            return {
+                "reports": [
+                    report.model_dump(mode="json")
+                    for report in self.session.pilot_handoffs(viewer, scene)
+                ]
+            }
         if route == "closeout" and identity is None:
             return self.session.closeout_options(viewer, scene)
         if route == "rules" and identity is not None:
@@ -1049,6 +1067,14 @@ class P2Scene:
             return self.mission_briefing.offer(
                 viewer, key, data["briefing_draft"], tuple(map(_snowflake, data["pilots"]))
             )
+        if route == "mission-continuation" and scene:
+            pilots = data.get("pilots", [])
+            if not isinstance(pilots, list):
+                raise ValueError("Choose the Pilots receiving the mission offer.")
+            decision = ContinuationDecision.model_validate_json(
+                json.dumps(data | {"pilots": list(map(_snowflake, pilots))})
+            )
+            return self.mission_briefing.continue_from_report(viewer, self.session, scene, decision)
         if route == "gm-answer" and data.keys() == {"source", "revision"}:
             if not isinstance(data["source"], str) or type(data["revision"]) is not int:
                 raise ValueError("Choose your current GM request.")

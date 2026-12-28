@@ -26,5 +26,5 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       activity_only: true
-      # Exercise the main-push test selection and order before the broader suites.
+      # Exercise the signed lifecycle and affected Activity checks on each PR.
       release_focused: true
