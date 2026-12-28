@@ -20,16 +20,16 @@ on:
         type: boolean
         default: false
       activity_only:
-        description: Run the integrated Activity suites for a pull request
+        description: Run Activity checks without the Foundation job
         type: boolean
         default: false
 
 permissions:
   contents: read
 
-# Push and PR runs for the same source branch share one queue, including forks.
+# Keep focused PR replacements separate from any broader run already in progress.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}${{ inputs.activity_only && inputs.release_focused && !inputs.full_suite && '-focused-activity' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -213,14 +213,20 @@ jobs:
         env:
           HARPY_ACTIVITY_LOOPBACK_ONLY: '1'
           COMPARE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: uv run --no-sync python tools/focused_activity_release.py
+        run: |
+          if [[ "${{ inputs.activity_only }}" == true ]]; then
+            echo 'Activity coverage is focused. The full Standalone and integration suites are skipped for this PR run.' >> "$GITHUB_STEP_SUMMARY"
+            uv run --no-sync python tools/focused_activity_release.py --signed-lifecycle
+          else
+            uv run --no-sync python tools/focused_activity_release.py
+          fi
       - name: Standalone Activity tests
-        if: inputs.full_suite || inputs.activity_only
+        if: inputs.full_suite || (inputs.activity_only && !inputs.release_focused)
         env:
           HARPY_ACTIVITY_LOOPBACK_ONLY: '1'
         run: uv run --no-sync pytest -q harpy-activity-lab --junitxml=var/activity-standalone.xml
       - name: Activity integration tests
-        if: ${{ !cancelled() && (inputs.full_suite || inputs.activity_only) && steps.prerequisites.outcome == 'success' && steps.provenance.outcome == 'success' }}
+        if: ${{ !cancelled() && (inputs.full_suite || (inputs.activity_only && !inputs.release_focused)) && steps.prerequisites.outcome == 'success' && steps.provenance.outcome == 'success' }}
         env:
           HARPY_ACTIVITY_LOOPBACK_ONLY: '1'
         run: uv run --no-sync pytest -q integrations/activity/tests --junitxml=var/activity-integration.xml
