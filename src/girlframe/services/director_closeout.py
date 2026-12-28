@@ -261,7 +261,7 @@ def closeout_options(
     refs = context._current(c, scene["id"])
     relays = _pilot_relays(context, c, scene, handler, refs)
     return [
-        {"id": ref.id, "text": ref.text}
+        {"id": ref.id, "text": "Private Pilot report" if ref.id in relays else ref.text}
         for ref in refs
         if ref.id in relays or _public_pilot_source(observer, c, scene, ref) is not None
     ]

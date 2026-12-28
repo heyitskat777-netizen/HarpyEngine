@@ -101,7 +101,8 @@ def test_only_a_selected_source_bound_pilot_relay_survives_close(ledger, monkeyp
     )
     options = app.read(OTHER, scene, "closeout")
     assert {row["id"] for row in options["reports"]} == {selected, duplicate}
-    assert private not in json.dumps(options) and aside not in json.dumps(options)
+    assert all(row["text"] == "Private Pilot report" for row in options["reports"])
+    assert all(value not in json.dumps(options) for value in (line, private, aside))
     with pytest.raises(WorkflowError):
         app.session.pilot_handoffs(PLAYER, scene)
     with pytest.raises(WorkflowError):
