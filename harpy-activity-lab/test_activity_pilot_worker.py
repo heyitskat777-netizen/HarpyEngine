@@ -334,7 +334,7 @@ def test_default_off_and_no_qualified_chooser(monkeypatch, native, enabled, conf
 
 
 def test_pilot_wait_requires_an_empty_result(native):
-    menu = Menu(scope_key="synthetic-wait", stage="cue", heard="Hold here.", choices=("WAIT", "SAY"))
+    menu = Menu(scope_key="wait", stage="cue", heard="Hold here.", choices=("WAIT", "SAY"))
     binding = PilotBinding(
         native.context, native.scene, native.actor, lambda cue: reply(cue, "WAIT", text=" \t")
     )
