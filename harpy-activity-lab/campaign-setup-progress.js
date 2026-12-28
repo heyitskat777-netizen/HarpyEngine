@@ -16,9 +16,15 @@ const input = "campaign-setup-input";
 export function workflow(state) {
   const progress = state.setup_progress;
   const started = progress.introduction !== "unopened";
-  const single = state.opening?.single_intro_scene || state.intro_scene_flow;
+  // intro_scene_flow also exists on saved day-based setups. Only the actual
+  // opening flag distinguishes the one-scene workflow.
+  const single = state.opening?.single_intro_scene ?? state.single_intro_scene ?? false;
   const bible = state.campaign_bible;
-  const review = bible && !["awaiting_close", "ready"].includes(bible.status);
+  // Non-reviewers always receive awaiting_review after close, even after an
+  // offer. The private proposal is never evidence for a Pilot's assignment.
+  const review = bible && !["awaiting_close", "awaiting_review", "ready"].includes(bible.status);
+  const briefing = state.first_briefing;
+  const prepareOffer = bible?.status === "ready" && briefing?.ready && !briefing.offered;
   const facilitator = state.member_names?.[state.facilitator] ?? "the assigned facilitator";
   const operator = state.bot_managed ? facilitator : "the appointed Handler";
   const {attached, required} = progress.pilot_sheets;
@@ -42,8 +48,9 @@ export function workflow(state) {
       dependency:attached < required ? "Current pilot sheets" : "AI Pilot activation",
     },
     {
-      id:intro, done:progress.introduction === "complete" && !review,
-      title:review ? "Campaign bible pending" : started ? "Cadre introduction under way" : "Cadre introduction ready",
+      id:intro, done:progress.introduction === "complete" && !review && !prepareOffer,
+      title:prepareOffer ? "First mission offer pending" : review ? "Campaign bible pending"
+        : started ? "Cadre introduction under way" : "Cadre introduction ready",
       dependency:started ? (single ? "Intro scene and review" : "Introduction days") : "Approved setup",
     },
   ];
@@ -100,7 +107,11 @@ export function workflow(state) {
       if (state.can_open_introduction) action = {label:"Open introduction setup", target:intro};
     }
   } else if (current?.id === intro) {
-    if (review) {
+    if (prepareOffer) {
+      notices.push(briefing.review ? "Review the selected Pilots and offer the approved briefing once."
+        : "The private bible is reviewed. Prepare the first mission briefing and choose the invited Pilots.");
+      notices.push("Only share briefing details cleared for the selected Pilots.");
+    } else if (review) {
       const next = {
         blocked:"The facilitator needs to check the campaign bible requirements.",
         queued:"The introductory scene is closed. The first proposal is queued.",
@@ -108,7 +119,6 @@ export function workflow(state) {
         unavailable:"The proposal could not be prepared. The facilitator can retry.",
         retry:"The last attempt stopped. The facilitator can retry.",
         draft:"Review the private proposal before the Handler offers a mission.",
-        awaiting_review:"The intro is closed. Check Missions for a released offer.",
       };
       notices.push(bible.reason || next[bible.status] || "Review status unavailable. Refresh Campaign Setup.");
     } else if (state.intro_advance_blocker) notices.push(state.intro_advance_blocker);
@@ -118,10 +128,14 @@ export function workflow(state) {
     else notices.push("Waiting for " + operator + " to advance the introduction.");
     if (bible && !bible.consent) notices.push("Review your own source permissions in the introduction.");
     if (bible || state.introduction_room || state.can_file_introduction || state.can_advance_introduction) {
-      action = {label:review ? "Check campaign bible" : "Open Cadre introduction", target:intro};
+      action = {label:prepareOffer ? "Open first mission briefing" : review ? "Check campaign bible" : "Open Cadre introduction", target:intro};
     }
+  } else if (bible?.status === "awaiting_review") {
+    notices.push("The intro is closed. Check Missions or your Inbox for an invitation. Only invited Pilots can answer.");
+    if (bible.consent === false) action = {label:"Review my source permissions", target:intro};
   } else if (bible?.status === "ready") {
-    notices.push("The bible is reviewed. Check Missions for the Handler’s first offer and any outstanding requirements.");
+    notices.push(briefing?.offered ? "The first mission offer is filed. Check Missions for responses and the next step."
+      : "The private bible is reviewed. Check Missions for the first offer and outstanding requirements.");
   } else {
     notices.push("Check the Mission Desk for offers and remaining requirements. Each invited Pilot answers independently.");
   }

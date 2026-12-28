@@ -43,6 +43,15 @@ const intro = {opening:{single_intro_scene:true}, setup_progress:{
 }};
 assert.match(workflow({...intro,campaign_bible:{status:"draft",consent:true}}).current.title,/bible/);
 assert.equal(workflow({...intro,campaign_bible:{status:"ready"}}).current, undefined);
+const limited = workflow({...intro,campaign_bible:{status:"awaiting_review",consent:true}});
+assert.equal(limited.current,undefined);
+assert.match(limited.notices.join(" "),/your Inbox/);
+const reviewed = {...intro,campaign_bible:{status:"ready",consent:true}};
+assert.match(workflow({...reviewed,first_briefing:{ready:true}}).action.label,/first mission briefing/);
+assert.match(workflow({...reviewed,first_briefing:{offered:true}}).notices[0],/offer is filed/);
+const legacy = {...intro, opening:{single_intro_scene:false}, intro_scene_flow:true,
+  can_advance_introduction:true, setup_progress:{...intro.setup_progress,introduction:"open"}};
+assert.match(workflow(legacy).notices.join(" "),/Advance the introductory day/);
 assert.equal(automaticReplyNotice("x".repeat(1000)+"  ",true),"");
 assert.match(automaticReplyNotice("x".repeat(1000)+"🦋",true),/1001/);
 assert.equal(automaticReplyNotice("x".repeat(1001),false),"");
