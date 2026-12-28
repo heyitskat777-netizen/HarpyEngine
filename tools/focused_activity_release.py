@@ -10,6 +10,14 @@ ACTIVITY = "harpy-activity-lab/"
 INTEGRATION = "integrations/activity/tests/"
 INTRO_TEST = ACTIVITY + "test_activity_introduction.py"
 SIGNED_LIFECYCLE = INTRO_TEST + "::test_single_intro_closes_once_and_gates_native_first_offer"
+EXPECTATION_TEST = ACTIVITY + "test_deferred_handler_expectation.py"
+SIGNED_APPROVAL = EXPECTATION_TEST + "::test_signed_expectation_is_an_exact_revocable_handoff[None]"
+HANDLER_APPROVAL_FILES = {
+    ACTIVITY + "campaign_replies.py",
+    ACTIVITY + "deferred_handler_play.py",
+    ACTIVITY + "handler_control.py",
+    ACTIVITY + "ordinary_handler_reply.py",
+}
 # Shared UI/HTTP paths need a workflow smoke in addition to matched specific checks.
 WORKSPACE = {
     ACTIVITY + "test_handler_pilot_view.py",
@@ -57,6 +65,8 @@ def select(paths, *, signed_lifecycle=False):
             tests.update(UPDATER)
     if signed_lifecycle and INTRO_TEST not in tests:
         tests.add(SIGNED_LIFECYCLE)
+    if EXPECTATION_TEST not in tests and HANDLER_APPROVAL_FILES.intersection(paths):
+        tests.add(SIGNED_APPROVAL)
     return sorted(tests), js
 
 

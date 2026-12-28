@@ -120,7 +120,10 @@ class CampaignReplies:
         ):
             return False
         try:
-            self.handler._actor(c)
+            # Permission follows the assigned AI Handler through human review.
+            # Each Play still checks its required controller before acting.
+            _, controller = self.handler.control.current(c)
+            self.handler._actor(c, controller=controller)
         except WorkflowError:
             return False
         return True
