@@ -445,7 +445,9 @@ def test_existing_introduction_can_be_filed_with_earlier_posts(tmp_path, monkeyp
 def test_single_intro_closes_once_and_gates_native_first_offer(tmp_path):
     runtime = tmp_path / "role-runtime"
     model_calls = runtime / "bible-model-calls.jsonl"
-    with role_activity(tmp_path, bot_handler=True, session_zero_setup=True, scene_ai=True) as host:
+    with role_activity(
+        tmp_path, bot_handler=True, session_zero_setup=True, scene_ai="assigned"
+    ) as host:
         owner, pilot, outside = (login(host, name) for name in ("handler", "invited", "other"))
         query = "?campaign=" + request(host, "/api/campaigns", owner)["campaigns"][0]["id"]
         prepare_handler_campaign(host, owner, pilot, query)
@@ -480,16 +482,20 @@ def test_single_intro_closes_once_and_gates_native_first_offer(tmp_path):
             {"target": opened["room"], "text": "I can take the service path."},
         )
         assert not model_calls.exists()
-        ai_settings = request(host, "/api/activity/ai-setup" + query, owner)
-        request(
-            host,
-            "/api/activity/ai-settings" + query,
-            owner,
-            {"revision": ai_settings["policy"]["revision"], "enabled": True},
-        )
+        ai_path = "/api/activity/ai-setup" + query
+        ai_settings = request(host, ai_path, owner)["policy"]
+        assert ai_settings["enabled"]
+        ai_write = "/api/activity/ai-settings" + query
+        request(host, ai_write, owner, {"revision": ai_settings["revision"], "enabled": False})
+        closed = request(host, SETUP + "/room-end" + query, owner, close_form)
+        assert not model_calls.exists()
+        paused = request(host, ai_path, owner)["policy"]
+        assert not paused["enabled"]
+        request(host, ai_write, owner, {"revision": paused["revision"], "enabled": True})
         failure = runtime / "bible-model-failure"
         failure.touch()
-        closed = request(host, SETUP + "/room-end" + query, owner, close_form)
+        retry = request(host, ZERO + "-bible-retry" + query, owner, {})
+        assert retry["status"] == "unavailable"
         assert closed["archived_at"] and closed["campaign_bible"] == "unavailable"
         assert not request(host, ZERO + query, owner)["first_briefing"]["ready"]
         duplicate = request(host, SETUP + "/room-end" + query, owner, close_form)

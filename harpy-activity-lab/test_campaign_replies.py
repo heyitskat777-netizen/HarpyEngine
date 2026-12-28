@@ -3,8 +3,10 @@
 import sqlite3
 from contextlib import closing
 from http import HTTPStatus
+from types import SimpleNamespace
 from uuid import UUID
 
+import campaign_replies
 import pytest
 from test_campaign_role_access import request, role_activity
 from test_facilitator_handler_sheet import SETUP
@@ -185,3 +187,48 @@ def test_ordinary_handler_packet_has_only_spoken_cue_and_role_notes():
     actor = ActorRef(kind="handler", entity="123", incarnation="signed-original")
     prompt = SceneReplyPrompt(actor, "hidden-source", CUE, "Plainspoken.", "Check on the crew.")
     assert _choose(Client(), prompt) == HandlerChoice("WAIT")
+
+
+def test_role_defaults_require_new_setup_and_preserve_saved_stops(monkeypatch):
+    current = SimpleNamespace(new=True, pilot_ready=True, handler_ready=True, human=False)
+    policy = campaign_replies.CampaignReplies.__new__(campaign_replies.CampaignReplies)
+    policy.store = SimpleNamespace(campaign_id="synthetic")
+    policy.pilot_ready = lambda: current.pilot_ready
+    policy.pilots = SimpleNamespace(roster=lambda c: ("enrolled-pilot",))
+    policy.handler = SimpleNamespace(
+        _policy=lambda db: db,
+        enrollment=SimpleNamespace(ready=lambda: current.handler_ready),
+    )
+    policy.switch = lambda c: (0, None)
+    monkeypatch.setattr(
+        campaign_replies, "uses_single_intro_scene", lambda c, campaign: current.new
+    )
+    monkeypatch.setattr(
+        campaign_replies,
+        "HandlerControl",
+        lambda store: SimpleNamespace(
+            supported=lambda c: True, human_control=lambda c: current.human
+        ),
+    )
+    unset = {"revision": 0, "enabled": False}
+    stopped = {"revision": 1, "enabled": False}
+
+    def pilot(settings=unset):
+        return policy.pilot_policy(None, settings, ordinary=True)["enabled"]
+
+    def handler(settings=(0, False)):
+        return policy.handler_policy(None, settings)[1]
+
+    assert pilot() and handler()
+    assert not pilot(stopped) and not handler((1, False))
+    current.human = True
+    assert not handler()
+    current.human = False
+    current.pilot_ready = current.handler_ready = False
+    assert not pilot() and not handler()
+    current.pilot_ready = current.handler_ready = True
+    current.new = False
+    assert not pilot() and not handler()
+    current.new = True
+    policy.switch = lambda c: (2, False)
+    assert not pilot() and not handler()

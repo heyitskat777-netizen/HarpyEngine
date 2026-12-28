@@ -284,11 +284,18 @@ def activity_review_viewer(
 
 
 class ReviewedActivityObservation(DirectorObservationService):
-    def __init__(self, store, *, facilitator_id, activity_records=None):
+    def __init__(self, store, *, facilitator_id, activity_records=None, ai_default=None):
         super().__init__(
             store, activity_shadow=True, reviewed_activity_trial=True, facilitator_id=facilitator_id
         )
         self.activity_records = activity_records
+        self.ai_default = ai_default
+
+    def _activity_policy(self, c, *, reviewed=False):
+        policy = super()._activity_policy(c, reviewed=reviewed)
+        if policy["revision"] == 0 and self.ai_default is not None:
+            return policy | {"enabled": self.ai_default(c)}
+        return policy
 
     def facilitator(self, c: Connection) -> int | None:
         return activity_facilitator(c, self.store, self.facilitator_id)
@@ -363,12 +370,14 @@ class P2Scene:
         planning_provider: DirectorPlanningProvider | None = None,
         review_models: OpenAIResponses | None = None,
         activity_records=None,
+        ai_default=None,
     ) -> "P2Scene":
         """Wire trusted role providers. The authenticated host owns entry and configuration."""
         observer = ReviewedActivityObservation(
             game.store,
             facilitator_id=facilitator_id,
             activity_records=activity_records,
+            ai_default=ai_default,
         )
         observer.game = game
         context = DirectorContextService(observer)

@@ -28,6 +28,7 @@ from girlframe.ai.model_transport import (
     OpenAIResponses,
 )
 from girlframe.database import tables
+from girlframe.services.campaign_difficulty import uses_single_intro_scene
 from girlframe.services.m2_game import GameService
 from girlframe.services.onboarding import WorkflowError
 
@@ -79,6 +80,7 @@ class ActivityAITrial:
     director_model: str | None = None
     output_tokens: int = 700
     budget: ActivityAIBudget = field(kw_only=True, repr=False, compare=False)
+    director_assigned: bool = field(default=False, kw_only=True)
     _clients: dict[tuple[str, int], OpenAIResponses] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
@@ -297,6 +299,16 @@ class ActivityAITrial:
         with game.store.engine.connect() as connection:
             clients = self._select_models(self.model_selection(connection))
         director = clients["director"]
+
+        def director_default(connection):
+            if not uses_single_intro_scene(connection, self.campaign):
+                return False
+            selection = self.model_selection(connection)
+            return bool(
+                selection["models"]["director"]
+                and (self.director_assigned or selection["revision"] > 0)
+            )
+
         adapter = P2Scene.reviewed_activity(
             game,
             facilitator_id=self.facilitator,
@@ -306,6 +318,7 @@ class ActivityAITrial:
             planning_provider=ModelDirectorPlanning(director) if director else None,
             review_models=director,
             activity_records=setup.records if setup is not None else None,
+            ai_default=director_default,
         )
         if setup is not None:
             from ai_native_plays import ActivityNativePlays
@@ -383,6 +396,7 @@ class ActivityAIHost:
                     (models["director"] or models["handler"]) if campaign == legacy else None,
                     tokens if campaign == legacy else 700,
                     budget=budget,
+                    director_assigned=bool(campaign == legacy and models["director"]),
                 )
                 for campaign in eligible
             }

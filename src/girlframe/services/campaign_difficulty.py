@@ -301,3 +301,18 @@ def session_zero_pending(c: Connection, campaign: str) -> bool:
         calendar.query(campaign, SESSION_ZERO_SAVED).with_only_columns(t.events.c.id).limit(1)
     )
     return started is not None and not historical_mission(c, campaign)
+
+
+def uses_single_intro_scene(c: Connection, campaign: str) -> bool:
+    """Read the setup workflow selected when this campaign first filed its group."""
+    from girlframe.services.session_zero import EVENT as SESSION_ZERO_SAVED
+
+    flag = sa.func.json_extract(t.events.c.payload_json, "$.single_intro_scene")
+    return bool(
+        c.scalar(
+            calendar.query(campaign, SESSION_ZERO_SAVED)
+            .with_only_columns(flag)
+            .order_by(t.events.c.seq.desc())
+            .limit(1)
+        )
+    )

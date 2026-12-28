@@ -339,7 +339,8 @@ if introduction_ai or bond_ai or scene_ai:
     trial = ActivityAITrial(service.store.campaign_id, None, 'synthetic-handler', 'offline-key',
                             pilot_model='synthetic-pilot' if bond_ai else None,
                             director_model='synthetic-director' if scene_ai else None,
-                            budget=ActivityAIBudget(runtime / 'test-ai-usage.sqlite3', 30))
+                            budget=ActivityAIBudget(runtime / 'test-ai-usage.sqlite3', 30),
+                            director_assigned=scene_ai == 'assigned')
     trials[trial.campaign] = trial
 mission.ActivityAIHost.from_environment = classmethod(lambda cls, _path: ActivityAIHost(trials))
 handler_activity = None
@@ -611,7 +612,7 @@ mission.serve(service, 0, True, DiscordSessions(config, provider),
             "session-zero" if session_zero_setup else "",
             "introduction-ai" if introduction_ai else "",
             "bond-ai" if bond_ai else "",
-            "scene-ai" if scene_ai else "",
+            "assigned" if scene_ai == "assigned" else ("scene-ai" if scene_ai else ""),
             "scene-dms" if scene_dms else "",
             ordinary_handler or "",
             "maintenance-posts" if maintenance_posts else "",
