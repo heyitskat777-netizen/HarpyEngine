@@ -498,6 +498,12 @@ class PlayerSetup:
 
     def end_room(self, viewer, target):
         self.check_room(viewer, target)
+        introduction = None
+        if intro_scene := self.records.introduction_source(target):
+            with self.store.engine.connect() as c:
+                record = opening(c, self.store.campaign_id)
+                if record and record.single_intro_scene and record.scene == intro_scene:
+                    introduction = record
 
         def freeze(channel, members):
             table = tables.m2["m2_scenes"]
@@ -508,7 +514,12 @@ class PlayerSetup:
                     for member in members
                     if (sheet := state.sheets.get(str(member)))
                 }
-                if channel is None:
+                if introduction is not None:
+                    from girlframe.services.campaign_bible import current_close
+
+                    self.game.unpaused(connection)
+                    intro_closed = current_close(connection, self.store.campaign_id, introduction)
+                if channel is None and introduction is None:
                     return {}, pilots
                 is_open = connection.scalar(
                     sa.select(table.c.open).where(
@@ -523,6 +534,15 @@ class PlayerSetup:
                         tables.members.c.user_id.in_(str(member) for member in members),
                     )
                 ).all()
+            if introduction is not None:
+                if not intro_closed:
+                    self.game.close_scene(
+                        replace(self.handler, is_administrator=True),
+                        f"activity-end-scene:{target}",
+                        introduction.channel,
+                        expected_scene=introduction.scene,
+                    )
+                return {}, pilots
             # Capture only each member's own visible cast and receipt projection.
             principals = {
                 member: replace(viewer, user_id=int(member), is_administrator=False)

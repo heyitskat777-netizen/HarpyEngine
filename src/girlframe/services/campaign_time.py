@@ -422,8 +422,10 @@ class CampaignTimeService:
 
         late = []
         observation = DirectorObservationService(self.store, synthetic=True)
+        from girlframe.services.campaign_difficulty import opening
         from girlframe.services.scene_safety import paused_scenes
 
+        intro = opening(c, self.store.campaign_id)
         paused = paused_scenes(c, self.store.campaign_id)
         for scene_id, row in sorted(rows.items()):
             if not row["open"]:
@@ -433,6 +435,8 @@ class CampaignTimeService:
                 blockers.append({"kind": "classify_scene", "id": scene_id})
             elif scene.plan.start.order >= target:
                 continue
+            elif intro and intro.single_intro_scene and scene.id == intro.scene:
+                blockers.append({"kind": "finish_or_classify_scene", "id": scene_id})
             elif scene.id in paused:
                 blockers.append({"kind": "scene_paused", "id": scene_id})
             elif scene.plan.end.order >= target:

@@ -251,12 +251,18 @@ def briefing(
     if initial_mission_needed(c, campaign):
         if not set(players) <= set(applied.audience):
             raise WorkflowError("Invite introductory Pilots from the Session Zero group.")
-        anchor = calendar.anchor(c, campaign)
-        if anchor is None or anchor[1].position.day < applied.first_mission_day:
-            raise WorkflowError(
-                "Use the opening roleplay days first. "
-                f"The first mission starts on Day {applied.first_mission_day}."
-            )
+        if applied.single_intro_scene:
+            from girlframe.services.campaign_bible import reviewed_objective
+
+            if reviewed_objective(c, campaign, applied) is None:
+                raise WorkflowError("Close the introduction and review the campaign bible first.")
+        else:
+            anchor = calendar.anchor(c, campaign)
+            if anchor is None or anchor[1].position.day < applied.first_mission_day:
+                raise WorkflowError(
+                    "Use the opening roleplay days first. "
+                    f"The first mission starts on Day {applied.first_mission_day}."
+                )
         table = t.m3["m3_missions"]
         if c.scalar(
             sa.select(table.c.id)

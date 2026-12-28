@@ -258,7 +258,33 @@ if introduction_ai or bond_ai or scene_ai:
     def opening_model(request, _timeout):
         body = json.loads(request.data)
         packet = json.loads(body['input'][1]['content'])['packet']
-        if scene_ai and 'scene' in packet:
+        if scene_ai and 'finalized_intro' in packet:
+            assert body['model'] == 'synthetic-director'
+            with (runtime / 'bible-model-calls.jsonl').open('a', encoding='utf-8') as calls:
+                print(json.dumps(packet), file=calls)
+            if (runtime / 'bible-model-failure').exists():
+                draft = {'invalid': True}
+            else:
+                source = {'sheet': 'sheet-1', 'intro': 'line-2'}
+                draft = {
+                    'themes': [source | {'tension': 'Duty and care', 'counterpoint': 'Ask for help'}],
+                    'arcs': [source | {'trigger': 'The relay falls silent',
+                             'player_choice': 'Who gets the spare battery?',
+                             'possible_consequences': ['The relay stays on', 'The clinic stays on'],
+                             'if_declined': 'A local operator can take the battery'}],
+                    'first_mission': source | {
+                        'objective': 'Bring the relay battery to its caretaker.',
+                        'opening_situation': 'The lights flicker',
+                        'location_or_contact': 'Caretaker at the relay',
+                        'briefing_options': ['Follow the service map', 'Ask the caretaker'],
+                        'stakes': 'The clinic needs power',
+                        'immediate_choice': 'Which route will you take?',
+                        'approaches': ['Repair the access lift', 'Take the footpath'],
+                        'way_out': 'Hand off to the caretaker',
+                        'end_condition': 'The caretaker acknowledges the delivery',
+                    },
+                }
+        elif scene_ai and 'scene' in packet:
             with (runtime / 'scene-model-calls.jsonl').open('a', encoding='utf-8') as calls:
                 print(json.dumps({'model': body['model'], 'packet': packet}), file=calls)
             draft = {'text': (
@@ -764,7 +790,7 @@ def test_starting_scenario_and_pilot_profile_reopen_during_introduction(tmp_path
             host,
             zero + "-open" + query,
             owner,
-            {"revision": review["revision"], "introduction": "Report to the briefing.", "days": 3},
+            {"revision": review["revision"], "introduction": "Report to the briefing."},
         )
 
     with role_activity(tmp_path, bot_handler=True, session_zero_setup=True) as host:

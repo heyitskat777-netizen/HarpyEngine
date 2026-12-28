@@ -27,7 +27,7 @@ def launch(
     session: SessionZero,
     channel: int,
     introduction: str,
-    days: int,
+    days: int | None,
     *,
     reuse_empty: bool = False,
     handler: int | None = None,
@@ -37,7 +37,10 @@ def launch(
         raise WorkflowError("The campaign introduction is already open.")
     if historical_mission(c, store.campaign_id):
         raise WorkflowError("The introduction belongs before the campaign's first mission.")
-    if type(days) is not int or not 2 <= days <= 7:
+    if session.single_intro_scene:
+        if days is not None:
+            raise WorkflowError("Open a single introductory scene through Campaign Setup.")
+    elif type(days) is not int or not 2 <= days <= 7:
         raise WorkflowError("Choose two to seven fictional days for the introductory window.")
     introduction = introduction.strip()
     if not introduction or len(introduction) > 1200:
@@ -53,13 +56,13 @@ def launch(
         raise WorkflowError("Finish the active rules phase before opening the introduction.")
     saved = calendar.anchor(c, store.campaign_id)
     start = saved[1].position if saved else Position(day=1, slot="morning")
-    earliest = start.day + days
+    earliest = start.day + (days or 0)
     if earliest > 999_999:
         raise WorkflowError("There is no room left for these days on the campaign calendar.")
     plan = ScenePlan(
         chapter=CHAPTER,
         start=start,
-        end=Position(day=earliest - 1, slot="night"),
+        end=start if session.single_intro_scene else Position(day=earliest - 1, slot="night"),
         participants=tuple(
             member
             for member in session.members
@@ -152,6 +155,7 @@ def launch(
         introduction=introduction,
         location=location,
         first_mission_day=earliest,
+        single_intro_scene=session.single_intro_scene,
         handler_control=session.handler.control if session.handler is not None else None,
         seats=session.seats.without_starting_kits()
         if session.seats
@@ -173,6 +177,8 @@ def launch(
 def next_day_cut(
     c: Connection, time: CampaignTimeService, expected_anchor: str, record: Opening
 ) -> Cut:
+    if record.single_intro_scene:
+        raise WorkflowError("End the introductory scene in Scenes to finish the introduction.")
     anchor_receipt, current = time._current(c)
     if anchor_receipt != expected_anchor:
         raise WorkflowError("STALE_CUT: refresh today's opening scene before moving forward.")

@@ -5,6 +5,7 @@ from datetime import datetime
 from hashlib import sha256
 
 import sqlalchemy as sa
+from activity_campaign_bible import ActivityCampaignBible
 from activity_artwork import current_handler_subject
 from handler_control import HandlerControl
 from pydantic import Field
@@ -28,6 +29,9 @@ INTRO_WRITES = {
     "session-zero-intro-draft",
     "session-zero-intro-file",
     "session-zero-day-proposal",
+    "session-zero-bible-consent",
+    "session-zero-bible-retry",
+    "session-zero-bible-approve",
 }
 
 
@@ -60,13 +64,14 @@ def handler_portrayal(store, c, state):
 
 
 class ActivityIntroduction:
-    def __init__(self, session_zero, setup, provider=None):
+    def __init__(self, session_zero, setup, provider=None, bible_provider=None):
         self.zero = session_zero.service
         self.channel = session_zero.channel
         self.setup = setup
         self.store = setup.store
         self.records = setup.records
         self.provider = provider
+        self.bible = ActivityCampaignBible(self, bible_provider)
 
     def _operator(self, c, viewer, current):
         self.zero._group_member(c, viewer, current)
@@ -238,7 +243,7 @@ class ActivityIntroduction:
                     "room": saved["id"],
                     "notice_recipients": recipients if saved["archived_at"] is None else [],
                 }
-            if anchor[1].position.day >= record.first_mission_day:
+            if not record.single_intro_scene and anchor[1].position.day >= record.first_mission_day:
                 raise WorkflowError("The introductory window is no longer open.")
             event, _ = next(calendar.history(c, campaign, EVENT))
             state = load_state(c, campaign)
@@ -290,6 +295,10 @@ class ActivityIntroduction:
             if record is not None and viewer.user_id in record.audience:
                 room = self.records.introduction_room(record.scene)
                 projection["introduction_room"] = room
+                if record.single_intro_scene:
+                    projection["can_file_introduction"] = bool(operator and room is None)
+                    self.bible.view(c, viewer, record, room, projection)
+                    return
                 in_intro = projection["opening_day"] < record.first_mission_day
                 projection["can_file_introduction"] = bool(operator and in_intro and room is None)
                 if not room or not projection["can_advance_introduction"]:
@@ -316,6 +325,12 @@ class ActivityIntroduction:
                 projection["intro_ai_suggestion"] = self._saved(c, viewer, kind, basis)
 
     def perform(self, viewer, key, route, data, fallback):
+        if route == "session-zero-bible-consent":
+            return self.bible.consent(viewer, key, data)
+        if route == "session-zero-bible-retry" and not data:
+            return self.bible.generate(viewer, retry_key=key)
+        if route == "session-zero-bible-approve":
+            return self.bible.approve(viewer, key, data)
         if (
             route == "session-zero-intro-draft"
             and data.keys() == {"revision"}
@@ -332,10 +347,10 @@ class ActivityIntroduction:
             return self._file(viewer)
         if route == "session-zero-open":
             if (
-                not {"revision", "introduction", "days"} <= data.keys()
+                not {"revision", "introduction"} <= data.keys()
                 or data.keys() - {"revision", "introduction", "days", "location", "draft"}
                 or type(data["revision"]) is not int
-                or type(data["days"]) is not int
+                or ("days" in data and type(data["days"]) is not int)
                 or not isinstance(data["introduction"], str)
             ):
                 raise ValueError("Use the current introduction form.")
@@ -353,7 +368,7 @@ class ActivityIntroduction:
                 data["revision"],
                 self.channel,
                 data["introduction"],
-                data["days"],
+                data.get("days"),
                 reuse_empty=True,
                 location=location,
                 verify_draft=(

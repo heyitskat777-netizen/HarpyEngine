@@ -92,6 +92,7 @@ class Opening(Model):
     introduction: str = Field(min_length=1, max_length=1200)
     location: str | None = Field(default=None, max_length=80, exclude_if=lambda x: x is None)
     first_mission_day: int
+    single_intro_scene: bool = Field(default=False, exclude_if=lambda value: not value)
     handler_control: HandlerControl | None = Field(default=None, exclude_if=lambda x: x is None)
     seats: CampaignSeats | None = Field(default=None, exclude_if=lambda x: x is None)
     facilitator: Snowflake | None = Field(default=None, exclude_if=lambda x: x is None)

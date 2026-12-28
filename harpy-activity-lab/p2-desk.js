@@ -2264,13 +2264,15 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     days.min = "2";
     days.max = "7";
     days.required = true;
-    form.prepend(locationLabel, daysLabel);
+    form.prepend(locationLabel);
+    if (!state.single_intro_scene) locationLabel.after(daysLabel);
     const values = () => ({
-      revision:state.revision, introduction:briefing.value.trim(), days:Number(days.value),
+      revision:state.revision, introduction:briefing.value.trim(),
+      ...(state.single_intro_scene ? {} : {days:Number(days.value)}),
       location:location.value.trim(), ...(draft ? {draft} : {}),
     });
     const approve = button("Approve and open scene", async key => {
-      if (!briefing.reportValidity() || !days.reportValidity()) return;
+      if (!briefing.reportValidity() || (!state.single_intro_scene && !days.reportValidity())) return;
       note.textContent = "";
       try {
         const result = await write("session-zero-open", values(), key);
@@ -2446,7 +2448,8 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     if (state.bot_managed) row.append(campaignFacts([["Handler", state.handler_controller?.label ?? "HarpyEngine bot"]]));
     const profile = state.profile;
     const open = state.opening;
-    const inIntro = open && state.opening_day < open.first_mission_day;
+    const inIntro = open && (open.single_intro_scene
+      ? !state.introduction_room?.archived_at : state.opening_day < open.first_mission_day);
     const control = profile?.control ?? "player";
     function vote(panel, title, route, proposal, approved) {
       sessionZeroSave(panel, (approved ? "Withdraw approval of " : "Approve ") + title,
@@ -2864,9 +2867,11 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     }
     if (open) {
       const intro = state.setup_progress ? introduction : card(row, "Cadre introduction");
-      intro.append(element("p", inIntro
-        ? "Roleplay only · Day " + state.opening_day + ". First mission opens on Day " + open.first_mission_day + "."
-        : "The first mission can be offered in the Mission Desk."));
+      intro.append(element("p", open.single_intro_scene
+        ? (inIntro ? "End the introductory scene when the group finishes roleplay." : "Introduction closed.")
+        : (inIntro
+          ? "Roleplay only · Day " + state.opening_day + ". First mission opens on Day " + open.first_mission_day + "."
+          : "The first mission can be offered in the Mission Desk.")));
       const room = state.introduction_room;
       if (room) {
         intro.append(button(room.archived_at ? "Open archived introduction" : "Open introduction scene",
@@ -2888,7 +2893,8 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
           anchor: state.opening_anchor, text: text.value,
         }));
       }
-      if (!state.intro_scene_flow || room) renderIntroductionDay(intro, state);
+      if (open.single_intro_scene) renderCampaignBible(intro, state);
+      else if (!state.intro_scene_flow || room) renderIntroductionDay(intro, state);
       if (state.first_briefing?.offered) {
         intro.append(element("p", "First mission offered."));
         if (state.first_briefing.ai_on && state.first_briefing.paired_ai_ready) {
@@ -3403,6 +3409,64 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     }
   }
 
+  function renderCampaignBible(parent, state) {
+    const bible = state.campaign_bible;
+    if (!bible) return;
+    const panel = card(parent, "Campaign bible");
+    panel.append(element("p", "If everyone agrees, the finalized intro and selected character sheet fields go to the configured AI model for a private proposal."));
+    sessionZeroSave(panel, bible.consent ? "Withdraw my permission" : "Allow my intro and sheet sources",
+      "session-zero-bible-consent", () => ({scene:state.opening.scene, allow:!bible.consent}));
+    const status = {
+      awaiting_close:"Waiting for the authorized scene close.",
+      awaiting_review:"The private bible is in preparation or review.",
+      queued:"The intro closed. The campaign bible is queued.",
+      running:"Preparing the private campaign bible.",
+      unavailable:"The model could not prepare a valid bible. You can retry.",
+      retry:"The previous generation did not finish. You can retry.",
+      draft:"The campaign bible is ready for private review.",
+      ready:"Campaign bible reviewed. The Handler can prepare the first mission offer.",
+    };
+    panel.append(element("p", bible.reason ?? status[bible.status]));
+    if (bible.can_retry) sessionZeroSave(panel, "Generate campaign bible", "session-zero-bible-retry", () => ({}));
+    if (!bible.draft) return;
+    const proposal = bible.draft;
+    const mission = proposal.first_mission;
+    panel.append(element("h4", "Proposed first mission"));
+    panel.append(campaignFacts([
+      ["Objective", mission.objective], ["Opening situation", mission.opening_situation],
+      ["Location or contact", mission.location_or_contact], ["Stakes", mission.stakes],
+      ["First decision", mission.immediate_choice], ["Briefing options", mission.briefing_options.join(" · ")],
+      ["Approaches", mission.approaches.join(" · ")], ["Way out", mission.way_out],
+      ["End condition", mission.end_condition], ["Sources", mission.sheet + " · " + mission.intro],
+    ]));
+    panel.append(element("h4", "Proposed themes"));
+    for (const theme of proposal.themes) {
+      panel.append(element("p", theme.tension + " " + theme.counterpoint + " (" + theme.sheet + ", " + theme.intro + ")"));
+    }
+    panel.append(element("h4", "Flexible arcs"));
+    for (const arc of proposal.arcs) {
+      panel.append(campaignFacts([
+        ["Opening", arc.trigger], ["Player decision", arc.player_choice],
+        ["Possible consequences", arc.possible_consequences.join(" · ")],
+        ["If declined", arc.if_declined], ["Sources", arc.sheet + " · " + arc.intro],
+      ]));
+    }
+    const sources = element("details");
+    sources.append(element("summary", "Source statements and sheet fields"));
+    for (const sheet of bible.sources.characters) {
+      sources.append(element("p", sheet.ref + " · " + sheet.callsign + " · "
+        + sheet.girl_playbook + " · " + sheet.frame_playbook));
+    }
+    for (const line of bible.sources.finalized_intro) {
+      sources.append(element("p", line.ref + " · " + line.speaker + " said: " + line.statement));
+    }
+    panel.append(sources);
+    if (bible.status === "draft") {
+      sessionZeroSave(panel, "Approve bible for mission preparation", "session-zero-bible-approve",
+        () => ({draft:bible.receipt}));
+    }
+  }
+
   function renderFirstMissionBriefing(parent, state) {
     const view = state.first_briefing;
     const section = card(parent, "First mission briefing");
@@ -3433,7 +3497,8 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       const note = element("p");
       note.setAttribute("role", "status");
       const form = draftScope(element("section"),"first-mission",state.opening_anchor);
-      const objective = textArea(form, "First mission objective", view.review?.objective, 1200);
+      const objective = textArea(form, "First mission objective",
+        view.review?.objective ?? view.proposed_objective, 1200);
       const recipients = element("fieldset");
       recipients.append(element("legend", "Pilots receiving the offer"));
       const checks = view.pilots.map(pilot => {
@@ -4854,7 +4919,9 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     if (persona) renderPersona(persona, sessionZero?.handler_ready === sessionZero?.viewer &&
       sessionZero?.profile?.control === "ai" ? sessionZero.profile : null,
       canOpenPlayerHandlerSheet(sessionZero));
-    const inIntro = sessionZero?.opening && sessionZero.opening_day < sessionZero.opening.first_mission_day;
+    const inIntro = sessionZero?.opening && (sessionZero.opening.single_intro_scene
+      ? !sessionZero.introduction_room?.archived_at
+      : sessionZero.opening_day < sessionZero.opening.first_mission_day);
     if (time && !inIntro && (time.mode === "asynchronous" || time.handler_controls)) {
       const row = card(body, "Fictional time");
       renderCalendar(row, time, time.handler_controls);
