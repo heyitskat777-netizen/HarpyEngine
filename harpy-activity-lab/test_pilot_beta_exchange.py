@@ -810,7 +810,7 @@ def test_bytes(bad):
     b = body_for(
         m,
         SimpleNamespace(token="pilot"),
-        SimpleNamespace(campaign="c", scene="s"),
+        SimpleNamespace(campaign="c", scene="s", pilot_display="LARK"),
         ModelLimits(1, 512),
     )
     b["metadata"] = {"trace": "test", "decision": "bound", "client_id": "local"}
