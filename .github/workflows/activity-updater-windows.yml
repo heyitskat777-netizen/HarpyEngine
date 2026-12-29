@@ -1,0 +1,43 @@
+name: Windows Activity updater
+
+on:
+  pull_request:
+    paths:
+      - 'harpy-activity-lab/activity_updater.py'
+      - 'harpy-activity-lab/activity_maintenance.py'
+      - 'harpy-activity-lab/activity_player_posts.py'
+      - 'harpy-activity-lab/test_activity_updater.py'
+      - '.github/workflows/activity-updater-windows.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  updater:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify PR head and install locked dependencies
+        run: |
+          if ((git rev-parse HEAD) -cne $env:EXPECTED_HEAD) { throw "Unexpected checkout" }
+          python -m pip install uv==0.12.23
+          $env:UV_PYTHON = python -c 'import sys; print(sys.executable)'
+          uv sync --locked --all-groups
+      - name: Exercise quiet restart, blocked selection and startup rollback
+        env:
+          HARPY_ACTIVITY_LOOPBACK_ONLY: '1'
+          PYTHONPATH: ${{ github.workspace }}/harpy-activity-lab;${{ github.workspace }}/src
+        run: |
+          .\.venv\Scripts\python.exe -B -m pytest -v --tb=short `
+            'harpy-activity-lab/test_activity_updater.py::test_target_quiet_main_once' `
+            'harpy-activity-lab/test_activity_updater.py::test_target_block_and_scoped_selection' `
+            'harpy-activity-lab/test_activity_updater.py::test_failed_upgrade_reopens_prior_release_with_saved_campaign_state[startup]'
