@@ -180,8 +180,8 @@ def release_evidence(repository: str, *, api=gh) -> tuple[str, dict, dict]:
     return sha, run, possible[0]
 
 
-def stage_main(repository: str, releases: Path, *, api=gh) -> tuple[str, Path]:
-    sha, _, artifact = release_evidence(repository, api=api)
+def stage_main(repository: str, releases: Path, *, api=gh, receipt=None) -> tuple[str, Path]:
+    sha, run, artifact = release_evidence(repository, api=api)
     name = f"harpy-activity-{sha}"
     prefix = f"repos/{repository}"
     raw = api(prefix + f"/actions/artifacts/{artifact['id']}/zip")
@@ -193,10 +193,26 @@ def stage_main(repository: str, releases: Path, *, api=gh) -> tuple[str, Path]:
             raise MaintenanceError("The artifact does not contain its one exact package.")
         bundle = Path(work) / expected
         bundle.write_bytes(wrapper.read(expected))
+        with ZipFile(bundle) as package:
+            expected = digest(package.read(MANIFEST))
         result = stage(bundle, releases, sha)
+        if result.resolve() != releases.resolve() / sha or db_digest(result / MANIFEST) != expected:
+            raise MaintenanceError("Installed manifest differs from the qualified bundle.")
     # If main moved during download, leave this immutable artifact staged but do not apply it.
     if sha != json.loads(api(prefix + "/git/ref/heads/main"))["object"]["sha"]:
         raise MaintenanceError("Main moved while staging. Wait for its new verified package.")
+    if receipt is not None:
+        receipt.update(
+            {
+                "repository": repository,
+                "sha": sha,
+                "manifest": expected,
+                "run": run["id"],
+                "attempt": run["run_attempt"],
+                "artifact": artifact["id"],
+                "digest": artifact["digest"],
+            }
+        )
     return sha, result
 
 
@@ -480,6 +496,20 @@ def transition_preflight(control: Path, releases: Path, sha: str, expected_manif
     result |= {"serving": current, "rollback": current, "rollback_manifest": serving_manifest}
     if sha == current:
         return result | {"state": "already-running"}
+    # Diagnostic only. The repository helper's prerequisites cannot establish
+    # which verifier is installed, or grant authority to use it.
+    admission = "harpy-activity-lab/activity_launch_admission.py"
+    missing = [
+        side
+        for side, root in (("serving", serving), ("candidate", staged))
+        if not (root / admission).is_file()
+    ]
+    if missing:
+        result.update(
+            launcher_blocker="repository-launcher-contract-incomplete",
+            missing_file=admission,
+            missing_from=missing,
+        )
     return result | {
         "state": "waiting-for-authorization",
         "reason": "trusted-launcher-verifier-unavailable",
@@ -503,6 +533,159 @@ class Host:
             raise ValueError("Separate the installed release trees, runtime, and private control.")
         self.gate = Gate(self.control / "maintenance.sqlite3")
         self.pointer = self.control / "active.json"
+        self.target = config.get("update_target")
+        self.selection = self.control / "update-selection.json"
+        self.staged = self.control / "staged-main.json"
+        if "update_target" in config and not re.fullmatch(
+            r"[A-Za-z0-9_-]{1,64}", self.target or ""
+        ):
+            raise MaintenanceError("Invalid update target.")
+        if self.target:
+            from activity_player_posts import POLICY, WINDOW
+
+            policy = config.get("quiet_policy", "vacancy")
+            if policy not in ("vacancy", POLICY):
+                raise MaintenanceError("Unknown quiet policy.")
+            self.gate.require_posts = policy == POLICY
+            self.window = (
+                WINDOW if self.gate.require_posts else max(180, config.get("quiet_seconds", 180))
+            )
+
+    def selected(self):
+        value = (
+            json.loads(self.selection.read_bytes())
+            if self.selection.exists()
+            else {"target": self.target, "channel": "main"}
+        )
+        if not self.target and not self.selection.exists() and not self.staged.exists():
+            return value
+        if (
+            not self.target
+            or value["target"] != self.target
+            or value["channel"] not in ("main", "beta", "paused")
+            or value["channel"] == "main"
+            and self.config.get("allow_main", True) is not True
+        ):
+            raise MaintenanceError("Selection does not belong to this target.")
+        if value["channel"] == "beta":
+            self.verify_beta(value["sha"], value["manifest"])
+        return value
+
+    def verify_beta(self, sha, expected):
+        pins = self.config.get("beta_manifests", {})
+        if (
+            not self.target
+            or not SHA.fullmatch(sha)
+            or not re.fullmatch("[a-f0-9]{64}", expected)
+            or pins.get(sha) != expected
+        ):
+            raise MaintenanceError("This exact beta package is not allowed on this target.")
+        root = self.releases / sha
+        verify_install(root, sha)
+        if root.resolve() != root or db_digest(root / MANIFEST) != expected:
+            raise MaintenanceError("The selected beta package changed.")
+
+    def select(self, channel, sha=None):
+        if not self.target or channel not in ("main", "beta", "paused"):
+            raise MaintenanceError("A configured target is required.")
+        if channel == "main" and self.config.get("allow_main", True) is not True:
+            raise MaintenanceError("MAIN is not allowed on this target.")
+        with queue_lock(self.control / "queue.lock") as locked:
+            if not locked or self.gate.status()["reservation"]:
+                raise MaintenanceError("Maintenance in progress.")
+            choice = {"target": self.target, "channel": channel}
+            if channel == "beta":
+                expected = self.config.get("beta_manifests", {}).get(sha, "")
+                self.verify_beta(sha, expected)
+                choice.update(sha=sha, manifest=expected)
+            # Invalidate any previous intent before changing selection. Never arm.
+            write_json(self.control / "queued-release.json", {})
+            write_json(self.selection, choice)
+            return choice
+
+    def authorized(self, pair):
+        # No trusted host verifier is distributed with the repository.
+        return False
+
+    def review(self, ticket):
+        pair = transition_preflight(self.control, self.releases, ticket["sha"], ticket["manifest"])
+        if pair["state"] != "waiting-for-authorization":
+            return pair
+        if self.authorized(ticket | pair) is not True:
+            if pair.get("launcher_blocker"):
+                pair["action"] = "Ask the host owner to reconcile the missing module before review."
+            return pair
+        reason = self.gate.preview_quiet(self.window)
+        return pair | {
+            "state": "waiting-for-vacancy" if reason else "ready-for-final-checks",
+            "reason": reason,
+            "action": "Wait for continuous quiet and drained writers."
+            if reason
+            else "Revalidate at native cutover.",
+        }
+
+    def update_status(self):
+        status = self._status()
+        status.setdefault(
+            "action",
+            {
+                "already-running": "No change needed.",
+                "maintenance-in-progress": "Wait for the current attempt.",
+            }.get(status["state"]),
+        )
+        status["blocker"] = (
+            None
+            if status["state"] in ("already-running", "ready-for-final-checks")
+            else status["state"]
+        )
+        status["diagnostic"] = status.get("reason") or status["state"]
+        return status
+
+    def _status(self):
+        summary = {"target": self.target, "channel": None, "running": None, "staged": None}
+        try:
+            state = self.gate.status()
+            if state["fresh"] and state["pid"] and alive(state["pid"]):
+                summary["running"] = state["sha"]
+            choice = self.selected()
+            summary.update(channel=choice["channel"])
+            if choice["channel"] == "paused":
+                return summary | {"state": "paused", "action": "Select main or an allowed beta."}
+            if choice["channel"] == "beta":
+                ticket = choice
+            elif self.staged.exists():
+                ticket = json.loads(self.staged.read_bytes())
+                if ticket["target"] != self.target:
+                    raise MaintenanceError("Staged target changed.")
+            else:
+                return summary | {
+                    "state": "nothing-staged",
+                    "action": "Stage a verified MAIN release.",
+                }
+            summary["staged"] = ticket["sha"]
+            result = self.review(ticket)
+            if choice["channel"] == "beta" and result["state"] in (
+                "waiting-for-authorization",
+                "waiting-for-vacancy",
+                "ready-for-final-checks",
+            ):
+                result = result | {
+                    "state": "beta-selected",
+                    "reason": "beta-cutover-unavailable",
+                    "action": "Keep staged until the trusted beta transition is qualified.",
+                }
+            queued = self.control / "queued-release.json"
+            if queued.exists() and json.loads(queued.read_bytes()) == ticket | {"failed": True}:
+                return summary | {
+                    "state": "apply-failed-review-required",
+                    "action": "Review the failed attempt and restore evidence.",
+                }
+            return summary | result
+        except (MaintenanceError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            return summary | {
+                "state": "control-unverified",
+                "action": "Check target, policy and installed package.",
+            }
 
     def env(self, sha, reservation):
         release = self.releases / sha
@@ -636,7 +819,21 @@ class Host:
             raise MaintenanceError("Campaign stores changed during backup verification.")
         return checkpoint, manifest_sha
 
-    def apply(self, sha, *, quiet_seconds=180):
+    def apply(self, sha, *, quiet_seconds=180, ticket=None, current_main=None):
+        if self.target:
+            if (
+                not ticket
+                or ticket["sha"] != sha
+                or ticket.get("target") != self.target
+                or ticket.get("channel") != "main"
+                or ticket != json.loads(self.staged.read_bytes())
+                or self.selected()["channel"] != "main"
+            ):
+                raise MaintenanceError("A qualified MAIN ticket is required.")
+            quiet_seconds = self.window
+            pair = self.review(ticket)
+            if pair["state"] != "ready-for-final-checks":
+                raise WaitingForActivity(pair.get("reason") or pair["state"])
         if not (self.control / "enable-auto-apply").is_file():
             raise MaintenanceError("Automatic apply is disabled. Staging is still available.")
         if not SHA.fullmatch(sha):
@@ -646,6 +843,8 @@ class Host:
         if not SHA.fullmatch(current):
             raise ValueError("Recover the exact currently installed release pointer.")
         verify_install(self.releases / current, current)
+        if self.target and pair["serving"] != current:
+            raise MaintenanceError("Serving release changed.")
         claim = self.gate.reserve(sha, quiet_seconds, current=current)
         if claim is None:
             return "already-running"
@@ -667,6 +866,21 @@ class Host:
             status.update(backup=checkpoint.name, manifest_sha256=manifest_sha)
             failure_phase = "deferred"
             write_json(record / "status.json", status | {"phase": "stopping"})
+            if self.target:
+                if not current_main or current_main() != sha:
+                    raise WaitingForActivity("main-advanced")
+                for build, expected in (
+                    (current, pair["rollback_manifest"]),
+                    (sha, ticket["manifest"]),
+                ):
+                    verify_install(self.releases / build, build)
+                    if db_digest(self.releases / build / MANIFEST) != expected:
+                        raise MaintenanceError("Release changed before stop.")
+                if (
+                    self.selected()["channel"] != "main"
+                    or self.authorized(ticket | pair) is not True
+                ):
+                    raise WaitingForActivity("authorization-unverified")
             TaskLaunch(self).authorize_stop(previous_pid)
             self.gate.recheck(key, sha=current, epoch=previous_epoch)
             if not (self.control / "enable-auto-apply").is_file():
@@ -795,6 +1009,9 @@ class Host:
         with queue_lock(self.control / "queue.lock") as locked:
             if not locked:
                 return {"state": "maintenance-in-progress"}
+            choice = self.selected()
+            if choice["channel"] != "main":
+                return self.update_status()
             queued = self.control / "queued-release.json"
             # An interrupted or failed new verification cannot silently reauthorise old main.
             previous = json.loads(queued.read_bytes()) if queued.is_file() else {}
@@ -802,12 +1019,24 @@ class Host:
                 write_json(queued, {})
             try:
                 kwargs = {"api": api} if api is not None else {}
+                if self.target:
+                    receipt = {}
+                    kwargs["receipt"] = receipt
                 sha, install = stage_main(self.config["repository"], self.releases, **kwargs)
             except EvidencePending as error:
                 return {"main_sha": error.sha, "state": "waiting-for-exact-release-ci"}
             enabled = enqueue and self.apply_enabled
+            ticket = {"sha": sha, "manifest": db_digest(install / MANIFEST)}
+            if self.target:
+                if (
+                    receipt["sha"] != sha
+                    or receipt["manifest"] != ticket["manifest"]
+                    or receipt["repository"] != self.config["repository"]
+                ):
+                    raise MaintenanceError("Staged receipt changed.")
+                ticket.update(target=self.target, channel="main", receipt=receipt)
+                write_json(self.staged, ticket)
             if enabled:
-                ticket = {"sha": sha, "manifest": db_digest(install / MANIFEST)}
                 if all(previous.get(k) == v for k, v in ticket.items()) and previous.get("failed"):
                     ticket["failed"] = True
                 write_json(queued, ticket)
@@ -821,6 +1050,8 @@ class Host:
         with queue_lock(self.control / "queue.lock") as locked:
             if not locked:
                 return {"state": "maintenance-in-progress"}
+            if self.selected()["channel"] != "main":
+                return self.update_status()
             path = self.control / "queued-release.json"
             result = {"state": "no-queued-release"}
             if not self.apply_enabled:
@@ -837,6 +1068,31 @@ class Host:
                         result["state"] = "apply-failed-review-required"
                     elif self.gate.status()["reservation"]:
                         result["state"] = "maintenance-in-progress"
+                    elif self.target or "target" in ticket:
+                        if (
+                            not self.target
+                            or ticket.get("target") != self.target
+                            or ticket.get("channel") != "main"
+                            or ticket != json.loads(self.staged.read_bytes())
+                        ):
+                            raise MaintenanceError("Re-stage this target.")
+                        plan = self.review(ticket)
+                        result.update(plan)
+                        if plan["state"] == "already-running":
+                            write_json(path, {})
+                        elif plan["state"] == "ready-for-final-checks":
+                            if current_main is None:
+
+                                def current_main():
+                                    return release_evidence(self.config["repository"])[0]
+
+                            if current_main() != sha:
+                                write_json(path, {})
+                                raise WaitingForActivity("main-advanced")
+                            result["state"] = self.apply(
+                                sha, ticket=ticket, current_main=current_main
+                            )
+                            write_json(path, {})
                     else:
                         quiet = self.config.get("quiet_seconds", 180)
                         state = self.gate.status()
@@ -851,7 +1107,15 @@ class Host:
                         write_json(path, {})
                 except WaitingForActivity as error:
                     result.update(state="queued-waiting", reason=error.reason)
-                except (MaintenanceError, OSError, ValueError, TypeError, sqlite3.Error):
+                except (
+                    MaintenanceError,
+                    OSError,
+                    KeyError,
+                    ValueError,
+                    TypeError,
+                    sqlite3.Error,
+                    subprocess.SubprocessError,
+                ):
                     result["state"] = "apply-failed-review-required"
                     write_json(path, ticket | {"failed": True})
             status = self.control / "queue-status.json"
@@ -871,8 +1135,16 @@ class Host:
                 return
             while self.apply_enabled:
                 try:
-                    self.queue_once(current_main=current_main)
-                except (OSError, ValueError, TypeError, sqlite3.Error):
+                    result = self.queue_once(current_main=current_main)
+                    if result["state"] in (
+                        "waiting-for-authorization",
+                        "paused",
+                        "beta-selected",
+                        "candidate-unverified",
+                        "apply-failed-review-required",
+                    ):
+                        return
+                except (MaintenanceError, OSError, KeyError, ValueError, TypeError, sqlite3.Error):
                     # A broken control store is never treated as an empty Activity.
                     with suppress(OSError):
                         write_json(
@@ -1037,6 +1309,10 @@ def main():
         "operation",
         choices=(
             "check",
+            "status",
+            "select-beta",
+            "cancel",
+            "select-main",
             "stage",
             "transition-preflight",
             "apply-verified-main",
@@ -1056,6 +1332,9 @@ def main():
     if args.operation == "transition-preflight":
         if not args.sha or not args.manifest_sha256:
             parser.error("transition-preflight requires --sha and --manifest-sha256.")
+    elif args.operation == "select-beta":
+        if not args.sha or args.manifest_sha256:
+            parser.error("select-beta requires only --sha.")
     elif args.sha or args.manifest_sha256:
         parser.error("--sha and --manifest-sha256 are only for transition-preflight.")
     config = json.loads((args.control / "host.json").read_bytes())
@@ -1076,7 +1355,14 @@ def main():
             print(json.dumps({"main_sha": error.sha, "state": "waiting-for-exact-release-ci"}))
         return
     host = Host(args.control, config)
-    if args.operation == "confirm-empty":
+    if args.operation in ("status", "select-beta", "cancel", "select-main"):
+        if args.operation != "status":
+            host.select(
+                {"select-beta": "beta", "cancel": "paused", "select-main": "main"}[args.operation],
+                args.sha,
+            )
+        print(json.dumps(host.update_status()))
+    elif args.operation == "confirm-empty":
         host.gate.confirm_empty()
     elif args.operation == "task-state":
         print(json.dumps(host.gate.status()))
