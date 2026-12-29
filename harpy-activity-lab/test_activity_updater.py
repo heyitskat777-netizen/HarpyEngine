@@ -729,7 +729,7 @@ def stage_synthetic_target(host):
         return raw if key == "actions/artifacts/20/zip" else json.dumps(responses[key]).encode()
 
     assert host.queue_stage(enqueue=True, api=api)["state"] == "staged-queued"
-    return host
+    return host, api
 
 
 def synthetic_decision(plan):
@@ -743,7 +743,7 @@ def synthetic_decision(plan):
 
 
 def test_target_quiet_main_once(install, monkeypatch):
-    host = stage_synthetic_target(install[0])
+    host, api = stage_synthetic_target(install[0])
     monkeypatch.setattr(host, "authorized", synthetic_decision)
     host.gate.post_clock = lambda: 119
     assert host.update_status()["diagnostic"] == "recent-player-post"
@@ -759,15 +759,15 @@ def test_target_quiet_main_once(install, monkeypatch):
         checks.append(NEXT)
         return NEXT
 
-    assert host.queue_once(current_main=main)["state"] == "applied"
+    assert host.queue_once(current_main=main, api=api)["state"] == "applied"
     assert checks == [NEXT, NEXT]
     assert host.update_status()["running"] == NEXT
     assert host.queue_once()["state"] == "applied"
     assert len(list(host.control.glob("attempt-*"))) == 1
 
 
-def test_target_block_and_scoped_selection(install):
-    host = stage_synthetic_target(install[0])
+def test_target_block_and_scoped_selection(install, monkeypatch):
+    host, api = stage_synthetic_target(install[0])
     status = host.update_status()
     assert status["target"] == "disposable" and status["channel"] == "main"
     assert status["running"] == BASE and status["staged"] == NEXT
@@ -810,6 +810,29 @@ def test_target_block_and_scoped_selection(install):
     host.select("main")
     assert host.queue_once()["state"] == "no-queued-release"
     assert host.gate.status()["sha"] == BASE and not list(host.control.glob("attempt-*"))
+
+    # Same commit and passing checks, but the run-owned artifact changed
+    # while backup was being verified. Never stop the original process.
+    assert host.queue_stage(enqueue=True, api=api)["state"] == "staged-queued"
+    monkeypatch.setattr(host, "authorized", synthetic_decision)
+    before = host.gate.status()
+
+    def replaced(path):
+        response = api(path)
+        if "/artifacts?" in path:
+            assert attempt_status(host)[1]["phase"] == "stopping"
+            data = json.loads(response)
+            data["artifacts"][0]["id"] += 1
+            return json.dumps(data).encode()
+        return response
+
+    result = host.queue_once(current_main=lambda: NEXT, api=replaced)
+    assert result["state"] == "restage-required" and result["reason"] == "release-evidence-changed"
+    after = host.gate.status()
+    assert after["reservation"] is None and after["fresh"]
+    assert (after["sha"], after["pid"], after["epoch"]) == (BASE, before["pid"], before["epoch"])
+    assert attempt_status(host)[1]["phase"] == "deferred"
+    assert not json.loads((host.control / "queued-release.json").read_bytes())
 
 
 def request(meta, instance=None, path="/api/activity/config", body=None, *, client=None):
@@ -1090,10 +1113,31 @@ sys.exit(int(sys.argv[2]))
 
         monkeypatch.setattr(host, "ready", reject_candidate)
     if failure == "startup":
-        host = stage_synthetic_target(host)
+        host, api = stage_synthetic_target(host)
         monkeypatch.setattr(host, "authorized", synthetic_decision)
-        assert host.queue_once(current_main=lambda: NEXT)["state"] == "apply-failed-review-required"
+        assert (
+            host.queue_once(current_main=lambda: NEXT, api=api)["state"]
+            == "apply-failed-review-required"
+        )
         assert host.update_status()["blocker"] == "apply-failed-review-required"
+        (failure_record,) = host.control.glob("failed-release-*.json")
+        original = failure_record.read_bytes()
+
+        def pending(path):
+            return b'{"workflow_runs":[]}' if "/runs?" in path else api(path)
+
+        assert (
+            host.queue_stage(enqueue=True, api=pending)["state"] == "waiting-for-exact-release-ci"
+        )
+        host.select("paused")
+        host.select("main")
+        reopened = Host(host.control, host.config)
+        assert (
+            reopened.queue_stage(enqueue=True, api=api)["state"] == "apply-failed-review-required"
+        )
+        assert reopened.update_status()["blocker"] == "apply-failed-review-required"
+        assert reopened.queue_once()["state"] == "no-queued-release"
+        assert failure_record.read_bytes() == original
     else:
         with pytest.raises(MaintenanceError, match="previous build and data were restored"):
             allowed(host, NEXT)

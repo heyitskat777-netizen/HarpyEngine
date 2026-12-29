@@ -180,6 +180,19 @@ def release_evidence(repository: str, *, api=gh) -> tuple[str, dict, dict]:
     return sha, run, possible[0]
 
 
+def release_receipt(repository, sha, run, artifact, manifest):
+    return {
+        "repository": repository,
+        "ref": "refs/heads/main",
+        "sha": sha,
+        "manifest": manifest,
+        "run": run["id"],
+        "attempt": run["run_attempt"],
+        "artifact": artifact["id"],
+        "digest": artifact["digest"],
+    }
+
+
 def stage_main(repository: str, releases: Path, *, api=gh, receipt=None) -> tuple[str, Path]:
     sha, run, artifact = release_evidence(repository, api=api)
     name = f"harpy-activity-{sha}"
@@ -202,17 +215,7 @@ def stage_main(repository: str, releases: Path, *, api=gh, receipt=None) -> tupl
     if sha != json.loads(api(prefix + "/git/ref/heads/main"))["object"]["sha"]:
         raise MaintenanceError("Main moved while staging. Wait for its new verified package.")
     if receipt is not None:
-        receipt.update(
-            {
-                "repository": repository,
-                "sha": sha,
-                "manifest": expected,
-                "run": run["id"],
-                "attempt": run["run_attempt"],
-                "artifact": artifact["id"],
-                "digest": artifact["digest"],
-            }
-        )
+        receipt.update(release_receipt(repository, sha, run, artifact, expected))
     return sha, result
 
 
@@ -493,7 +496,13 @@ def transition_preflight(control: Path, releases: Path, sha: str, expected_manif
     except (MaintenanceError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
         return unavailable
 
-    result |= {"serving": current, "rollback": current, "rollback_manifest": serving_manifest}
+    result |= {
+        "serving": current,
+        "serving_epoch": state["epoch"],
+        "serving_pid": state["pid"],
+        "rollback": current,
+        "rollback_manifest": serving_manifest,
+    }
     if sha == current:
         return result | {"state": "already-running"}
     # Diagnostic only. The repository helper's prerequisites cannot establish
@@ -585,6 +594,29 @@ class Host:
         if root.resolve() != root or db_digest(root / MANIFEST) != expected:
             raise MaintenanceError("The selected beta package changed.")
 
+    def failure_path(self, ticket):
+        # A replacement run for identical installed bytes cannot clear a failed build.
+        identity = [
+            ticket.get("target"),
+            ticket.get("channel", "main"),
+            ticket["sha"],
+            ticket["manifest"],
+        ]
+        return self.control / ("failed-release-" + digest(json.dumps(identity).encode()) + ".json")
+
+    def remember_failure(self, ticket):
+        path = self.failure_path(ticket)
+        if not path.exists():
+            write_json(path, ticket | {"failed": True})
+
+    def clear_intent(self):
+        path = self.control / "queued-release.json"
+        if path.is_file():
+            previous = json.loads(path.read_bytes())
+            if previous.get("failed"):
+                self.remember_failure(previous)
+        write_json(path, {})
+
     def select(self, channel, sha=None):
         if not self.target or channel not in ("main", "beta", "paused"):
             raise MaintenanceError("A configured target is required.")
@@ -599,7 +631,7 @@ class Host:
                 self.verify_beta(sha, expected)
                 choice.update(sha=sha, manifest=expected)
             # Invalidate any previous intent before changing selection. Never arm.
-            write_json(self.control / "queued-release.json", {})
+            self.clear_intent()
             write_json(self.selection, choice)
             return choice
 
@@ -663,6 +695,12 @@ class Host:
                     "action": "Stage a verified MAIN release.",
                 }
             summary["staged"] = ticket["sha"]
+            if ticket.get("restage"):
+                return summary | {
+                    "state": "restage-required",
+                    "reason": ticket["restage"],
+                    "action": "Stage current MAIN again.",
+                }
             result = self.review(ticket)
             if choice["channel"] == "beta" and result["state"] in (
                 "waiting-for-authorization",
@@ -675,7 +713,9 @@ class Host:
                     "action": "Keep staged until the trusted beta transition is qualified.",
                 }
             queued = self.control / "queued-release.json"
-            if queued.exists() and json.loads(queued.read_bytes()) == ticket | {"failed": True}:
+            if self.failure_path(ticket).exists() or (
+                queued.exists() and json.loads(queued.read_bytes()) == ticket | {"failed": True}
+            ):
                 return summary | {
                     "state": "apply-failed-review-required",
                     "action": "Review the failed attempt and restore evidence.",
@@ -819,13 +859,44 @@ class Host:
             raise MaintenanceError("Campaign stores changed during backup verification.")
         return checkpoint, manifest_sha
 
-    def apply(self, sha, *, quiet_seconds=180, ticket=None, current_main=None):
+    def revalidate_main(self, ticket, pair, api):
+        repository = self.config["repository"]
+        try:
+            sha, run, artifact = release_evidence(repository, api=api)
+            receipt = release_receipt(repository, sha, run, artifact, ticket["manifest"])
+            # The ref can advance during the jobs and artifact queries.
+            head = json.loads(api(f"repos/{repository}/git/ref/heads/main"))["object"]["sha"]
+        except (KeyError, TypeError, ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+            raise WaitingForActivity("release-evidence-unavailable") from None
+        if head != sha or sha != ticket["sha"] or receipt != ticket["receipt"]:
+            raise WaitingForActivity("release-evidence-changed")
+        for build, expected in (
+            (pair["serving"], pair["rollback_manifest"]),
+            (sha, receipt["manifest"]),
+        ):
+            root = self.releases / build
+            verify_install(root, build)
+            if root.resolve() != root or db_digest(root / MANIFEST) != expected:
+                raise MaintenanceError("Release changed before stop.")
+        if (
+            self.selected() != {"target": self.target, "channel": "main"}
+            or json.loads(self.staged.read_bytes()) != ticket
+            or json.loads((self.control / "queued-release.json").read_bytes()) != ticket
+            or json.loads(self.pointer.read_bytes())["sha"] != pair["serving"]
+            or self.failure_path(ticket).exists()
+        ):
+            raise WaitingForActivity("release-evidence-changed")
+        if self.authorized(ticket | pair) is not True:
+            raise WaitingForActivity("authorization-unverified")
+
+    def apply(self, sha, *, quiet_seconds=180, ticket=None, current_main=None, api=gh):
         if self.target:
             if (
                 not ticket
                 or ticket["sha"] != sha
                 or ticket.get("target") != self.target
                 or ticket.get("channel") != "main"
+                or self.failure_path(ticket).exists()
                 or ticket != json.loads(self.staged.read_bytes())
                 or self.selected()["channel"] != "main"
             ):
@@ -858,6 +929,11 @@ class Host:
         }
         failure_phase = "deferred"
         try:
+            if self.target and (pair["serving_epoch"], pair["serving_pid"]) != (
+                previous_epoch,
+                previous_pid,
+            ):
+                raise WaitingForActivity("release-evidence-changed")
             record.mkdir(mode=0o700)
             write_json(record / "status.json", status | {"phase": "reserved"})
             self.gate.recheck(key, sha=current, epoch=previous_epoch)
@@ -867,22 +943,13 @@ class Host:
             failure_phase = "deferred"
             write_json(record / "status.json", status | {"phase": "stopping"})
             if self.target:
-                if not current_main or current_main() != sha:
+                if current_main is not None and current_main() != sha:
                     raise WaitingForActivity("main-advanced")
-                for build, expected in (
-                    (current, pair["rollback_manifest"]),
-                    (sha, ticket["manifest"]),
-                ):
-                    verify_install(self.releases / build, build)
-                    if db_digest(self.releases / build / MANIFEST) != expected:
-                        raise MaintenanceError("Release changed before stop.")
-                if (
-                    self.selected()["channel"] != "main"
-                    or self.authorized(ticket | pair) is not True
-                ):
-                    raise WaitingForActivity("authorization-unverified")
+                self.revalidate_main(ticket, pair, api)
             TaskLaunch(self).authorize_stop(previous_pid)
-            self.gate.recheck(key, sha=current, epoch=previous_epoch)
+            final = self.gate.recheck(key, sha=current, epoch=previous_epoch)
+            if final["pid"] != previous_pid:
+                raise MaintenanceError("Serving process changed before shutdown.")
             if not (self.control / "enable-auto-apply").is_file():
                 raise MaintenanceError("Automatic apply was disabled before stop.")
             if not alive(previous_pid):
@@ -1014,9 +1081,8 @@ class Host:
                 return self.update_status()
             queued = self.control / "queued-release.json"
             # An interrupted or failed new verification cannot silently reauthorise old main.
-            previous = json.loads(queued.read_bytes()) if queued.is_file() else {}
             if enqueue:
-                write_json(queued, {})
+                self.clear_intent()
             try:
                 kwargs = {"api": api} if api is not None else {}
                 if self.target:
@@ -1036,16 +1102,16 @@ class Host:
                     raise MaintenanceError("Staged receipt changed.")
                 ticket.update(target=self.target, channel="main", receipt=receipt)
                 write_json(self.staged, ticket)
+            if self.failure_path(ticket).exists():
+                return {"main_sha": sha, "state": "apply-failed-review-required"}
             if enabled:
-                if all(previous.get(k) == v for k, v in ticket.items()) and previous.get("failed"):
-                    ticket["failed"] = True
                 write_json(queued, ticket)
             return {
                 "main_sha": sha,
                 "state": "staged-queued" if enabled else "staged-not-applied",
             }
 
-    def queue_once(self, *, current_main=None):
+    def queue_once(self, *, current_main=None, api=gh):
         """Evaluate presence first; optionally confirm a still-current candidate before apply."""
         with queue_lock(self.control / "queue.lock") as locked:
             if not locked:
@@ -1064,7 +1130,7 @@ class Host:
                     ) != ticket.get("manifest"):
                         raise ValueError
                     result["main_sha"] = sha
-                    if ticket.get("failed"):
+                    if ticket.get("failed") or self.failure_path(ticket).exists():
                         result["state"] = "apply-failed-review-required"
                     elif self.gate.status()["reservation"]:
                         result["state"] = "maintenance-in-progress"
@@ -1081,16 +1147,16 @@ class Host:
                         if plan["state"] == "already-running":
                             write_json(path, {})
                         elif plan["state"] == "ready-for-final-checks":
-                            if current_main is None:
-
-                                def current_main():
-                                    return release_evidence(self.config["repository"])[0]
-
-                            if current_main() != sha:
+                            head = (
+                                current_main()
+                                if current_main
+                                else release_evidence(self.config["repository"], api=api)[0]
+                            )
+                            if head != sha:
                                 write_json(path, {})
                                 raise WaitingForActivity("main-advanced")
                             result["state"] = self.apply(
-                                sha, ticket=ticket, current_main=current_main
+                                sha, ticket=ticket, current_main=current_main, api=api
                             )
                             write_json(path, {})
                     else:
@@ -1106,7 +1172,21 @@ class Host:
                         result["state"] = self.apply(sha, quiet_seconds=quiet)
                         write_json(path, {})
                 except WaitingForActivity as error:
-                    result.update(state="queued-waiting", reason=error.reason)
+                    if self.target and error.reason in (
+                        "main-advanced",
+                        "release-evidence-changed",
+                        "release-evidence-unavailable",
+                    ):
+                        if self.staged.exists() and json.loads(self.staged.read_bytes()) == ticket:
+                            write_json(self.staged, ticket | {"restage": error.reason})
+                        self.clear_intent()
+                        result.update(
+                            state="restage-required",
+                            reason=error.reason,
+                            action="Stage current MAIN again.",
+                        )
+                    else:
+                        result.update(state="queued-waiting", reason=error.reason)
                 except (
                     MaintenanceError,
                     OSError,
@@ -1117,6 +1197,8 @@ class Host:
                     subprocess.SubprocessError,
                 ):
                     result["state"] = "apply-failed-review-required"
+                    if "sha" in ticket and "manifest" in ticket:
+                        self.remember_failure(ticket)
                     write_json(path, ticket | {"failed": True})
             status = self.control / "queue-status.json"
             recorded = json.loads(status.read_bytes()) if status.is_file() else {}
@@ -1129,18 +1211,19 @@ class Host:
                 write_json(status, result)
             return result
 
-    def watch_queue(self, *, current_main=None):
+    def watch_queue(self, *, current_main=None, api=gh):
         with queue_lock(self.control / "watch.lock") as locked:
             if not locked:
                 return
             while self.apply_enabled:
                 try:
-                    result = self.queue_once(current_main=current_main)
+                    result = self.queue_once(current_main=current_main, api=api)
                     if result["state"] in (
                         "waiting-for-authorization",
                         "paused",
                         "beta-selected",
                         "candidate-unverified",
+                        "restage-required",
                         "apply-failed-review-required",
                     ):
                         return

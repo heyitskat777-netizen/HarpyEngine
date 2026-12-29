@@ -113,7 +113,7 @@ def main():
                 raise WaitingForActivity("main-verification-unavailable") from None
 
         assert host is not None
-        host.watch_queue(current_main=current_main)
+        host.watch_queue(current_main=current_main, api=api)
         return
 
     try:
