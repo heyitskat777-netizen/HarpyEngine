@@ -772,7 +772,11 @@ def test_target_block_and_scoped_selection(install, monkeypatch):
     assert status["target"] == "disposable" and status["channel"] == "main"
     assert status["running"] == BASE and status["staged"] == NEXT
     assert status["blocker"] == "waiting-for-authorization" and status["action"]
-    assert status["launcher_blocker"] == "repository-launcher-contract-incomplete"
+    assert (
+        status["repository_diagnostic"] == "repository-launcher-contract-incomplete"
+        and status["diagnostic"] == "independent-transition-authorization-unverified"
+        and "independent issuer" in status["action"]
+    )
     assert status["missing_from"] == ["serving", "candidate"]
     assert host.queue_once() == host.queue_once()
 

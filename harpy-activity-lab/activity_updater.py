@@ -515,14 +515,14 @@ def transition_preflight(control: Path, releases: Path, sha: str, expected_manif
     ]
     if missing:
         result.update(
-            launcher_blocker="repository-launcher-contract-incomplete",
+            repository_diagnostic="repository-launcher-contract-incomplete",
             missing_file=admission,
             missing_from=missing,
         )
     return result | {
         "state": "waiting-for-authorization",
-        "reason": "trusted-launcher-verifier-unavailable",
-        "action": "Have the trusted host reviewer qualify this exact transition and rollback.",
+        "reason": "independent-transition-authorization-unverified",
+        "action": "Confirm the independent issuer for this exact transition and rollback.",
     }
 
 
@@ -644,8 +644,6 @@ class Host:
         if pair["state"] != "waiting-for-authorization":
             return pair
         if self.authorized(ticket | pair) is not True:
-            if pair.get("launcher_blocker"):
-                pair["action"] = "Ask the host owner to reconcile the missing module before review."
             return pair
         reason = self.gate.preview_quiet(self.window)
         return pair | {
