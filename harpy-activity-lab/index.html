@@ -4357,9 +4357,18 @@ async function selectAvailableCampaign(expectedUser, channelId, inDm = false) {
       if (!initial) throw new Error("Present credentials again to select a duty file.");
     }
   }
-  const selected = campaigns.find(item => item.id === initial) ?? campaigns[0];
+  if (!inDm && !explicit && !preferred && campaigns.length > 1) {
+    initial = await chooseDmCampaign(campaigns);
+    if (!initial) {
+      lockCampaignAccess(campaigns);
+      return false;
+    }
+  }
+  if (!explicit && !preferred && campaigns.length === 1) initial = campaigns[0].id;
+  const selected = campaigns.find(item => item.id === initial);
   if (!selected) {
-    lockCampaignAccess([]);
+    lockCampaignAccess(campaigns);
+    if (campaigns.length) campaignAccessFeedback.textContent = "The requested campaign is unavailable. Choose a campaign to open.";
     return false;
   }
   if (campaignId !== selected.id) identifyDrafts(null);
@@ -4536,7 +4545,8 @@ async function start() {
         }, campaignSwitcher ? {
           available: () => Boolean(handlerEnrollmentKey(currentPlayer)),
           open: (opener, approvedProfile) => openHandlerSheet(opener, {approvedProfile}),
-        } : undefined, presentation);
+        } : undefined, presentation, refreshOffers,
+        () => document.querySelector('[data-folder="missions"]').click());
       if (campaignSwitcher) refreshMentorBonds = mountMentorBonds(pane);
       if (rosterEnabled) refreshIntakeRulings = intake.mountRulings(pane);
       let review;

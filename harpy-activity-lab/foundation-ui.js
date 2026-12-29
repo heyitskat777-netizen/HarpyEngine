@@ -1537,7 +1537,17 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       updateControls();
     });
     toggle.setAttribute("aria-controls", fields.id);
-    actions.append(submit, toggle);
+    actions.append(toggle);
+    const filing = element("div", undefined, "actions");
+    const audience = element("p", undefined, "record-caption");
+    filing.append(audience, submit);
+    fields.append(filing);
+    const updateAudience = () => {
+      const visibility = mode.hidden ? "Scene participants" : mode.selectedOptions[0].textContent;
+      audience.textContent = identity + " / " + room.name + " / " + visibility;
+    };
+    mode.addEventListener("change", updateAudience);
+    updateAudience();
     form.append(bar, status, fields);
     composer.append(form);
 
@@ -2011,6 +2021,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     if (mode) {
       mode.hidden = !director;
       mode.dataset.revision = director?.revision ?? "";
+      mode.dispatchEvent(new Event("change"));
       const composer = mode.closest("form");
       composer.hidden = director?.open === false;
       reply.hidden = composer.hidden;
@@ -2092,6 +2103,18 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     }
     history.replaceChildren(...rows.map(item => item.row));
     showUnread(roomId, receipts);
+    document.getElementById("mark-transcript-read")?.remove();
+    if (!transcriptArchived && selectedRoom()?.joined && (entries.length || receipts.length)) {
+      const mark = button("Mark this transcript as read", async () => {
+        if (document.hidden || transcriptRoom !== roomId || view.folder !== "scenes") return;
+        mark.disabled = true;
+        const saved = await handover.markTranscriptRead(roomId, entries, receipts);
+        mark.textContent = saved ? "Marked read" : "Could not save read position. Try again.";
+        mark.disabled = saved;
+      });
+      mark.id = "mark-transcript-read";
+      history.after(mark);
+    }
     const position = restoreScroll?.view === view ? restoreScroll : undefined;
     history.scrollTop = position?.transcriptTop ?? (followLatest ? 0 : scrollTop);
     if (position) restoreViewport("scenes");

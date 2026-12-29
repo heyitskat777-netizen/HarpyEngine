@@ -238,6 +238,43 @@ export function createShiftHandover(target, {openScene, artwork, saveRead}) {
     return handoverSceneRows(player, markers).find(room => room.id === roomId)?.firstUnread;
   }
 
+  async function persistRead(roomId, current) {
+    if (saveRead && player.scene_read_positions && current.entry > (serverReads.get(roomId) ?? 0)) {
+      const reads = serverReads;
+      const inflight = readInFlight;
+      if (inflight.has(roomId)) return false;
+      inflight.add(roomId);
+      try {
+        const result = await saveRead(roomId, current.entry);
+        if (reads !== serverReads || entryId(result.through) < current.entry) return false;
+        reads.set(roomId, Math.max(reads.get(roomId) ?? 0, entryId(result.through)));
+        current.entry = reads.get(roomId);
+      } catch {
+        return false;
+      } finally {
+        inflight.delete(roomId);
+      }
+    }
+    const previous = markers.get(roomId);
+    const combined = mergeMarkers(previous,current);
+    if (combined.entry === (previous?.entry ?? 0)
+      && combined.receipts.every((id,index) => id === previous?.receipts[index])) return true;
+    markers.set(roomId,combined);
+    if (mailbox) {
+      const key = markerPrefix + mailbox;
+      const stored = loadMarkers(key);
+      for (const [room, seen] of markers) {
+        const merged = mergeMarkers(stored.get(room),seen);
+        if (player.scene_read_positions) merged.entry = serverReads.get(room) ?? 0;
+        stored.set(room,merged);
+      }
+      markers = stored;
+      try { localStorage.setItem(key,JSON.stringify([...markers])); } catch {}
+    }
+    render();
+    return true;
+  }
+
   return {
     firstUnread,
     update(record) {
@@ -283,39 +320,12 @@ export function createShiftHandover(target, {openScene, artwork, saveRead}) {
         if (!receipt || !latest || receiptCursor(receipt) !== receiptCursor(latest)) return false;
       }
       const current = marker(next.entry, next.receipt ? [receiptCursor(receipt)] : []);
-      if (saveRead && player.scene_read_positions && current.entry > (serverReads.get(roomId) ?? 0)) {
-        const reads = serverReads;
-        const inflight = readInFlight;
-        inflight.add(roomId);
-        try {
-          const result = await saveRead(roomId, current.entry);
-          if (reads !== serverReads || entryId(result.through) < current.entry) return false;
-          reads.set(roomId, Math.max(reads.get(roomId) ?? 0, entryId(result.through)));
-          current.entry = reads.get(roomId);
-        } catch {
-          return false;
-        } finally {
-          inflight.delete(roomId);
-        }
-      }
-      const previous = markers.get(roomId);
-      const combined = mergeMarkers(previous,current);
-      if (combined.entry === (previous?.entry ?? 0)
-        && combined.receipts.every((id,index) => id === previous?.receipts[index])) return true;
-      markers.set(roomId,combined);
-      if (mailbox) {
-        const key = markerPrefix + mailbox;
-        const stored = loadMarkers(key);
-        for (const [room, seen] of markers) {
-          const merged = mergeMarkers(stored.get(room),seen);
-          if (player.scene_read_positions) merged.entry = serverReads.get(room) ?? 0;
-          stored.set(room,merged);
-        }
-        markers = stored;
-        try { localStorage.setItem(key,JSON.stringify([...markers])); } catch {}
-      }
-      render();
-      return true;
+      return persistRead(roomId, current);
+    },
+    markTranscriptRead(roomId, entries, receipts) {
+      if (!player?.directory?.rooms.some(room => room.id === roomId && room.joined && room.archived_at == null)) return false;
+      const through = entries.reduce((last, entry) => Math.max(last, entryId(entry.id)), 0);
+      return persistRead(roomId, marker(through, receipts.map(receiptCursor)));
     },
   };
 }
