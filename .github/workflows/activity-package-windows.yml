@@ -15,7 +15,6 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 12
     env:
-      HARPY_ACTIVITY_RUNTIME_ROOT: ${{ runner.temp }}/activity-package-sdk
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
     steps:
       - uses: actions/checkout@v4
@@ -32,10 +31,12 @@ jobs:
           cache-dependency-path: harpy-activity-lab/package-lock.json
       - name: Build the pinned SDK and install locked dependencies
         run: |
+          $env:HARPY_ACTIVITY_RUNTIME_ROOT = Join-Path $env:RUNNER_TEMP "activity-package-sdk"
           npm ci --prefix harpy-activity-lab
           node harpy-activity-lab/build-discord-sdk.cjs
           python -m pip install uv==0.12.23
           uv sync --locked --all-groups
       - name: Stage and start the exact PR package in a disposable directory
         run: |
-          uv run --no-sync python -B tools/smoke_activity_package.py --sha $env:EXPECTED_HEAD --sdk "$env:HARPY_ACTIVITY_RUNTIME_ROOT/discord-sdk/embedded-app.js"
+          $sdk = Join-Path $env:RUNNER_TEMP "activity-package-sdk/discord-sdk/embedded-app.js"
+          uv run --no-sync python -B tools/smoke_activity_package.py --sha $env:EXPECTED_HEAD --sdk $sdk
