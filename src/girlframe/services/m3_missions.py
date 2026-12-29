@@ -612,6 +612,58 @@ class MissionService:
                     )
             return result
 
+    def _response_revision(
+        self, c: Connection, mission: rules.Mission, actor: int, expected: int
+    ) -> int:
+        """Advance only over proven replies to the same invitation, inside the write lock."""
+        if type(expected) is not int or expected < 1:
+            raise WorkflowError("STALE_MISSION: refresh before changing this mission")
+        if (
+            expected >= mission.revision
+            or mission.phase != "offered"
+            or actor not in mission.offered_to
+            or str(actor) in mission.responses
+            or mission.revision - expected > len(mission.responses)
+        ):
+            return expected
+
+        # An invitation can outlive a page. Rebuild each intervening snapshot using
+        # the ordinary reducer. Any missing evidence, changed terms, changed cast or
+        # rewritten answer leaves the caller's stale revision intact.
+        history = t.m3["m3_mission_history"]
+        rows = c.execute(
+            sa.select(history.c.revision, history.c.body_json, t.events.c.kind, t.events.c.actor_id)
+            .join(
+                t.events,
+                sa.and_(
+                    t.events.c.campaign_id == history.c.campaign_id,
+                    t.events.c.id == history.c.event_id,
+                ),
+            )
+            .where(
+                history.c.campaign_id == self.store.campaign_id,
+                history.c.id == mission.id,
+                history.c.revision.between(expected, mission.revision),
+            )
+            .order_by(history.c.revision)
+        )
+        previous = None
+        for row in rows:
+            current = rules.Mission.model_validate_json(row.body_json)
+            if current.revision != row.revision or current.id != mission.id:
+                return expected
+            if previous is None:
+                if row.revision != expected or str(actor) in current.responses:
+                    return expected
+            else:
+                answer = current.responses.get(row.actor_id)
+                if row.kind != "m3.mission_response" or answer is None:
+                    return expected
+                if rules.respond(previous, int(row.actor_id), previous.revision, answer) != current:
+                    return expected
+            previous = current
+        return mission.revision if previous == mission else expected
+
     def respond(
         self, viewer: GuildViewer, key: str, identity: str, expected: int, response: rules.Response
     ) -> dict[str, Any]:
@@ -640,7 +692,8 @@ class MissionService:
                 raise WorkflowError(
                     "Resolve the scrapped Frame or immediate work before accepting another mission."
                 )
-            updated = rules.respond(mission, viewer.user_id, expected, response)
+            response_revision = self._response_revision(c, mission, viewer.user_id, expected)
+            updated = rules.respond(mission, viewer.user_id, response_revision, response)
             event = self.game.event(
                 c,
                 viewer.user_id,

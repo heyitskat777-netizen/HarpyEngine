@@ -78,9 +78,10 @@ def source_labels(state: GameState, grant: HandlerPlay) -> tuple[tuple[str, str]
     return tuple(dict.fromkeys(labels))
 
 
-def _ordinary_scene_idle(c: Connection, game: "GameService") -> None:
+def ordinary_scene_busy(c: Connection, game: "GameService") -> bool:
+    """Use the same busy check for the scene controls and for writes."""
     locks = t.m2["m2_locks"]
-    if (
+    return bool(
         game.pending_actions(c)
         or c.scalar(
             sa.select(locks.c.channel_id)
@@ -88,7 +89,11 @@ def _ordinary_scene_idle(c: Connection, game: "GameService") -> None:
             .limit(1)
         )
         is not None
-    ):
+    )
+
+
+def _ordinary_scene_idle(c: Connection, game: "GameService") -> None:
+    if ordinary_scene_busy(c, game):
         raise WorkflowError(
             "Finish the pending Play and restore its chat before a new ordinary Handler Play."
         )
@@ -1731,6 +1736,15 @@ class HandlerPlayService:
                     actor = resolve(state, ref, bound, require_current_profile=False)
                 except ValueError:
                     continue
+                if grant.clause == DRESS_RULE:
+                    from girlframe.services.m3_dogrunner_dress import delegate_owner
+
+                    if stale or len(grant.targets) != 1:
+                        continue
+                    try:
+                        delegate_owner(self.game, c, state, grant, grant.targets[0], ref)
+                    except (ValueError, WorkflowError):
+                        continue
                 executors.append(
                     dict(ref=ref.model_dump(mode="json"), token=ref.token, label=actor.label)
                 )

@@ -198,7 +198,7 @@ export function myScenePlay(player) {
   }
 }
 
-export function renderMissions(target, data, {send, respond, responding, openOffDuty, openWork, player, openPlay, openInbox}) {
+export function renderMissions(target, data, {send, respond, responding, checkReplies, openOffDuty, openWork, player, openPlay, openInbox}) {
   target.replaceChildren();
   if (data.desk) {
     if (data.desk.off_duty) {
@@ -214,7 +214,9 @@ export function renderMissions(target, data, {send, respond, responding, openOff
       }
     }
   }
-  if (!data.offers.length) target.append(element("p", "No missions are filed for your account."));
+  if (!data.offers.length) target.append(element("p", data.desk
+    ? "No missions yet. Send an offer when the crew is ready."
+    : "No missions yet. Your next invitation will appear here."));
   for (const mission of data.offers) {
     const card = element("article");
     card.dataset.missionId = mission.id;
@@ -241,7 +243,7 @@ export function renderMissions(target, data, {send, respond, responding, openOff
     }
     if (mission.debrief) card.append(element("p", mission.debrief));
     if (mission.pending_count) {
-      card.append(element("p", "ASSIGNMENTS OUTSTANDING · " + mission.pending_count));
+      card.append(element("p", "Still to do · " + mission.pending_count));
       for (const followup of mission.followups ?? []) {
         card.append(button(followup.label, () => openWork(followup)));
       }
@@ -249,6 +251,7 @@ export function renderMissions(target, data, {send, respond, responding, openOff
     }
     const actions = element("div", undefined, "actions");
     if (mission.needs_response) {
+      card.append(element("p", "The Handler will see your answer. You can reply at the same time as the other Pilots."));
       for (const choice of ["accept", "decline"]) {
         const control = button(choice === "accept" ? "Accept mission" : "Decline mission",
           () => respond(mission, choice), choice === "accept");
@@ -272,6 +275,9 @@ export function renderMissions(target, data, {send, respond, responding, openOff
     }
     if (mission.actions) {
       card.append(element("p", `${mission.answered}/${mission.offered} responses · ${mission.accepted} accepted`));
+      if (mission.phase === "offered" && mission.answered < mission.offered) {
+        actions.append(button("Check replies", control => checkReplies(control, mission.id)));
+      }
       for (const action of mission.actions) {
         if (action === "debrief") {
           card.append(debriefForm(ref, send));

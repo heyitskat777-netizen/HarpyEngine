@@ -267,6 +267,8 @@ UI_FILES = (
     "text-drafts.js",
     "rulebook-text.json",
     "foundation-ui.js",
+    "scene-menu.js",
+    "signature-forms.js",
     "intake-ui.js",
     "facilitator-dossiers.js",
     "facility-plans.json",

@@ -1,4 +1,5 @@
 import {decisionName, playCard, playName, playRail, renderRecordMetadata} from "/foundation-ui.js";
+import {renderNativeHandler} from "/signature-forms.js";
 import {catalog, renderPlaybookFields} from "/character-draft-ui.js";
 import {popupAction, recordStatus, renderDraftDialog, showSelectionText} from "/popup-ui.js";
 import {draftDestination, draftScope} from "/text-drafts.js";
@@ -91,8 +92,20 @@ function input(form, name, label, value, maxLength, required = true) {
   return control;
 }
 
+function paragraph(control) {
+  const area = element("textarea");
+  area.name = control.name;
+  area.id = control.id;
+  area.required = control.required;
+  area.maxLength = control.maxLength;
+  area.value = control.value;
+  area.rows = 3;
+  control.replaceWith(area);
+  return area;
+}
+
 function explainPlayTrigger(form) {
-  const trigger = input(form, "trigger_reason", "This triggers because…", "", 500);
+  const trigger = input(form, "trigger_reason", "What makes this a Play?", "", 500);
   trigger.pattern = ".*\\S.*";
 }
 
@@ -208,7 +221,10 @@ function selectedSceneLessons(values) {
 
 export function renderTagDecision(target, choice, submit, role) {
   const isWindow = choice.kind === "tag_window";
-  if (isWindow) target.append(action(role + " · Pass Tag window", () => submit({options:["pass"]})));
+  if (isWindow) {
+    if (choice.own_roll) target.append(element("p", "This is your roll. Pass unless a rule lets you mark your own Tag."));
+    target.append(action(role + " · Pass Tag window", () => submit({options:["pass"]})));
+  }
   const fields = choice.schema ?? [];
   if (!fields.length) return;
   if (choice.prompt) target.append(element("p", choice.prompt));
@@ -226,6 +242,10 @@ export function renderTagDecision(target, choice, submit, role) {
     submit(answer);
   });
   draftScope(entry,"tag-decision",choice.id,choice.kind);
+  if (isWindow && fields.find(spec => spec.key === "options")?.options.every(([id]) => ["tag", "pass"].includes(id))
+      && !fields.some(spec => spec.key === "fields.status")) {
+    entry.querySelector('button[type="submit"]').textContent = "Propose Tag";
+  }
   const controls = new Map();
   const hasStatus = fields.some(spec => spec.key === "fields.status");
   for (const spec of fields) {
@@ -237,11 +257,18 @@ export function renderTagDecision(target, choice, submit, role) {
       controls.set(spec.key, offDutySelect(entry, spec.key, spec.label, spec.options,
         {required:spec.required, multiple:spec.multiple}));
     } else if (spec.paragraph) {
-      input(entry, spec.key, spec.label, "", 1200, spec.required);
+      const label = isWindow && spec.key === "text" ? "How does this Tag affect the roll?" : spec.label;
+      const control = input(entry, spec.key, label, "", 1200, spec.required);
+      if (isWindow && spec.key === "text") {
+        paragraph(control);
+      }
       controls.set(spec.key, entry.elements.namedItem(spec.key));
     }
   }
-  if (!isWindow) return;
+  if (!isWindow) {
+    if (choice.kind === "tag_resolution" && controls.has("options")) quickChoices(controls.get("options"));
+    return;
+  }
   const intent = controls.get("options");
   const marker = controls.get("fields.marker");
   const sync = () => {
@@ -258,6 +285,30 @@ export function renderTagDecision(target, choice, submit, role) {
     if (ordinary && marker?.options.length === 2) marker.value = marker.options[1].value;
   };
   intent.addEventListener("change", sync);
+  // A named +/- button has already chosen the Tag and direction. Keep every
+  // choice in the underlying form. Never collapse an unresolved role or cost.
+  entry.addEventListener("review-tag", () => {
+    if (intent.value !== "tag" || entry.querySelector(".tag-summary")) return;
+    const tag = controls.get("denied");
+    const direction = controls.get("number");
+    const fixed = [intent, tag, direction];
+    if (marker?.options.length === 2) fixed.push(marker);
+    if (!fixed.every(control => control?.value && !control.disabled)) return;
+    const summary = element("div", undefined, "tag-summary");
+    summary.append(element("strong", tag.selectedOptions[0].textContent
+      + (direction.value === "1" ? " +1" : " −1")));
+    if (choice.roller) summary.append(element("span", "For " + choice.roller + "’s roll"));
+    if (fixed.includes(marker)) summary.append(element("span", "As " + marker.selectedOptions[0].textContent));
+    for (const control of fixed) control.parentElement.hidden = true;
+    const edit = action("Change Tag", () => {
+      summary.remove();
+      for (const control of fixed) control.parentElement.hidden = false;
+      sync();
+      tag.focus();
+    });
+    summary.append(edit);
+    entry.prepend(summary);
+  });
   sync();
 }
 
@@ -275,6 +326,41 @@ export function renderRiskChoice(target, choice, submit) {
   });
 }
 
+// Use touch-sized choices for short decisions. Native selects still own the
+// submitted values, validation, accessibility fallback and draft restoration.
+function quickChoices(control) {
+  const options = [...control.options].filter(option => option.value);
+  if (!options.length || options.length > 8 || options.some(option => option.disabled)) return;
+  const row = element("div", undefined, "quick-options");
+  row.setAttribute("role", "group");
+  row.setAttribute("aria-label", control.labels[0].textContent);
+  const error = element("span", undefined, "choice-error");
+  error.setAttribute("role", "status");
+  const buttons = options.map(option => {
+    const button = action(option.textContent, () => {
+      if (control.disabled) return;
+      option.selected = !control.multiple || !option.selected;
+      control.dispatchEvent(new Event("change", {bubbles:true}));
+    });
+    row.append(button);
+    return button;
+  });
+  const update = () => {
+    buttons.forEach((button,i) => button.setAttribute("aria-pressed", String(options[i].selected)));
+    error.textContent = "";
+  };
+  control.addEventListener("change", update);
+  control.addEventListener("invalid", event => {
+    event.preventDefault();
+    error.textContent = control.validationMessage;
+    buttons[0].focus();
+  });
+  control.classList.add("quick-source");
+  control.tabIndex = -1;
+  control.after(row, error);
+  update();
+}
+
 function renderKeep(details, state, send) {
   const { current, choices, character_revision, history = [] } = state;
   const handlerLabel = "Handler";
@@ -286,7 +372,7 @@ function renderKeep(details, state, send) {
       ...(values.has("heat") ? {heat:Number(values.get("heat"))} : {}),
       ...selectedSceneLessons(values),
     }));
-    input(start, "context", "What are you trying to endure?", "", 1200);
+    input(start, "context", "What are you trying to get through?", "", 1200);
     explainPlayTrigger(start);
     sceneLessonFields(start, state);
   }
@@ -326,6 +412,13 @@ function renderKeep(details, state, send) {
       continue;
     }
     record.append(element("h3", label + (choice.role === "handler" ? " ruling" : " choice")));
+    if (choice.decision_roll) {
+      const {positive,negative,total} = choice.decision_roll;
+      const list = traits => traits.map(name => name.replaceAll("_"," ")).join(", ");
+      record.append(element("p", (choice.roller ?? "Pilot") + " · Total " + total));
+      if (positive.length) record.append(element("p", "Positive traits · " + list(positive)));
+      if (negative.length) record.append(element("p", "Negative traits · " + list(negative)));
+    }
     const decision = form(record, choice.role === "handler" ? "Record Handler ruling" : "Record pilot choice", values => {
       const answer = {};
       for (const spec of choice.fields) {
@@ -342,7 +435,8 @@ function renderKeep(details, state, send) {
     });
     for (const spec of choice.fields) {
       if (!spec.options.length) {
-        input(decision, spec.key, spec.label, "", 1200, spec.required);
+        const control = input(decision, spec.key, spec.label, "", 1200, spec.required);
+        if (choice.kind === "handler_keep" && spec.key === "text") paragraph(control);
         continue;
       }
       const options = spec.maximum > 1 ? spec.options : [["", "Select"], ...spec.options];
@@ -357,10 +451,11 @@ function renderKeep(details, state, send) {
             ? `Select ${spec.minimum} to ${spec.maximum} options.` : "");
         });
       }
+      if (["actor_keep", "handler_keep"].includes(choice.kind)) quickChoices(fieldControl);
     }
   }
   if (state.waiting && !current?.result) {
-    const waiting = element("p", "AWAITING RULING");
+    const waiting = element("p", "Waiting for a ruling.");
     waiting.dataset.playWaiting = "";
     details.append(waiting);
   }
@@ -436,7 +531,7 @@ function renderSceneAction(details, play, label, state, send) {
     if (!state.sources) input(start, "context", play.trigger || "Describe the actual trigger", "", 1200);
     if (!usesFiledTrigger) explainPlayTrigger(start);
     sceneLessonFields(start, state);
-  } else if (state.reason) {
+  } else if (state.reason && !choices.length) {
     details.append(element("p", state.reason));
   }
   for (const choice of choices) {
@@ -535,6 +630,7 @@ function renderSceneAction(details, play, label, state, send) {
         control.addEventListener("change", checkCount);
         checkCount();
       }
+      if (["order_response", "actor_sensors"].includes(choice.kind)) quickChoices(control);
     }
     if (choice.kind === "actor_engage" || choice.kind === "flirt_escape") {
       const selection = controls.get("options");
@@ -573,7 +669,7 @@ export function renderPortrayedPlay(target, play, state, send) {
   else renderSceneAction(target, play, play.label ?? playName(play.id), owned, send);
 }
 
-export function renderScenePlays(target, scene, send, openBattlefieldPlay) {
+export function renderScenePlays(target, scene, send, openBattlefieldPlay, openSpecialist) {
   const actionDialog = document.getElementById("scene-action-dialog");
   const picker = target.closest("dialog");
   const actionFields = document.getElementById("scene-action-fields");
@@ -612,7 +708,7 @@ export function renderScenePlays(target, scene, send, openBattlefieldPlay) {
           openBattlefieldPlay(play.id);
         }));
       } else {
-        actionFields.append(element("p", play.reference_reason ?? "This Play’s workflow is unavailable in the Activity."));
+        actionFields.append(element("p", play.reference_reason ?? (play.trigger || "No current trigger in this scene.")));
       }
       if (related) {
         const followUp = draftScope(element("section"),followPlay.id);
@@ -629,6 +725,12 @@ export function renderScenePlays(target, scene, send, openBattlefieldPlay) {
     }, JSON.stringify(["scene-play",scene.id,play.id]));
     const row = playCard({...play,label},play.trigger,() => {
       if (picker?.open) picker.close();
+      const card = scene.specialist_work?.find(item => item.room === scene.id &&
+        !item.waiting && item.operations?.some(op => op.id === play.id));
+      if (card && !play.blocked && !state?.choices?.length && !state?.can_start && openSpecialist) {
+        openSpecialist({destination:"scene_specialist",id:play.id,control:card.id,room:scene.id});
+        return;
+      }
       actionDialog.dataset.role = "pilot";
       actionDialog.dataset.play = play.id;
       actionDialog.dataset.room = scene.id;
@@ -786,13 +888,19 @@ export function renderHandlerHandoffs(target, approvals, send) {
 }
 
 export function renderHandlerPlaybook(
-  target, book, send, punishRooms = {}, sendRuling, {preparations = {}, sendApproval, rooms = []} = {},
+  target, book, send, punishRooms = {}, sendRuling, {preparations = {}, sendApproval, rooms = [], scene = null} = {},
 ) {
   target.hidden = !book;
   target.replaceChildren();
   if (!book) return;
   draftScope(target,"handler-rulebook");
-  if (sendApproval) for (const [id, preparation] of Object.entries(preparations)) {
+  const label = scene?.label;
+  if (scene) {
+    book = {...book, targets:book.targets.filter(pilot => scene.targets.includes(pilot.ref.entity)),
+      tasks:book.tasks.filter(task => task.id === scene.task)};
+    if (scene.blocked) target.append(element("p", "Wait for the current Play or pause to end before sending."));
+  }
+  if (!scene && sendApproval) for (const [id, preparation] of Object.entries(preparations)) {
     if (["order", "sensors"].includes(preparation.play)) {
       renderBasicHandlerPreparation(target, id, preparation, sendApproval);
     }
@@ -808,67 +916,64 @@ export function renderHandlerPlaybook(
     line.append(title, recordStatus(play.playable ? "Form available" : "Reference only"));
     index.append(line);
   }
-  reference.append(index);
-  target.append(reference);
-  if (book.successor) renderSuccessor(target, book.successor, book.targets, send);
-  if (book.off_duty_phase) {
-    target.append(element("p", "Off-Duty period · " + book.off_duty_phase.replaceAll("_", " ")));
-  } else if (book.targets.length) {
-    target.append(action("Prepare Off-Duty", () => send("handler-play-prepare-off-duty", {revision:book.revision})));
-  }
-  if (book.warp_zones.length) {
-    const warp = form(target, "Start zone warp", values => send("handler-play-warp", {revision:book.revision, zone:values.get("zone")}));
-    field(warp, "zone", "Owned quarantined zone", "", [["", "Choose a zone"], ...book.warp_zones.map(zone => [zone.id,zone.label])]).required = true;
-  }
-  if (book.targets.length) {
+  if (book.targets.length && !scene?.task) {
     const request = form(target, "Start Handler Play", values => {
       const targets = values.getAll("target").map(key => book.targets[Number(key)].ref);
-      const {suggestedPlay, suggestedRoom} = target.closest("dialog")?.dataset ?? {};
-      const room = suggestedRoom || values.get("original_room");
-      const play = suggestedPlay || values.get("scoped_play");
-      const scope = play && room ? {room, play} : {};
+      const {suggestedPlay, suggestedRoom} = scene ? {suggestedPlay:scene.play, suggestedRoom:scene.room}
+        : target.closest("dialog")?.dataset ?? {};
+      const scope = suggestedPlay && suggestedRoom
+        ? {room:suggestedRoom, play:suggestedPlay}
+        : values.get("original_room") && values.get("scoped_play")
+          ? {room:values.get("original_room"),play:values.get("scoped_play")} : {};
       if (targets.length) send("handler-play-start", {revision:book.revision, targets, ...scope});
     });
     request.dataset.handlerStart = "";
-    const scene = field(request, "original_room", "Original scene", "",
+    const roomField = field(request, "original_room", "Original scene", "",
       [["", "Campaign-wide Play"], ...rooms.map(room => [room.id, room.name])]);
     const basic = book.plays.filter(play => play.page && (
       ["brief", "punish", "escalate"].includes(play.id) || play.id in handlerHandoffNames
     ));
     const scoped = field(request, "scoped_play", "Scene Handler Play", "",
       [["", "Choose a Play"], ...basic.map(play => [play.id, play.label])]);
+    roomField.parentElement.hidden = Boolean(scene) || !rooms.length;
+    scoped.parentElement.hidden = true;
+    if (!scene) {
+      const updateScope = () => {
+        const room = rooms.find(item => item.id === roomField.value);
+        scoped.disabled = !room;
+        scoped.required = Boolean(room);
+        scoped.parentElement.hidden = !room;
+      };
+      roomField.addEventListener("change", updateScope);
+      updateScope();
+    }
     const pilots = element("fieldset");
-    pilots.append(element("legend", "Affected pilots"));
+    pilots.append(element("legend", scene ? "Who’s this for?" : "Affected pilots"));
     book.targets.forEach((pilot, position) => {
       const label = element("label");
       const check = element("input");
-      check.type = "checkbox";
+      check.type = ["dress_them_down","successor_advice"].includes(scene?.play) ? "radio" : "checkbox";
       check.name = "target";
       check.value = position;
       label.append(check, document.createTextNode(pilot.label));
       pilots.append(label);
     });
     const submit = request.lastElementChild;
-    function updateScope() {
-      const room = rooms.find(item => item.id === scene.value);
-      scoped.disabled = !room;
-      scoped.required = Boolean(room);
-      scoped.parentElement.hidden = !room;
-      for (const check of pilots.querySelectorAll("input")) {
-        const pilot = book.targets[Number(check.value)].ref.entity;
-        check.disabled = Boolean(room && !room.pilot_ids.includes(pilot));
-        check.parentElement.hidden = check.disabled;
-        if (check.disabled) check.checked = false;
-      }
-      submit.disabled = !pilots.querySelector(":checked") || (Boolean(room) && !scoped.value);
+    submit.disabled = true;
+    const update = () => { submit.disabled = scene?.blocked || !pilots.querySelector(":checked"); };
+    pilots.addEventListener("change", update);
+    if (scene) {
+      submit.textContent = scene.play === "escalate" ? "Prepare escalation"
+        : scene.play === "brief" ? "Prepare Brief" : "Continue to " + label;
+      submit.classList.add("primary");
+      if (book.targets.length > 1 && !pilots.querySelector("input[type=radio]")) pilots.append(action("Select everyone here", () => {
+        for (const check of pilots.querySelectorAll("input")) check.checked = true;
+        update();
+      }));
+      request.insertBefore(element("p", "You’ll review the message before sending it."), submit);
     }
-    scene.parentElement.hidden = !rooms.length;
-    scene.addEventListener("change", updateScope);
-    scoped.addEventListener("change", updateScope);
-    pilots.addEventListener("change", updateScope);
-    request.insertBefore(pilots, submit);
-    updateScope();
-  } else {
+    request.insertBefore(pilots, request.firstChild);
+  } else if (!scene?.task) {
     target.append(element("p", "An enrolled pilot is required to start a Handler Play."));
   }
   for (const task of book.tasks) {
@@ -876,6 +981,7 @@ export function renderHandlerPlaybook(
     draftScope(entry,"task",task.id);
     entry.dataset.handlerTask = task.id;
     entry.append(element("h3", task.targets.map(target => target.label).join(", ") || "Saved Handler Play"));
+    if (scene && task.targets.length) entry.querySelector("h3").prepend("To ");
     if (task.observed_moment) entry.append(element("p", task.observed_moment));
     target.append(entry);
     if (task.stale) {
@@ -922,7 +1028,7 @@ export function renderHandlerPlaybook(
         ["", "Choose a Play"], ...task.plays.filter(play => !play.reason).map(play => [play.id, play.label]),
       ]);
       move.required = true;
-      for (const play of task.plays.filter(play => play.reason)) {
+      for (const play of task.plays.filter(play => play.reason && (!scene || play.id === scene.play))) {
         entry.append(element("p", play.label + " · " + play.reason));
       }
       const account = input(effect, "account", "Information or consequence to communicate", task.brief_account ?? "", 1200);
@@ -930,16 +1036,17 @@ export function renderHandlerPlaybook(
       const detail = input(effect, "detail", "What changes?", "", 1200, false);
       const stakes = input(effect, "stakes", "What is at stake?", "", 1200, false);
       const select = (name, label, options) => field(effect, name, label, "", [["", "Choose"], ...options]);
-      const target = select("target", "Affected original", task.targets.map(item => [item.token, item.label]));
+      const target = select("target", scene ? "Which Pilot?" : "Affected original", task.targets.map(item => [item.token, item.label]));
+      if (scene && task.targets.length === 1) target.value = task.targets[0].token;
       const kind = select("kind", "Change", [["status","Change Status"], ["tag","Give a Tag"], ["damage","Damage an Asset"]]);
       const asset = select("asset", "Undamaged Asset", []);
       const description = input(effect, "description", "Employee description", "", 1200, false);
-      const dressSteps = field(effect, "dress_steps", "Printed steps", "", book.dress_steps ?? []);
+      const dressSteps = field(effect, "dress_steps", scene ? "Choose up to three steps" : "Printed steps", "", book.dress_steps ?? []);
       dressSteps.multiple = true;
       dressSteps.size = 5;
       const additional = new Map([
         ["target", target],
-        ["executor", select("executor", "Original executor", task.executors)],
+        ["executor", select("executor", scene ? "Who carries it out?" : "Original executor", task.executors)],
         ["name", input(effect, "name", "Employee name", "", 120, false)],
         ["department", select("department", "Department", book.support_jobs)],
         ["location", select("location", "Campaign location", task.locations)],
@@ -984,7 +1091,7 @@ export function renderHandlerPlaybook(
         for (const [name, control] of additional) {
           control.disabled = !visible.includes(name);
           control.required = !control.disabled && !(dress && name === "tag");
-          control.parentElement.hidden = control.disabled;
+          control.parentElement.hidden = control.disabled || (scene && control === target && task.targets.length === 1);
         }
         const selected = task.targets.find(item => item.token === target.value);
         const previous = asset.value;
@@ -997,7 +1104,27 @@ export function renderHandlerPlaybook(
       for (const control of effect.querySelectorAll("input:not([type]), textarea")) {
         draftDestination(control,move);
       }
-      if (task.ordinary) entry.append(action("Withdraw untouched Play", () => send("handler-play-withdraw", payload)));
+      if (scene) {
+        const submit = effect.querySelector('button[type="submit"]');
+        submit.disabled = scene.blocked;
+        const rename = () => {
+          submit.textContent = move.value === "brief" ? "Send Brief" : move.value === "escalate" ? "Send escalation" : "Send Play";
+        };
+        move.addEventListener("change",rename);
+        if (label && [...move.options].some(option => option.value === scene.play)) {
+          move.value = scene.play;
+          move.dispatchEvent(new Event("change"));
+          move.parentElement.hidden = true;
+        }
+        if (label && move.value !== scene.play) {
+          move.parentElement.hidden = true;
+          submit.disabled = true;
+          entry.append(element("p", "This Play isn’t available for these recipients. Withdraw it and choose again."));
+        }
+        rename();
+        submit.classList.add("primary");
+      }
+      if (task.ordinary) entry.append(action(scene ? "Withdraw this Play" : "Withdraw untouched Play", () => send("handler-play-withdraw", payload)));
     } else {
       entry.append(element("p", "This source-owned Play has no effect form in the Activity."));
     }
@@ -1122,7 +1249,9 @@ export function renderHandlerPunishments(target, cards, send, route = "handler-p
     const record = draftScope(element("article", undefined, "record-card"),route,card.id,card.action);
     record.dataset.punishmentCase = card.id;
     record.tabIndex = -1;
-    record.append(element("h3", card.instruction || "Punishment instruction"));
+    if (!operation || !["scene-specialist","scene-orders"].includes(route)) {
+      record.append(element("h3", card.instruction || "Punishment instruction"));
+    }
     for (const detail of card.instruction_details ?? []) record.append(element("p", detail));
     if (card.scene) record.append(element("p", card.scene));
     target.append(record);
@@ -1136,10 +1265,28 @@ export function renderHandlerPunishments(target, cards, send, route = "handler-p
       ...(card.game_revision === undefined ? {} : {game_revision:card.game_revision}),
       ...(card.expected === undefined ? {} : {expected:card.expected}),
       ...(card.permission === undefined ? {} : {permission:card.permission})});
-    if (card.dress) {
+    if (card.native_signature) {
+      const status = element("p");
+      status.setAttribute("role","status");
+      record.append(status);
+      const operation = card.operations[0].id;
+      renderNativeHandler(card.native_signature,{
+        scene:card.native_signature.original,body:record,status,
+        button:(label,callback) => action(label,() => callback()),
+        card:(parent,title) => {
+          const section = element("section");
+          if (title !== "Signature Play decisions" && title !== card.instruction) section.append(element("h4",title));
+          parent.append(section);
+          return section;
+        },
+        write:(_route,values) => sendStep({operation,values}),
+        refresh:() => {},
+      });
+    } else if (card.dress) {
       renderDressPerformance(record, card.dress, sendStep);
     } else if (card.operations) {
-      renderVoidOperations(record, card.operations, sendStep, operation);
+      const direct = operation && card.operations.find(item => item.id === operation);
+      renderVoidOperations(record, direct ? [direct] : card.operations, sendStep, operation);
     } else if (card.fields) {
       followupForm(record, punishmentActions[card.action], card.fields, sendStep);
     } else if (card.decision_fields) {
@@ -1201,6 +1348,37 @@ function renderDressPerformance(record, dress, send) {
   update();
 }
 
+// A Frame roll can spend stored Heat, plus Heat a Pilot chooses to generate.
+// Never choose a resource, mark an Identity or send a roll on their behalf.
+function sceneHeat(entry, spec) {
+  const get = name => entry.elements.namedItem(name);
+  const heat = get("heat"), identity = get("identity"), gain = get("gain"), share = get("pair_share");
+  const update = () => {
+    const marked = !!identity.value;
+    const paired = spec.paired.includes(identity.value);
+    gain.parentElement.hidden = gain.disabled = !marked;
+    gain.required = marked;
+    share.parentElement.hidden = share.disabled = !paired;
+    if (!paired) share.value = "";
+    for (const option of gain.options) {
+      const n = Number(option.value);
+      option.disabled = !!option.value && (paired ? n !== 5 : n < 1 || n > 3);
+    }
+    if (!marked || gain.selectedOptions[0]?.disabled) gain.value = "";
+    if (paired) gain.value = "5";
+    const total = spec.held_heat + Number(gain.value) - Number(share.value);
+    for (const option of heat.options) {
+      const n = Number(option.value);
+      option.disabled = !!option.value && (n > total || (total >= 5 && n !== total));
+    }
+    if (heat.selectedOptions[0]?.disabled) heat.value = "";
+    if (total === 0 || total >= 5) heat.value = String(total);
+    heat.options[0].textContent = total >= 5 ? "Spend all available Heat" : "Choose up to " + total;
+  };
+  for (const field of [identity,gain,share]) field.addEventListener("change",update);
+  update();
+}
+
 function followupForm(target, label, fields, send) {
   if (fields.some(spec => spec.required && spec.options?.length === 0)) {
     target.append(element("p","A required choice is unavailable. Check the current scene or character."));
@@ -1223,6 +1401,8 @@ function followupForm(target, label, fields, send) {
     }
     else input(entry,spec.key,spec.label,"",1200,spec.required);
   }
+  const cost = fields.find(item => item.key === "heat" && Number.isInteger(item.held_heat));
+  if (cost) sceneHeat(entry, cost);
   return entry;
 }
 
@@ -1265,6 +1445,27 @@ export function renderVoidOperations(record, operations, send, preferred = "") {
         return;
       }
       const entry = followupForm(panel,label,operation.fields,submit);
+      if (entry && (operation.id.startsWith("define:") || operation.id === "changeling_blank_slate")) {
+        const field = entry.elements.namedItem(operation.id.startsWith("define:") ? "target" : "source");
+        if (field instanceof HTMLSelectElement) {
+          const offered = [...field.options].filter(option => option.value);
+          if (offered.length === 1) field.value = offered[0].value;
+        }
+      }
+      if (entry && operation.id === "signature:crisis_management") {
+        const effect = entry.elements.namedItem("consequence");
+        const account = entry.elements.namedItem("account");
+        const confirm = entry.querySelector("button[type=submit]");
+        const sync = () => {
+          const ruin = /^(city:|base_)/.test(effect.value);
+          account.required = ruin || effect.value.startsWith("break_");
+          account.parentElement.hidden = account.disabled = !account.required;
+          confirm.textContent = ruin ? "Confirm destruction of this location" :
+            account.required ? "Roll Break Down now" : "Confirm consequence";
+        };
+        effect.addEventListener("change",sync);
+        sync();
+      }
       if (entry && operation.regrowth) {
         const pairs = [1,2].map(i => [entry.elements.namedItem("frame_" + i), entry.elements.namedItem("replace_" + i)]);
         const updateReplacements = () => {
@@ -1671,7 +1872,9 @@ function toggleField(control, active) {
 
 function renderOffDutyClosing(target, closing, send, preview) {
   const panel = element("section");
-  panel.append(element("h3", closing.handler ? "Final Off-Duty review" : "Handler Off-Duty scene"));
+  const heading = closing.phase === "preparing" ? "Prepare Off-Duty"
+    : closing.handler ? "Final Off-Duty review" : "Handler Off-Duty scene";
+  panel.append(element("h3", heading));
   target.append(panel);
   if (closing.phase === "preparing") {
     renderStrainPreparation(panel, closing.strain, send, preview);

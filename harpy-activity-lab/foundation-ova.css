@@ -173,10 +173,11 @@ button.play-card small { display: none; }
 #room-artwork:empty { display: none; }
 @media (min-width: 840px) {
   :root:not([data-discord-mobile]) .scene-room-content {
-    grid-template: "composer reference" auto "work reference" 1fr / minmax(0, 1.8fr) minmax(0, 1fr);
+    grid-template: "decisions reference" auto "composer reference" auto "work reference" 1fr / minmax(0, 1.8fr) minmax(0, 1fr);
     gap: 0 14px;
     align-items: start;
   }
+  :root:not([data-discord-mobile]) .scene-room-content > .scene-decisions { grid-area: decisions; }
   :root:not([data-discord-mobile]) .scene-room-content > #scene-composer-host { grid-area: composer; }
   :root:not([data-discord-mobile]) .scene-room-content > .scene-room-reference { grid-area: reference; }
   :root:not([data-discord-mobile]) .scene-room-content > .scene-room-work { grid-area: work; }
@@ -766,3 +767,113 @@ dialog::backdrop { background: #0a0c0bd1; }
 #scene-profile-drawer .pilot-special-traits li { padding-block: 10px; }
 #scene-profile-drawer .pilot-special-traits p { line-height: 1.5; margin: 4px 0; }
 #scene-profile-drawer .live-bond-list li { padding-block: 12px; }
+
+
+/* Active scene actions stay above the composer, including in a narrow embed. */
+.scene-decisions { min-inline-size: 0; overflow-wrap: anywhere; }
+.scene-decisions:not(:has(#scene-assigned-controls:not(:empty), #scene-shortcuts:not(:empty), #scene-direct-feedback:not([hidden]))) { display: none; }
+#scene-shortcuts, .scene-reply {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+#scene-shortcuts:not(:empty) { margin-block-end: 8px; }
+#scene-shortcuts .battlefield-shortcut { display:contents; }
+#scene-shortcuts > .scene-hint { flex-basis: 100%; margin: 0; }
+.scene-reply { inline-size: 100%; }
+.scene-reply .scene-assignment-copy { display: grid; min-inline-size: 0; }
+:is(#scene-shortcuts,.scene-reply) button {
+  min-block-size: 44px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 540px) {
+  :is(#scene-shortcuts,.scene-reply) button { flex: 1 1 7rem; padding-inline: 6px; }
+  .scene-reply .scene-assignment-copy { flex: 1 1 100%; }
+  .scene-room-reference { order: 1; }
+}
+
+.tag-summary, .quick-options {
+  display: flex;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.tag-summary strong { color: var(--key); }
+.tag-summary button { margin-inline-start: auto; }
+.quick-options button, .tag-summary button { min-block-size: 44px; overflow-wrap: anywhere; white-space: normal; }
+.quick-options [aria-pressed="true"] {
+  background: var(--key);
+  color: var(--key-ink);
+}
+.quick-options [aria-pressed="true"]::before { content: "✓ "; }
+.quick-options button { flex: 1 1 auto; }
+.field select.quick-source {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  min-block-size: 0;
+  padding: 0;
+  clip-path: inset(50%);
+}
+.choice-error:empty { display: none; }
+#scene-action-fields textarea[name="text"] { min-block-size: 5rem; resize: vertical; }
+
+#mission-desk[aria-busy] button { opacity: .6; cursor: progress; }
+#mission-desk > button { margin: 0 6px 6px 0; }
+#handler-playbook textarea[name="account"] { min-block-size: 5rem; resize: vertical; }
+
+/* A single list, with optional filters. Keep the search and close controls in reach. */
+dialog.scene-play-menu[open] {
+  display: grid;
+  grid-template-rows: auto auto auto auto auto minmax(95px, 1fr);
+  width: min(40rem, calc(100% - 16px));
+  box-sizing: border-box;
+  max-height: min(52rem,calc(100dvh - var(--activity-safe-top) - var(--activity-safe-bottom) - 24px));
+  margin: auto;
+  gap: 7px;
+  padding: clamp(10px, 2vw, 20px);
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-top: 4px solid var(--key);
+  overflow-wrap: anywhere;
+}
+.scene-play-menu header, .play-menu-filters { display: flex; gap: 5px; align-items: center; }
+.scene-play-menu header { justify-content: space-between; }
+.scene-play-menu :is(h3,p,h4) { margin: 0; }
+.scene-play-menu p, .scene-play-menu > small, .play-menu-row small { color: var(--quiet-ink); }
+.scene-play-menu > p:empty { display:none; }
+.scene-play-menu :is(button,input) { min-height: 42px; min-width: 0; }
+.scene-play-menu input { width: 100%; }
+.play-menu-filters { flex-wrap: wrap; }
+.play-menu-filters button { padding-inline: 10px; flex-grow: 1; }
+.play-menu-filters [aria-pressed=true] { background: var(--key); color: var(--key-ink); }
+.play-menu-results { min-width: 0; overflow: auto; overscroll-behavior: contain; }
+.play-menu-results h4 { padding: 10px 0 5px; color: var(--key); }
+.play-menu-row {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  grid-template-columns: minmax(0,1fr) auto;
+  gap: 3px 8px;
+  text-align: left;
+  align-items: center;
+  margin: 0 0 4px;
+  padding: 10px;
+  white-space: normal;
+}
+.play-menu-row span { font: 12px var(--mono); color: var(--key); }
+.play-menu-row small { grid-column: 1 / -1; font: 13px/1.4 system-ui,sans-serif; }
+div.play-menu-row { border-block-start: 1px solid var(--line); }
+@media (max-width: 540px) {
+  .scene-play-menu :is(button,input) { min-height: 44px; }
+  .play-menu-filters button { padding-inline: 5px; font-size: 14px; }
+}
+@media (max-height: 480px) {
+  .scene-play-menu > p, .scene-play-menu > small { display:none; }
+  dialog.scene-play-menu[open] { grid-template-rows: auto auto auto minmax(90px, 1fr); }
+}
