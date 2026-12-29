@@ -433,6 +433,60 @@ def wait_for(test, *, timeout=60):
     raise MaintenanceError("Timed out waiting for the exact Activity process.")
 
 
+def transition_preflight(control: Path, releases: Path, sha: str, expected_manifest: str):
+    """Report the exact proposed release pair without reserving or opening admission."""
+    if not SHA.fullmatch(sha) or not re.fullmatch(r"[0-9a-f]{64}", expected_manifest):
+        raise ValueError("Preflight requires the staged SHA and verified manifest SHA-256.")
+    result = {"candidate": sha, "candidate_manifest": expected_manifest}
+    staged = releases / sha
+    try:
+        verify_install(staged, sha)
+        if db_digest(staged / MANIFEST) != expected_manifest:
+            raise ValueError("Staged manifest differs from the verified artifact.")
+    except (OSError, ValueError, KeyError, TypeError):
+        return result | {
+            "state": "candidate-unverified",
+            "action": "Stage the exact verified artifact.",
+        }
+
+    pointer = control / "active.json"
+    unavailable = result | {
+        "state": "serving-release-unverified",
+        "action": "Ask the operator to reconcile the serving release and local pointer.",
+    }
+    try:
+        original = pointer.read_bytes()
+        current = json.loads(original)["sha"]
+        if not SHA.fullmatch(current):
+            return unavailable
+        serving = releases / current
+        serving_manifest = db_digest(serving / MANIFEST)
+        verify_install(serving, current)
+        state = Gate.read_status(control / "maintenance.sqlite3")
+        if state["reservation"]:
+            return result | {"state": "maintenance-in-progress"}
+        if (
+            not state["fresh"]
+            or state["sha"] != current
+            or not state["pid"]
+            or not alive(state["pid"])
+            or pointer.read_bytes() != original
+            or db_digest(serving / MANIFEST) != serving_manifest
+        ):
+            return unavailable
+    except (MaintenanceError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+        return unavailable
+
+    result |= {"serving": current, "rollback": current, "rollback_manifest": serving_manifest}
+    if sha == current:
+        return result | {"state": "already-running"}
+    return result | {
+        "state": "waiting-for-authorization",
+        "reason": "trusted-launcher-verifier-unavailable",
+        "action": "Have the trusted host reviewer qualify this exact transition and rollback.",
+    }
+
+
 class Host:
     """An explicit launcher contract. Keep tunnel, settings and secrets outside builds."""
 
@@ -984,6 +1038,7 @@ def main():
         choices=(
             "check",
             "stage",
+            "transition-preflight",
             "apply-verified-main",
             "apply-queued-once",
             "watch-queue",
@@ -995,8 +1050,24 @@ def main():
             "task-claim",
         ),
     )
+    parser.add_argument("--sha")
+    parser.add_argument("--manifest-sha256")
     args = parser.parse_args()
+    if args.operation == "transition-preflight":
+        if not args.sha or not args.manifest_sha256:
+            parser.error("transition-preflight requires --sha and --manifest-sha256.")
+    elif args.sha or args.manifest_sha256:
+        parser.error("--sha and --manifest-sha256 are only for transition-preflight.")
     config = json.loads((args.control / "host.json").read_bytes())
+    if args.operation == "transition-preflight":
+        print(
+            json.dumps(
+                transition_preflight(
+                    args.control, Path(config["releases"]), args.sha, args.manifest_sha256
+                )
+            )
+        )
+        return
     if args.operation == "check":
         try:
             sha, _, _ = release_evidence(config["repository"])

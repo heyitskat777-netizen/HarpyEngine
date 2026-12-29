@@ -269,8 +269,11 @@ class Gate:
                 db.execute("UPDATE host SET quiet=?", (stamp,))
 
     def _status(self, db):
+        return self._snapshot_status(db, self.clock())
+
+    @staticmethod
+    def _snapshot_status(db, stamp):
         result = dict(db.execute("SELECT * FROM host").fetchone())
-        stamp = self.clock()
         active, unknown = db.execute(
             "SELECT count(*), count(CASE WHEN heard<? THEN 1 END) FROM views WHERE retired=0",
             (stamp - MAX_HEARTBEAT_AGE,),
@@ -295,6 +298,14 @@ class Gate:
     def status(self):
         with self.transaction() as db:
             return self._status(db)
+
+    @classmethod
+    def read_status(cls, path, *, clock=time):
+        """Read a consistent snapshot without creating or locking the gate for writes."""
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            return cls._snapshot_status(db, clock())
 
     def confirm_empty(self) -> None:
         """Operator attests to an externally confirmed empty, healthy installation."""

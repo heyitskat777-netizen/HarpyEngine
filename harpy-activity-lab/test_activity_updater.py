@@ -3,6 +3,7 @@
 import errno
 import io
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -29,6 +30,7 @@ from activity_updater import (
     LaunchNotStarted,
     TaskLaunch,
     stage_main,
+    transition_preflight,
     verified_run,
     wait_for,
     write_json,
@@ -36,6 +38,50 @@ from activity_updater import (
 
 BASE, NEXT = "1" * 40, "2" * 40
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_transition_preflight_is_advisory_and_binds_both_installs(tmp_path):
+    control, releases = tmp_path / "control", tmp_path / "releases"
+    control.mkdir()
+    for sha in (BASE, NEXT):
+        root = releases / sha
+        for name in REQUIRED:
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(name.encode())
+        write_json(
+            root / MANIFEST,
+            {"format": 1, "sha": sha, "files": {name: digest(name.encode()) for name in REQUIRED}},
+        )
+    write_json(control / "active.json", {"sha": BASE})
+    manifest = releases / NEXT / MANIFEST
+    expected = digest(manifest.read_bytes())
+
+    def preflight():
+        return transition_preflight(control, releases, NEXT, expected)
+
+    assert preflight()["state"] == "serving-release-unverified"
+    assert not (control / "maintenance.sqlite3").exists()
+
+    gate = Gate(control / "maintenance.sqlite3")
+    epoch = gate.start(BASE, os.getpid(), None)
+    gate.heartbeat(epoch)
+    before = gate.status()
+    status = preflight()
+    assert status == preflight()
+    assert status["state"] == "waiting-for-authorization"
+    assert status["serving"] == status["rollback"] == BASE
+    assert status["candidate"] == NEXT and status["candidate_manifest"] == expected
+    assert status["rollback_manifest"] == digest((releases / BASE / MANIFEST).read_bytes())
+    assert before == gate.status()
+    assert sorted(path.name for path in control.iterdir()) == ["active.json", "maintenance.sqlite3"]
+
+    original = manifest.read_bytes()
+    manifest.write_bytes(original + b"\n")
+    assert preflight()["state"] == "candidate-unverified"
+    manifest.write_bytes(original)
+    write_json(control / "active.json", {"sha": NEXT})
+    assert preflight()["state"] == "serving-release-unverified"
 
 
 def evidence():
