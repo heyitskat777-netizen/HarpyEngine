@@ -153,6 +153,11 @@
           <div id="room-actions" class="actions scene-room-tools"></div>
         </header>
         <div class="scene-room-content">
+          <div class="scene-decisions">
+            <p id="scene-direct-feedback" class="terminal-feedback" role="status" hidden></p>
+            <div id="scene-assigned-controls" class="assigned-work actions"></div>
+            <div id="scene-shortcuts" role="group" aria-label="Plays in this scene"></div>
+          </div>
           <div id="scene-composer-host"></div>
           <aside class="scene-room-reference" aria-label="Scene details" tabindex="0">
             <dl id="scene-room-location" class="record-register" hidden></dl>
@@ -169,8 +174,6 @@
           </aside>
           <div class="scene-room-work">
             <p id="scene-intel-status" class="terminal-feedback" role="status"></p>
-            <p id="scene-direct-feedback" class="terminal-feedback" role="status" hidden></p>
-            <div id="scene-assigned-controls" class="assigned-work actions"></div>
             <div id="scene-command-rail" role="group" aria-label="Scene Play commands" hidden></div>
             <section id="room-dialogue" class="transcript" aria-label="Scene dialogue" hidden></section>
           </div>
@@ -504,12 +507,12 @@
 </dialog>
 <dialog id="scene-action-dialog" class="activity-dialog terminal-dialog" aria-labelledby="scene-action-title">
   <header class="record-heading"><h2 id="scene-action-title">Scene Play</h2><form method="dialog"><button aria-label="Close scene Play">×</button></form></header>
-  <div class="terminal-line"><span>Foundation / Scene record</span><span class="terminal-state">ASSIGNED RESPONSE</span></div>
+  <div class="terminal-line"><span>Foundation / Scene record</span><span class="terminal-state">SCENE PLAY</span></div>
   <dl id="scene-action-record" class="record-register dialog-register" aria-label="Play record" hidden></dl>
   <div class="terminal-panel" id="scene-action-fields"></div>
   <div class="terminal-panel" id="scene-beneath-work" hidden></div>
   <p id="scene-action-feedback" role="status" hidden></p>
-  <div class="actions terminal-actions"><button type="button" id="scene-action-refresh">Synchronize scene file</button><button type="button" id="scene-action-return" data-role-switch hidden>Return to Pilot</button></div>
+  <div class="actions terminal-actions"><button type="button" id="scene-action-refresh">Check for scene updates</button><button type="button" id="scene-action-return" data-role-switch hidden>Return to Pilot</button></div>
 </dialog>
 <dialog id="handler-plays-dialog" class="activity-dialog terminal-dialog" aria-labelledby="handler-plays-title">
   <header class="record-heading"><h2 id="handler-plays-title">Handler Plays</h2><form method="dialog"><button aria-label="Close Handler Plays">×</button></form></header>
@@ -785,8 +788,74 @@ function openCreationChoices(id) {
   if (id) creationFields.querySelector(`[data-setup-request="${CSS.escape(id)}"]`)?.focus();
 }
 for (const link of creationLinks) link.addEventListener("click", () => openCreationChoices());
+// These short-lived markers contain no draft text and never initiate a write.
+// Text still uses the Activity's account-scoped draft store.
+function playMarker(owner, area, id, value) {
+  if (!owner?.mailbox) return "";
+  const path = JSON.stringify(["scene-play",owner.workspace ?? owner.mailbox,owner.mailbox,owner.perspective,area,id]);
+  try {
+    if (value === null) sessionStorage.removeItem(path);
+    else if (value !== undefined) sessionStorage.setItem(path, value);
+    return sessionStorage.getItem(path) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function heldPlay(room, play) {
+  return playMarker(currentPlayer,room,play) === "held";
+}
+
+const {handlerLabels:scenePlayLabels} = await import("/scene-menu.js");
+let handlerFocus;
+const handlerTaskName = id => scenePlayLabels[playMarker(currentPlayer,"handler-task",id)];
+
+function displayHandlerBook(player) {
+  const focus = handlerFocus;
+  const scope = focus && player?.handler_scene_actions?.[focus.room];
+  const room = focus && player?.directory?.rooms.find(item => item.id === focus.room && item.joined && item.archived_at == null);
+  const target = document.getElementById("handler-playbook");
+  const title = document.getElementById("handler-plays-title");
+  title.textContent = "Handler Plays";
+  if (focus) {
+    if (!scope || !room || player.stage !== "handler" || player.mailbox !== focus.mailbox
+        || (focus.task && !scope.tasks.includes(focus.task))) {
+      target.replaceChildren(reviewElement("p", "This Play has changed. Return to the scene to see what’s next."));
+      return;
+    }
+    title.textContent = (scenePlayLabels[focus.play] ?? "Handler Play") + " · " + room.name;
+  }
+  renderHandlerPlaybook(target, player?.handler_playbook, saveSetup,
+    focus ? {...focus, label:scenePlayLabels[focus.play], targets:scope.targets, blocked:scope.paused || scope.busy} : null);
+}
+
+function handlerScenePlay(room, play, task) {
+  const scope = currentPlayer?.handler_scene_actions?.[room];
+  if (currentPlayer?.stage !== "handler" || !scope || !currentPlayer.handler_playbook
+      || (task ? !scope.tasks.includes(task) : !scenePlayLabels[play] || scope.blocked?.[play] || scope.busy || scope.paused)) {
+    throw new Error("This scene has changed. Refresh it to see your Plays.");
+  }
+  handlerFocus = {room, play:play || playMarker(currentPlayer,"handler-task",task), task, mailbox:currentPlayer.mailbox};
+  delete handlerPlaysDialog.dataset.suggestedRoom;
+  delete handlerPlaysDialog.dataset.suggestedPlay;
+  document.getElementById("handler-play-feedback").textContent = "";
+  displayHandlerBook(currentPlayer);
+  if (!handlerPlaysDialog.open) handlerPlaysDialog.showModal();
+  handlerPlaysDialog.querySelector("textarea:not(:disabled),input:not(:disabled),select:not(:disabled)")?.focus();
+}
+
+handlerPlaysDialog.addEventListener("close", () => {
+  if (!handlerFocus || handlerPlaysDialog.open) return;
+  handlerFocus = undefined;
+  displayHandlerBook(currentPlayer);
+});
+
 const handlerPlaysButton = document.getElementById("open-handler-plays");
 handlerPlaysButton.addEventListener("click", () => {
+  if (handlerFocus) {
+    handlerFocus = undefined;
+    displayHandlerBook(currentPlayer);
+  }
   delete handlerPlaysDialog.dataset.suggestedPlay;
   delete handlerPlaysDialog.dataset.suggestedRoom;
   document.getElementById("handler-play-feedback").textContent = "";
@@ -851,6 +920,7 @@ const ui = foundationUI(sendRecord, readTranscript, open => {
     return readBattlefield();
   },
   open: tactical.openPlay,
+  openAssigned: tactical.openAssigned,
   openFrame: tactical.openFramePlay,
   enabled: () => battlefieldEnabled,
 }, renderRoomPlays, refreshScene, artwork, (target, player) => renderPilotBondSetup(target, player, saveSetup, refreshScene), enrollment.open, openSheetReset, requestPlayCancellation,
@@ -861,6 +931,13 @@ const ui = foundationUI(sendRecord, readTranscript, open => {
     askHandler,
     saveSceneRead,
     impersonate:openScenePortrayal,
+    savePlay:saveSetup,
+    nativePlay:openApprovedNativePlay,
+    openBeneathWork,
+    workLabel:action => punishmentActions[action] ?? "Review assignment",
+    handlerScenePlay,
+    handlerTaskName,
+    heldPlay,
   });
 const inbox = document.getElementById("inbox");
 const activityHeader = inbox.closest(".activity-header");
@@ -2537,6 +2614,9 @@ async function saveSetup(step, payload) {
   savingSetup = true;
   renderRoleControls();
   const playCommand = step.startsWith("keep-") || step.startsWith("scene-");
+  const owner = currentPlayer;
+  const focus = handlerFocus;
+  const startPlay = step === "keep-start" ? "keep_your_head" : step === "scene-start" ? payload.play : null;
   const recoverable = ["keep-start","keep-choice","scene-start","scene-choice"].includes(step);
   const submittedRoom = recoverable ? payload.room ?? "relay" : undefined;
   const previous = displayedScenePlays ? JSON.parse(displayedScenePlays) : null;
@@ -2572,24 +2652,44 @@ async function saveSetup(step, payload) {
     : controls === enrollmentDialog ? enrollmentFeedback
     : controls === utility ? document.getElementById("utility-feedback") : status;
   if (controls === enrollmentDialog) enrollment.clearErrors();
-  if (!playCommand) feedback.textContent = "Saving setup…";
+  if (!playCommand) feedback.textContent = handlerPlay ? "Saving…" : "Saving setup…";
   const body = JSON.stringify(payload);
   const draftConfirm = draftReceipt(body);
   try {
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
     const fingerprint = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, "0")).join("");
     const key = intentKey({id:"setup-" + step, revision:"1"}, fingerprint);
+    if (recoverable && sceneDialog.open) sceneDialog.dataset.submitting = key;
     const receipt = await responseData(await activityFetch("/api/player-setup/" + step, {
       method:"POST",
       headers:{"Content-Type":"application/json","Idempotency-Key":key},
       body, draftConfirm,
     }));
+    if (startPlay) playMarker(owner, submittedRoom, startPlay, null);
     if (receipt.dm_receipt) refreshDmDelivery();
     if (creating) {
       await refreshScene();
       feedback.textContent = "Enrollment choice filed.";
     } else if (handlerPlay) {
+      if (focus && step === "handler-play-start" && receipt.id) {
+        playMarker(owner,"handler-task",receipt.id,focus.play);
+      }
+      if (step === "handler-play-submit" || step === "handler-play-withdraw") {
+        playMarker(owner,"handler-task",payload.id,null);
+      }
       await refreshScene();
+      if (focus) {
+        if (currentPlayer?.mailbox !== mailbox || focus !== handlerFocus || !handlerPlaysDialog.open) return;
+        if (step === "handler-play-start" && receipt.id) {
+          handlerScenePlay(focus.room, focus.play, receipt.id);
+        } else {
+          handlerPlaysDialog.close();
+          const confirmation = document.getElementById("scene-direct-feedback");
+          confirmation.textContent = step === "handler-play-withdraw" ? "Play withdrawn." : "Handler Play sent.";
+          confirmation.hidden = false;
+        }
+        return;
+      }
       const suggested = handlerPlaysDialog.dataset.suggestedPlay;
       if (step === "handler-play-start" && receipt.id && suggested && handlerPlaysDialog.open) {
         delete handlerPlaysDialog.dataset.suggestedPlay;
@@ -2608,17 +2708,39 @@ async function saveSetup(step, payload) {
       feedback.textContent = "Punishment step filed.";
       await refreshOffers();
     } else if (playCommand || followup) {
+      // Retire only the exact completed form before the refreshed list drops its source.
+      const recorded = step === "scene-specialist" && !receipt.action_id && !receipt.handler_effect
+        && sceneDialog.open && sceneDialog.dataset.role === "specialist"
+        && sceneDialog.dataset.room === payload.room && sceneDialog.dataset.specialist === payload.id
+        && sceneDialog.dataset.specialistOperation === payload.answer.operation;
+      if (recorded) sceneDialog.close();
       await refreshScene();
       if (playCommand && !viewingSubmission()) return;
+      if (recoverable && rosterEnabled && sceneDialog.open && sceneDialog.dataset.submitting === key
+          && (!payload.id || !sceneDialog.querySelector('[data-scene-choice="' + CSS.escape(payload.id) + '"]'))) {
+        sceneDialog.close();
+      }
       if (step === "scene-orders" && receipt.action_id) {
         sceneDialog.close();
         scheduleSceneCheck();
+      }
+      if (recorded || (step === "scene-specialist" && payload.answer.operation.startsWith("signature:"))) {
+        if (!recorded && sceneDialog.dataset.specialist === payload.id) sceneDialog.close();
+        scheduleSceneCheck();
+        status.textContent = payload.answer.operation.startsWith("body:") ? "Original body recorded." :
+          payload.answer.operation.startsWith("define:") ? "Your words are ready for the Changeling." : "Play saved.";
+        return;
       }
       const assignment = step === "scene-specialist" && /^(am_discovery_confirm|am_circuit_confirm):/.test(payload.answer.operation);
       if (step === "scene-specialist" && receipt.action_id && !assignment) {
         const room = currentPlayer?.directory?.rooms.find(room => room.id === payload.room);
         const scene = room ?? (currentPlayer?.active_scene?.id === payload.room ? currentPlayer.active_scene : null);
-        openBeneathWork({root:receipt.action_id, play:payload.answer.operation, room_name:scene?.name});
+        const assigned = currentPlayer?.scene_beneath_work?.some(card => card.root === receipt.action_id && card.action);
+        if (sceneDialog.dataset.specialistOperation === payload.answer.operation && !assigned) {
+          sceneDialog.close();
+        } else {
+          openBeneathWork({root:receipt.action_id, play:payload.answer.operation, room_name:scene?.name});
+        }
         scheduleSceneCheck();
       }
       if (step === "scene-specialist" && receipt.id && receipt.handler_effect) {
@@ -2630,7 +2752,7 @@ async function saveSetup(step, payload) {
       }
       status.textContent = step === "scene-orders" && receipt.action_id
         ? payload.answer.operation.startsWith("role_") ? "Play filed for the original role."
-          : "Order filed. The original recipient has the response."
+          : "Order filed. Only the recipient can answer."
         : "";
       if (followup) {
         offDutyResult.textContent = receipt.phase === "complete" ? "Off-Duty completed."
@@ -2659,9 +2781,31 @@ async function saveSetup(step, payload) {
       feedback.textContent = "Record filed.";
     }
   } catch (error) {
+    if (handlerPlay && focus && currentPlayer?.mailbox === mailbox) {
+      await refreshScene().catch(() => null);
+      if (focus !== handlerFocus) return;
+      feedback.textContent = currentPlayer?.handler_scene_actions?.[focus.room]?.busy
+        ? "Another Play is open. Finish it first, then review your draft." : error.message;
+      return;
+    }
     if (playCommand) {
+      const busy = startPlay && /SCENE_BUSY|resolve the (pending|current) Play/i.test(error.message);
+      if (busy) playMarker(owner,submittedRoom,startPlay,"held");
       let scene = await refreshScene().catch(() => null);
       if (!viewingSubmission()) return;
+      if (step === "scene-specialist" && payload.answer?.operation?.startsWith("body:")
+          && error.message.includes("Reopen the actual current source")
+          && scene?.id === payload.room && sceneDialog.open
+          && sceneDialog.dataset.room === payload.room && sceneDialog.dataset.specialist === payload.id
+          && sceneDialog.dataset.specialistOperation === payload.answer.operation) {
+        const account = sceneDialog.querySelector('[name="account"]');
+        if (account) {
+          if (!account.value) account.value = payload.answer.values.account;
+          playFeedback.textContent = "Someone else acted first. Review your description and send it again.";
+          playFeedback.hidden = false;
+          return;
+        }
+      }
       if (previousScene && scene?.id !== submittedRoom && currentPlayer?.mailbox === mailbox) {
         const record = await playerSetupRequest(submittedRoom).then(responseData).catch(() => null);
         if (!viewingSubmission()) return;
@@ -2671,16 +2815,24 @@ async function saveSetup(step, payload) {
       const keep = scene?.keep;
       const previousPlay = previousScene?.keep?.current?.id;
       const previousOptions = previousScene?.options ?? {};
-      const started = step === "keep-start" && keep?.current && keep.current.id !== previousPlay;
+      // A new receipt could belong to a different Pilot. Only our own POST
+      // acknowledges a start. A lost race never resends or consumes a draft.
+      if (busy) {
+        if (sceneDialog.open && sceneDialog.dataset.room === submittedRoom && sceneDialog.dataset.play === startPlay) {
+          sceneDialog.close();
+        }
+        const held = document.getElementById("scene-direct-feedback");
+        held.textContent = "Someone else rolled first. Your Play hasn’t started.";
+        held.hidden = false;
+        return;
+      }
       const answered = step === "keep-choice" && keep?.current && keep.current.id === previousPlay
         && !keep.choices.some(choice => choice.id === payload.id);
       const beforeChoice = Object.entries(previousOptions ?? {}).find(([, option]) => option.choices.some(choice => choice.id === payload.id));
       const currentChoice = scene?.options?.[beforeChoice?.[0]];
-      const sceneStarted = step === "scene-start" && scene?.options?.[payload.play]?.current
-        && scene.options[payload.play].current.id !== previousOptions?.[payload.play]?.current?.id;
       const sceneAnswered = step === "scene-choice" && currentChoice?.current?.id === beforeChoice?.[1].current?.id
         && currentChoice && !currentChoice.choices.some(choice => choice.id === payload.id);
-      if (started || answered || sceneStarted || sceneAnswered) {
+      if (answered || sceneAnswered) {
         status.textContent = "";
         playFeedback.hidden = true;
         return;
@@ -2770,10 +2922,45 @@ function playerSetupRequest(room, background = false) {
   return activityFetch("/api/player-setup" + (room ? "?scene=" + encodeURIComponent(room) : ""), {background});
 }
 
-async function refreshScene({roleChange = false, room, background = false} = {}) {
+// A peer can start a Play while this participant is reading the room. Use
+// existing background membership checks and defer updates during composition.
+let checkingRoom = false;
+let roomRetryAt = 0;
+function readyRoom() {
+  if (!rosterEnabled || switchingRole || workspaceBusy() || document.visibilityState !== "visible"
+      || document.querySelector("dialog[open]:not(#all-scene-plays)")
+      || (document.activeElement?.matches("textarea,input,select,[contenteditable]")
+          && !document.activeElement.closest("#all-scene-plays"))) return;
+  return ui.watchedRoom();
+}
+function sceneWorkKey(record, room) {
+  return JSON.stringify([
+    record.workspace, record.perspective, record.stage, record.active_scene,
+    record.handler_scene_actions?.[room], record.handler_choices, record.handler_playbook,
+    record.scene_mail, record.specialist_work, record.scene_beneath_work,
+    record.directory?.rooms.find(item => item.id === room),
+  ]);
+}
+setInterval(async () => {
+  if (checkingRoom || Date.now() < roomRetryAt) return;
+  const watch = readyRoom();
+  if (!watch) return;
+  checkingRoom = true;
+  try {
+    await refreshScene({background:true, watch});
+  } catch (error) {
+    roomRetryAt = Date.now() + (error.retryAfter || 15000);
+  } finally {
+    checkingRoom = false;
+  }
+}, 6000);
+
+async function refreshScene({roleChange = false, room, background = false, watch} = {}) {
   if (switchingRole && !roleChange) return null;
-  clearTimeout(playPoll);
-  deferredSceneCheck = null;
+  if (!watch) {
+    clearTimeout(playPoll);
+    deferredSceneCheck = null;
+  }
   if (perspectiveOwner !== perspectiveKey()) {
     perspectiveOwner = perspectiveKey();
     let saved;
@@ -2787,11 +2974,13 @@ async function refreshScene({roleChange = false, room, background = false} = {})
   const operatorMode = operatorPerspective;
   const request = ++sceneRefresh;
   const stale = () => (!roleChange && selection !== ui.playSelection()) || perspective !== perspectiveKey()
-    || pilotMode !== pilotPerspective || operatorMode !== operatorPerspective || request < sceneRefreshApplied;
+    || pilotMode !== pilotPerspective || operatorMode !== operatorPerspective || request < sceneRefreshApplied
+    || (watch && (request !== sceneRefresh || watch !== readyRoom()));
   const response = await playerSetupRequest(room ?? selection.room, background);
   if (stale()) return null;
   if (response.status === 204 || (background && response.status === 429)) {
-    scheduleSceneCheck(retryDelay(response));
+    if (watch) roomRetryAt = Date.now() + retryDelay(response);
+    else scheduleSceneCheck(retryDelay(response));
     return null;
   }
   if (operatorMode && response.status === 409 && (await response.clone().json().catch(() => null))?.handler_control_changed) {
@@ -2802,6 +2991,7 @@ async function refreshScene({roleChange = false, room, background = false} = {})
   }
   const player = await responseData(response);
   if (stale()) return null;
+  if (watch && sceneWorkKey(currentPlayer, watch) === sceneWorkKey(player, watch)) return;
   sceneRefreshApplied = request;
   const reviewContextChanged = currentPlayer?.mailbox !== player.mailbox
     || currentPlayer?.can_review_plan !== player.can_review_plan
@@ -2858,11 +3048,11 @@ async function refreshScene({roleChange = false, room, background = false} = {})
   }, id => sendRecord("live-bond-ai-response", {id}));
   renderHandlerSceneChoices(document.getElementById("handler-choices"), player.handler_choices, saveSetup);
   ui.renderCancellations(document.getElementById("handler-cancellations"),player.scene_cancellations ?? []);
-  const playbook = JSON.stringify(player.handler_playbook);
+  const playbook = JSON.stringify([player.handler_playbook,player.handler_scene_actions]);
   if (playbook !== displayedHandlerPlaybook) {
     handlerPlaysButton.hidden = !player.handler_playbook;
     if (!player.handler_playbook && handlerPlaysDialog.open) handlerPlaysDialog.close();
-    renderHandlerPlaybook(document.getElementById("handler-playbook"), player.handler_playbook, saveSetup);
+    displayHandlerBook(player);
     displayedHandlerPlaybook = playbook;
   }
   const punishments = player.handler_punishments ?? [];
@@ -3155,7 +3345,7 @@ function renderRoomPlays(scene, toolbar) {
   const playView = JSON.stringify(scene);
   if (playView === displayedScenePlays) return;
   renderScenePlays(scenePlayOptions, scene, (step, payload) => saveSetup(step, {...payload, room:scene.id}),
-    battlefieldEnabled ? id => ui.openBattlefieldPlay(id) : undefined);
+    battlefieldEnabled ? id => ui.openBattlefieldPlay(id) : undefined, openApprovedNativePlay);
   renderSpecialistButtons(scenePlayOptions, scene?.specialist_work ?? []);
   if (scene?.id && campaignSwitcher) {
     const request = reviewElement("button", "Request facilitator review");
@@ -3267,6 +3457,11 @@ async function openApprovedNativePlay(play) {
     await ui.openBattlefieldPlay(play.control);
   } else if (play.destination === "battlefield_frame") {
     await ui.openBattlefieldFramePlay(play.control);
+  } else if (play.destination === "performance") {
+    if (!currentPlayer?.handler_punishments?.some(task => task.id === play.control && task.dress)) {
+      throw new Error("This response has already been handled. Refresh the scene.");
+    }
+    ui.openPunishmentCase(play.control);
   } else if (play.destination === "off_duty_work") {
     openOffDutyWork(play.control);
   } else if (play.destination === "off_duty_signature") {
@@ -3276,7 +3471,7 @@ async function openApprovedNativePlay(play) {
     const participants = form?.querySelector('[name="participants"]');
     if (offDutyOptions.dataset.period !== play.control ||
         !sceneType || ![...sceneType.options].some(option => option.value === kind) ||
-        !participants || ![...participants.options].some(option => option.value === play.target)) {
+        !participants || play.target && ![...participants.options].some(option => option.value === play.target)) {
       throw new Error("The original Off-Duty assignment changed. Refresh the desk.");
     }
     ui.openOffDuty();
@@ -3300,7 +3495,10 @@ async function openApprovedNativePlay(play) {
       handlerPlaysDialog.querySelector("[data-handler-start] input")?.focus();
     }
   } else if (["scene_specialist", "handler_scene_specialist"].includes(play.destination)) {
-    if (play.destination === "scene_specialist") await ui.openRoomPlays(play.room);
+    if (play.destination === "scene_specialist" && currentPlayer?.active_scene?.id !== play.room) {
+      await ui.openRoomPlays(play.room);
+    }
+    document.getElementById("scene-play-panel").close();
     const source = play.destination === "scene_specialist" ? scenePlayOptions
       : document.getElementById("handler-specialist-forms");
     const trigger = [...source.querySelectorAll("[data-specialist-control]")]
@@ -3339,10 +3537,17 @@ function updateSpecialistForm() {
     return;
   }
   renderRecordMetadata(document.getElementById("scene-action-record"), {
-    location:card.room_name ?? active?.name, state:card.waiting ? "Awaiting response" : "Your response",
+    location:card.room_name ?? active?.name, state:card.waiting ? "Awaiting response" :
+      card.assigned ? "Your response" : "Ready",
     owner:card.waiting ? undefined : currentPlayer.callsign,
   });
-  document.getElementById("scene-action-title").textContent = card.instruction;
+  const chosen = operation && card.operations?.find(item => item.id === operation);
+  if (operation && !chosen) {
+    fields.textContent = "That action is no longer available. Reopen All Plays to see what you can do now.";
+    return;
+  }
+  document.getElementById("scene-action-title").textContent = chosen && card.operations.length > 1
+    ? chosen.label : card.instruction;
   const route = card.action === "scene_orders" ? "scene-orders" : "scene-specialist";
   renderDraftDialog(fields,JSON.stringify(["specialist",card.room,card.id,card.revision,
     card.work_revision,card.cast_revision,card.game_revision]),() =>
@@ -3402,15 +3607,36 @@ function openMissionAssignment(followup, mission) {
   }
 }
 
+let offerRequest = 0;
 async function refreshOffers() {
+  const request = ++offerRequest;
   const mailbox = currentPlayer?.mailbox;
   const data = await responseData(await activityFetch("/api/mission-offers"));
-  if (mailbox !== currentPlayer?.mailbox) return;
+  if (request !== offerRequest || mailbox !== currentPlayer?.mailbox) return;
   renderOffers(data);
   renderMissions(document.getElementById("mission-desk"), data, {
     send: sendMission,
     respond: saveMissionResponse,
     responding: id => pendingMissionResponses.has(id),
+    async checkReplies(control, id) {
+      if (savingMission || switchingRole) return;
+      control.disabled = true;
+      const result = document.getElementById("mission-result");
+      result.textContent = "Checking replies…";
+      try {
+        const latest = await refreshOffers();
+        if (!latest) return;
+        const offer = latest.offers.find(row => row.id === id);
+        result.textContent = offer?.phase === "offered" && offer.actions
+          ? offer.answered + " of " + offer.offered + " Pilots replied. " + offer.accepted + " accepted."
+          : "Mission updated.";
+        document.querySelector('[data-mission-id="' + CSS.escape(id) + '"]')?.focus({preventScroll:true});
+      } catch (error) {
+        result.textContent = "Couldn’t check replies. " + error.message;
+      } finally {
+        control.disabled = false;
+      }
+    },
     openOffDuty: ui.openOffDuty,
     openWork:openMissionAssignment,
   });
@@ -3433,10 +3659,16 @@ let pendingMission;
 async function sendMission(payload, control) {
   if (savingMission || switchingRole) return;
   savingMission = true;
+  ++offerRequest;
+  // A refreshed desk can display the next action while this save is still
+  // finishing. Don't let that first click disappear into the duplicate guard.
+  const desk = document.getElementById("mission-desk");
+  desk.inert = true;
+  desk.setAttribute("aria-busy", "true");
   renderRoleControls();
   const result = control.closest("dialog")?.querySelector('[role="status"]') ?? document.getElementById("mission-result");
   control.disabled = true;
-  result.textContent = "Filing mission record…";
+  result.textContent = "Saving the mission…";
   try {
     const body = JSON.stringify(payload);
     const draftConfirm = draftReceipt(body,control.form ?? control.closest("[data-text-draft]"));
@@ -3458,11 +3690,13 @@ async function sendMission(payload, control) {
       body, draftConfirm,
     }));
     if (receipt.dm_receipt) refreshDmDelivery();
-    await refreshOffers();
     await refreshScene();
+    await refreshOffers();
     try { sessionStorage.removeItem(signature); } catch {}
     pendingMission = null;
-    result.textContent = receipt.phase === "complete" ? "DEBRIEF CLOSED" : "MISSION RECORD FILED";
+    result.textContent = receipt.phase === "complete" ? "Debrief closed."
+      : ({offer:"Invitations sent.", dispatch:"Mission dispatched.", cancel:"Offer cancelled.",
+          debrief:"Debrief saved.", off_duty:"Off-Duty is ready."})[payload.action] ?? "Mission saved.";
     document.getElementById("mission-result").textContent = result.textContent;
     if (payload.action === "off_duty") ui.openOffDuty();
     return true;
@@ -3470,6 +3704,8 @@ async function sendMission(payload, control) {
     result.textContent = error.message;
   } finally {
     savingMission = false;
+    desk.inert = false;
+    desk.removeAttribute("aria-busy");
     renderRoleControls();
     control.disabled = false;
   }
@@ -3488,13 +3724,14 @@ function setMissionResponsePending(id, pending) {
 
 async function saveMissionResponse(offer, choice, result = document.getElementById("mission-result")) {
   if (pendingMissionResponses.has(offer.id)) return;
+  ++offerRequest;
   setMissionResponsePending(offer.id, true);
   const report = message => {
     result.textContent = message;
     const current = offers.querySelector(`[data-mail-file="mission:${CSS.escape(offer.id)}"] [data-response-status]`);
     if (current) current.textContent = message;
   };
-  report("FILING RESPONSE…");
+  report("Sending your answer…");
   let filed = false;
   try {
     await responseData(await activityFetch(`/api/mission-offers/${offer.id}/response`, {
@@ -3504,15 +3741,15 @@ async function saveMissionResponse(offer, choice, result = document.getElementBy
     }));
     filed = true;
     await refreshOffers();
-    report("RESPONSE FILED");
+    report(choice === "accept" ? "You accepted the mission." : "You declined the mission.");
   } catch (error) {
     if (filed) {
-      report("RESPONSE FILED · Refresh dispatch records.");
+      report("Your answer was saved. Refresh Missions for the latest replies.");
       return;
     }
     const current = await refreshOffers().catch(() => null);
-    if (current?.offers.some(row => row.id === offer.id && row.response === choice)) { report("RESPONSE FILED"); return; }
-    report(error instanceof TypeError ? "RELAY INTERRUPTED · Retry the same response." : error.message);
+    if (current?.offers.some(row => row.id === offer.id && row.response === choice)) { report("Your answer was saved."); return; }
+    report(error instanceof TypeError ? "We lost the connection. You can safely send that answer again." : error.message);
   } finally {
     setMissionResponsePending(offer.id, false);
   }
@@ -3543,7 +3780,8 @@ function renderOffers(data) {
     card.append(responseStatus);
     if (offer.response) {
       const result = document.createElement("p");
-      result.textContent = offer.response === "accept" ? "RESPONSE FILED · Accepted" : "RESPONSE FILED · Declined";
+      result.textContent = offer.response === "accept" ? "You’re in. The Handler has your answer."
+        : "You declined. The Handler has your answer.";
       card.append(result);
     }
     if (offer.needs_response) {

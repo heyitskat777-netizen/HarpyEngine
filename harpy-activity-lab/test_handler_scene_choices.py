@@ -1,6 +1,8 @@
 """Scene decision ownership for the Discord-bound private roster."""
 
+from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
+from threading import Barrier
 from time import monotonic, sleep
 
 from discord_test_host import CONFIG
@@ -92,6 +94,7 @@ def test_disobey_follow_uses_exact_discord_member(tmp_path):
             },
         )
         choice(first, "tag_window")
+        witnesses = []
         for token in (first, second, handler):
             cards = (
                 pending(token)
@@ -100,7 +103,17 @@ def test_disobey_follow_uses_exact_discord_member(tmp_path):
             )
             for item in cards:
                 if item["kind"] == "tag_window":
-                    file(token, item, {"options": ["pass"]})
+                    witnesses.append((token, item))
+        assert len(witnesses) >= 2
+        together = Barrier(len(witnesses), timeout=10)
+
+        def pass_tag(witness):
+            token, item = witness
+            together.wait()
+            file(token, item, {"options": ["pass"]})
+
+        with ThreadPoolExecutor(max_workers=len(witnesses)) as workers:
+            list(workers.map(pass_tag, witnesses))
         selected = refusal_form("actor_disobey")
         exact_id = CONFIG.other_user_id
         picker = next(field for field in selected["fields"] if field["key"] == "member")
@@ -133,6 +146,7 @@ def test_bound_handler_owns_scene_choices(tmp_path):
         assert {play["id"] for play in sheet_plays} <= plays.keys()
         assert plays["go_for_the_core"]["destination"] == "battlefield"
         assert "handler_playbook" not in pilot
+        assert "handler_scene_actions" not in pilot
         book = current(handler)["handler_playbook"]
         assert {"brief", "punish", "expectation", "off_duty"} <= {
             play["id"] for play in book["plays"]
@@ -231,6 +245,10 @@ def test_bound_handler_owns_scene_choices(tmp_path):
         )
         tag = handler_choice("keep-choice", "tag_window")
         assert tag["room"] == "relay" and tag["choice"]["role"] == "handler"
+        assert tag["choice"]["roller"] == pilot["callsign"]
+        assert not tag["choice"]["own_roll"]
+        assert set(tag["choice"]["roll"]) == {"faces", "pre_total"}
+        assert current(handler)["handler_scene_actions"]["relay"]["busy"]
         passed = {"options": ["pass"]}
         answer(first, tag["step"], tag["choice"], passed, status=HTTPStatus.CONFLICT)
         answer(
@@ -266,6 +284,10 @@ def test_bound_handler_owns_scene_choices(tmp_path):
             {"options": ["vicious", "tough"], "denied": ["desperate"]},
         )
         ruling = handler_choice("keep-choice", "handler_keep")
+        roll = ruling["choice"]["decision_roll"]
+        assert set(roll) == {"total", "positive", "negative"}
+        assert set(roll["positive"]) >= {"tough", "vicious"}
+        assert roll["negative"] == ["desperate"]
         transcript = request(config, "/api/rooms/relay/transcript", first)
         receipt = next(
             item for item in transcript["receipts"] if item["id"] == pilot_keep()["current"]["id"]

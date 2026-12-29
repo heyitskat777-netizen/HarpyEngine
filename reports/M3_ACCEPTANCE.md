@@ -6406,3 +6406,53 @@ The focused Windows run passed 52 tests from `test_activity_introduction.py`,
 `test_campaign_inbox.py`, and the starting-scenario reopening case in
 `test_campaign_role_access.py`. Ruff, mypy on the changed native modules, and
 JavaScript syntax checks passed.
+
+### Concurrent invitations and in-scene Plays
+
+Beta source only. The mission service accepts another invited Pilot’s reply
+to an open offer when every intervening revision is exactly a peer response.
+It checks the immutable history and replays the rule transition inside the
+write transaction. A changed offer, a second answer from the same seat,
+a stale dispatch or an unproven history still fails. In 24 isolated races
+all 72 accept or decline replies saved. Repeating the 72 original request
+keys produced no new writes. Before this change one of three simultaneous
+accepts saved in the same scenario.
+
+In an active scene, common Plays and assigned responses sit above the
+composer. All Plays opens one searchable list for the current participant.
+Pilots see 13 Basics plus their own Girl, Frame and acquired options.
+Handlers see seven shared Plays plus their current book and eligible
+acquisitions. Conditional effects use the underlying roll, original order,
+turn, assigned decision or Off-Duty record. An entry does not itself grant
+permission to roll. Native rules review, consent, safety pauses, ownership,
+scene membership and timing still apply. A competing ordinary start waits
+for deliberate resubmission. The client never automatically sends a draft.
+
+Two isolated Chromium mission runs exchanged 1280 and 390 px seats between
+one Handler and three Pilots. All three accepted the same revision. The crew
+dispatched, resolved overlapping Tag responses and a reloaded Handler ruling,
+resumed a Brief and Pilot drafts, used Escalate, Check Sensors and Reject Tag,
+answered an order and resolved Engage. The debrief awarded 2, 1 and 1
+Permissions once. A required consequence blocked closure until resolved.
+Off-Duty preparation followed. The runs used local identity and transport,
+deterministic dice and synthetic scene setup. Engage used the engine adapter
+in the mission and native turn and maneuver controls in separate browser runs.
+Extra cases exercised Mistress, Dogrunner delegation and Frantic. The list
+was checked across 90 Girl and Frame pairings and all seven Handler books.
+Only the exercised paths establish gameplay results.
+
+A Changeling test also started with two missing body records. Each speaker
+recorded their own information in the scene. The original defining statement
+made Blank Slate available only to the addressed Pilot. The open list kept
+its filter and search. The cost form restored zero available Heat when the
+Pilot cleared the proposed Identity mark. Four people passed on the same
+Frame Tag window. The engine kept one roll and resolved it once.
+
+Regression entry points include `tests/rules/test_mission_service.py` and
+the Activity files `test_scene_archetypes.py`, `test_handler_scene_choices.py`,
+`test_scene_popup_plays.py`, `test_play_catalog.py` and `test_scene_orders.py`.
+The offline iframe checks `--mission-desk-check` and `--handler-plays-check`
+passed, including a fixture restart. Changed Python passed lint and format,
+the three changed engine services passed mypy, and JavaScript syntax and
+the registry check passed. Coverage remains `RULES_SUBSET`. No signed Discord
+session, live campaign, external delivery, model call or rollout was tested.

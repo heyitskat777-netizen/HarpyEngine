@@ -180,6 +180,14 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork,
     }
   }
 
+  function showAssignedChoices() {
+    selection = frameSelection = undefined;
+    status("");
+    if (menu.open) menu.close();
+    if (!playDialog.open) playDialog.showModal();
+    render();
+  }
+
   function selectPlay(item) {
     selection = item.id;
     if (menu.open) menu.close();
@@ -1241,11 +1249,7 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork,
     if (!playDialog.open && state.choices.some(choice => !orderChoices.has(choice.kind))) {
       const resume = node("button", "Open assigned choices");
       resume.type = "button";
-      resume.addEventListener("click", () => {
-        status("");
-        playDialog.showModal();
-        render();
-      });
+      resume.addEventListener("click", showAssignedChoices);
       toolbar.append(resume);
     }
     if (state.can_issue_order) {
@@ -1273,6 +1277,11 @@ export function tacticalUI(read, send, updateRoster, openPilot, renderFrameWork,
       status("");
       if (!playDialog.open) playDialog.showModal();
       render();
+    },
+    async openAssigned() {
+      if (!await reload()) return;
+      if (state.choices.some(choice => !orderChoices.has(choice.kind))) showAssignedChoices();
+      else status("Your Battlefield choices are up to date.");
     },
     async openPlay(id) {
       if (!await reload()) return;
