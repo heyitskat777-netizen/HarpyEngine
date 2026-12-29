@@ -1,0 +1,44 @@
+name: Windows Activity package startup
+
+on:
+  pull_request:
+    paths:
+      - 'harpy-activity-lab/activity_release.py'
+      - 'tools/smoke_activity_package.py'
+      - '.github/workflows/activity-package-windows.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  startup:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.19.0'
+          cache: npm
+          cache-dependency-path: harpy-activity-lab/package-lock.json
+      - name: Build the pinned SDK and install locked dependencies
+        run: |
+          $env:HARPY_ACTIVITY_RUNTIME_ROOT = Join-Path $env:RUNNER_TEMP "activity-package-sdk"
+          npm ci --prefix harpy-activity-lab
+          node harpy-activity-lab/build-discord-sdk.cjs
+          python -m pip install uv==0.12.23
+          $env:UV_PYTHON = python -c 'import sys; print(sys.executable)'
+          "UV_PYTHON=$env:UV_PYTHON" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          uv sync --locked --all-groups
+      - name: Stage and start the exact PR package in a disposable directory
+        run: |
+          $sdk = Join-Path $env:RUNNER_TEMP "activity-package-sdk/discord-sdk/embedded-app.js"
+          uv run --no-sync python -B tools/smoke_activity_package.py --sha $env:EXPECTED_HEAD --sdk $sdk
