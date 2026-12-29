@@ -24,6 +24,43 @@ REQUIRED = {
     "alembic.ini",
     "uv.lock",
 }
+# Standalone fixture and trial entry points import these modules from the source
+# tree, including their transitive helpers. Keep those modes available in a
+# verified install while leaving the rest of verification in the CI checkout.
+RUNTIME_HELPERS = {
+    "tests/historical_database.py",
+    "tests/rules/m3_policy_scenario.py",
+    "tests/rules/test_actors.py",
+    "tests/rules/test_battle_service.py",
+    "tests/rules/test_beneath_service.py",
+    "tests/rules/test_mission_service.py",
+    "tests/rules/test_physical_operations.py",
+    "tests/rules/test_world.py",
+    "tests/test_creation.py",
+    "tests/test_creation_review.py",
+    "tests/test_director_observation.py",
+    "tests/test_handler_setup.py",
+    "tests/test_inbox.py",
+    "tests/test_ledger.py",
+    "tests/test_m2_game.py",
+    "tests/test_pair_assets.py",
+    "tests/test_shared_setup.py",
+    "tools/p2_trial_runtime.py",
+}
+ACTIVITY_VERIFICATION = {
+    "build-discord-sdk.cjs",
+    "package-lock.json",
+    "package.json",
+    "verify-character-files.cjs",
+    "verify-handler-activity.cjs",
+    "verify-mission.cjs",
+    "verify-play-continuity.mjs",
+    "windows/Test-WindowsActivityTask.ps1",
+    "windows/offline-network.py",
+    "windows/rehearsal-task.ps1",
+    "windows/rehearse_activity.py",
+    "windows/verify-presence.cjs",
+}
 SAFE = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 DEVICES = {
     "con",
@@ -70,6 +107,18 @@ def manifest(raw: bytes, sha: str) -> dict:
     return record["files"]
 
 
+def package_path(name: str) -> bool:
+    """Select new package contents without narrowing verification of old releases."""
+    if not runtime_path(name):
+        return False
+    if name.startswith(("tests/", "tools/")):
+        return name in RUNTIME_HELPERS
+    if name.startswith("harpy-activity-lab/"):
+        relative = name.removeprefix("harpy-activity-lab/")
+        return relative not in ACTIVITY_VERIFICATION and not relative.startswith("test_")
+    return True
+
+
 def verify_install(root: Path, sha: str) -> None:
     root = root.resolve()
     rows = manifest((root / MANIFEST).read_bytes(), sha)
@@ -93,7 +142,7 @@ def build(root: Path, sha: str, sdk: Path, output: Path) -> None:
         raise ValueError("Build the release from an exact commit SHA.")
     # Archive the exact committed bytes, not Windows line endings or modified local overlays.
     names = subprocess.check_output(["git", "ls-tree", "-r", "-z", "--name-only", sha], cwd=root)
-    tracked = [name for name in names.decode().split("\0") if runtime_path(name)]
+    tracked = [name for name in names.decode().split("\0") if package_path(name)]
     data = {
         name: subprocess.check_output(["git", "show", f"{sha}:{name}"], cwd=root)
         for name in tracked
