@@ -1,8 +1,10 @@
 """Activity projection for the isolated lab's character and scene workflow."""
 
 import json
+from contextlib import nullcontext
 from dataclasses import replace
 from itertools import combinations
+from threading import Lock
 
 import sqlalchemy as sa
 from activity_artwork import (
@@ -36,12 +38,15 @@ from play_catalog import (
     character_traits,
     frame_upgrades,
     play_category,
+    scene_effects,
 )
 from play_continuations import ACTIONS as CONTINUATION_ACTIONS
 from player_reset import awaiting_replacement, purge_sheet
+from private_battlefield import PRIVATE_BATTLEFIELD_CHANNEL
 from pydantic import ValidationError
 from rulebook_text import BOND_PROMPTS as PROMPTS
 from rulebook_text import NPC_BOND_ROLES as NPC_ROLES
+from scene_archetypes import SceneArchetypes, archetype_inventory
 from scene_beneath_work import SceneBeneathWork
 from scene_orders import SceneOrders
 from scene_plays import BENEATH, OFF_DUTY_PLAYS, REJECT_TAG, ScenePlays
@@ -88,6 +93,7 @@ from girlframe.services.m3_careers import CareerService
 from girlframe.services.m3_cast import CastService
 from girlframe.services.m3_enforcer_snoop import preview as snoop_preview
 from girlframe.services.m3_handler_creation import HandlerCreationService
+from girlframe.services.m3_handler_plays import ordinary_scene_busy
 from girlframe.services.m3_janus import prove_core
 from girlframe.services.m3_missions import MissionService
 from girlframe.services.m3_world import WorldService
@@ -320,6 +326,10 @@ class PlayerSetup:
         self.handler = handler
         self.owner = owner
         self.recruit = recruit
+        # A table can answer one Tag window all at once. Queue those short
+        # submissions before SQLite's writer timeout starts. Each reply still
+        # passes the usual membership, ownership and revision checks.
+        self._scene_replies = Lock()
         self.bound_roster = bound_roster
         self.game = GameService(store)
         self.off_duty = OffDutyFollowups(self.game)
@@ -787,6 +797,71 @@ class PlayerSetup:
             if card["channel"] in rooms
         ]
 
+    @staticmethod
+    def assigned_performances(state, scene, cards):
+        owned = {card["id"]: card for card in cards if card.get("action") == "dress_performance"}
+        return [
+            {"id": grant.id, "label": owned[grant.id]["instruction"]}
+            for grant in state.handler_plays
+            if grant.id in owned and grant.scope.scene_id == scene
+        ]
+
+    def handler_scene_actions(self, viewer, rooms, state, book, assignments=()):
+        """Scope shortcuts to open scenes and the current Handler's own grants."""
+        if viewer != self.handler or not self.scene_plays or self.scene_plays.handler_proxy:
+            return {}
+        table = tables.m2["m2_scenes"]
+        tasks = {task["id"] for task in book["tasks"] if task["ordinary"]}
+        eligible = {
+            row["ref"]["entity"] for row in book["targets"] if row["ref"]["kind"] == "pilot"
+        }
+        paused = self.scene_plays.safety_status(viewer)["paused"]
+        result = {}
+        with self.store.engine.connect() as connection:
+            busy = ordinary_scene_busy(connection, self.game)
+            scenes = connection.execute(
+                sa.select(table.c.id, table.c.channel_id, table.c.participants_json).where(
+                    table.c.campaign_id == self.store.campaign_id,
+                    table.c.open.is_(True),
+                )
+            )
+            battlefield_joined = False
+            for row in scenes:
+                if int(row.channel_id) == PRIVATE_BATTLEFIELD_CHANNEL:
+                    battlefield_joined = viewer.user_id in json.loads(row.participants_json)
+                    continue
+                room = rooms.get(int(row.channel_id))
+                members = json.loads(row.participants_json)
+                if room is None or viewer.user_id not in members:
+                    continue
+                result[room[0]] = {
+                    "targets": [str(uid) for uid in members if str(uid) in eligible],
+                    "busy": busy,
+                    "paused": paused,
+                    "performances": self.assigned_performances(state, row.id, assignments),
+                    "blocked": {
+                        **(
+                            {"support": "Add a campaign location on the Battlefield first."}
+                            if not (state.world and state.world.locations)
+                            else {}
+                        ),
+                        **(
+                            {"off_duty": "Prepare Off-Duty before you set the scene."}
+                            if not book["off_duty_phase"]
+                            else {}
+                        ),
+                    },
+                    "tasks": [
+                        grant.id
+                        for grant in state.handler_plays
+                        if grant.id in tasks and grant.scope.scene_id == row.id
+                    ],
+                }
+        if battlefield_joined and not paused:
+            for actions in result.values():
+                actions["battlefield_joined"] = True
+        return result
+
     def handler_workspace(self, account, state):
         """Read the signed-in participant's rooms using the ordinary transcript audience."""
         pilot_callsigns = {identity: sheet.callsign for identity, sheet in state.sheets.items()}
@@ -917,6 +992,16 @@ class PlayerSetup:
                 row, participants = native.get(channel, (None, []))
                 is_active = viewer.user_id in participants
                 room["play_active"] = is_active
+                # Battlefield has a separate turn and can replace an ordinary Play
+                # membership while the Pilot still follows the room's dialogue.
+                if (
+                    self.bound_roster
+                    and room["joined"]
+                    and not safety["paused"]
+                    and PRIVATE_BATTLEFIELD_CHANNEL in native
+                    and viewer.user_id in native[PRIVATE_BATTLEFIELD_CHANNEL][1]
+                ):
+                    room["battlefield_joined"] = True
                 if is_active and (scene_id is None or room["id"] == scene_id):
                     active = room
                 reasons = self.scene_plays.start_reasons(viewer, state, participants)
@@ -1121,11 +1206,37 @@ class PlayerSetup:
                     # Keep that original decision accessible without offering a fresh start.
                     options[identity]["can_start"] = False
             for identity, play in plays.items():
+                if (
+                    identity == PERSON
+                    and play.get("rule_id")
+                    and not options.get(identity, {}).get("can_start")
+                ):
+                    # Membership in a book and an approved native roll are separate.
+                    try:
+                        self.play_registry.require_available(play["rule_id"])
+                    except ValueError:
+                        play["reference_reason"] = (
+                            "This Play is on your sheet. Its roll still needs rules review."
+                        )
                 if identity not in options and identity != "keep_your_head":
                     if play.get("blocked"):
                         play["reference_reason"] = "This Play is blocked on your sheet."
                     elif identity in BATTLEFIELD_PLAYS:
                         play["destination"] = "battlefield"
+        work = self.scene_specialist_work(viewer, room, channel, joined)
+        # One order can also be the trigger for a signature. Keep the normal
+        # choice and add only genuinely new signature decisions.
+        assigned = {
+            choice["id"]
+            for item in options.values()
+            for choice in item.get("choices", ())
+            if "id" in choice
+        }
+        work = [
+            card
+            for card in work
+            if not (card.get("native_signature") and card["id"].split(":", 3)[-1] in assigned)
+        ]
         return {
             "id": room["id"],
             "name": room["name"],
@@ -1148,7 +1259,8 @@ class PlayerSetup:
             "pilot_ids": [str(uid) for uid in native.get("pilots", [])],
             "supported_play_ids": [play["id"] for play in SUPPORTED_ROOM_PLAYS],
             "plays": list(plays.values()),
-            "specialist_work": self.scene_specialist_work(viewer, room, channel, joined),
+            "effects": scene_effects(self.play_registry, pilot) if joined else [],
+            "specialist_work": work,
         }
 
     def scene_specialist_work(self, viewer, room, channel, joined):
@@ -1157,7 +1269,11 @@ class PlayerSetup:
         label = room["id"], room["name"]
         cards = SpecialistScene(self.game, channel).view(viewer, label)
         if joined:
-            return cards + SceneOrders(self.game, channel).view(viewer, label)
+            return (
+                cards
+                + SceneOrders(self.game, channel).view(viewer, label)
+                + SceneArchetypes(self.game, channel).view(viewer, label)
+            )
         return [card for card in cards if card["id"].startswith(DOLL_RETURN + ":")]
 
     def refresh_test_rank(self, key):
@@ -1522,7 +1638,9 @@ class PlayerSetup:
                 followups = self.owned_followups.view(viewer)
                 punishments = self.handler_punishments.view(viewer)
                 record["creation_choices"] = self.enrollment_choices.view(viewer, ())
-                record["handler_playbook"] = self.handler_playbook.view(viewer)
+                record["handler_playbook"] = self.handler_playbook.view(
+                    viewer
+                ) | archetype_inventory(self.game, viewer, state, record["off_duty"])
                 record["handler_punishments"] = (
                     punishments + followups + self.handler_playbook.dress_work(viewer)
                 )
@@ -1536,12 +1654,16 @@ class PlayerSetup:
                     viewer, followups, punishments
                 )
                 rooms = self.handler_rooms()
+                record["handler_scene_actions"] = self.handler_scene_actions(
+                    viewer, rooms, state, record["handler_playbook"], record["handler_punishments"]
+                )
                 record["specialist_work"] = [
                     card
                     for channel, room in rooms.items()
                     for card in (
                         SpecialistScene(self.game, channel).view(viewer, room)
                         + SceneOrders(self.game, channel).view(viewer, room)
+                        + SceneArchetypes(self.game, channel).view(viewer, room, handler=True)
                     )
                 ]
                 record["handler_choices"] = self.handler_scene_choices(viewer, rooms)
@@ -1732,6 +1854,27 @@ class PlayerSetup:
             )
             followups = self.owned_followups.view(viewer) if self.bound_roster else []
             punishments = self.handler_punishments.view(viewer) if self.bound_roster else []
+            dress = self.handler_playbook.dress_work(viewer) if self.bound_roster else []
+            period = self.off_duty.view(viewer)
+            if (
+                active_scene
+                and active_scene["joined"]
+                and (dress or (period and period.get("work")))
+            ):
+                channel = channels.get(active_scene["id"], SCENE)
+                with self.store.engine.connect() as connection:
+                    original = self.game.scene(connection, channel)["id"]
+                    active_scene["performances"] = self.assigned_performances(
+                        game_state, original, dress
+                    )
+                    active_scene["period_work"] = [
+                        {"id": row["id"], "label": row["label"], "kind": row["kind"]}
+                        for row in (period or {}).get("work", ())
+                        if row["kind"] in ("show_dog", "disposable_psyche")
+                        and row.get("source_action")
+                        and self.game.action(connection, row["source_action"])["scene_id"]
+                        == original
+                    ]
             archived_rooms = {room["id"] for room in rooms if room.get("archived_at") is not None}
             intel_pilot = intel_pilots.pop(str(viewer.user_id), None)
             requisition = filed_requisition(game_state, game_state.sheets[str(viewer.user_id)])
@@ -1743,15 +1886,11 @@ class PlayerSetup:
                 "scene_beneath_work": self.beneath_work.view(viewer, followups, punishments)
                 if self.bound_roster
                 else [],
-                "handler_punishments": (
-                    punishments + followups + self.handler_playbook.dress_work(viewer)
-                )
-                if self.bound_roster
-                else [],
+                "handler_punishments": punishments + followups + dress,
                 "handler_notices": self.handler_playbook.notices(viewer)
                 if self.bound_roster
                 else [],
-                "off_duty": self.off_duty.view(viewer),
+                "off_duty": period,
                 "show_dog_mail": self.off_duty.show_dog.correspondence(viewer)
                 if self.bound_roster
                 else [],
@@ -2149,6 +2288,12 @@ class PlayerSetup:
                     and not self.game.scene_info(viewer, adapter.channel)["joined"]
                 ):
                     raise WorkflowError("Enter the original scene first.")
+                if step == "scene-specialist" and data["answer"]["operation"].startswith(
+                    "signature:"
+                ):
+                    if viewer == self.handler and pilot_mode:
+                        raise WorkflowError("Switch to your Handler seat to answer this Play.")
+                    return SceneArchetypes(self.game, adapter.channel).perform(viewer, key, data)
                 service = SceneOrders if step == "scene-orders" else SpecialistScene
                 return service(self.game, adapter.channel).perform(viewer, key, data)
             except (KeyError, TypeError, AttributeError) as error:
@@ -2159,7 +2304,8 @@ class PlayerSetup:
             except (KeyError, TypeError) as error:
                 raise ValueError("Choose an available enrollment decision.") from error
         if step == "scene-beneath-work" and self.bound_roster:
-            return self.beneath_work.perform(viewer, key, data)
+            with self._scene_replies:
+                return self.beneath_work.perform(viewer, key, data)
         if step == "handler-punishment" and self.bound_roster:
             if data.get("action") == "dress_performance":
                 return self.handler_playbook.perform_dress(viewer, key, data)
@@ -2286,11 +2432,12 @@ class PlayerSetup:
             adapter = self.room_plays(viewer, target, pilot_mode=keep_as_pilot)
             if not self.game.scene_info(viewer, adapter.channel)["joined"]:
                 raise WorkflowError("Enter the selected scene to use its Plays.")
-            if step.startswith("keep-"):
-                return adapter.perform(viewer, key, step, data, pilot_mode=keep_as_pilot)
             if step == "scene-safety":
                 return adapter.safety(viewer, key, data)
-            return adapter.perform_scene(viewer, key, step, data)
+            with self._scene_replies if step.endswith("-choice") else nullcontext():
+                if step.startswith("keep-"):
+                    return adapter.perform(viewer, key, step, data, pilot_mode=keep_as_pilot)
+                return adapter.perform_scene(viewer, key, step, data)
         if self.bound_roster and step == "live-bond":
             if (
                 data.keys() != {"actor", "peer", "revision", "after"}

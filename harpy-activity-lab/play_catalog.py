@@ -239,3 +239,70 @@ def character_traits(registry, sheet, state):
             trait["selections"] = [{"label": "Maxim", "text": item.text} for item in maxims]
         traits.append(trait)
     return traits
+
+
+# Show effects beside the printed Plays, but take the player to the actual
+# parent roll or assigned follow-up. An effect is never an independent roll.
+GIRL_EFFECTS = {
+    "girl.princess.objectively-beautiful": (
+        "keep_your_head",
+        "Applies to Keep Your Head and Flirt when the trigger fits.",
+    ),
+    "girl.princess.show-dog": (
+        "go_off_duty",
+        "Start with Go Off-Duty. Review an appearance once it’s assigned.",
+    ),
+    "girl.mockingbird.call-of-the-void": ("dive_deep", "Choose the effect during Dive Deep."),
+    "girl.mockingbird.risk-factor": (
+        "keep_your_head",
+        "Review your roll before you decide whether to spend Void.",
+    ),
+    "girl.stim-blissed.disposable-psyche": (
+        "go_off_duty",
+        "Choose what to mark on an eligible roll. Rebuild during Off-Duty.",
+    ),
+    "girl.casualty.no-one-better": (
+        "all_out_assault",
+        "Use the extra maneuver on an eligible All-Out Assault.",
+    ),
+    "girl.casualty.barely-a-girl": (None, "Choose an eligible damaged part to repair."),
+    "girl.alpha.nothing-more-than-a-hound": (
+        None,
+        "When you’re the Dog, check your Status option in the Tag window.",
+    ),
+    "girl.alpha.itching-for-a-fight": (
+        "keep_your_head",
+        "Choose this effect when you Keep Your Head.",
+    ),
+    "girl.oldgen.elder-bitch": ("keep_your_head", "Choose this effect when you Keep Your Head."),
+}
+
+
+def scene_effects(registry, sheet):
+    """Native rules, current swaps, and still-unspent lessons belonging to this Pilot."""
+    runtime = getattr(sheet, "girl_runtime", None)
+    learned = {
+        row.rule_id
+        for row in (runtime.learned_plays if runtime else ())
+        if row.rolled_event is None
+    }
+    blocked = {item.play for item in sheet.blocked_plays}
+    effects = []
+    for rule in registry.entries:
+        if rule.module not in registry.enabled_modules or rule.id not in GIRL_EFFECTS:
+            continue
+        book = BOOK_BY_SLUG[rule.id.split(".")[1]]
+        if not has_rule(sheet, rule.id, book) and rule.id not in learned:
+            continue
+        parent, trigger = GIRL_EFFECTS[rule.id]
+        effects.append(
+            {
+                "id": rule.id,
+                "group": "girl",
+                "label": rule.title,
+                "parent": parent,
+                "trigger": trigger,
+                "blocked": rule.id in blocked,
+            }
+        )
+    return effects
