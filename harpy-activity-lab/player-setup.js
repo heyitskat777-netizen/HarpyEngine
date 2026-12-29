@@ -937,16 +937,6 @@ export function renderHandlerPlaybook(
       [["", "Choose a Play"], ...basic.map(play => [play.id, play.label])]);
     roomField.parentElement.hidden = Boolean(scene) || !rooms.length;
     scoped.parentElement.hidden = true;
-    if (!scene) {
-      const updateScope = () => {
-        const room = rooms.find(item => item.id === roomField.value);
-        scoped.disabled = !room;
-        scoped.required = Boolean(room);
-        scoped.parentElement.hidden = !room;
-      };
-      roomField.addEventListener("change", updateScope);
-      updateScope();
-    }
     const pilots = element("fieldset");
     pilots.append(element("legend", scene ? "Who’s this for?" : "Affected pilots"));
     book.targets.forEach((pilot, position) => {
@@ -960,8 +950,23 @@ export function renderHandlerPlaybook(
     });
     const submit = request.lastElementChild;
     submit.disabled = true;
-    const update = () => { submit.disabled = scene?.blocked || !pilots.querySelector(":checked"); };
+    const update = () => {
+      const room = !scene && rooms.find(item => item.id === roomField.value);
+      scoped.disabled = !room;
+      scoped.required = Boolean(room);
+      scoped.parentElement.hidden = !room;
+      for (const check of pilots.querySelectorAll("input")) {
+        const pilot = book.targets[Number(check.value)].ref.entity;
+        check.disabled = Boolean(room && !room.pilot_ids.includes(pilot));
+        check.parentElement.hidden = check.disabled;
+        if (check.disabled) check.checked = false;
+      }
+      submit.disabled = Boolean(scene?.blocked || !pilots.querySelector(":checked") || (room && !scoped.value));
+    };
+    roomField.addEventListener("change", update);
+    scoped.addEventListener("change", update);
     pilots.addEventListener("change", update);
+    update();
     if (scene) {
       submit.textContent = scene.play === "escalate" ? "Prepare escalation"
         : scene.play === "brief" ? "Prepare Brief" : "Continue to " + label;

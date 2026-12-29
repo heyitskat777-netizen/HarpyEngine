@@ -240,6 +240,7 @@ def character_traits(registry, sheet, state):
         traits.append(trait)
     return traits
 
+
 # Show effects beside the printed Plays, but take the player to the actual
 # parent roll or assigned follow-up. An effect is never an independent roll.
 GIRL_EFFECTS = {
