@@ -14,6 +14,7 @@ dependencies = [
     "alembic==1.20.1",
     "pydantic==2.14.2",
     "pillow==13.0.0",
+    "tzdata>=2026.6",
 ]
 
 [dependency-groups]

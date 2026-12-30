@@ -50,6 +50,34 @@ function activityTime(value) {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+export function sceneStatus(room, pilots, entries, receipts, now = Date.now()) {
+  if (!room?.joined || room.archived_at != null || room.kind === "introduction") return;
+  const occupants = new Set((room.pilot_ids ?? []).map(String));
+  const visible = new Set(pilots.filter(pilot => occupants.has(String(pilot.id))).map(pilot => pilot.callsign));
+  if (room.handler_present || room.handler_joined) visible.add("Handler");
+  const waiting = new Set();
+  let pending = false;
+  for (const receipt of receipts) {
+    if (["complete", "aborted"].includes(receipt.state)) continue;
+    const labels = receipt.waiting_on ?? [];
+    pending ||= labels.length > 0 || (receipt.pending ?? []).length > 0;
+    for (const label of labels) {
+      if (visible.has(label)) waiting.add(label);
+    }
+  }
+  const names = [...waiting].sort((a,b) => a.localeCompare(b));
+  const response = names.length ? "Waiting on: " + names.join(", ") :
+    pending ? "A response is pending" : "No response pending";
+  const latest = Math.max(0,
+    ...entries.map(entry => activityTime(entry.created)),
+    ...receipts.map(receipt => activityTime(receipt.updated ?? receipt.created)));
+  if (!latest) return {text:response + " · No scene activity yet", pending};
+  const minutes = Math.max(0, Math.floor((now - latest) / 60000));
+  const age = minutes >= 1440 ? Math.floor(minutes / 1440) + "d" :
+    minutes >= 60 ? Math.floor(minutes / 60) + "h" : minutes + "m";
+  return {text:response + " · " + age + " since last activity", pending};
+}
+
 function receiptCursor(receipt) {
   return receipt.id + ":" + (receipt.state ?? "") +
     (Number.isSafeInteger(receipt.revision) ? ":" + receipt.revision : "");
@@ -87,15 +115,10 @@ export function handoverSceneRows(player, markers = new Map()) {
     const pending = receipts.flatMap(receipt => (receipt.pending ?? []).map(choice => ({
       receipt:receipt.id, id:choice.id, play:receipt.play, kind:choice.kind,
     })));
-    const waiting = [...new Set(receipts.flatMap(receipt => {
-      if (receipt.state === "complete" || receipt.state === "aborted") return [];
-      if (receipt.waiting_on?.length) return receipt.waiting_on;
-      return (receipt.pending ?? []).map(choice => choice.owner === "handler" ? "Handler" : player.callsign);
-    }).filter(Boolean))];
+    const status = sceneStatus(room, player.scene_pilots ?? [], entries, receipts);
     return {
       id:room.id, name:room.name, artwork:room.artwork, location:room.location_name || places.get(room.location) || "Unassigned",
-      latest:timeline[0], firstUnread:next?.source, unread:unread.length + (more?.more_unread ?? 0), pending, waiting,
-      delivery:player.scene_dm_status?.[room.id],
+      latest:timeline[0], firstUnread:next?.source, unread:unread.length + (more?.more_unread ?? 0), pending, status,
     };
   }).sort((a,b) => (b.latest?.time ?? 0) - (a.latest?.time ?? 0) || a.name.localeCompare(b.name));
 }
@@ -156,15 +179,10 @@ export function createShiftHandover(target, {openScene, artwork, saveRead}) {
     }
     copy.append(element("h4", room.name),meta);
     if (room.unread) copy.append(element("p", room.unread + " new", "record-caption"));
-    if (room.delivery) {
-      const notice = room.delivery.reminder ? "Your reminder" : "Your scene alert";
-      const delivery = dmStatus(room.delivery.reminder || room.delivery.alert);
-      copy.append(element("p", notice + " · " + delivery, "record-caption"));
-    }
-    const awaiting = room.waiting.length > 0;
+    const awaiting = room.status?.pending;
     const actionable = room.pending.length > 0;
     const status = actionable ? "Your response" : awaiting ? "Waiting" : undefined;
-    if (awaiting) copy.append(element("p", "Waiting on " + room.waiting.join(", "), "record-caption"));
+    if (room.status) copy.append(element("p", room.status.text, "record-caption"));
     details.append(portrait(recent?.author,recent?.portrait,recent?.bot),copy);
     const actions = element("div", undefined, "handover-actions");
     const label = room.firstUnread ? "Read from first unread" : room.latest ? "Resume scene" : "Open scene";
@@ -203,7 +221,7 @@ export function createShiftHandover(target, {openScene, artwork, saveRead}) {
     const label = player.stage === "active"
       ? [player.callsign, player.profile?.status, player.profile?.frame_name ?? player.profile?.frame].filter(Boolean).join(" · ")
       : player.callsign || (player.stage === "handler" ? "Handler" : "");
-    const signature = JSON.stringify([player.mailbox, label, rooms, assignments, player.scene_dm_status === null]);
+    const signature = JSON.stringify([player.mailbox, label, rooms, assignments, player.daily_digest_status]);
     if (signature === rendered) return;
     rendered = signature;
     const focused = document.activeElement;
@@ -214,7 +232,7 @@ export function createShiftHandover(target, {openScene, artwork, saveRead}) {
     pilot.hidden = !label;
     const count = rooms.reduce((sum,room) => sum + room.unread,0);
     unread.textContent = count + " unread " + (count === 1 ? "entry" : "entries") +
-      (player.scene_dm_status === null ? " · DM status unavailable" : "");
+      (player.daily_digest_status ? " · Daily DM " + dmStatus(player.daily_digest_status) : "");
     intro.hidden = !rooms.length && player.stage === "handler";
     sceneList.hidden = intro.hidden;
     sceneList.replaceChildren(...(rooms.length ? rooms.map(rowFor) : [

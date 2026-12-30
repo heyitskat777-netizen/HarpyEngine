@@ -1,14 +1,16 @@
-"""File one scene DM and one unanswered reminder through the Activity outbox."""
+"""Daily, recipient-scoped activity and decision reminders."""
 
 import json
 import sqlite3
 from contextlib import closing, nullcontext
+from datetime import datetime
 from functools import partial
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import sqlalchemy as sa
 from activity_records import RELAY
 from activity_scene_receipts import committed_rolls
-from campaign_inbox import SCENE_ACTIVITY, SCENE_REMINDER, delivery_state
+from campaign_inbox import DAILY_DIGEST, DELIVERY_WINDOW, delivery_state, pending_interactions
 from handler_control import HandlerControl
 from scene_plays import play_filing_operator
 
@@ -19,8 +21,29 @@ from girlframe.services.m2_state import load_state
 from girlframe.services.onboarding import WorkflowError
 from girlframe.services.read_only_bot import GuildViewer
 
-REMINDER_DELAY = 24 * 60 * 60
-DEFAULT = {"revision": 0, "enabled": True}
+DEFAULT_ZONE = "America/Chicago"
+DIGEST_WINDOW = 15 * 60
+DAILY_DECISIONS = frozenset(
+    (
+        "battlefield",
+        "bond",
+        "enrollment",
+        "handler_relationship",
+        "live_bond",
+        "mission",
+        "mission_review",
+        "off_duty",
+        "play",
+        "play_work",
+    )
+)
+
+
+def digest_slot(now, zone):
+    local = datetime.fromtimestamp(now, ZoneInfo(zone))
+    start = local.replace(hour=18, minute=0, second=0, microsecond=0).timestamp()
+    if start <= now < start + DIGEST_WINDOW:
+        return local.date().isoformat(), int(start)
 
 
 class SceneNotifications:
@@ -28,76 +51,105 @@ class SceneNotifications:
         self.notices, self.path = notices, notices.path
         self.relay_channel = relay_channel
         with closing(sqlite3.connect(self.path)) as db, db:
-            # Reuse the saved campaign preference. Retain legacy schedule data on disk.
-            db.execute("""CREATE TABLE IF NOT EXISTS scene_update_settings (
-                campaign TEXT PRIMARY KEY, revision INTEGER NOT NULL, enabled INTEGER NOT NULL,
-                minimum INTEGER NOT NULL, send_time TEXT NOT NULL, baseline INTEGER NOT NULL,
-                first_day TEXT NOT NULL, last_day TEXT NOT NULL
-            )""")
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS scene_update_settings (
+                    campaign TEXT PRIMARY KEY, revision INTEGER NOT NULL, enabled INTEGER NOT NULL,
+                    minimum INTEGER NOT NULL, send_time TEXT NOT NULL, baseline INTEGER NOT NULL,
+                    first_day TEXT NOT NULL, last_day TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS daily_digest_settings (
+                    campaign TEXT PRIMARY KEY, timezone TEXT NOT NULL, baseline REAL NOT NULL
+                );
+            """)
 
-    @staticmethod
-    def _settings(db, campaign):
+    def _settings(self, db, campaign):
         row = db.execute(
-            "SELECT revision, enabled FROM scene_update_settings WHERE campaign = ?", (campaign,)
+            """SELECT coalesce(s.revision, 0), coalesce(s.enabled, 1), d.timezone, d.baseline
+               FROM daily_digest_settings d LEFT JOIN scene_update_settings s USING (campaign)
+               WHERE d.campaign=?""",
+            (campaign,),
         ).fetchone()
-        return {"revision": row[0], "enabled": bool(row[1])} if row else DEFAULT.copy()
+        if row is None:
+            db.execute(
+                "INSERT OR IGNORE INTO daily_digest_settings VALUES (?, ?, ?)",
+                (campaign, DEFAULT_ZONE, self.notices.clock()),
+            )
+            return self._settings(db, campaign)
+        return dict(revision=row[0], enabled=bool(row[1]), timezone=row[2], baseline=row[3])
 
-    def view(self, campaign):
-        with closing(sqlite3.connect(self.path)) as db:
+    def policy(self, campaign):
+        with closing(sqlite3.connect(self.path)) as db, db:
             return self._settings(db, campaign)
 
+    @staticmethod
+    def public(policy):
+        return {key: policy[key] for key in ("revision", "enabled", "timezone")}
+
+    def view(self, campaign):
+        return self.public(self.policy(campaign))
+
     def save(self, campaign, data):
+        if data.keys() not in ({"revision", "enabled"}, {"revision", "enabled", "timezone"}):
+            raise ValueError("Use the current scene notification setting.")
         revision, enabled = data["revision"], data["enabled"]
         if type(revision) is not int or revision < 0 or type(enabled) is not bool:
             raise ValueError("Use the current scene notification setting.")
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             current = self._settings(db, campaign)
-            if current["revision"] in (revision, revision + 1) and current["enabled"] == enabled:
-                return current
+            zone = data.get("timezone", current["timezone"])
+            if not isinstance(zone, str) or len(zone) > 80:
+                raise ValueError("Use an IANA time zone such as America/Chicago.")
+            try:
+                ZoneInfo(zone)
+            except (ValueError, ZoneInfoNotFoundError) as error:
+                raise ValueError("Use an IANA time zone such as America/Chicago.") from error
+            if (current["enabled"], current["timezone"]) == (enabled, zone) and (
+                current["revision"] in (revision, revision + 1)
+            ):
+                return self.public(current)
             if current["revision"] != revision:
                 raise WorkflowError("Scene notification settings changed. Reopen the current form.")
             db.execute(
-                """INSERT INTO scene_update_settings VALUES (?, ?, ?, 1, '00:00', 0, '', '')
+                """INSERT INTO scene_update_settings VALUES (?, ?, ?, 1, '18:00', 0, '', '')
                    ON CONFLICT (campaign) DO UPDATE SET revision=excluded.revision,
                    enabled=excluded.enabled""",
                 (campaign, revision + 1, enabled),
             )
-            return {"revision": revision + 1, "enabled": enabled}
+            baseline = (
+                self.notices.clock() if current["enabled"] != enabled else current["baseline"]
+            )
+            db.execute(
+                "UPDATE daily_digest_settings SET timezone=?, baseline=? WHERE campaign=?",
+                (zone, baseline, campaign),
+            )
+            return dict(revision=revision + 1, enabled=enabled, timezone=zone)
 
     def attach(self, setup):
+        with closing(sqlite3.connect(setup.records.path)) as db, db:
+            self._prepare_records(db)
         self.observe_rolls(setup)
         setup.records.on_scene_dialogue = partial(self.capture, setup)
 
     @staticmethod
-    def dormant_rolls_pending(campaign, records_path, native_path):
-        if not records_path.is_file() or not native_path.is_file():
-            return False
-        with closing(sqlite3.connect(records_path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-            if not db.execute(
-                "SELECT 1 FROM sqlite_master WHERE name = 'scene_roll_cursor'"
-            ).fetchone():
-                return False
-            cursor = db.execute("SELECT through FROM scene_roll_cursor").fetchone()
-        if cursor is None:
-            return False
-        with closing(sqlite3.connect(native_path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-            return (
-                db.execute(
-                    "SELECT 1 FROM events WHERE campaign_id = ? AND seq > ? LIMIT 1",
-                    (campaign, cursor[0]),
-                ).fetchone()
-                is not None
-            )
+    def _prepare_records(db):
+        db.execute("""CREATE TABLE IF NOT EXISTS daily_scene_activity (
+            room TEXT NOT NULL, recipient TEXT NOT NULL, entry INTEGER NOT NULL,
+            source TEXT NOT NULL, observed REAL NOT NULL,
+            PRIMARY KEY (room, recipient, entry, source)
+        )""")
+        db.execute("""CREATE INDEX IF NOT EXISTS daily_scene_activity_recipient
+                      ON daily_scene_activity (recipient, observed)""")
 
     def observe_rolls(self, setup):
-        policy = self.view(setup.store.campaign_id)
+        policy = self.policy(setup.store.campaign_id)
         with (
             setup.store.engine.connect() as c,
             closing(sqlite3.connect(setup.records.path)) as db,
             db,
         ):
             db.execute("BEGIN IMMEDIATE")
+            self._prepare_records(db)
             self._observe_rolls(setup, c, db, policy)
 
     def _observe_rolls(self, setup, c, db, policy):
@@ -131,16 +183,16 @@ class SceneNotifications:
                 allowed = self._roll_audience(setup, c, db, room, roll)
                 actor = int(roll["actor_id"])
                 operator = play_filing_operator(roll["filed_key"])
-                response = (
-                    actor
-                    if operator is None
-                    and actor in allowed
-                    and roll["rolled_by"] == roll["actor_id"]
-                    else None
-                )
-                self._file_activity(
-                    db, room, roll["seq"], "roll", allowed - {actor, operator}, revision, response
-                )
+                author = operator if operator is not None else int(roll["rolled_by"])
+                if self._human_author(setup, c, author):
+                    self._file_activity(
+                        db,
+                        room,
+                        roll["seq"],
+                        "roll",
+                        allowed - {actor, author},
+                        observed=datetime.fromisoformat(roll["created"]).timestamp(),
+                    )
         db.execute("UPDATE scene_roll_cursor SET through = ? WHERE singleton = 1", (through,))
 
     def _roll_audience(self, setup, c, db, room, roll, *, recipient=None):
@@ -239,155 +291,142 @@ class SceneNotifications:
                 pilots.add(controller)
         return active_members.intersection(pilots)
 
-    def capture(self, setup, db, room, entry, actor, *, response, connection):
-        """Save the original recipients in the same transaction as the transmission."""
-        policy = self.view(setup.store.campaign_id)
-        recipients = set()
-        if policy["enabled"]:
-            with (
-                nullcontext(connection)
-                if connection is not None
-                else setup.store.engine.connect() as c
-            ):
-                # Consume rolls preceding this transmission before it cancels its author's notice.
-                self._observe_rolls(setup, c, db, policy)
-                try:
-                    recipients = self._audience(setup, c, db, room) - {actor}
-                except WorkflowError:
-                    pass
-        self._file_activity(
-            db, room, entry, "dialogue", recipients, policy["revision"], actor if response else None
-        )
-
     @staticmethod
-    def _file_activity(db, room, entry, source, recipients, revision, response):
-        if response is not None:
-            db.execute(
-                "DELETE FROM scene_awaiting_reply WHERE room = ? AND recipient = ?",
-                (room, str(response)),
-            )
-        db.executemany(
-            """INSERT INTO scene_awaiting_reply (room, recipient, entry, revision, source)
-               VALUES (?, ?, ?, ?, ?)
-               ON CONFLICT (room, recipient) DO UPDATE SET entry=excluded.entry,
-                 revision=excluded.revision, source=excluded.source
-               WHERE scene_awaiting_reply.revision != excluded.revision""",
-            ((room, str(uid), entry, revision, source) for uid in recipients),
-        )
-
-    @staticmethod
-    def record(room, entry, source="dialogue"):
-        return f"{room}:{entry}" if source == "dialogue" else f"{room}:roll:{entry}"
-
-    def recipient_status(self, setup, viewer, joined):
-        """Read this member's current alerts without filing, claiming or resetting one."""
-        if not joined:
-            return {}
-        campaign, who = str(setup.store.campaign_id), str(viewer.user_id)
-        with closing(sqlite3.connect(self.path)) as notices:
-            policy = self._settings(notices, campaign)
-            if not policy["enabled"]:
-                return {}
-            with closing(sqlite3.connect(setup.records.path)) as records:
-                pending = records.execute(
-                    """SELECT room, entry, source FROM scene_awaiting_reply
-                       WHERE recipient=? AND revision=? AND room IN (SELECT value FROM json_each(?))
-                       AND NOT EXISTS (SELECT 1 FROM scene_archives a
-                                       WHERE a.room=scene_awaiting_reply.room)""",
-                    (who, policy["revision"], json.dumps(joined)),
-                ).fetchall()
-            keys = {self.record(room, entry, source): room for room, entry, source in pending}
-            if not keys:
-                return {}
-            statuses = {}
-            now = self.notices.clock()
-            for key, kind, first, due, finished, outcome in notices.execute(
-                """SELECT record, kind, first_attempt, next_attempt, finished, outcome
-                   FROM notices WHERE campaign=? AND recipient=? AND kind IN (?, ?)
-                   AND record IN (SELECT value FROM json_each(?))""",
-                (campaign, who, SCENE_ACTIVITY, SCENE_REMINDER, json.dumps(list(keys))),
-            ):
-                label = "alert" if kind == SCENE_ACTIVITY else "reminder"
-                statuses.setdefault(keys[key], {})[label] = delivery_state(
-                    now, first, due, finished, outcome
-                )
-            return statuses
-
-    def scan(self, campaign, path):
-        policy = self.view(campaign)
-        if not policy["enabled"] or not path.is_file():
-            return
-        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as records:
-            columns = {row[1] for row in records.execute("PRAGMA table_info(scene_awaiting_reply)")}
-            if not columns:
-                return  # The campaign has not opened on this build yet.
-            source = "source" if "source" in columns else "'dialogue'"
-            awaiting = records.execute(
-                f"SELECT room, recipient, entry, {source} FROM scene_awaiting_reply "
-                "WHERE revision = ?",
-                (policy["revision"],),
-            ).fetchall()
-        if not awaiting:
-            return
-        with closing(sqlite3.connect(self.path)) as db, db:
-            now = self.notices.clock()
-            for room, recipient, entry, source in awaiting:
-                record = self.record(room, entry, source)
-                initial = db.execute(
-                    """SELECT outcome, next_attempt FROM notices
-                       WHERE (campaign, kind, record, recipient) = (?, ?, ?, ?)""",
-                    (campaign, SCENE_ACTIVITY, record, recipient),
-                ).fetchone()
-                if initial is None:
-                    self.notices.file_in_transaction(
-                        db, campaign, SCENE_ACTIVITY, record, (recipient,)
-                    )
-                elif (
-                    initial[0] == "sent"
-                    and initial[1] <= now - REMINDER_DELAY
-                    and not db.execute(
-                        """SELECT 1 FROM notices
-                           WHERE (campaign, kind, record, recipient) = (?, ?, ?, ?)""",
-                        (campaign, SCENE_REMINDER, record, recipient),
-                    ).fetchone()
-                ):
-                    self.notices.file_in_transaction(
-                        db, campaign, SCENE_REMINDER, record, (recipient,)
-                    )
-
-    def pending(self, setup, item):
-        campaign, _, record, recipient = item
-        room, _, source = record.partition(":")
-        entry = source.removeprefix("roll:")
-        is_roll = entry != source
-        if not entry.isascii() or not entry.isdecimal() or len(entry) > 19:
+    def _human_author(setup, c, actor):
+        store = setup.store
+        if actor == store.policy.application_id or is_ai_pilot_id(actor):
             return False
-        entry = int(entry)
-        self.observe_rolls(setup)
-        with setup.store.engine.connect() as c, closing(sqlite3.connect(setup.records.path)) as db:
-            uid = int(recipient)
-            if is_roll:
-                roll = next(iter(committed_rolls(c, campaign, entry - 1, entry)), None)
-                if roll is None or not self._roll_audience(setup, c, db, room, roll, recipient=uid):
-                    return False
-            else:
-                try:
-                    if uid not in self._audience(setup, c, db, room):
-                        return False
-                except WorkflowError:
-                    return False
-            policy = self.view(campaign)
-            if not policy["enabled"]:
-                return False
-            # Check for a reply after the native context reads, as close to send as possible.
-            return (
-                db.execute(
-                    """SELECT 1 FROM scene_awaiting_reply s
-                       WHERE (s.room, s.recipient, s.entry, s.revision, s.source) = (?, ?, ?, ?, ?)
-                       AND (s.source = 'roll' OR EXISTS (
-                         SELECT 1 FROM dialogue d WHERE d.rowid = s.entry AND d.room = s.room
-                       ))""",
-                    (room, recipient, entry, policy["revision"], "roll" if is_roll else "dialogue"),
-                ).fetchone()
-                is not None
+        state = load_state(c, store.campaign_id)
+        handler = state.handler
+        if handler == store.policy.application_id:
+            handler = HandlerControl(store).current(c)[1]
+        if str(actor) not in state.sheets and actor != handler:
+            return False
+        return bool(
+            c.scalar(
+                sa.select(tables.members.c.active).where(
+                    tables.members.c.campaign_id == store.campaign_id,
+                    tables.members.c.user_id == str(actor),
+                )
             )
+        )
+
+    def capture(self, setup, db, room, entry, actor, *, response, connection):
+        """Record only pointers and the original eligible human audience."""
+        policy = self.policy(setup.store.campaign_id)
+        if not policy["enabled"]:
+            return
+        with (
+            nullcontext(connection) if connection is not None else setup.store.engine.connect() as c
+        ):
+            if not self._human_author(setup, c, actor):
+                return
+            try:
+                recipients = self._audience(setup, c, db, room) - {actor}
+            except WorkflowError:
+                return
+            self._file_activity(db, room, entry, "dialogue", recipients)
+
+    def _file_activity(self, db, room, entry, source, recipients, *, observed=None):
+        stamp = self.notices.clock() if observed is None else observed
+        db.executemany(
+            "INSERT OR IGNORE INTO daily_scene_activity VALUES (?, ?, ?, ?, ?)",
+            ((room, str(uid), entry, source, stamp) for uid in recipients),
+        )
+
+    def recipient_status(self, campaign, viewer):
+        if not self.view(campaign)["enabled"]:
+            return None
+        with closing(sqlite3.connect(self.path)) as db:
+            row = db.execute(
+                """SELECT first_attempt, next_attempt, finished, outcome, created FROM notices
+                   WHERE campaign=? AND recipient=? AND kind=? ORDER BY created DESC LIMIT 1""",
+                (campaign, str(viewer.user_id), DAILY_DIGEST),
+            ).fetchone()
+        if row is None:
+            return None
+        first, due, finished, outcome, created = row
+        now = self.notices.clock()
+        if not finished and first is None and created < now - DELIVERY_WINDOW:
+            return "unconfirmed"
+        return delivery_state(now, first, due, finished, outcome)
+
+    def scan(self, setup, missions, arena, policy, slot):
+        campaign = str(setup.store.campaign_id)
+        with setup.store.engine.connect() as c:
+            users = c.scalars(
+                sa.select(tables.members.c.user_id).where(
+                    tables.members.c.campaign_id == campaign,
+                    tables.members.c.active.is_(True),
+                )
+            ).all()
+        for user in users:
+            if self.eligible(setup, missions, arena, str(user), policy, slot):
+                self.notices.file(campaign, DAILY_DIGEST, self.record(slot), (user,))
+
+    @staticmethod
+    def record(slot):
+        day, start = slot
+        return f"{day}:{start}"
+
+    def pending(self, setup, missions, arena, item):
+        _, _, record, recipient = item
+        policy = self.policy(setup.store.campaign_id)
+        slot = digest_slot(self.notices.clock(), policy["timezone"])
+        return (
+            policy["enabled"]
+            and slot is not None
+            and self.record(slot) == record
+            and self.eligible(setup, missions, arena, recipient, policy, slot)
+        )
+
+    def eligible(self, setup, missions, arena, recipient, policy, slot):
+        uid = int(recipient)
+        if is_ai_pilot_id(uid) or uid == setup.store.policy.application_id:
+            return False
+        campaign = str(setup.store.campaign_id)
+        record = self.record(slot)
+        checkpoint = self.notices.digest_checkpoint(recipient, record)
+        if checkpoint is None:
+            return False
+        _, cutoff = slot
+        zone = ZoneInfo(policy["timezone"])
+        local = datetime.fromtimestamp(cutoff, zone)
+        day_start = local.replace(hour=0).timestamp()
+        immediate = self.notices.recent_actions(campaign, recipient, day_start)
+        play_actions = {key.rpartition(":")[0] for kind, key in immediate if kind == "play"}
+        since = max(policy["baseline"], checkpoint)
+        viewer = GuildViewer(uid, setup.store.policy.guild_id, True, False)
+        with setup.store.engine.connect() as c, closing(sqlite3.connect(setup.records.path)) as db:
+            try:
+                setup.game.authorize(c, viewer, game=False)
+                setup.game.unpaused(c)
+            except WorkflowError:
+                return False
+            entries = db.execute(
+                """SELECT room,entry,source FROM daily_scene_activity
+                   WHERE recipient=? AND observed>=? AND observed<? ORDER BY observed DESC""",
+                (recipient, since, cutoff),
+            )
+            for room, entry, source in entries:
+                if source == "roll":
+                    roll = next(iter(committed_rolls(c, campaign, entry - 1, entry)), None)
+                    if (
+                        roll
+                        and roll["id"] not in play_actions
+                        and self._roll_audience(setup, c, db, room, roll, recipient=uid)
+                    ):
+                        return True
+                elif db.execute(
+                    "SELECT 1 FROM dialogue WHERE rowid=? AND room=?", (entry, room)
+                ).fetchone():
+                    try:
+                        if uid in self._audience(setup, c, db, room):
+                            return True
+                    except WorkflowError:
+                        continue
+        # The first local day is a baseline for already existing assignments.
+        if datetime.fromtimestamp(policy["baseline"], zone).date() == local.date():
+            return False
+        items = pending_interactions(setup, missions, arena, viewer)
+        return any(kind in DAILY_DECISIONS for kind, _ in items - immediate)

@@ -167,19 +167,15 @@ def test_unread_pages_do_not_advance_over_older_dialogue(tmp_path):
     assert records.scene_read_positions(NS(user_id=2)) == {}
 
 
-def test_personal_scene_alert_is_not_a_read_receipt(tmp_path):
+def test_personal_digest_status_is_not_a_read_receipt(tmp_path):
     notices = InboxNotices(tmp_path / "notices.db", clock=lambda: 1200)
     updates = SceneNotifications(notices, relay_channel=1)
-    records = ActivityRecords(tmp_path / "records.db", 1)
-    setup = NS(store=NS(campaign_id="camp"), records=records)
-    with closing(sqlite3.connect(records.path)) as db, db:
-        updates._file_activity(db, "one", 4, "dialogue", [1], 0, None)
-    notices.file("camp", "scene_activity", "one:4", ["1"])
-    assert updates.recipient_status(setup, NS(user_id=2), ["one"]) == {}
-    assert updates.recipient_status(setup, NS(user_id=1), ["two"]) == {}
-    assert updates.recipient_status(setup, NS(user_id=1), ["one"]) == {"one": {"alert": "queued"}}
-    notices.finish(("camp", "scene_activity", "one:4", "1"), "sent")
-    assert updates.recipient_status(setup, NS(user_id=1), ["one"]) == {"one": {"alert": "sent"}}
+    key = "2026-11-20:1200"
+    notices.file("camp", "daily_digest", key, ["1"])
+    assert updates.recipient_status("camp", NS(user_id=2)) is None
+    assert updates.recipient_status("camp", NS(user_id=1)) == "queued"
+    notices.finish(("camp", "daily_digest", key, "1"), "sent")
+    assert updates.recipient_status("camp", NS(user_id=1)) == "sent"
     assert delivery_state(1200, 900, 930, 0, None) == "unconfirmed"
     assert delivery_state(1200, 900, 930, 1, "skipped") == "skipped"
     assert delivery_state(1200, 900, 930, 1, "unavailable") == "unavailable"

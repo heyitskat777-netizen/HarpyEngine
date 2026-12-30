@@ -22,7 +22,7 @@ await entry.link(load);
 await entry.evaluate();
 const {missionBlocker, myScenePlay} = load("/mission-desk.js").namespace;
 const {workflow} = load("/campaign-setup-progress.js").namespace;
-const {createShiftHandover} = load("/shift-handover.js").namespace;
+const {createShiftHandover, sceneStatus} = load("/shift-handover.js").namespace;
 const {dmStatus} = load("/mail-spool.js").namespace;
 const {automaticReplyNotice, postLengthError} = load("/foundation-ui.js").namespace;
 const mission = {phase:"offered", offered:2, answered:1, accepted:1, actions:["cancel"],
@@ -64,6 +64,16 @@ assert.match(dmStatus("unconfirmed"), /unconfirmed/);
 assert.match(dmStatus("unavailable"), /unavailable/);
 assert.match(dmStatus("skipped"), /Skipped/);
 assert.match(dmStatus("queued"), /Queued/);
+const scene = {id:"r",joined:true,pilot_ids:["1","2"]};
+const visiblePilots = [{id:"1",callsign:"KITE"},{id:"2",callsign:"RIME"},{id:"3",callsign:"PRIVATE"}];
+const pending = {state:"rolled",waiting_on:["PRIVATE","RIME","KITE"]};
+const authorizedEntry = [{created:3600}];
+const after18h = 19 * 3600 * 1000;
+assert.equal(sceneStatus(scene, visiblePilots, authorizedEntry, [pending], after18h).text,
+  "Waiting on: KITE, RIME · 18h since last activity");
+assert.equal(sceneStatus(scene, visiblePilots, authorizedEntry, [{...pending,state:"complete"}], after18h).text,
+  "No response pending · 18h since last activity");
+assert.equal(sceneStatus({...scene,joined:false}, visiblePilots, authorizedEntry, [pending], after18h), undefined);
 let fail = true;
 const saved = [];
 const handover = createShiftHandover(node(), {saveRead:async (id,through) => {

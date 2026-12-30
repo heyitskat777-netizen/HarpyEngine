@@ -1,5 +1,5 @@
 import {closePopup, popupAction, recordStatus} from "/popup-ui.js";
-import {createShiftHandover} from "/shift-handover.js";
+import {createShiftHandover, sceneStatus} from "/shift-handover.js";
 import {discardTextDraft, draftScope} from "/text-drafts.js";
 
 // Native limits count trimmed Unicode code points. A textarea maxlength counts
@@ -1736,7 +1736,10 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       opening.replaceChildren();
       opening.parentElement.scrollTop = 0;
       renderSceneComposer(room);
-      panel.replaceChildren(element("h3", "Scene transcript"), history);
+      const status = element("p", undefined, "record-caption");
+      status.dataset.sceneStatus = "";
+      status.hidden = true;
+      panel.replaceChildren(element("h3", "Scene transcript"), status, history);
     }
     for (const control of composer.querySelectorAll("[data-scene-impersonation]")) {
       control.hidden = !player.can_impersonate || !room.joined || archived ||
@@ -1749,6 +1752,11 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const request = transcriptFetch;
     refresh.catch(() => {
       if (request !== transcriptFetch || transcriptRoom !== roomId) return;
+      const status = panel.querySelector("[data-scene-status]");
+      if (status) {
+        status.hidden = true;
+        status.textContent = "";
+      }
       transcriptSnapshot = undefined;
       handlerSources = [];
       latestHandlerSource = undefined;
@@ -2006,6 +2014,12 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const entries = [...earlier_unread, ...recent];
     if (request !== transcriptFetch || transcriptRoom !== roomId || view.folder !== "scenes") return;
     const history = document.getElementById("dialogue-entries");
+    const status = document.querySelector("#room-dialogue [data-scene-status]");
+    if (status) {
+      const summary = sceneStatus(selectedRoom(), player.scene_pilots ?? [], [...brief, ...entries], receipts);
+      status.hidden = !summary;
+      status.textContent = summary?.text ?? "";
+    }
     const mode = document.getElementById("director-fictional-channel");
     if (mode) {
       mode.hidden = !director;

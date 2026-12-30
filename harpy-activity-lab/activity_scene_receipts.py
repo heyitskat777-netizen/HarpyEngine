@@ -41,6 +41,7 @@ def committed_rolls(c, campaign, after, through):
     return c.execute(
         sa.select(
             events.c.seq,
+            events.c.created_utc.label("created"),
             events.c.actor_id.label("rolled_by"),
             actions.c.id,
             actions.c.actor_id,
