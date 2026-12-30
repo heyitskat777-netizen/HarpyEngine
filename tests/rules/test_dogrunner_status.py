@@ -568,3 +568,28 @@ def test_dogrunner_all_dogs_uses_actual_status_and_the_ordinary_award_slot(
         ordinary.claim_all_dogs(
             ADMIN, "repeat-dog-award", next_session, state(game).revision, "Already marked."
         )
+
+
+def test_dogrunner_delegate_requires_original_separate_controller(ledger):
+    from test_handler_creation import agree, ready
+
+    creation, game = ready(ledger)
+    approval = ledger.policy.m3_approval
+    ledger.policy = ledger.policy.model_copy(
+        update=dict(
+            m3_approval=approval.model_copy(update=dict(subsystems=approval.subsystems | {"plays"}))
+        )
+    )
+    save(creation, complete(creation, "Dogrunner"))
+    agree(creation)
+    preview = creation.view(ADMIN)
+    creation.activate(ADMIN, "start-book", preview["revision"], state(game).revision, True)
+    service = HandlerPlayService(ledger)
+    before = state(game)
+    actual = current_ref(before, OTHER.user_id)
+    target = current_ref(before, PLAYER.user_id)
+    draft = service.start(ADMIN, "one-delegate", before.revision, (target,), dress_scene=900)
+    choices = service.get(ADMIN, draft["id"])["executors"]
+    assert [candidate["token"] for candidate in choices] == [actual.token]
+    game.leave_scene(OTHER, "delegate-leaves", 900)
+    assert not service.get(ADMIN, draft["id"])["executors"]

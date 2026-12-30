@@ -1,5 +1,7 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
@@ -317,3 +319,81 @@ def test_0012_preserves_populated_0011_and_does_not_activate_m3(ledger, monkeypa
         with historical.connect() as c:
             assert c.scalar(sa.text("PRAGMA integrity_check")) == "ok"
             assert c.execute(sa.text("PRAGMA foreign_key_check")).all() == []
+
+
+@pytest.mark.parametrize("other_reply", ["accept", "decline"])
+def test_concurrent_pilots_reply_to_the_same_offer_once(ledger, other_reply):
+    svc, _ = service(ledger)
+    offer = svc.offer(ADMIN, "offer", "Bring the launch home", (2, 3))
+    identity, revision = offer["id"], offer["revision"]
+    ready = Barrier(2, timeout=10)
+
+    def reply(user, key, choice):
+        ready.wait()
+        return svc.respond(user, key, identity, revision, choice)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        one = pool.submit(reply, PLAYER, "one", "accept")
+        two = pool.submit(reply, OTHER, "two", other_reply)
+        receipts = one.result(), two.result()
+    assert sorted(row["revision"] for row in receipts) == [revision + 1, revision + 2]
+    reopened = MissionService(ledger, svc.access.registry)
+    assert reopened.respond(PLAYER, "one", identity, revision, "accept") == receipts[0]
+    assert reopened.respond(OTHER, "two", identity, revision, other_reply) == receipts[1]
+    with pytest.raises(WorkflowError):
+        reopened.respond(PLAYER, "again", identity, revision, "decline")
+    with pytest.raises(WorkflowError, match="STALE_MISSION"):
+        reopened.start(ADMIN, "stale-dispatch", identity, revision + 1)
+    mission = reopened.get(ADMIN, identity)["mission"]
+    assert mission["responses"] == {"2": "accept", "3": other_reply}
+    assert mission["revision"] == revision + 2
+    reopened.start(ADMIN, "dispatch", identity, mission["revision"])
+    assert reopened.get(ADMIN, identity)["mission"]["participants"] == (
+        [2, 3] if other_reply == "accept" else [2]
+    )
+
+
+def test_old_offer_cannot_cross_an_edit_even_if_it_includes_a_peer_reply(ledger):
+    from girlframe.engine import m3_missions as rules
+
+    svc, game = service(ledger)
+    offer = svc.offer(ADMIN, "offer", "Bring the launch home", (2, 3))
+    identity = offer["id"]
+    with ledger.transaction() as c:
+        original = svc._mission(c, identity)
+        changed = rules.changed(original, objective="Leave the pier", responses={"2": "accept"})
+        event = game.event(
+            c, 2, "changed", "m3.mission_response", mission_id=identity, revision=changed.revision
+        )
+        svc._save(c, changed, event)
+    with pytest.raises(WorkflowError, match="STALE_MISSION"):
+        svc.respond(OTHER, "old", identity, offer["revision"], "accept")
+    with pytest.raises(WorkflowError, match="STALE_MISSION"):
+        svc.respond(OTHER, "future", identity, 99, "accept")
+    assert svc.get(ADMIN, identity)["mission"]["responses"] == {"2": "accept"}
+
+
+def test_two_clients_of_one_pilot_cannot_replace_an_answer(ledger):
+    svc, _ = service(ledger)
+    offer = svc.offer(ADMIN, "offer", "Bring the launch home", (2, 3))
+    identity = offer["id"]
+    revision = offer["revision"]
+    svc.respond(OTHER, "peer", identity, revision, "accept")
+    ready = Barrier(2, timeout=10)
+
+    def send(answer):
+        ready.wait()
+        try:
+            receipt = svc.respond(PLAYER, answer, identity, revision, answer)
+        except WorkflowError as exc:
+            assert "STALE_MISSION" in str(exc)
+            return None
+        assert receipt["revision"] == revision + 2
+        return answer
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        answers = list(pool.map(send, ["accept", "decline"]))
+    assert answers.count(None) == 1
+    mission = svc.get(ADMIN, identity)["mission"]
+    assert mission["responses"] == {"3": "accept", "2": next(x for x in answers if x)}
+    assert mission["revision"] == revision + 2

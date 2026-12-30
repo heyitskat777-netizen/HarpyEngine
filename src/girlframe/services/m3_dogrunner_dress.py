@@ -11,6 +11,7 @@ from girlframe.database import tables as t
 from girlframe.engine import m3_dogrunner_dress as rules
 from girlframe.engine import m3_handler_plays as handler_rules
 from girlframe.engine.m2 import GameState
+from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.engine.m3_handler_play_state import DRESS_CONTACTS, DRESS_RULE, Effect, HandlerPlay
 from girlframe.services.handler_setup import HandlerService
 from girlframe.services.m2_game import GameService
@@ -34,6 +35,18 @@ def _delegate_owner(
     game: GameService, c: Connection, state: GameState, grant: HandlerPlay, effect: Effect
 ) -> int | None:
     assert effect.target is not None
+    return delegate_owner(game, c, state, grant, effect.target, effect.dress_delegate)
+
+
+def delegate_owner(
+    game: GameService,
+    c: Connection,
+    state: GameState,
+    grant: HandlerPlay,
+    target: ActorRef,
+    delegate: ActorRef | None,
+) -> int | None:
+    """Check original cast, controller and visibility for both the picker and submission."""
     scenes = t.m2["m2_scenes"]
     channel = c.scalar(
         sa.select(scenes.c.channel_id).where(
@@ -45,17 +58,17 @@ def _delegate_owner(
     if channel is None:
         raise WorkflowError("Recover this Dress Them Down's original scene")
     cast = _cast(game, c, state, int(channel))
-    subject = next((role for role in cast.roles if role.actor == effect.target), None)
+    subject = next((role for role in cast.roles if role.actor == target), None)
     setup = HandlerService(game.store)
     if (
         subject is None
-        or subject.controller != int(effect.target.entity)
+        or subject.controller != int(target.entity)
         or not setup._member(c, subject.controller)
     ):
         raise WorkflowError("Recover the original Girl and her controller in this scene")
-    if effect.dress_delegate is None:
+    if delegate is None:
         return None
-    part = next((role for role in cast.roles if role.actor == effect.dress_delegate), None)
+    part = next((role for role in cast.roles if role.actor == delegate), None)
     if (
         part is None
         or part.controller in (grant.chooser_controller, subject.controller)
