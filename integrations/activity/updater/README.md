@@ -90,7 +90,7 @@ supervises the committed version. During a reservation suppress ordinary restart
 ## Publisher workflow outside the checkout
 
 The existing Activity release job builds MAIN. The read-only activity-beta.yml job
-does the same for protected beta, with its own branch check. No build job gets
+does the same for protected beta/releases, with its own branch check. No build job gets
 signing authority. Run the following once per successful release event or on a
 15-minute schedule on the owner's independent publisher. Use the reviewed files
 from this PR, never the branch being built.

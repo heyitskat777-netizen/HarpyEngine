@@ -2,7 +2,7 @@ name: Verified private BETA Activity release
 
 on:
   push:
-    branches: [beta]
+    branches: [beta/releases]
   workflow_dispatch:
     inputs:
       major_release:
@@ -22,8 +22,8 @@ jobs:
   release-target:
     runs-on: ubuntu-latest
     steps:
-      - name: Require beta release target
-        run: test "$GITHUB_REF" = refs/heads/beta
+      - name: Require beta/releases release target
+        run: test "$GITHUB_REF" = refs/heads/beta/releases
       - name: Minor release selected
         if: github.event_name == 'push'
         run: echo "Focused verification for a beta push"

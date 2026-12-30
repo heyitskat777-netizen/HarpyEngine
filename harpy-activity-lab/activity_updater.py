@@ -151,7 +151,7 @@ def release_evidence(repository: str, *, api=gh) -> tuple[str, dict, dict]:
 def channel_evidence(repository, channel, *, api=gh):
     branch, filename = {
         "MAIN": ("main", "activity-release.yml"),
-        "BETA": ("beta", "activity-beta.yml"),
+        "BETA": ("beta/releases", "activity-beta.yml"),
     }[channel]
     if not REPO.fullmatch(repository):
         raise ValueError("Use the explicitly trusted GitHub owner/repository.")
