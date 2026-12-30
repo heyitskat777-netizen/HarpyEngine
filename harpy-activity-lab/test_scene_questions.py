@@ -42,6 +42,9 @@ def test_only_the_addressed_person_can_answer():
     assert resolve_address("@Lark what next?", [("Lark", "b")]) == "b"
     assert resolve_address("Lark what next?", [("Lark", "b")]) == "b"
     assert resolve_address("I hear a bird.", [("Lark", "b")]) is None
+    people = [("Lark", "b"), ("Handler", "handler")]
+    assert resolve_address("Are you sure, Lark?", people) == "b"
+    assert resolve_address("Handler, are you sure, Lark?", people) == ""
 
 
 def test_crossed_reply_and_restart_keep_the_original_author_and_cast(tmp_path, monkeypatch):

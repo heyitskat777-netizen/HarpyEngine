@@ -1359,6 +1359,23 @@ class ScenePlays:
         if kind == "escape_play":
             return card
         decision = self.game.decision(principal, choice["id"])
+        if kind == "handler_keep" and role == "handler" and decision.get("result"):
+            # Only the applied result. Alternative proposals and contributors stay private.
+            result = decision["result"]
+            card["decision_roll"] = {
+                "total": result["total"],
+                "positive": result.get("positive", []),
+                "negative": result.get("negative", []),
+            }
+        if kind in {"tag_window", "handler_keep", "handler_sensors"}:
+            card["roller"] = decision.get("labels", {}).get(str(decision["actor"]))
+        if kind == "tag_window":
+            # The chooser may have a printed exception. Keep the full native form available.
+            card["own_roll"] = decision["actor"] == principal.user_id
+            if role == "handler" and not self.handler_proxy:
+                receipt = self.game.inspect(principal, choice["action_id"]).get("receipt")
+                if receipt:
+                    card["roll"] = {key: receipt[key] for key in ("faces", "pre_total")}
         if kind in TAG_DECISIONS:
             return card | tag_choice_card(decision)
         if kind == RISK_CHOICE:

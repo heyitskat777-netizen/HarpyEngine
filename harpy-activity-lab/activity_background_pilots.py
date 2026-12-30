@@ -85,7 +85,7 @@ class BackgroundPilots(PilotComms):
         guard = (self.observer._guard(c, row, state), stop)
         return _digest((*guard, self.capture_epoch) if self.capture_epoch else guard)
 
-    def capture(self, viewer, room, text, entry):
+    def capture(self, viewer, room, text, entry, *, followup=None):
         text = text.strip()
         if viewer.ai_pilot or len(text) > 1000:
             return
@@ -106,6 +106,8 @@ class BackgroundPilots(PilotComms):
                 views = self.knowledge._actor_views(c, row)
                 cast = {item.ref.token: item.controller for item in views}
                 if cast.get(actor.token) != viewer.user_id:
+                    return
+                if followup and (followup.scene != row["id"] or followup.token not in cast):
                     return
                 source = Observation(
                     sequence=state.sequence + 1,
@@ -132,12 +134,16 @@ class BackgroundPilots(PilotComms):
                 ):
                     # A character outside this scene cannot yield a turn to a substitute.
                     recipient = ""
+                if followup and recipient is None:
+                    recipient = followup.token
                 c.execute(
                     T.insert().values(
                         campaign_id=store.campaign_id,
                         scene_id=row["id"],
                         id=source.source_id,
-                        body_json=json.dumps({"guard": guard, "recipient": recipient}),
+                        body_json=json.dumps(
+                            {"guard": guard, "recipient": recipient, "inferred": bool(followup)}
+                        ),
                     )
                 )
                 if recipient == "" and "?" in text:
@@ -153,7 +159,7 @@ class BackgroundPilots(PilotComms):
                         label,
                         row["id"],
                         identity,
-                        direct=recipient is not None,
+                        direct=recipient is not None and followup is None,
                     )
         except (WorkflowError, ValidationError):
             # The ordinary human post already committed. It remains valid with no AI wakeup.
@@ -260,7 +266,7 @@ class BackgroundPilots(PilotComms):
     def transcript(self, viewer, room, transcript):
         result = super().transcript(viewer, room, transcript)
         if result is transcript or "pilot_settings" not in result:
-            return transcript
+            return result
         return transcript | {
             "pilot_background_settings": result["pilot_settings"],
             "entries": result["entries"],

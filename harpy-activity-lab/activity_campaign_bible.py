@@ -170,6 +170,7 @@ class ActivityCampaignBible:
             hit.update(status="blocked", reason=str(error))
             return
         saved = self._attempt(c, record, close)
+        reviewed = bible.reviewed_objective(c, self.campaign, record)
         if saved.get("basis") == basis:
             hit["status"] = saved["status"]
             if saved["status"] == "running" and saved["lease_until"] <= self.store.clock():
@@ -178,8 +179,12 @@ class ActivityCampaignBible:
                 hit["draft"] = saved["proposal"]
                 hit["receipt"] = saved["receipt"]
                 hit["sources"] = sources
-                if bible.reviewed_objective(c, self.campaign, record):
+                if reviewed:
                     hit["status"] = "ready"
+        elif reviewed:
+            # An approved objective survives routine sheet development. Never
+            # present an old draft beside changed sources or offer a no-op retry.
+            hit["status"] = "ready"
         else:
             hit["status"] = "queued"
         hit["can_retry"] = hit["status"] in ("queued", "unavailable", "retry")

@@ -334,6 +334,9 @@ class DirectorPlanningService:
     def _source_key(source: PlanningSource) -> tuple[str, str, str]:
         return source.kind, source.scene, source.source
 
+    def _plan_id(self, scene: str, packet: DirectorPlanningPacket) -> str:
+        return "director-plan:" + _digest((scene, self._source_key(packet.source), packet.revision))
+
     def _read(self, c: Connection, scene: str, identity: str) -> dict[str, Any] | None:
         table = t.director_context["shadow"]
         raw = c.scalar(
@@ -388,15 +391,20 @@ class DirectorPlanningService:
                 if status != "stale"
             }
             sources = []
+            held = []
             if self.provider is not None:
                 for source in self._candidates(c, scene):
                     if self._source_key(source) in seen:
                         continue
                     try:
-                        self._snapshot(c, scene, source)
+                        packet = self._snapshot(c, scene, source)
                     except WorkflowError:
                         continue
-                    sources.append(source.model_dump(mode="json"))
+                    identity = self._plan_id(scene, packet)
+                    if self._read(c, scene, identity + ":attempt"):
+                        held.append({"id": identity, "status": "held", "label": source.label})
+                    else:
+                        sources.append(source.model_dump(mode="json"))
                     if len(sources) == 4:
                         break
             return {
@@ -409,7 +417,8 @@ class DirectorPlanningService:
                         **({"label": item["source"]["label"]} if status != "stale" else {}),
                     }
                     for item, status in records[-8:]
-                ],
+                ]
+                + held[:4],
             }
 
     def generate(
@@ -422,8 +431,7 @@ class DirectorPlanningService:
         source: str,
     ) -> dict[str, Any]:
         payload = {"scene": scene, "kind": kind, "source_scene": source_scene, "source": source}
-        with self.store.engine.connect() as c:
-            c.exec_driver_sql("BEGIN")
+        with self.store.transaction() as c:
             self._scope(c, viewer, scene)
             old = c.execute(
                 sa.select(t.commands.c.request_hash, t.commands.c.outcome_json).where(
@@ -455,11 +463,15 @@ class DirectorPlanningService:
                 ):
                     return {"id": item["id"], "effects_applied": False}
             packet = self._snapshot(c, scene, actual)
-            identity = "director-plan:" + _digest(
-                (scene, self._source_key(actual), packet.revision)
-            )
-        if self.provider is None:
-            raise WorkflowError("PLANNING_PROVIDER_REQUIRED: use a trusted synthetic provider.")
+            identity = self._plan_id(scene, packet)
+            if self.provider is None:
+                raise WorkflowError("PLANNING_PROVIDER_REQUIRED: use a trusted synthetic provider.")
+            # A command receipt is only written on success. Reserve the exact source
+            # and evidence first so another key cannot repeat an uncertain call.
+            attempt = identity + ":attempt"
+            if self._read(c, scene, attempt):
+                raise WorkflowError("PLANNING_HELD: review the prior attempt before proceeding.")
+            self.reactions._save(c, scene, attempt, "director_planning_attempt", plan=identity)
         try:
             decision = DirectorPlanningDecision.model_validate_json(
                 self.provider.propose(packet).model_dump_json()

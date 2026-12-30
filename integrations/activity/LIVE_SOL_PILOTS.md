@@ -19,7 +19,9 @@ unless the sender explicitly selects AI Pilot comms.
 3. Set `HARPY_ACTIVITY_LIVE_SOL_PROJECT` to the approved project ID and
    `HARPY_ACTIVITY_LIVE_SOL_CAMPAIGN` to the existing campaign registry ID.
    Set `HARPY_ACTIVITY_LIVE_SOL_PILOTS` to the native AI Pilot ID for the first
-   check and `HARPY_ACTIVITY_LIVE_SOL_DAILY_ATTEMPTS` to the approved daily cap.
+   check. Verify the approved project's spending and rate controls before enabling
+   this launcher. It rejects the obsolete `HARPY_ACTIVITY_LIVE_SOL_DAILY_ATTEMPTS`
+   setting. The separate Activity AI trial has its own durable attempt budget.
    The regular verified Discord Activity launcher takes `--pilot-worker`.
 
 ## Verify and roll out

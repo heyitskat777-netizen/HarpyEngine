@@ -693,7 +693,8 @@ class PlayContinuations:
             if choice["kind"] in TAG_DECISIONS and original["data"]["play"] in SOURCE_PLAYS:
                 kind = choice["kind"]
                 try:
-                    projected = tag_choice_card(self.game.decision(viewer, choice["id"]))
+                    decision = self.game.decision(viewer, choice["id"])
+                    projected = tag_choice_card(decision)
                 except (ValueError, WorkflowError):
                     continue
                 label = (
@@ -701,15 +702,23 @@ class PlayContinuations:
                     if kind == "tag_window" and not projected["schema"]
                     else "File Tag decision"
                 )
-                cards.append(
-                    self.card(
-                        choice,
-                        "specialist_choice",
-                        label,
-                        [operation(kind, label, projected["schema"])],
-                        projected.get("prompt"),
-                    )
+                card = self.card(
+                    choice,
+                    "specialist_choice",
+                    label,
+                    [operation(kind, label, projected["schema"])],
+                    projected.get("prompt"),
                 )
+                if kind == "tag_window":
+                    # The original, participant-scoped decision already supplied
+                    # the permitted Tags. Include no other witness's proposals.
+                    actor = decision.get("actor")
+                    card["tag_window"] = {
+                        "play": original["data"]["play"],
+                        "own_roll": actor == viewer.user_id,
+                        "roller": decision.get("labels", {}).get(str(actor)),
+                    }
+                cards.append(card)
             if choice["kind"] in SPECIALIST_CHOICES:
                 kind = choice["kind"]
                 data = self.game.decision(viewer, choice["id"])["detail"]

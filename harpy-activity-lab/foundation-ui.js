@@ -1,4 +1,5 @@
 import {closePopup, popupAction, recordStatus} from "/popup-ui.js";
+import {handlerRows, openPlayMenu, performanceRows, pilotRows, syncPlayMenu} from "/scene-menu.js";
 import {createShiftHandover, sceneStatus} from "/shift-handover.js";
 import {discardTextDraft, draftScope} from "/text-drafts.js";
 
@@ -1536,7 +1537,17 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       updateControls();
     });
     toggle.setAttribute("aria-controls", fields.id);
-    actions.append(submit, toggle);
+    actions.append(toggle);
+    const filing = element("div", undefined, "actions");
+    const audience = element("p", undefined, "record-caption");
+    filing.append(audience, submit);
+    fields.append(filing);
+    const updateAudience = () => {
+      const visibility = mode.hidden ? "Scene participants" : mode.selectedOptions[0].textContent;
+      audience.textContent = identity + " / " + room.name + " / " + visibility;
+    };
+    mode.addEventListener("change", updateAudience);
+    updateAudience();
     form.append(bar, status, fields);
     composer.append(form);
 
@@ -2024,6 +2035,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     if (mode) {
       mode.hidden = !director;
       mode.dataset.revision = director?.revision ?? "";
+      mode.dispatchEvent(new Event("change"));
       const composer = mode.closest("form");
       composer.hidden = director?.open === false;
       reply.hidden = composer.hidden;
@@ -2105,6 +2117,18 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     }
     history.replaceChildren(...rows.map(item => item.row));
     showUnread(roomId, receipts);
+    document.getElementById("mark-transcript-read")?.remove();
+    if (!transcriptArchived && selectedRoom()?.joined && (entries.length || receipts.length)) {
+      const mark = button("Mark this transcript as read", async () => {
+        if (document.hidden || transcriptRoom !== roomId || view.folder !== "scenes") return;
+        mark.disabled = true;
+        const saved = await handover.markTranscriptRead(roomId, entries, receipts);
+        mark.textContent = saved ? "Marked read" : "Could not save read position. Try again.";
+        mark.disabled = saved;
+      });
+      mark.id = "mark-transcript-read";
+      history.after(mark);
+    }
     const position = restoreScroll?.view === view ? restoreScroll : undefined;
     history.scrollTop = position?.transcriptTop ?? (followLatest ? 0 : scrollTop);
     if (position) restoreViewport("scenes");
@@ -2301,6 +2325,287 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     });
   }
 
+  function sceneNotice(message) {
+    const status = document.getElementById("scene-direct-feedback");
+    status.textContent = message;
+    status.hidden = !message;
+  }
+
+  // Use the same forms, validation and idempotency keys as the full Play list.
+  // Only the audience-filtered projection decides which actions belong here.
+  function sceneShortcut(label, room, open) {
+    const control = dialogButton(label, async () => {
+      if (!viewingScene(room.id) || !control.isConnected) return;
+      sceneNotice("");
+      try {
+        await open();
+      } catch (error) {
+        if (viewingScene(room.id)) sceneNotice(error.message);
+      }
+    });
+    return control;
+  }
+
+  // Being on the board doesn't mean it's your turn. Only the current signed
+  // Battlefield view can offer an action or an assigned response.
+  async function battlefieldShortcut(room, row) {
+    let drill;
+    try {
+      drill = await battlefield.view();
+    } catch {
+      // The Battlefield tab still provides manual refresh and error details.
+      return;
+    }
+    if (!drill || !viewingScene(room.id) || !row.isConnected || !drill.encounter?.joined) return;
+    const assigned = drill.choices.find(choice => !["order_response", "order_disobey"].includes(choice.kind));
+    if (assigned) {
+      const label = assigned.kind === "engage_maneuvers" ? "Choose maneuvers"
+        : assigned.kind === "tag_window" ? "Answer Tag" : "Review your choice";
+      const respond = sceneShortcut(label + " · Battlefield", room, () => {
+        navigate({folder:"battlefield"});
+        return battlefield.openAssigned();
+      });
+      respond.classList.add("primary");
+      row.append(respond);
+    } else if (drill.actions.some(action => ["receive_orders","disobey_orders"].includes(action.id))) {
+      const action = drill.actions.find(item => ["receive_orders","disobey_orders"].includes(item.id));
+      row.append(sceneShortcut((action.id === "receive_orders" ? "Answer order" : "Disobey Orders") + " · Battlefield",room,
+        () => roleActions.nativePlay({destination:"battlefield",control:action.id})));
+    } else if (drill.actions.some(action => action.id === "engage")) {
+      const engage = sceneShortcut("Engage · Battlefield", room,
+        () => roleActions.nativePlay({destination:"battlefield",control:"engage"}));
+      engage.dataset.sceneStart = "engage";
+      row.append(engage);
+    }
+  }
+
+  async function openSceneRoute(room, route) {
+    if (!viewingScene(room.id)) return;
+    try {
+      if (route.destination === "choice") {
+        await reviewSceneChoice(room.id,route.control);
+        if (route.disobey) {
+          const fields = document.getElementById("scene-action-fields");
+          const source = [...fields.querySelectorAll("[data-scene-choice]")].find(el => el.dataset.sceneChoice === route.control);
+          const answer = source?.querySelector("select[name=options]");
+          if (answer?.querySelector('option[value="disobey"]')) {
+            answer.value = "disobey";
+            answer.dispatchEvent(new Event("change",{bubbles:true}));
+            source.querySelector('[aria-pressed="true"]')?.focus();
+          }
+        }
+      } else if (route.destination === "support") roleActions.handlerScenePlay(room.id,route.id);
+      else if (route.destination === "scene") await openRoomPlays(room.id,route.control,true);
+      else await roleActions.nativePlay(route);
+    } catch (error) {
+      if (viewingScene(room.id)) sceneNotice(error.message);
+    }
+  }
+
+  function sceneResponses(room, active) {
+    return (active?.specialist_work ?? player.specialist_work ?? [])
+      .filter(card => card.room === room.id && card.assigned && !card.waiting && card.operations?.length);
+  }
+
+  function renderShortcuts(room, active, handler, tacticalEntry) {
+    const row = document.getElementById("scene-shortcuts");
+    row.replaceChildren();
+    const menuScope = room && JSON.stringify([room.id,player.workspace,player.mailbox,player.perspective,player.stage]);
+    if (!room || (!active && !handler && !tacticalEntry)) {
+      syncPlayMenu(null);
+      return;
+    }
+    const note = text => row.append(element("p", text, "scene-hint"));
+    const paused = active?.safety?.paused || handler?.paused;
+    if (paused) {
+      syncPlayMenu(null);
+      note("Safety pause. Resume together when everyone is ready.");
+      return;
+    }
+    // Joining a battle can release the ordinary scene cast. Retain only the
+    // current seat's signed tactical routes until that cast returns.
+    const battleSeat = tacticalEntry && player.stage === "active";
+    if (!battleSeat) {
+      syncPlayMenu((active || handler) && menuScope, () => handler
+        ? handlerRows(player,room.id,handler) : pilotRows(active));
+    }
+    if (active || handler || battleSeat) {
+      const all = sceneShortcut("All Plays",room,async () => {
+        let drill;
+        if (battleSeat) {
+          try { drill = await battlefield.view(); }
+          catch { sceneNotice("Couldn’t check your turn. Refresh the Battlefield to try again."); }
+        }
+        if (!viewingScene(room.id) || !all.isConnected || document.getElementById("all-scene-plays")) return;
+        const mine = player.cadre?.find(pilot => pilot.own);
+        const rows = handler ? handlerRows(player,room.id,handler) : pilotRows(
+          active || {id:room.id,plays:mine?.plays ?? [],tacticalOnly:true},drill);
+        const subheading = !handler ? [mine?.girl,mine?.frame].filter(Boolean).join(" · ")
+          : [player.callsign,player.handler_playbook.archetype].filter(Boolean).join(" · ");
+        openPlayMenu(room,rows,route => openSceneRoute(room,route),subheading,menuScope);
+      });
+      all.classList.add("primary");
+      all.dataset.sceneMenu = "";
+      row.append(all);
+      for (const item of performanceRows(active || handler || {})) {
+        const respond = sceneShortcut(item.label,room,() => openSceneRoute(room,item.route));
+        respond.classList.add("primary");
+        row.append(respond);
+      }
+      for (const card of sceneResponses(room, active)) {
+        const respond = sceneShortcut(card.instruction,room,() => openSceneRoute(room,{
+          destination:handler ? "handler_scene_specialist" : "scene_specialist",
+          room:room.id,control:card.id,id:card.operations[0].id,
+        }));
+        respond.classList.add("primary");
+        row.append(respond);
+      }
+    }
+    if (active) {
+      const starts = new Map([["keep_your_head",active.keep], ...Object.entries(active.options ?? {})]);
+      for (const [id, state] of starts) {
+        const held = roleActions.heldPlay(room.id, id);
+        if (!state?.can_start) {
+          if (held) note(playName(id) + " is on hold. " + (active.locked
+            ? "Review it after this Play." : state?.reason || "Check the scene before trying again."));
+          continue;
+        }
+        if (!active.plays.some(play => play.id === id)) continue;
+        if (!held && !["keep_your_head", "check_sensors", "reject_tag"].includes(id)) continue;
+        const start = sceneShortcut((held ? "Resume " : "") + playName(id), room,
+          () => openRoomPlays(room.id, id, true));
+        start.dataset.sceneStart = id;
+        if (held || id === "reject_tag") start.classList.add("primary");
+        row.append(start);
+      }
+    }
+    if (tacticalEntry) {
+      const slot = element("div", undefined, "battlefield-shortcut");
+      row.append(slot);
+      battlefieldShortcut(room, slot).finally(() => { if (!slot.childElementCount) slot.remove(); });
+    }
+    if (!handler) return;
+
+    const book = player.handler_playbook;
+    const pending = book.tasks.filter(task => handler.tasks.includes(task.id) && task.state === "pending");
+    for (const task of pending) {
+      const names = task.targets.map(target => target.label).join(", ");
+      const label = roleActions.handlerTaskName(task.id) || "Play";
+      row.append(sceneShortcut("Resume " + label + (names ? " · " + names : ""), room,
+        () => roleActions.handlerScenePlay(room.id, "", task.id)));
+    }
+    if (handler.busy) {
+      note("Finish the current Play before starting another.");
+      return;
+    }
+    if (!handler.targets.length) {
+      note("A Pilot needs to enter this scene before you can send them a Play.");
+      return;
+    }
+    for (const [id, label] of [["brief","Brief"],["escalate","Escalate"]]) {
+      if (!book.plays.some(play => play.id === id && play.playable)) continue;
+      const start = sceneShortcut(label, room, () => roleActions.handlerScenePlay(room.id, id));
+      start.dataset.sceneStart = id;
+      row.append(start);
+    }
+    const orders = player.specialist_work?.find(card => card.room === room.id && card.action === "scene_orders"
+      && card.operations?.some(op => op.id === "direct"));
+    if (orders) {
+      const direct = sceneShortcut("Give an order", room, () => roleActions.nativePlay({
+        destination:"handler_scene_specialist", room:room.id, control:orders.id, id:"direct",
+      }));
+      direct.dataset.sceneStart = "direct";
+      row.append(direct);
+    }
+  }
+
+  async function openAssigned(room, choice, tag, number) {
+    if (choice.frameCard) {
+      roleActions.openBeneathWork(choice.frameCard);
+    } else if (player.stage === "handler") {
+      if (!focusDecision(document.getElementById("handler-choices"), choice.id)) {
+        sceneNotice("That decision has changed. Refresh the scene.");
+        return;
+      }
+    } else await reviewSceneChoice(room.id, choice.id);
+    if (!tag || !viewingScene(room.id)) return;
+    const record = choice.frameCard
+      ? document.getElementById("scene-beneath-work").querySelector('[data-punishment-case="' + CSS.escape(choice.id) + '"]')
+      : document.getElementById("scene-action-fields").querySelector('[data-scene-choice="' + CSS.escape(choice.id) + '"]');
+    if (!record) return;
+    // Preselect a proposal. A player still explains it and submits it themselves.
+    for (const [name,value] of [["options","tag"],["denied",tag],["number",number]]) {
+      const select = record.querySelector('select[name="' + name + '"]');
+      if (!select || ![...select.options].some(option => option.value === value)) return;
+      select.value = value;
+      select.dispatchEvent(new Event("change", {bubbles:true}));
+    }
+    record.querySelector("form")?.dispatchEvent(new Event("review-tag"));
+    record.querySelector('[name="text"]')?.focus();
+  }
+
+  function renderAssigned(controls, room, choices, waiting, paused) {
+    if (waiting) {
+      const summary = element("div", undefined, "scene-assignment-copy");
+      summary.append(element("strong", playName(waiting.play)),
+        element("span", "Waiting for " + waiting.waiting_on.join(", "), "record-caption"));
+      controls.append(summary);
+    }
+    for (const choice of choices) {
+      const line = element("div", undefined, "scene-reply");
+      const isTag = choice.kind === "tag_window";
+      const label = playName(choice.play);
+      const summary = element("div", undefined, "scene-assignment-copy");
+      const roll = choice.roll ?? player.scene_mail?.find(item => item.room === room.id
+        && item.pending?.some(pending => pending.id === choice.id))?.roll;
+      const who = choice.own_roll ? "You rolled " : choice.roller ? choice.roller + " rolled " : "Roll · ";
+      const title = isTag ? (roll ? who + roll.pre_total + " before Tags" : choice.own_roll
+        ? "Tags for your roll" : choice.roller ? "Tags for " + choice.roller : "Tag window")
+        : choice.kind === "order_response" && choice.prompt ? choice.prompt
+        : decisionName(choice.kind) + (choice.roller ? " · " + choice.roller : "");
+      summary.append(element("strong", label), element("span", title, "record-caption"));
+      line.append(summary);
+      if (isTag && !paused) {
+        const pass = button("Pass", async () => {
+          if (!viewingScene(room.id) || !pass.isConnected) return;
+          pass.disabled = true;
+          try {
+            const frame = choice.frameCard;
+            await roleActions.savePlay(choice.step, frame ? {
+              root:frame.root, id:frame.id, revision:frame.revision, action:frame.action,
+              answer:{operation:"tag_window",values:{}},
+            } : {
+              room:room.id, id:choice.id, revision:choice.revision, role:choice.role,
+              answer:{options:["pass"]},
+            });
+          } finally {
+            pass.disabled = false;
+          }
+        });
+        pass.setAttribute("aria-label", "Pass on Tags for " + label);
+        line.append(pass);
+        const options = key => choice.schema?.find(field => field.key === key)?.options ?? [];
+        const tags = options("denied");
+        if (!choice.own_roll && tags.length <= 2 && options("options").some(([id]) => id === "tag")) {
+          for (const [tag,name] of tags) {
+            for (const [number,text] of [["1","+1"],["-1","−1"]]) {
+              if (options("number").some(([id]) => id === number)) {
+                line.append(sceneShortcut(name + " " + text, room, () => openAssigned(room, choice, tag, number)));
+              }
+            }
+          }
+        }
+      }
+      const response = {order_response:"Answer order", handler_sensors:"Answer questions",
+        actor_sensors:"Choose questions", tag_resolution:"Decide on this Tag"}[choice.kind];
+      const review = sceneShortcut(isTag ? "Tag options" : response || "Review " + label,
+        room, () => openAssigned(room, choice));
+      if (!isTag) review.classList.add("primary");
+      if (!choice.frameCard || choice.schema.length) line.append(review);
+      controls.append(line);
+    }
+  }
+
   function renderRoom(room) {
     roomPane.hidden = !room;
     setup.hidden = player?.stage === "handler" || player?.stage === "active" && (room?.id !== "relay" || room.joined);
@@ -2321,6 +2626,12 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const hasComposer = room?.joined && room.kind !== "introduction" &&
       room.archived_at == null && player.stage === "active" && view.folder === "scenes";
     const activeScene = hasComposer && player.active_scene?.id === room.id ? player.active_scene : null;
+    const handlerHere = room?.joined && room.kind !== "introduction" && room.archived_at == null
+      && player.stage === "handler" && view.folder === "scenes";
+    const handler = handlerHere && player.handler_playbook && player.handler_scene_actions?.[room.id];
+    const tacticalEntry = ((hasComposer && room.battlefield_joined) || handler?.battlefield_joined)
+      && battlefield.enabled() && !activeScene?.locked;
+    renderShortcuts(room, activeScene, handler, tacticalEntry);
     sceneCommands.hidden = !hasComposer;
     roomPane.classList.toggle("daily-scene", hasComposer);
     updateDrawer();
@@ -2373,45 +2684,59 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     if (room.archived_at != null) roomActions.append(sceneEndTime(room.archived_at));
     const choices = [
       ["keep_your_head", activeScene?.keep], ...Object.entries(activeScene?.options ?? {}),
-    ].flatMap(([play,record]) => (record?.choices ?? []).map(choice => ({...choice,play})));
-    // Specialist cards include optional operations such as Orders and scene cast.
-    // Only a projected choice or an owned follow-up calls for a response.
-    const work = room.joined && room.archived_at == null
-      ? (player.scene_beneath_work ?? []).filter(card => card.room === room.id && card.action && !card.waiting)
-      : [];
-    const assigned = choices.length || work.length;
+    ].flatMap(([play,record]) => (record?.choices ?? []).map(choice => ({
+      ...choice, play, step:play === "keep_your_head" ? "keep-choice" : "scene-choice",
+    })));
+    if (handlerHere) {
+      for (const card of player.handler_choices ?? []) {
+        if (card.room === room.id && card.choice.role === "handler") {
+          choices.push({...card.choice, play:card.play, step:card.step});
+        }
+      }
+    }
+    const followups = [];
+    if (hasComposer || handlerHere) {
+      for (const card of player.scene_beneath_work ?? []) {
+        if (card.room !== room.id || !card.action || card.read_only) continue;
+        const tagControl = card.tag_window && card.operations?.find(item => item.id === "tag_window");
+        if (tagControl && card.action === "specialist_choice") {
+          if (!choices.some(item => item.id === card.id)) {
+            choices.push({...card.tag_window,id:card.id,kind:"tag_window",step:"scene-beneath-work",
+              schema:tagControl.fields ?? [],frameCard:card});
+          }
+        } else followups.push(card);
+      }
+    }
+    const hasWork = followups.length > 0 || ((activeScene || handler) &&
+      (sceneResponses(room,activeScene).length > 0 || performanceRows(activeScene || handler).length > 0));
+    const assigned = room.archived_at == null && room.joined && (choices.length || hasWork);
     const waiting = !assigned && room.joined && room.archived_at == null
       ? player.scene_mail?.find(receipt => receipt.room === room.id && receipt.waiting_on?.length &&
         !["complete","aborted"].includes(receipt.state))
       : undefined;
     const assignedControls = document.getElementById("scene-assigned-controls");
     assignedControls.replaceChildren();
-    if (assigned || waiting) {
-      const summary = element("div", undefined, "scene-assignment-copy");
-      const label = waiting ? "Waiting on " + waiting.waiting_on.join(", ") : "Your response is needed";
-      const play = waiting?.play ?? choices[0]?.play ?? work[0]?.play;
-      summary.append(element("span", label, "eyebrow"),
-        element("strong", play ? playName(play) : work[0]?.instruction));
-      assignedControls.append(summary);
-      for (const [index,choice] of choices.entries()) {
-        const control = dialogButton("Review " + (index === 0 ? playName(choice.play) : decisionName(choice.kind)),
-          () => reviewSceneChoice(room.id, choice.id));
-        if (index === 0) control.classList.add("primary");
-        assignedControls.append(control);
+    const paused = activeScene?.safety?.paused || handler?.paused;
+    renderAssigned(assignedControls, room, choices, waiting, paused);
+    for (const card of followups) {
+      const line = element("div", undefined, "scene-reply");
+      line.append(element("strong", card.instruction || "Your follow-up"));
+      if (!paused) {
+        const review = sceneShortcut(roleActions.workLabel(card.action), room, () => roleActions.openBeneathWork(card));
+        review.classList.add("primary");
+        line.append(review);
       }
-      for (const card of work) {
-        assignedControls.append(dialogButton("Review " + card.instruction, () => roleActions.openBeneathWork(card)));
-      }
+      assignedControls.append(line);
     }
     if (activeScene?.cancellation) {
       const cancel = cancellationControl(activeScene.cancellation,room);
       if (cancel) assignedControls.append(cancel);
     }
     const owners = new Set(choices.map(choice => choice.role === "handler" ? "Handler" : player.callsign));
-    if (work.length) owners.add(player.callsign);
+    if (followups.length) owners.add(player.callsign);
     renderRecordMetadata(document.getElementById("room-record"), {
       room:true,
-      state:room.archived_at != null ? "Archived · Read-only" : activeScene?.safety?.paused ? "Safety pause"
+      state:room.archived_at != null ? "Archived · Read-only" : activeScene?.safety?.paused || handler?.paused ? "Safety pause"
         : assigned ? "Your response" : activeScene?.locked ? "Play in progress" : activeScene ? "Scene active"
         : room.joined ? "Joined" : room.kind === "lobby" ? "Invitation required" : "Join required",
       owner:assigned ? [...owners].filter(Boolean).join(" · ") : undefined,
@@ -3075,6 +3400,13 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     workspaceRoom() { return view.folder === "scenes" ? selectedRoom()?.id : null; },
     restoreViewport,
     playSelection() { return playSelection; },
+    watchedRoom() {
+      const room = selectedRoom();
+      if (view.folder !== "scenes" || !room?.joined || room.archived_at != null
+          || room.kind === "introduction" || room.battlefield_joined) return;
+      if (player.stage === "handler") return player.handler_scene_actions?.[room.id] ? room.id : null;
+      if (player.stage === "active" && player.active_scene?.id === room.id && !player.active_scene.locked) return room.id;
+    },
     renderCancellations(target,records) {
       target.replaceChildren(...records.filter(source => source.can_cancel).map(source =>
         cancellationControl(source,{id:source.room,name:source.room_name},

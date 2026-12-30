@@ -337,8 +337,15 @@ def test_relay_batch_rehearsal(relay):
         raise TimeoutError(SECRET)
 
     relay.output = timeout
+    observer = relay.session.observer
+    prior = observer.status(ADMIN, relay.scene).reviewed_sequence
     relay.line("timeout", PLAYER, "Still on the outside shelf.")
     assert relay.run_batch() == {"status": "failed", "reason": "model_timeout"}
+    assert observer.status(ADMIN, relay.scene).reviewed_sequence == prior
+    assert records(relay.app, relay.scene)[0]["model_outcome"] == {
+        "status": "failed",
+        "reason": "model_timeout",
+    }
     assert relay.run_batch() is None
 
     def race(packet):

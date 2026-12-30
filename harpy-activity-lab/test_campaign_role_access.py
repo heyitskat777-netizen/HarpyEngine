@@ -290,6 +290,11 @@ if introduction_ai or bond_ai or scene_ai:
             assert body['model'] == 'synthetic-director'
             with (runtime / 'bible-model-calls.jsonl').open('a', encoding='utf-8') as calls:
                 print(json.dumps(packet), file=calls)
+            if (runtime / 'hold-bible').exists():
+                from time import monotonic, sleep
+                end = monotonic() + 8
+                while (runtime / 'hold-bible').exists() and monotonic() < end:
+                    sleep(0.05)
             if (runtime / 'bible-model-failure').exists():
                 draft = {'invalid': True}
             else:

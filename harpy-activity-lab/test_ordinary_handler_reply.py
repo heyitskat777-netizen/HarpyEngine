@@ -263,3 +263,53 @@ def test_handler_opt_in_cannot_be_reused_for_another_enrollment(tmp_path):
             HTTPStatus.CONFLICT,
         )
     assert log_calls(runtime) == []
+
+
+def test_unavailable_handler_holds_only_the_claimed_turn():
+    from contextlib import nullcontext
+    from threading import RLock
+    from types import SimpleNamespace
+
+    from ordinary_handler_reply import start_handler_activity_worker
+
+    from girlframe.ai.model_transport import ModelTimeout
+
+    pending = iter([("a", "first"), ("b", "second")])
+    applied, called, done = [], [], Event()
+
+    def choose(packet):
+        called.append(packet)
+        if packet == "first":
+            raise ModelTimeout("Lost transport")
+        return "WAIT"
+
+    def apply(identity, packet, choice):
+        applied.append((identity, packet, choice))
+        done.set()
+
+    active = SimpleNamespace(
+        retired=False,
+        resetting=False,
+        work_lock=RLock(),
+        deferred_plays={},
+        ordinary_handler=SimpleNamespace(
+            enrollment=SimpleNamespace(ready=lambda: True, choose=choose),
+            claim=lambda: next(pending, None),
+            apply=apply,
+        ),
+        shared_handler=SimpleNamespace(claim=lambda: None),
+        scene_replies=None,
+        handler_discovery=None,
+        handler_observation=None,
+        handler_flirt_brief=None,
+    )
+    stop, worker = start_handler_activity_worker(
+        lambda: active, lambda: nullcontext(True), interval=0.01
+    )
+    try:
+        assert done.wait(3)
+        assert called == ["first", "second"]
+        assert applied == [("b", "second", "WAIT")]
+    finally:
+        stop.set()
+        worker.join(3)

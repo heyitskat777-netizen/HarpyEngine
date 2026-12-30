@@ -1,3 +1,3 @@
 """HarpyEngine Discord setup and draft sheets. Engine writes and rules remain deferred."""
 
-__version__ = "0.1.36"
+__version__ = "0.1.38b1"
