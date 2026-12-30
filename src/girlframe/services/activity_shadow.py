@@ -1522,7 +1522,7 @@ class ActivityShadowReview:
                 .where(
                     table.c.campaign_id == self.store.campaign_id,
                     table.c.scene_id == scene,
-                    runs.c.status.in_(("reviewed", "stale")),
+                    runs.c.status.in_(("reviewed", "stale", "failed")),
                     runs.c.run_id == run_id if run_id is not None else sa.true(),
                 )
                 .order_by(sa.func.json_extract(table.c.body_json, "$.frontier").desc())
