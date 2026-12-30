@@ -1,5 +1,10 @@
 # HarpyEngine — GIRL FRAME private Discord pilot
 
+For current work, start with [AGENTS.md](AGENTS.md) and the
+[development workflow](docs/DEVELOPMENT_WORKFLOW.md). Dated milestone and
+deployment notes below are historical. Use the private release record for the
+serving build and current operational authority.
+
 The November 16 Activity source bundle is reconciled against the newer P2 engine.
 Use the [Activity integration return](integrations/activity/INTEGRATION_HANDOFF.md)
 for native mission controls, owned character reset, specialist scope, required
@@ -241,8 +246,8 @@ The bot is currently **intentionally off** at the owner's request. See the
 features, unfinished systems and the next delivery units. No new completion
 percentage or credit estimate is asserted.
 Development follows the [usage-conscious workflow](docs/DEVELOPMENT_WORKFLOW.md):
-two implementation agents by default, fixed deliverables, compact handoffs,
-focused functional checks and final integrated verification.
+one writer per release, fixed deliverables, a single current handoff per target,
+focused checks and deliberate final verification.
 Asset Installment and Creature Comforts now have closed automated workflow
 checklists, including original owned receipts. Creature Comforts scenes support
 actual city locations as well as bases. See [unit evidence](docs/acceptance/m3_units.json);

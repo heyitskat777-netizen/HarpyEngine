@@ -1,173 +1,94 @@
-> Owner clarification2026-11-14: final offline P1 regression includes both existing
-> `test_session_mix_distinct_roster.py` and `test_session_mix_interference.py`.
-> Their prior pause is lifted only for that run; hourly/new simulation automation,
-> bot startup/deployment and model calls remain separately unauthorized.
+# Development and release workflow
 
-# Current P2 preparation
+[Active instructions](../AGENTS.md) govern routine development. The
+[previous workflow](https://github.com/heyitskat777-netizen/HarpyEngine/blob/c7cb854aa9779f4c09e19b32a8b90d9f7f00b865/docs/DEVELOPMENT_WORKFLOW.md) and
+[earlier instructions](https://github.com/heyitskat777-netizen/HarpyEngine/blob/c7cb854aa9779f4c09e19b32a8b90d9f7f00b865/AGENTS.md) preserve
+historical scope and decisions. Check current authorization for operational work.
 
-The owner separately authorized synthetic P2 development before P1 human
-acceptance. The approved Activity-first Director design is in
-[AI_DIRECTOR_ARCHITECTURE.md](AI_DIRECTOR_ARCHITECTURE.md), with one next bounded
-[observation work order](work_orders/P2_DIRECTOR_OBSERVATION.md). Earlier AI holds
-below are historical for that authorized synthetic scope. Real transcript capture,
-model calls, live mode and deployment remain separate. This design checkpoint
-needs documentation/link/repository validation; it adds no runtime or migrations.
-Keep the lean staffing, focused evidence and final-candidate gates below.
+## One assignment and one release writer
 
-# Active P1 workflow — November8 owner update
+Start from a named flow, user-visible result, base revision, affected files, risks,
+one demonstration and explicit gaps. Use the existing owner-private handoff for
+operations. Only the writer for that target updates the release record. Other
+contributors return a diff or evidence against a named revision. Reconcile a
+moved base or stale handoff before integrating. Never discard concurrent work.
 
-Use `work_orders/P1_PLAYABLE_RELEASE.md` and `P1_CURRENT_QUEUE.md`. Close existing W0 integration first; then durable human-DM escalation and dependency-ready ordinary workflows for every Girl/Frame. AI follows accepted P1 under separate authorization; the original full-rule backlog remains. Bot OFF.
+Shared engine, AI, update, packaging, test and tooling changes target `main`.
+Review beta differences against an exact main base. Extract shared behavior with
+its tests for main review. Keep intentional private UI overrides separate.
+Do not merge a stale beta wholesale or commit private wiring.
 
-**Testing override:** defer most automated testing to the final P1 candidate. During implementation run only the bare minimum likely-flow smoke, or a narrowly necessary check after a concrete failure. Workers author meaningful normal-flow tests without running pytest; root consolidates the minimum checks after integration. Preserve existing tests, author meaningful new normal-flow cases without speculative expansion, and mark unrun cases honestly. Do not repeat old passes, per-tier matrices, broad compatibility sweeps or full runs at every checkpoint. At the final frozen P1 commit, run full regression/global static and applicable migration/privacy/restore checks; repeat only for relevant fixes or changes. Remote focused green does not replace final regression, independent review or human acceptance.
+## Choose the evidence that answers the decision
 
-The lean ownership and integrity rules below still apply; earlier references to M3-end/per-checkpoint testing are historical where superseded by this update.
+| Question | Focused evidence |
+| --- | --- |
+| Does the rule work? | Distinct normal branches and immediate consequences with deterministic synthetic inputs. |
+| Does the workflow persist correctly? | One native service or loopback flow, with readback after restart where relevant. Cover affected permission, privacy, stale state, duplicate, loss, charge or rollback risks. |
+| Will the package start? | Verify the exact artifact and manifest in the affected environment. Check launcher, Windows paths, backup or rollback when touched. |
+| Does it play well? | Separately authorized signed Discord and live model play with human review. For arc acceptance, observe linked missions, Off Duty and downtime, role boundaries, initiative and continuity. |
 
-# Development workflow and M3 delivery path
+Use a single synthetic reproduction to diagnose a failure. Compare against the
+base when attribution is unclear. Fix the contract or fixture and rerun the affected
+flow. Preserve failed evidence. Do not weaken assertions, multiply role matrices,
+repeat unrelated passes or substitute a scripted response for real acceptance.
 
-Owner-approved usage policy, 2026-11-05. This is the current execution policy;
-it supersedes older four-agent defaults and exhaustive per-change test plans.
-The M3 scope, official rules authority and release gates remain unchanged.
-The owner's November 5 workflow handoff reaffirms this policy; its `12a08c2`
-reference is historical. Preserve newer commits, local work and completed handoffs.
-Reconcile only relevant changes; do not restart a source audit or completed unit.
+## CI contract
 
-## Staffing and work limits
+- Foundation compares the checked tree to the PR base or push predecessor. A new
+  branch uses the merge base with main. It records both revisions and scope.
+  Changed Python files get lint and format checks, and changed engine source gets
+  applicable types. Ordinary Markdown documentation skips gameplay on ordinary
+  runs. Registry, original planning and publishable-file checks remain.
+- [Foundation selection](../tools/focused_foundation.py) keeps isolation, duplicate
+  restart, rollback and safety checks. Add changed engine test files, including new
+  files, and mapped workflows. Add an explicit mapping for a newly affected flow
+  without direct test changes. Unmapped engine inputs, rules, migrations, shared
+  test support, deleted tests and dependency changes retain the
+  [standing packet](../.github/ci-tests.txt). Review the printed targets and reasons
+  in `offline-test-results`. If a changed risk is missing, supply its exact check
+  before merging. A missing selected file or empty required packet is an error.
+- [Activity PR checks](../.github/workflows/activity-pr.yml) request the
+  [focused Activity selector](../tools/focused_activity_release.py) with the signed
+  synthetic introduction. Inspect its separate selection and applicable Windows
+  results. For uncovered Activity behavior, extend the selection or attach the
+  exact focused evidence. A CI merge tree can differ from a Windows PR head.
+- A main push runs [Verified Activity release](../.github/workflows/activity-release.yml).
+  Keep its full standing Foundation packet, affected checks, exact job and step
+  names, and SHA-bound artifact verification. Do not substitute branch checks for
+  release qualification. An explicit major dispatch on main uses `major_release=true`.
+  For a required full verification without packaging use `full_suite=true` on the
+  offline workflow. Preserve global lint, format, types, engine and both Activity
+  suites, plus required migration, restore, privacy and independent review gates.
+  Never fall back to a minor run after a failed major verification.
 
-- Use at most two implementation sub-agents by default. Root owns shared routing,
-  integration and the current integration deliverable.
-- Give each agent one named workflow, explicit file ownership and a small API
-  handoff. Do not duplicate source investigation or edit the same shared region.
-- Use an extra agent only temporarily for clearly independent work with an
-  expected saving in total effort. Four agents are no longer the standing setup.
-- Finish, hand off or explicitly block an assignment before opening another.
-  Agents stop after their deliverable rather than automatically expanding scope.
+## Release record and stop conditions
 
-## Fixed deliverables
-
-Before coding, record a short contract in the assignment or existing handoff:
-normal player flow; actual sheet/world effects; files and dependencies; one
-completion demonstration; explicit unsupported cases. Use existing reducers,
-services and native Discord controls. Add infrastructure only when the named
-workflow cannot work correctly without it.
-
-Distinct printed result branches and their immediate consequences are normal
-outcomes and must each have focused evidence. They are not optional edge cases.
-Do not multiply those branches across speculative actor/lifecycle combinations.
-
-Implement required normal outcomes and immediate consequences. Do not expand into
-speculative role combinations, rare lifecycle intersections or general frameworks.
-Record those gaps with their existing fail-closed boundary. Deferral does not make
-a required M3 rule complete; required gaps stay in the milestone backlog.
-
-## Current delivery order
-
-The concise assignment/dependency/action/evidence view is
-[M3_CURRENT_QUEUE.md](M3_CURRENT_QUEUE.md). Update it at useful handoffs rather
-than copying historical checkpoint narratives into the active queue.
-
-Owner efficiency update, 2026-11-07: finish or safely integrate active work before
-shared infrastructure changes. Pilot only demonstrated repeated operations with
-near-term consumers; keep unusual eligibility/effects/ownership/lifecycle explicit.
-The current pilots cover acquisition/proof, matching Inbox entry shape and neutral
-real scenario setup. They do not authorize an engine rewrite, generic DSL or broad
-suite migration. Preserve schemas/events/idempotency and synthetic approval bounds;
-run focused affected old/new flows and relevant permission/privacy/stale/rollback/
-retry checks. Do not claim faster tests without measuring a comparable workload.
-
-After these pilots, resume the next dependency-ready whole gameplay workflow.
-Required unfinished core rules still block M3 completion. Ancillary, AI/M4,
-deployment and publication remain outside this path; the bot stays off.
-
-## Verification budget
-
-- Reuse existing tests. Run a small focused selection for the changed workflow's
-  expected behaviors and base functionality. Avoid exhaustive actor/tier matrices.
-- Retain narrowly relevant checks where changed code risks saved-state loss,
-  duplicate rolls/charges, privacy disclosure or bypassed player consent.
-- At a coherent handoff, run formatting/lint over **all changed Python files**,
-  including every shared interface and test file, plus applicable source type
-  checks. Feature-only static scopes are insufficient. Fix reported defects;
-  reuse passing evidence until a relevant change or concern invalidates it.
-- Do not delete or weaken existing tests to obtain a passing result. New expected
-  gameplay outcomes still need meaningful verification, not mirrored assertions.
-- Reserve the full existing regression and global static/migration/privacy checks
-  for the final M3 review candidate. Run earlier migration or privacy checks only
-  when the current change actually affects those boundaries. Further broad runs
-  need a relevant failure, change or unresolved integration concern.
-- A focused pass is scoped evidence, not full regression or independent approval.
-  Human play-testing remains separate; unusual combinations carry less assurance.
-
-## Continuous integration
-
-Keep the existing `offline-foundation` job/check name and release gates. The CI
-workflow uses an explicit, short pytest selection in `.github/ci-tests.txt`; update
-it at each bounded integration handoff with the required normal branches and
-affected integrity checks. This is a list of existing pytest paths/node IDs, not
-an automatic dependency-selection framework. A missing/empty selection fails.
-
-Normal pushes/PRs run that focused selection and static checks on the changed
-Python files, including tests and shared modules. Ordinary Markdown under
-`docs/`/`reports/`, README and AGENTS skips gameplay tests; runtime rules, JSON
-contracts, configuration, Python changes, deletions and moves across that boundary
-do not qualify as ordinary documentation. Runtime-registry, original planning
-and publishable/manifest checks remain. Branch concurrency cancels superseded
-push/PR runs for the same source branch; it does not reuse a completed result.
-
-PRs touching the integrated Activity or its engine, rule, test, or build inputs
-also get **Activity pull request checks**. This calls the same standalone and
-integration Activity suites used in release CI, without scheduling a second
-engine job. Review that Activity run separately from the focused engine result.
-If the path match cannot establish coverage, run the Activity suites explicitly.
-
-For the final M3 candidate, run the workflow manually with `full_suite=true`
-against the exact candidate, or run the full local commands if dispatch is not
-available on that branch. Dispatch availability depends on the workflow existing
-on GitHub's default branch; do not change `main` merely to expose it. Full mode
-runs global lint/format/types, the complete pytest regression and the same CLI,
-contract and repository checks. The focused job's green result never substitutes
-for this required final verification or for independent/player review. No branch
-protection or required-check settings are changed by this workflow adjustment.
-
-Required local final-candidate commands (run against the frozen source; retain
-CLI, registry, planning and repository checks from CI as well):
-
-```bash
-.venv/bin/ruff check .
-.venv/bin/ruff format --check .
-.venv/bin/mypy
-.venv/bin/pytest -q --junitxml=var/m3-final-candidate.xml
-```
-
-CI artifacts record the checked commit, comparison base and focused/documentation/
-full scope alongside actual JUnit results. Latest remote failure and repairs
-belong in the existing acceptance report; do not call local checks remote CI.
-
-## Context and reporting
-
-Keep one compact handoff per assignment: changed files/API, completed behavior,
-exact validation result, remaining gaps and next action. Store private details
-under ignored `var/`; public summaries contain sanitized facts only. Read the
-handoff and changed code when resuming rather than repeating whole-book or whole-
-repository audits. Reread source only for a new rule or genuine ambiguity.
-
-Consolidate public acceptance/ruling updates at completed workflow boundaries.
-Preserve historical test evidence without copying it into every status report.
-Tie evidence to its exact commit or an ignored reproducible source snapshot with
-changed-file hashes. Never attach an older full-suite result to newer edits.
-
-Use this compact status when reporting a handoff:
+Keep one revisioned record per target in the existing private location. Publish
+only sanitized evidence. Mark unknown fields unknown.
 
 ```text
-Checkpoint: <commit or reproducible source snapshot>
-Completed: <named workflow and supported boundary>
-Validation: <exact command, result, focused/full scope>
-Active: <assignment and owner>
-Blocked or unsupported: <specific dependency or remaining behavior>
-Next: <one concrete action>
+Target / writer / record revision / phase
+Base / PR head / tested tree / packaged SHA / installed SHA / serving SHA / rollback
+Run and attempt / artifact ID and digest / manifest digest / environment
+Completed flow / exact checks and scope / failures, skips and remaining risk
+Authorization issuer, scope and expiry / applicable vacancy source and freshness
+Blocker / accountable owner / next state change or required decision
 ```
 
-Use brief milestone/blocker updates and avoid repeated polling or large outputs;
-continue necessary user-facing progress communication during longer work.
+Freeze qualified bytes. A stale grant or expired vacancy proof requires current
+native evidence. Rebuild only if relevant inputs change or integrity is in doubt.
+Check existing grant scope before requesting another decision. A changed target,
+expired authority or uncertain outcome must be reconciled through the approved
+route. Keep approval, signed owner action, consent and budget distinct.
 
-Track finished named workflows, active work and remaining systems. Do not convert
-test counts, registry counts or unequal units into percentages or credit promises.
+Before a cutover, follow the [guarded update procedure](ACTIVITY_GUARDED_UPDATE.md)
+for the installed controller. Revalidate exact identities, applicable fresh quiet
+and occupancy evidence, drained writers, authorization and a verified restore
+before stopping. Unknown presence or an uncertain stop stays blocked. Preserve
+attempts, charges and receipts. Reconcile first. Only a genuinely new authorized
+event may advance an interrupted rehearsal.
+
+Wake on completion, changed blocker, an actionable expiry or a decision. Keep
+required native monitoring running. Measure time to useful failure, CI critical
+path and runner time separately from issuer, vacancy and recovery waits. Count
+escaped defects and completed playable phases with reviewer verdicts.

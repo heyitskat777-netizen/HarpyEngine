@@ -87,6 +87,16 @@ jobs:
           )
           evidence = f"Commit: {git('rev-parse', 'HEAD')}\nBase: {base}\nScope: {mode}\n"
           Path("var/ci-scope.txt").write_text(evidence)
+          if mode == "focused":
+              from tools.focused_foundation import select
+
+              selected = select(paths, release=os.environ["RELEASE_FOCUSED"] == "true")
+              Path("var/ci-tests.txt").write_text("".join(f"{test}\n" for test in selected))
+              reasons = "".join(f"{test} — {why}\n" for test, why in selected.items())
+              with open("var/ci-scope.txt", "a") as report:
+                  report.write(reasons)
+              print(reasons)
+              evidence += f"Selected {len(selected)} pytest targets. See offline-test-results for reasons.\n"
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               output.write(f"mode={mode}\n")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
@@ -119,25 +129,13 @@ jobs:
           PY
       - name: Focused expected gameplay
         if: steps.scope.outputs.mode == 'focused'
-        env:
-          COMPARE_BASE: ${{ github.event.before }}
-          RELEASE_FOCUSED: ${{ inputs.release_focused }}
         run: |
-          mapfile -t tests < <(sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' .github/ci-tests.txt)
+          mapfile -t tests < var/ci-tests.txt
           if [ "${#tests[@]}" -eq 0 ]; then
             echo 'The focused selection must name the completed workflow checks.' >&2
             exit 1
           fi
-          if [ "${RELEASE_FOCUSED:-}" = true ]; then
-            while IFS= read -r -d '' test; do
-              [[ -f "$test" ]] && tests+=("$test")
-            done < <(git diff --name-only -z "$COMPARE_BASE" HEAD -- ':(glob)tests/**/test_*.py')
-          fi
-          for test in "${tests[@]}"; do
-            [[ "$test" == tests/* ]] || { echo 'Use explicit pytest paths under tests/.' >&2; exit 1; }
-          done
-          mapfile -t unique_tests < <(printf '%s\n' "${tests[@]}" | sort -u)
-          uv run --no-sync pytest -q "${unique_tests[@]}" --junitxml=var/pytest.xml
+          uv run --no-sync pytest -q "${tests[@]}" --junitxml=var/pytest.xml
       - name: Full regression — final candidate
         if: steps.scope.outputs.mode == 'full'
         run: uv run --no-sync pytest -q --junitxml=var/pytest.xml

@@ -1,6 +1,8 @@
 # Guarded updates after two minutes without a player post
 
-The existing three-hour updater can stage and apply a verified newer main release once 120 seconds have elapsed since the last accepted human player post across all managed Activity campaigns it serves. Exactly 120 seconds is eligible. An idle or read-only guild or DM view can remain open. AI, Handler and system events, rejected posts, retries of an accepted post, and heartbeats do not extend the quiet window. Players may need to reopen after a restart.
+This policy describes the intended behavior of a separately qualified host controller. The [repository queue](ACTIVITY_GUARDED_UPDATE.md#which-policy-applies) still checks occupancy and defaults to a 180-second quiet window. Verify which controller and policy are installed before interpreting readiness.
+
+Under the player-post policy, the three-hour updater can stage and apply a verified newer main release once 120 seconds have elapsed since the last accepted human player post across all managed Activity campaigns it serves. Exactly 120 seconds is eligible. An idle or read-only guild or DM view can remain open only if the installed controller explicitly supports that behavior. AI, Handler and system events, rejected posts, retries of an accepted post, and heartbeats do not extend the quiet window. Players may need to reopen after a restart.
 
 The journal follows the authenticated Pilot through the server-side post paths for room dialogue, Share Intel, private Communications, consented scene and reviewed Director
 transmissions, Battlefield cues and private neural messages, and legacy introduction roleplay.

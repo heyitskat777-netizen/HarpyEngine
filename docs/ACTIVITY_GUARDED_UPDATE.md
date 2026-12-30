@@ -1,5 +1,18 @@
 # Guarded Discord Activity updates
 
+## Which policy applies
+
+The repository queue in `harpy-activity-lab/activity_updater.py` defaults to
+180 seconds and uses the occupancy and writer checks in `activity_maintenance.py`.
+The [player-post policy](ACTIVITY_PLAYER_POST_POLICY.md) describes a separate
+120-second condition for compatible controllers. Never infer the installed
+controller or its authority from either document. Use the private release record
+and independently verified host evidence. Silence or a stale receipt cannot
+establish vacancy. If proof expires,
+keep the qualified package and obtain fresh evidence through the approved path.
+
+## Historical development and first-cutover context
+
 This development candidate does not install or change the existing Windows task
 or live Activity. Keep **HarpyEngine Activity - Stage Verified Main** staging-only
 on its existing three-hour interval until the approved first cutover.
