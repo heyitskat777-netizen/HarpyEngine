@@ -300,6 +300,17 @@ class ActivityRecords:
             for row in rooms
         ]
 
+    def archived_channel(self, viewer, target):
+        """Resolve only the original archived room. Never allocate or reopen it."""
+        with closing(sqlite3.connect(self.path)) as db:
+            self.require_member(db, viewer, target)
+            row = db.execute(
+                """SELECT channel FROM room_channels JOIN scene_archives USING(room)
+                   WHERE room=?""",
+                (target,),
+            ).fetchone()
+            return row[0] if row else None
+
     def play_room(self, viewer, target, *, allocate=False, handler_id=None):
         with closing(sqlite3.connect(self.path)) as db, db:
             if allocate:

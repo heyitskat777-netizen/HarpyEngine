@@ -985,10 +985,29 @@ class DirectorObservationService:
             )
         return query
 
+    def _review_inputs(self, scene_id: str, state: SceneObservationState) -> sa.Select[Any]:
+        pending = self._pending(scene_id, state.reviewed_sequence)
+        if not self.activity_shadow:
+            return pending
+        # Preserve failed reviews for inspection without polling the same model work
+        # again. The transcript, manual commands and ordinary lease recovery are separate.
+        records = t.director_context["shadow"]
+        held = (
+            sa.select(sa.func.max(sa.func.json_extract(records.c.body_json, "$.frontier")))
+            .where(
+                records.c.campaign_id == self.store.campaign_id,
+                records.c.scene_id == scene_id,
+                records.c.id.startswith("activity-readiness:"),
+                sa.func.json_extract(records.c.body_json, "$.model_outcome.status") == "failed",
+            )
+            .scalar_subquery()
+        )
+        return pending.where(t.director["inputs"].c.sequence > sa.func.coalesce(held, 0))
+
     def _stats(
         self, c: Connection, scene_id: str, state: SceneObservationState
     ) -> tuple[int, int, float | None]:
-        pending = self._pending(scene_id, state.reviewed_sequence).subquery()
+        pending = self._review_inputs(scene_id, state).subquery()
         messages, triggers, oldest = c.execute(
             sa.select(
                 sa.func.count().filter(pending.c.kind == "message"),
@@ -1141,7 +1160,7 @@ class DirectorObservationService:
                 return None
             rows = (
                 c.execute(
-                    self._pending(scene_id, state.reviewed_sequence)
+                    self._review_inputs(scene_id, state)
                     .order_by(t.director["inputs"].c.sequence)
                     .limit(20)
                 )

@@ -444,6 +444,42 @@ def test_soft_turn_fifo_and_restart(monkeypatch, native):
         cold.store.engine.dispose()
 
 
+def test_owned_wait_is_a_receipt_not_an_answer(monkeypatch, native):
+    native.post("owned-wait-cue", "There is an unclear signal.")
+    native.idle()
+    seen = []
+
+    def choose(menu):
+        seen.append(menu.stage)
+        return reply(menu, "SENSORS" if menu.stage == "cue" else "WAIT")
+
+    def outcome(scene):
+        table = t.director_context["shadow"]
+        with scene.store.engine.connect() as c:
+            return c.scalar(
+                sa.select(table.c.body_json).where(
+                    table.c.scene_id == scene.scene,
+                    sa.func.json_extract(table.c.body_json, "$.record_type")
+                    == "activity_pilot_choice_outcome",
+                )
+            )
+
+    mount(monkeypatch, native, lambda *_: await_effect(lambda: outcome(native)), choose)
+    saved = json.loads(outcome(native))
+    assert seen == ["cue", "tag"] and saved["decision"] == "WAIT"
+    cold = native.reopened()
+    try:
+        mount(monkeypatch, cold, lambda draws, _: await_effect(lambda: len(draws) > 1), forbidden)
+        with cold.store.engine.connect() as c:
+            assert any(
+                card["actor_id"] == native.actor.entity
+                for card in cold.game.pending(c, saved["action"])
+            )
+        assert json.loads(outcome(cold)) == saved
+    finally:
+        cold.store.engine.dispose()
+
+
 def test_owned_sensors_handoff_after_reopen(monkeypatch, native):
     native.post("pilot-test-sensor-cue", "There is an unclear signal in the training room.")
     native.idle()

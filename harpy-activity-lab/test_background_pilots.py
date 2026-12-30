@@ -1,7 +1,8 @@
 """Ordinary browser posts, real native Pilot scheduling and a fake Sol responder."""
 
 import json
-from contextlib import contextmanager
+import sqlite3
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from http.cookiejar import CookieJar
 from queue import Queue
@@ -475,6 +476,54 @@ def test_ordinary_dialogue_reserves_one_current_pilot_turn(ledger, monkeypatch):
             assert all(record["background"] for record in stored(cold))
     finally:
         cold.store.engine.dispose()
+
+
+def test_archived_pilot_reply_remains_scoped(ledger, monkeypatch):
+    from campaign_replies import CampaignReplies
+    from test_activity_live_sol import settings
+
+    native = enrolled(ledger, observe=False)
+    campaign = native.store.campaign_id
+    live = settings(campaign, native.actor.entity, lambda *_: reply())
+    binding = CampaignBinding(UUID(campaign).hex, "1", "2", "3", "4", CAMPAIGN, "5")
+    with activity_server(monkeypatch, native, live, binding) as (_, settle, _, runtime):
+        runtime.scene_replies = policy = CampaignReplies(runtime, lambda: True)
+        policy.configure(
+            ADMIN, "archive-replies", {"enabled": True, "revision": policy.view(ADMIN)["revision"]}
+        )
+        mode = runtime.pilot_background
+        mode.relay_channel = 901
+        records = runtime.setup.records
+        room = records.create_room(OTHER, "archive-test", {"name": "Watch"})["room"]
+        with closing(sqlite3.connect(records.path)) as db, db:
+            db.execute("INSERT INTO room_channels VALUES (?, 900)", (room,))
+            db.execute("INSERT INTO participants VALUES (?, ?)", (room, PLAYER.user_id))
+        with native.store.engine.connect() as c:
+            sheet = load_state(c, campaign).sheets[str(OTHER.user_id)]
+        line = "TALLY, take the first watch?"
+        records.post_dialogue(
+            OTHER,
+            "archive-post",
+            sheet.callsign,
+            room,
+            line,
+            character=sheet.character_id,
+            after_post=lambda entry: mode.capture(OTHER, room, line, entry),
+        )
+        native.idle()
+        await_effect(lambda: finished(native, "SAY"))
+        settle()
+
+        def read(who):
+            return mode.transcript(who, room, records.transcript(who, room))
+
+        assert len(read(OTHER)["entries"]) == 2
+        native.game.close_scene(ADMIN, "archive-native", 900)
+        records.archive(OTHER, room, lambda *_: ({}, {}))
+        assert [e["body"] for e in read(OTHER)["entries"]].count("I will keep watch.") == 1
+        assert [e["body"] for e in read(PLAYER)["entries"]] == [line]
+        assert len(records.transcript(OTHER, room)["entries"]) == 1
+        assert "pilot_background_settings" not in read(OTHER)
 
 
 def test_background_full_post_and_native_confrontation(ledger, monkeypatch):

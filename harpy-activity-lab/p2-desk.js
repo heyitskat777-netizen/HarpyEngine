@@ -4007,11 +4007,12 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     }
     const statusLabels = {
       pending: "Awaiting review", approved: "Approved", rejected: "Declined", stale: "Source changed",
+      held: "Request in progress or outcome unconfirmed. Check the prior attempt before continuing.",
     };
     for (const item of planning.items) {
       const row = card(panel, item.label ?? "Ensemble plan");
       row.append(element("p", statusLabels[item.status] ?? item.status));
-      if (item.status === "stale") continue;
+      if (item.status === "stale" || item.status === "held") continue;
       row.append(button("Open ensemble plan", async () => {
         const review = await read("plan-review/" + routeId(item.id));
         row.replaceChildren(element("h4", item.label ?? "Ensemble plan"),

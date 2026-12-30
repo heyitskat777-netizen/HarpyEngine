@@ -833,6 +833,8 @@ class OrdinaryHandlerReplies:
 def start_handler_activity_worker(snapshot, activity_work, *, interval=1):
     from activity_pilot_worker import WorkerStop
 
+    from girlframe.ai.model_transport import ModelUnavailable
+
     stop = WorkerStop()
 
     def run():
@@ -845,7 +847,12 @@ def start_handler_activity_worker(snapshot, activity_work, *, interval=1):
                     continue
                 with active.work_lock:
                     work = active.ordinary_handler
-                    if work is None or active.retired or active.resetting:
+                    if (
+                        work is None
+                        or active.retired
+                        or active.resetting
+                        or not work.enrollment.ready()
+                    ):
                         continue
                     try:
                         claim = None
@@ -878,7 +885,14 @@ def start_handler_activity_worker(snapshot, activity_work, *, interval=1):
                     continue
                 identity, packet = claim
                 try:
-                    choice = work.enrollment.choose(packet)
+                    try:
+                        choice = work.enrollment.choose(packet)
+                    except ModelUnavailable:
+                        # The durable claim holds this turn. Other work remains independent.
+                        logging.getLogger(__name__).warning(
+                            "Handler provider unavailable. Reply held for review."
+                        )
+                        continue
                     with active.work_lock, stop.commit():
                         executor.apply(identity, packet, choice)
                 except Exception:

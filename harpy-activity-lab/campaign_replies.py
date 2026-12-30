@@ -224,7 +224,14 @@ class CampaignReplies:
         def capture(entry):
             route = self.managed_turns or self.pilots
             if route:
-                target = route.capture(viewer, data["target"], data["text"], entry)
+                followup = (
+                    None
+                    if parent
+                    else self.questions.followup(viewer, data["target"], data["text"], entry)
+                )
+                target = route.capture(
+                    viewer, data["target"], data["text"], entry, followup=followup
+                )
                 if target:
                     self.questions.remember(viewer, data["target"], entry, target, parent)
 
