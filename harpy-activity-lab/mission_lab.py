@@ -53,7 +53,7 @@ if Path(girlframe.__file__).resolve().parent != ENGINE / "src" / "girlframe":
 
 import sqlalchemy as sa
 from activity_ai_bonds import ActivityAIBonds
-from activity_ai_trial import ActivityAIHost, ActivityAITrial
+from activity_ai_trial import MODEL_SELECTION, ActivityAIHost, ActivityAITrial, provider_window
 from activity_artwork import (
     ARTWORK,
     CATALOG,
@@ -813,6 +813,42 @@ class ActivityCampaign:
     worker: tuple | None = None
     retired: str | None = None
     resetting: bool = False
+
+    @contextmanager
+    def provider_exchange(self):
+        """Only the transport waits outside the managed POST lock."""
+        from girlframe.ai.model_transport import ModelUnavailable
+        from girlframe.services.scene_safety import EVENT as scene_safety
+
+        store = self.service.store
+        events = tables.events
+
+        def epoch():
+            with store.engine.connect() as c:
+                return c.scalar(
+                    sa.select(sa.func.max(events.c.seq)).where(
+                        events.c.campaign_id == store.campaign_id,
+                        events.c.kind.in_(
+                            (
+                                "safety.changed",
+                                scene_safety,
+                                MODEL_SELECTION,
+                                "director.reviewed_activity_policy",
+                            )
+                        ),
+                    )
+                )
+
+        before = epoch()
+        self.work_lock.release()
+        try:
+            yield
+        finally:
+            self.work_lock.acquire()
+            if self.retired or self.resetting:
+                raise WorkflowError("The campaign changed during the request.")
+        if epoch() != before:
+            raise ModelUnavailable("Safety or model settings changed during the request.")
 
     def handler_selection(self, kind):
         return {
@@ -3480,7 +3516,22 @@ def serve(
 
                     guard = control.store.source_guard(require_controller)
                 with guard:
-                    self.post_activity(request_path, campaign, self.session())
+                    # These routes have durable claims and revalidate the source at commit.
+                    # Keep other native writes under their existing serialization.
+                    action = path.rsplit("/", 1)[-1]
+                    if campaign.managed and action in {
+                        "room-end",
+                        "session-zero-bible-retry",
+                        "plan-generate",
+                        "activity-review-run",
+                    }:
+                        token = provider_window.set(campaign.provider_exchange)
+                        try:
+                            self.post_activity(request_path, campaign, self.session())
+                        finally:
+                            provider_window.reset(token)
+                    else:
+                        self.post_activity(request_path, campaign, self.session())
 
         def post_activity(self, request_path, campaign, session):
             path = request_path.path

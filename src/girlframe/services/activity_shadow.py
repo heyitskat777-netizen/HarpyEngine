@@ -1372,7 +1372,7 @@ class ActivityShadowReview:
                 ):
                     raise WorkflowError("STALE_CLAIM: current scoped context changed.")
                 self.observer.complete_in_transaction(
-                    c, batch.run_id, batch.lease_token, success=True
+                    c, batch.run_id, batch.lease_token, success=outcome.get("status") != "failed"
                 )
                 try:
                     if pilot is not None and pilot_result is not None:

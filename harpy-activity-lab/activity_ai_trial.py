@@ -4,6 +4,8 @@ import json
 import re
 import sqlite3
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from os import environ
 from pathlib import Path
@@ -57,10 +59,21 @@ class ConnectionCheck(Contract):
     status: Literal["ok"]
 
 
+# Request-local only. Background workers already release their own locks.
+provider_window = ContextVar("activity_provider_window", default=nullcontext)
+
+
 class ReviewedResponses(OpenAIResponses):
     def __init__(self, *, reserve, **options):
         super().__init__(**options)
         self._reserve_campaign = reserve
+        post = self._post
+
+        def exchange(request, timeout):
+            with provider_window.get()():
+                return post(request, timeout)
+
+        self._post = exchange
 
     def _reserve_attempt(self) -> None:
         # The durable campaign/host cap replaces the per-model process cap here.

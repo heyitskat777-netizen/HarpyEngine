@@ -464,15 +464,33 @@ def test_single_intro_closes_once_and_gates_native_first_offer(tmp_path):
         paused = request(host, ai_path, owner)["policy"]
         assert not paused["enabled"]
         request(host, ai_write, owner, {"revision": paused["revision"], "enabled": True})
-        failure = runtime / "bible-model-failure"
-        failure.touch()
-        retry = request(host, ZERO + "-bible-retry" + query, owner, {})
+        from concurrent.futures import ThreadPoolExecutor
+
+        from test_ordinary_handler_reply import wait_for
+
+        hold = runtime / "hold-bible"
+        hold.touch()
+        safety = "/api/activity/safety" + query
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(request, host, ZERO + "-bible-retry" + query, owner, {})
+            try:
+                wait_for(model_calls.exists, bool)
+                for pause in (True, False):
+                    revision = request(host, safety, pilot)["revision"]
+                    result = request(host, safety, pilot, {"revision": revision, "pause": pause})
+                    assert result["your_pause"] == pause and not pending.done()
+            finally:
+                hold.unlink()
+            retry = pending.result()
         assert retry["status"] == "unavailable"
         assert closed["archived_at"] and closed["campaign_bible"] == "unavailable"
         assert not request(host, ZERO + query, owner)["first_briefing"]["ready"]
         duplicate = request(host, SETUP + "/room-end" + query, owner, close_form)
         assert duplicate["archived_at"] == closed["archived_at"]
         assert len(model_calls.read_text().splitlines()) == 1
+        failure = runtime / "bible-model-failure"
+        failure.touch()
+        assert request(host, ZERO + "-bible-retry" + query, owner, {})["status"] == "unavailable"
         failure.unlink()
         request(host, ZERO + "-bible-retry" + query, owner, {})
         state = request(host, ZERO + query, owner)
@@ -506,7 +524,7 @@ def test_single_intro_closes_once_and_gates_native_first_offer(tmp_path):
         offered = request(host, ZERO + query, owner)
         assert offered["first_briefing"]["offered"]
         request(host, ZERO + "-bible-retry" + query, owner, {})
-        assert len(model_calls.read_text().splitlines()) == 2
+        assert len(model_calls.read_text().splitlines()) == 3
         (offer,) = request(host, "/api/mission-offers" + query, pilot)["offers"]
         assert offer["phase"] == "offered" and offer["response"] is None
         accepted = request(

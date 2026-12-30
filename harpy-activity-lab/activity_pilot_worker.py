@@ -36,6 +36,7 @@ from snoop_play import SNOOP
 
 from girlframe.ai.contracts import Contract
 from girlframe.ai.observation import Observation, SceneTurn
+from girlframe.ai.pilot_initiative import pilot_lenses
 from girlframe.database import tables as t
 from girlframe.engine import m3_oldgen
 from girlframe.engine.m2 import QUESTIONS, ChoiceAnswer, PlayInput
@@ -103,6 +104,7 @@ class Menu(Contract):
     stage: Literal["cue", "tag", "questions", "owned"]
     heard: str
     voice: str = ""
+    portrayal: dict[str, str] = Field(default_factory=dict)
     choices: tuple[str, ...]
     room_name: str | None = None
     background: bool = False
@@ -284,7 +286,7 @@ class PilotRunner:
         return None
 
     def menu(self, c, key: str, cue: Cue, viewer):
-        row, _, _ = self.q.scope(c)
+        row, _, enrolled = self.q.scope(c)
         state = load_state(c, self.store.campaign_id)
         sheet = state.sheets[self.binding.actor.entity]
         channel = int(row["channel_id"])
@@ -324,6 +326,37 @@ class PilotRunner:
                 order,
                 {},
             )
+        portrayal = {}
+        inferred = False
+        if self.binding.background:
+            # Native registration is authoritative for this worker. Use only its
+            # approved portrayal and the actor's own shared, source-proved words.
+            speaker = state.sheets[cue.author.entity]
+            if speaker.character_id != cue.author.incarnation:
+                raise WorkflowError("PILOT_STALE: the original speaker changed.")
+            portrayal = {"callsign": sheet.callsign, "speaker": speaker.callsign}
+            traits = enrolled.profile.pilot_portrayal
+            if traits and traits.goal:
+                portrayal["goal"] = traits.goal
+            lenses = pilot_lenses(traits, girl=sheet.girl, frame=sheet.frame)
+            for label, value in lenses.model_dump(exclude_none=True).items():
+                if value and value != cue.voice:
+                    portrayal[label] = value
+            actor = self.binding.actor
+            prior = next(
+                (
+                    ref
+                    for ref in reversed(self.binding.context._current(c, self.binding.scene))
+                    if ref.reported_by == actor
+                    and ref.source_id.startswith("npc-delivery:activity-pilot:")
+                    and actor.token in ref.known_by
+                    and cue.author.token in ref.known_by
+                ),
+                None,
+            )
+            if prior:
+                portrayal["last_reply_to_speaker"] = prior.text
+            inferred = bool((self.q.find(c, cue.turn.source_id) or {}).get("inferred"))
         choices = ["WAIT"]
         heat = ()
         room = self.binding.room
@@ -331,6 +364,22 @@ class PilotRunner:
         starts = {}
         if not lock or lock["state"] == "released":
             choices.append("SAY")
+            if inferred:
+                return (
+                    Menu(
+                        scope_key=key,
+                        stage="cue",
+                        heard=cue.heard,
+                        voice=cue.voice,
+                        choices=tuple(choices),
+                        portrayal=portrayal,
+                        background=True,
+                    ),
+                    channel,
+                    sheet.revision,
+                    None,
+                    {},
+                )
             native = ActivityNativePlays(self.setup, None).scene_plays(
                 viewer, row, sheet, state, channel, with_starts=self.binding.background is not None
             )
@@ -410,6 +459,7 @@ class PilotRunner:
                 heard=cue.heard,
                 voice=cue.voice,
                 background=self.binding.background is not None,
+                portrayal=portrayal,
                 choices=tuple(choices),
                 room_name=name,
                 heat_options=heat if any(choice in HEAT_STARTS for choice in choices) else (),
@@ -1046,6 +1096,21 @@ class PilotRunner:
         assert menu is not None
         answer = select(self.binding, menu)
         if answer.choice == "WAIT":
+            # A verified pass is distinct from a lost answer. Neither resolves the card.
+            with self.binding.floor(), self.stop.commit(), self.store.transaction() as c:
+                authority(c)
+                self.game.authorize(c, viewer, game=False)
+                self.q.save(
+                    c,
+                    menu.scope_key + ":outcome",
+                    {
+                        "record_type": "activity_pilot_choice_outcome",
+                        "decision": "WAIT",
+                        "actor": self.binding.actor.model_dump(mode="json"),
+                        "action": action,
+                        "stage": menu.stage,
+                    },
+                )
             return True
         if step[0] == "period":
             _, operation, body = step
