@@ -145,7 +145,7 @@ class SceneQuestions:
                 if (
                     not sheet
                     or row["author_character"] != sheet.character_id
-                    or row["audience"] != audience(db, state, room)
+                    or not self._source_visible(c, db, state, viewer, row, row["audience"])
                 ):
                     return None
                 listeners, scene = self._listeners(c, db, viewer, room)
