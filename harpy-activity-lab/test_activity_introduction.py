@@ -172,7 +172,9 @@ def test_setup_progress_follows_sheet_attachments_and_the_manual_introduction(
         assert request(host, route, outside)["setup_progress"]["introduction"] == "complete"
 
 
-def test_handler_draft_and_day_approval_with_private_scene_and_dm_queue(tmp_path, monkeypatch):
+def test_handler_draft_and_day_approval_with_private_scene_and_no_immediate_dm(
+    tmp_path, monkeypatch
+):
     options = dict(bot_handler=True, session_zero_setup=True, introduction_ai=True, inbox=True)
     calls = tmp_path / "role-runtime" / "introduction-calls.jsonl"
     with role_activity(tmp_path, **options) as host:
@@ -261,6 +263,8 @@ def test_handler_draft_and_day_approval_with_private_scene_and_dm_queue(tmp_path
             "days": 2,
         }
         key = str(uuid4())
+        receipts = "/api/dm-receipts" + query
+        before = request(host, receipts, facilitator)["receipts"]
         filed = request(host, ZERO + "-open" + query, facilitator, form, key=key)
         assert request(host, ZERO + "-open" + query, facilitator, form, key=key) == filed
         identity = filed["room"]
@@ -272,9 +276,9 @@ def test_handler_draft_and_day_approval_with_private_scene_and_dm_queue(tmp_path
             assert row["name"] == "Cadre introduction" and row["location_name"] == "Briefing office"
             (brief,) = request(host, path, uid)["entries"]
             assert brief["callsign"] == "Mara" and brief["body"] == text
-        delivery = request(host, "/api/dm-receipts/" + filed["dm_receipt"] + query, facilitator)
-        recipients = delivery["recipients"]
-        assert len(recipients) == 1 and recipients[0]["status"] == "queued"
+        # The authored brief belongs to the daily digest, including on replay.
+        assert "dm_receipt" not in filed
+        assert request(host, receipts, facilitator)["receipts"] == before
         request(
             host, SETUP + "/enter-scene" + query, pilot, {"room": identity}, HTTPStatus.CONFLICT
         )
