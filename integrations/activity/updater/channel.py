@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -324,7 +325,17 @@ class Controller:
             with TemporaryDirectory(dir=self.home) as tmp:
                 package = Path(tmp) / "release.zip"
                 package.write_bytes(data)
-                stage(package, self.releases, row["sha"])
+                target = self.releases / row["sha"]
+                if "windows" in self.cfg and not target.exists():
+                    # Temp directories can be controller-private on Windows. Copy the
+                    # verified tree into a new child inheriting the release root ACL.
+                    staged = stage(package, Path(tmp), row["sha"])
+                    pending = self.releases / uuid4().hex
+                    shutil.copytree(staged, pending, copy_function=shutil.copyfile)
+                    verify_install(pending, row["sha"])
+                    pending.rename(target)
+                else:
+                    stage(package, self.releases, row["sha"])
             self.verify(row)
             self.state(staged=row)
         return self.apply(s["active"], row)
