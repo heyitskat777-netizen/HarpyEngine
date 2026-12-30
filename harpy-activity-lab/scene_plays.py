@@ -705,6 +705,9 @@ class ScenePlays:
         participants = sa.func.json_each(table.c.body_json, "$.participants").table_valued(
             "value", joins_implicitly=True
         )
+        private_audience = sa.func.json_each(
+            table.c.body_json, "$.private_audience"
+        ).table_valued("value", joins_implicitly=True)
         source = (
             sa.select(events)
             .where(
@@ -749,6 +752,13 @@ class ScenePlays:
                         .select_from(participants)
                         .where(participants.c.value == viewer.user_id)
                         .exists(),
+                        sa.or_(
+                            sa.func.json_type(table.c.body_json, "$.private_audience").is_(None),
+                            sa.select(1)
+                            .select_from(private_audience)
+                            .where(private_audience.c.value == viewer.user_id)
+                            .exists(),
+                        ),
                     )
                     .order_by(sa.literal_column("rowid").desc())
                     .limit(limit)
