@@ -70,7 +70,8 @@ class Controller:
         self.data = self.home / "campaign"
         self.releases = self.home / "releases"
         self.db = self.home / "controller.sqlite3"
-        self.gate = Gate(self.home / "maintenance.sqlite3")
+        gate_root = self.home / "gate" if "windows" in self.cfg else self.home
+        self.gate = Gate(gate_root / "maintenance.sqlite3")
 
     def state(self, **changes):
         with closing(sqlite3.connect(self.db, isolation_level=None)) as db:
@@ -106,6 +107,12 @@ class Controller:
             "manifest",
         )
         verify_install(root, sha)
+        if "windows" in self.cfg:
+            contract = root / "harpy-activity-lab/standalone-contract.json"
+            require(
+                json.loads(contract.read_bytes()) == {"accounting": 1, "held_start": 1},
+                "incompatible Activity",
+            )
 
     def latest(self):
         envelope = json.loads(fetch(self.cfg["feed"], self.track + ".json"))
@@ -257,6 +264,11 @@ class Controller:
             )
             with TemporaryDirectory(dir=self.home) as tmp:
                 restore(Path(tmp), self.home / token, Path(tmp) / "unused", manifest_sha=tx["seal"])
+                if "windows" in self.cfg:
+                    # Check restored campaign identities against their original policies.
+                    from windows_unit import check_restore
+
+                    check_restore(self, tmp)
             self.verify(old)
             self.verify(row)
             require(self.latest() == row, "superseded")
@@ -283,6 +295,12 @@ class Controller:
         s = self.state()
         if s["transaction"]:
             return self.recover(s["transaction"])
+        if "windows" in self.cfg and (
+            not self.gate.status()["fresh"] or not getattr(self, "started", False)
+        ):
+            self.verify(s["active"])
+            self.service("ensure", s["active"], "")
+            self.started = True
         if s["paused"]:
             return self.state(status="paused")
         self.coverage()

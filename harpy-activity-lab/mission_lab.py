@@ -1177,7 +1177,9 @@ def serve(
     ai_provider_parsed = False
     if discord and catalog:
         try:
-            ai_host = ActivityAIHost.from_environment(RUNTIME / "activity-ai-usage.sqlite3")
+            from activity_paths import usage_ledger
+
+            ai_host = ActivityAIHost.from_environment(usage_ledger())
             ai_provider_parsed = True
         except ValueError:
             print(
@@ -4795,6 +4797,17 @@ def serve(
                         )
 
             server.service_actions = service_actions
+            # A standalone candidate must not start external workers or serve players
+            # until its enrolled supervisor has committed and reopened the gate.
+            if reservation and os.environ.get("HARPY_ACTIVITY_ACCOUNTING_ROOT"):
+                while True:
+                    service_actions()
+                    held = maintenance.status()["reservation"]
+                    if held is None:
+                        break
+                    if held != reservation:
+                        raise MaintenanceError("Standalone startup reservation changed.")
+                    Event().wait(0.25)
             probe = participant_lookup
             if probe is None and discord and campaign_bot_token:
                 probe = partial(discord_occupied, discord.config.client_id, campaign_bot_token)
