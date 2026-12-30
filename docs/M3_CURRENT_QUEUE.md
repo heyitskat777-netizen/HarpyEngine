@@ -1,3 +1,6 @@
+> **Historical M3 queue.** See the [product roadmap](PROJECT_ROADMAP.md) for current priorities.
+> Check later [P1 evidence](P1_CURRENT_QUEUE.md) before reopening a row. Required gaps remain tracked.
+
 # Current M3 queue
 
 Updated 2026-11-08 (UTC). Published pagination source: `b5db26c`; local branch

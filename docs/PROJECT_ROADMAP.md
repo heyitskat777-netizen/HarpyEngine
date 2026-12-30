@@ -1,3 +1,33 @@
+# HarpyEngine product roadmap
+
+Source baseline [`c7cb854`](https://github.com/heyitskat777-netizen/HarpyEngine/commit/c7cb854aa9779f4c09e19b32a8b90d9f7f00b865) · 30 Dec 2026 · [Evidence index](history/2026-12-30-milestones.md)
+
+Start with the relevant row and the release writer’s private status record. A branch tells you
+which source exists. Only a target receipt establishes installation. Keep deployment details,
+private rehearsal data and human decisions outside Git. This map grants no authority.
+
+| Priority | What exists | What closes the remaining work |
+|---|---|---|
+| Now · P2 role behavior | [#56–60](history/2026-12-30-milestones.md#campaigns) cover campaign replies, opening, readback, Handler approval and dialogue. | After authorized recovery, verify real signed Discord play with Director, Handler and four independent AI Pilots, 2–3 linked missions, Off Duty, consequential carry-over and spectator review. Preserve holds and charges. |
+| Next · P1 mission replies | [#63](https://github.com/heyitskat777-netizen/HarpyEngine/pull/63) merged into `beta/next-activity`. Shared services differ from MAIN. | MAIN writer reviews mission revisions, scene locks and Dress delegation with their tests. Distinct Pilots may answer the same unchanged offer. Reject edits, double answers and wrong controllers. |
+| Next · P1 interface | [#61](https://github.com/heyitskat777-netizen/HarpyEngine/pull/61) targets another beta. #63 incorporates setup and transcript work. | UI writer reconciles read acknowledgements on a pinned base. Demonstrate role privacy, a legal Play, assigned choice and one durable result across reconnect. |
+| Release · P1/P2 | [#62](https://github.com/heyitskat777-netizen/HarpyEngine/pull/62) packages MAIN. [#64](https://github.com/heyitskat777-netizen/HarpyEngine/pull/64) is a separate updater draft. | Release writer verifies exact package, permission, vacancy, backup, serving identity and rollback. Recheck each campaign’s actual opening policy and role readiness separately. |
+| Later · P1 and P3 | Ordinary candidate evidence exists. Whole-type review and full rules remain open. | Confirm enabled scope with humans. Track unsupported mandatory work by rule and owner. Keep exceptional automation separate and Ancillary disabled by default. |
+
+**Domain map.** [M0–M7](../GIRLFRAME_Discord_Codex_Handoff_v0.2/docs/MILESTONE_MASTER_PLAN.md) are the original acceptance contracts.
+M0 foundation accepted. M1 persistent campaigns and ledger have scoped human smoke evidence.
+M2 guided Plays and M3 rules, missions and recovery retain independent and human gates.
+M4 scenes and canon, M5 GM and M6 Handler have partial implementation evidence.
+M7 requires the human multiplayer pilot. AI rehearsal cannot close it.
+
+**Maintenance.** Change a row on a material change to scope or evidence. Link a dated index entry
+when a claim closes. Preserve rulings, tests and history. The original roadmap follows verbatim.
+Its assignments, live versions and scheduling language describe earlier checkpoints.
+
+---
+
+_Historical record_
+
 # Current delivery priorities — P1 authorized
 
 1. **P1:** functional ordinary Discord gameplay for all10Girls and10Frame labels (9officialFrames), with durable human-facilitator resolution and stated manual boundaries.
