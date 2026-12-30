@@ -83,7 +83,7 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 from basic_handler_actions import BasicHandlerAction
 from battlefield import Battlefield, BattlefieldChanged, seed_battlefield
-from campaign_inbox import SCENE_ACTIVITY, SCENE_NOTICES, SCENE_UPDATE
+from campaign_inbox import DAILY_DIGEST, RETIRED_SCENE_NOTICES
 from campaign_registry import (
     DEFAULT_CAMPAIGN,
     SNOWFLAKE,
@@ -125,7 +125,7 @@ from p2_scene import (
 )
 from player_setup import SCENE, EnrollmentInputError, PlayerSetup, seed_players, seed_roster
 from private_battlefield import PRIVATE_BATTLEFIELD_CHANNEL, PrivateBattlefield
-from scene_notifications import SceneNotifications
+from scene_notifications import SceneNotifications, digest_slot
 from scene_portrayal import ScenePortrayal
 from specialist_work import SpecialistWork
 
@@ -1358,41 +1358,54 @@ def serve(
             campaign = runtimes.get(binding.id)
         if campaign:
             with campaign.work_lock:
-                yield None if campaign.retired or campaign.resetting else campaign.setup
+                if campaign.retired or campaign.resetting:
+                    yield None
+                else:
+                    yield campaign.setup, campaign.service, campaign.battlefield
             return
         source = open_managed_campaign(binding, initialize=False)
         try:
+            enable_private_subsystems(source)
             handler = native_handler(source, binding)
             players = PlayerSetup(source.store, handler, handler, handler, bound_roster=True)
             players.enable_activity_records()
-            yield players
+            players.enable_scene_plays(extra_channels=(PRIVATE_BATTLEFIELD_CHANNEL,))
+            yield players, source, PrivateBattlefield(source, players)
         finally:
             source.store.engine.dispose()
+
+    digest_scans = {}
 
     def scan_scene_notifications():
         if scene_updates is None:
             return
+        now = inbox_notices.clock()
         for binding in bindings():
+            identity = str(UUID(binding.id))
             try:
+                policy = scene_updates.policy(identity)
+                if not policy["enabled"]:
+                    continue
+                slot = digest_slot(now, policy["timezone"])
+                if slot is None:
+                    continue
                 with runtime_lock:
-                    campaign = runtimes.get(binding.id)
-                path = (
-                    campaign.setup.records.path
-                    if campaign
-                    else managed_campaign_sandbox(binding) / "activity-records.sqlite3"
-                )
-                identity = str(UUID(binding.id))
-                if campaign or scene_updates.dormant_rolls_pending(
-                    identity,
-                    path,
-                    managed_campaign_sandbox(binding) / "missions.sqlite3",
+                    active = runtimes.get(binding.id)
+                if (
+                    active is None
+                    and not (managed_campaign_sandbox(binding) / "missions.sqlite3").is_file()
                 ):
-                    with scene_notification_source(binding) as players:
-                        if players:
-                            scene_updates.observe_rolls(players)
-                scene_updates.scan(identity, path)
-            except (OSError, sqlite3.Error, sa.exc.SQLAlchemyError, RuntimeError):
-                discord_log.warning("Scene notifications could not be checked for a campaign.")
+                    continue
+                if now - digest_scans.get(identity, float("-inf")) < 60:
+                    continue
+                with scene_notification_source(binding) as source:
+                    if source:
+                        players, missions, arena = source
+                        scene_updates.observe_rolls(players)
+                        scene_updates.scan(players, missions, arena, policy, slot)
+                        digest_scans[identity] = now
+            except (OSError, sqlite3.Error, sa.exc.SQLAlchemyError, RuntimeError, WorkflowError):
+                discord_log.warning("Daily notifications could not be checked for a campaign.")
 
     def ledger_sequence(store):
         with store.engine.connect() as connection:
@@ -1405,7 +1418,6 @@ def serve(
     def scan_interactions():
         from campaign_inbox import pending_interactions
 
-        scan_scene_notifications()
         with runtime_lock:
             active = tuple(campaign for campaign in runtimes.values() if not campaign.retired)
         for campaign in active:
@@ -1427,18 +1439,19 @@ def serve(
                 )
             inbox_notices.sync(store.campaign_id, items)
             scanned[store.campaign_id] = version
+        scan_scene_notifications()
 
     def notice_pending(binding, item):
         from campaign_inbox import NoticeReady, communication_notice_cutoff, pending_interactions
 
         _, kind, identity, recipient = item
-        if kind == SCENE_UPDATE:
+        if kind in RETIRED_SCENE_NOTICES:
             return False
-        if kind in SCENE_NOTICES:
+        if kind == DAILY_DIGEST:
             if scene_updates is None or binding not in bindings():
                 return False
-            with scene_notification_source(binding) as players:
-                return scene_updates.pending(players, item) if players else False
+            with scene_notification_source(binding) as source:
+                return scene_updates.pending(*source, item) if source else None
         with runtime_lock:
             active = runtimes.get(binding.id)
         owner = GuildViewer(int(recipient), int(binding.guild_id), True, False)
@@ -1608,16 +1621,9 @@ def serve(
             try:
                 campaign, record = source.store.campaign_id, receipt["id"]
                 if kind == "introduction":
-                    # The new opening's brief is already captured with its audience.
-                    if (
-                        not scene_updates
-                        or (entry := source.records.introduction_brief_entry(record)) is None
-                    ):
-                        return receipt
-                    scene_updates.scan(campaign, source.records.path)
-                    kind, record = SCENE_ACTIVITY, scene_updates.record(record, entry)
-                else:
-                    getattr(inbox_notices, kind)(source, actor, receipt)
+                    # The authored brief enters the same daily lane as scene dialogue.
+                    return receipt
+                getattr(inbox_notices, kind)(source, actor, receipt)
                 token = inbox_notices.sender_receipt(campaign, actor.user_id, kind, record)
                 if token:
                     return receipt | {"dm_receipt": token}
@@ -3103,12 +3109,11 @@ def serve(
                             )
                             if scene_updates is not None and self.handler_operator is None:
                                 try:
-                                    record["scene_dm_status"] = scene_updates.recipient_status(
-                                        setup, viewer, joined
+                                    record["daily_digest_status"] = scene_updates.recipient_status(
+                                        setup.store.campaign_id, viewer
                                     )
                                 except sqlite3.Error:
-                                    # A transport lookup must not block entry into the campaign.
-                                    record["scene_dm_status"] = None
+                                    record["daily_digest_status"] = "unavailable"
                     if bound_roster:
                         record["bot_enrollment"] = setup.bot_enrollment.view(viewer)
                     if bound_roster and "communications" not in record:
@@ -3619,7 +3624,7 @@ def serve(
                             {"error": "The facilitator can configure scene notifications."},
                         )
                         return
-                    data = self.read_object(256, {"revision", "enabled"})
+                    data = self.read_object(256)
                     result = scene_updates.save(setup.store.campaign_id, data)
                     scene_updates.observe_rolls(setup)
                     self.send_json(HTTPStatus.OK, result)
@@ -3628,7 +3633,7 @@ def serve(
                 except (TypeError, ValueError):
                     self.send_json(
                         HTTPStatus.BAD_REQUEST,
-                        {"error": "Use the current scene notification setting."},
+                        {"error": "Use the current settings and a valid IANA time zone."},
                     )
                 return
             if deferred := HANDLER_DEFERRED_ROUTE.fullmatch(path):

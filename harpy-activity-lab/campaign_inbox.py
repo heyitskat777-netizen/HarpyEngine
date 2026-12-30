@@ -23,8 +23,11 @@ CLEANUP_INTERVAL = 30
 SCENE_UPDATE = "scene_update"
 SCENE_ACTIVITY = "scene_activity"
 SCENE_REMINDER = "scene_reminder"
+DAILY_DIGEST = "daily_digest"
 SCENE_NOTICES = (SCENE_ACTIVITY, SCENE_REMINDER)
-PERSISTENT_NOTICES = ("communication", SCENE_UPDATE, *SCENE_NOTICES)
+RETIRED_SCENE_NOTICES = (SCENE_UPDATE, *SCENE_NOTICES)
+DIGEST_MINIMUM_GAP = 22 * 60 * 60
+PERSISTENT_NOTICES = ("communication", DAILY_DIGEST, *RETIRED_SCENE_NOTICES)
 NOTICES = {
     "bond": "A pilot filed a starting Bond proposal for your response.",
     "live_bond": "A pilot filed a Bond change for your response.",
@@ -39,8 +42,7 @@ NOTICES = {
     "handler_relationship": "The Handler filed a starting relationship for your response.",
     "off_duty": "An Off-Duty assignment needs your response.",
     "battlefield": "Battlefield is waiting on your turn or review.",
-    SCENE_ACTIVITY: "New activity in one of your scenes.",
-    SCENE_REMINDER: "One of your scenes is still waiting on your response.",
+    DAILY_DIGEST: "Check HarpyEngine for new scene activity or work that needs your response.",
 }
 DESTINATIONS = {
     "play": "Open HarpyEngine to review the choice in the scene or on the Battlefield.",
@@ -95,6 +97,11 @@ class InboxNotices:
             )""")
 
             db.execute("CREATE TABLE IF NOT EXISTS observed_campaigns (campaign TEXT PRIMARY KEY)")
+            db.execute("""CREATE TABLE IF NOT EXISTS daily_digest_attempts (
+                recipient TEXT NOT NULL, day TEXT NOT NULL, attempted REAL NOT NULL,
+                campaign TEXT NOT NULL, record TEXT NOT NULL,
+                PRIMARY KEY (recipient, day)
+            )""")
             db.execute("BEGIN IMMEDIATE")
             columns = {column[1] for column in db.execute("PRAGMA table_info(notices)")}
             for column in ("outcome", "dm_channel", "dm_message", "cleanup_outcome"):
@@ -107,6 +114,11 @@ class InboxNotices:
                 kind TEXT NOT NULL, record TEXT NOT NULL,
                 UNIQUE (campaign, sender, kind, record)
             )""")
+            db.execute(
+                """UPDATE notices SET finished=1, outcome='skipped'
+                   WHERE finished=0 AND kind IN (?, ?, ?)""",
+                RETIRED_SCENE_NOTICES,
+            )
 
     def sync(self, campaign, items):
         """Record the first snapshot silently, then file newly assigned work."""
@@ -156,17 +168,75 @@ class InboxNotices:
             ),
         )
 
+    def digest_checkpoint(self, recipient, record):
+        day = record.partition(":")[0]
+        now = self.clock()
+        with closing(sqlite3.connect(self.path)) as db:
+            if self._digest_attempted(db, recipient, day, now):
+                return None
+            records = db.execute(
+                """SELECT record FROM notices WHERE recipient=? AND kind=? AND outcome='sent'
+                   ORDER BY created DESC LIMIT 1""",
+                (recipient, DAILY_DIGEST),
+            ).fetchone()
+        return int(records[0].partition(":")[2]) if records else 0
+
+    @staticmethod
+    def _digest_attempted(db, recipient, day, now):
+        return (
+            db.execute(
+                """SELECT 1 FROM daily_digest_attempts
+                   WHERE recipient=? AND (day=? OR attempted>?)""",
+                (recipient, day, now - DIGEST_MINIMUM_GAP),
+            ).fetchone()
+            is not None
+        )
+
+    def start_digest_attempt(self, item):
+        campaign, _, record, recipient = item
+        now = self.clock()
+        day = record.partition(":")[0]
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if self._digest_attempted(db, recipient, day, now):
+                return False
+            db.execute(
+                "INSERT INTO daily_digest_attempts VALUES (?, ?, ?, ?, ?)",
+                (recipient, day, now, campaign, record),
+            )
+        return True
+
+    def recent_actions(self, campaign, recipient, day_start):
+        now = self.clock()
+        with closing(sqlite3.connect(self.path)) as db:
+            return set(
+                db.execute(
+                    """SELECT kind, record FROM notices WHERE campaign=? AND recipient=?
+                   AND ((outcome='sent' AND coalesce(first_attempt, created)>=?)
+                        OR (finished=0 AND created>=?))""",
+                    (campaign, recipient, day_start, now - DELIVERY_WINDOW),
+                )
+            )
+
     def claim(self):
         stamp = self.clock()
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                """UPDATE notices AS n SET finished=1, outcome='unconfirmed'
+                   WHERE kind=? AND finished=0 AND first_attempt IS NOT NULL AND next_attempt<=?
+                     AND EXISTS (
+                       SELECT 1 FROM daily_digest_attempts a
+                       WHERE a.recipient=n.recipient AND a.campaign=n.campaign AND a.record=n.record
+                     )""",
+                (DAILY_DIGEST, stamp),
+            )
             item = db.execute(
                 """SELECT campaign, kind, record, recipient FROM notices
                    WHERE finished=0 AND next_attempt<=?
-                     AND CASE WHEN kind IN (?, ?) THEN coalesce(first_attempt, ?)
-                              ELSE created END >= ?
+                     AND created >= ?
                    ORDER BY created LIMIT 1""",
-                (stamp, *SCENE_NOTICES, stamp, stamp - DELIVERY_WINDOW),
+                (stamp, stamp - DELIVERY_WINDOW),
             ).fetchone()
             if item:
                 db.execute(
@@ -505,10 +575,10 @@ async def notice_binding(bot, registry, campaign):
     return next((row for row in bindings if UUID(row.id) == UUID(campaign)), None)
 
 
-async def send_notice(bot, registry, item, pending):
+async def send_notice(bot, registry, item, pending, *, start_digest_attempt=None):
     campaign, kind, _, recipient = item
-    if kind == SCENE_UPDATE:
-        return "skipped"  # Legacy queued digests must not send alongside individual scene DMs.
+    if kind in RETIRED_SCENE_NOTICES:
+        return "skipped"
     binding = await notice_binding(bot, registry, campaign)
     if binding is None:
         return "unavailable"
@@ -533,22 +603,19 @@ async def send_notice(bot, registry, item, pending):
         if kind == "communication" and isinstance(still_pending, NoticeReady):
             if sender := notice_label(still_pending.sender or ""):
                 reason = f"{sender} sent you a communication."
-        if kind in SCENE_NOTICES:
-            # A response, role or scene can change during the Discord lookup.
+        if kind == DAILY_DIGEST:
+            # Recheck after the Discord role lookup, then persist an at-most-once
+            # send fence before the first request that can create a message.
             current = await asyncio.to_thread(pending, binding, item)
             if current is None:
                 return None
-            if not current:
+            if not current or not await start_digest_attempt(item):
                 return "skipped"
-            destination = "Open Scenes in HarpyEngine to catch up."
-            if channel := binding.channel_id:
-                destination = (
-                    "Open HarpyEngine from the "
-                    f"[campaign channel](https://discord.com/channels/{guild_id}/{channel}) "
-                    "and check Scenes."
-                )
+            body = reason
+        else:
+            body = f"**{notice_label(binding.name)}** — {reason} {destination}"
         message = await member.send(
-            f"**{notice_label(binding.name)}** — {reason} {destination}",
+            body,
             allowed_mentions=discord.AllowedMentions.none(),
             suppress_embeds=True,
             nonce=nonce,
@@ -560,7 +627,23 @@ async def send_notice(bot, registry, item, pending):
 
 
 async def deliver_one(bot, registry, notices, pending, item):
-    outcome = await asyncio.wait_for(send_notice(bot, registry, item, pending), timeout=20)
+    started = False
+
+    async def start_attempt(candidate):
+        nonlocal started
+        started = await asyncio.to_thread(notices.start_digest_attempt, candidate)
+        return started
+
+    try:
+        outcome = await asyncio.wait_for(
+            send_notice(bot, registry, item, pending, start_digest_attempt=start_attempt),
+            timeout=20,
+        )
+    except (discord.DiscordException, OSError, TimeoutError):
+        if started:
+            # Discord may have accepted the message before the connection failed.
+            await asyncio.to_thread(notices.finish, item, "unconfirmed")
+        raise
     if isinstance(outcome, SentDM):
         await asyncio.to_thread(notices.finish, item, "sent", outcome)
     elif outcome is not None:

@@ -95,7 +95,6 @@ export function handoverSceneRows(player, markers = new Map()) {
     return {
       id:room.id, name:room.name, artwork:room.artwork, location:room.location_name || places.get(room.location) || "Unassigned",
       latest:timeline[0], firstUnread:next?.source, unread:unread.length + (more?.more_unread ?? 0), pending, waiting,
-      delivery:player.scene_dm_status?.[room.id],
     };
   }).sort((a,b) => (b.latest?.time ?? 0) - (a.latest?.time ?? 0) || a.name.localeCompare(b.name));
 }
@@ -156,11 +155,6 @@ export function createShiftHandover(target, {openScene, artwork, saveRead}) {
     }
     copy.append(element("h4", room.name),meta);
     if (room.unread) copy.append(element("p", room.unread + " new", "record-caption"));
-    if (room.delivery) {
-      const notice = room.delivery.reminder ? "Your reminder" : "Your scene alert";
-      const delivery = dmStatus(room.delivery.reminder || room.delivery.alert);
-      copy.append(element("p", notice + " · " + delivery, "record-caption"));
-    }
     const awaiting = room.waiting.length > 0;
     const actionable = room.pending.length > 0;
     const status = actionable ? "Your response" : awaiting ? "Waiting" : undefined;
@@ -203,7 +197,7 @@ export function createShiftHandover(target, {openScene, artwork, saveRead}) {
     const label = player.stage === "active"
       ? [player.callsign, player.profile?.status, player.profile?.frame_name ?? player.profile?.frame].filter(Boolean).join(" · ")
       : player.callsign || (player.stage === "handler" ? "Handler" : "");
-    const signature = JSON.stringify([player.mailbox, label, rooms, assignments, player.scene_dm_status === null]);
+    const signature = JSON.stringify([player.mailbox, label, rooms, assignments, player.daily_digest_status]);
     if (signature === rendered) return;
     rendered = signature;
     const focused = document.activeElement;
@@ -214,7 +208,7 @@ export function createShiftHandover(target, {openScene, artwork, saveRead}) {
     pilot.hidden = !label;
     const count = rooms.reduce((sum,room) => sum + room.unread,0);
     unread.textContent = count + " unread " + (count === 1 ? "entry" : "entries") +
-      (player.scene_dm_status === null ? " · DM status unavailable" : "");
+      (player.daily_digest_status ? " · Daily DM " + dmStatus(player.daily_digest_status) : "");
     intro.hidden = !rooms.length && player.stage === "handler";
     sceneList.hidden = intro.hidden;
     sceneList.replaceChildren(...(rooms.length ? rooms.map(rowFor) : [

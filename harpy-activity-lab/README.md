@@ -195,7 +195,17 @@ Open **Safety** in the Activity header or **Campaign safety** in the enrollment 
 Discord DM notifications use the bot's own Discord requests. Before sending a queued notice, the bot checks that the recipient still holds the campaign role. Checking the Activity Inbox uses the signed-in Activity session.
 The bot records the Discord message reference for pending Inbox decisions and clears that reminder once the decision closes. The Activity keeps the underlying Inbox and delivery records.
 
-Scene dialogue, a newly filed Cadre brief, and public native roll receipts in a scene transcript can start one Discord alert for each eligible human participant. A same-scene transmission or public roll filed by that participant clears their reminder. If they have not replied 24 hours after delivery, they receive one reminder. Reading the transcript and posting elsewhere leave it pending.
+HarpyEngine checks for a daily digest at 6 PM in the campaign's IANA time zone
+(America/Chicago by default), with a 15-minute delivery window. The digest covers
+eligible new dialogue or visible native roll receipts from another player or
+the assigned Handler. A mission, Play, or Battlefield decision can prompt another
+daily reminder while it still needs the recipient's response. Reading a scene
+or simply belonging to it does not create an obligation. Explicit invitations
+and newly actionable decisions still use their immediate notices.
+
+The bot sends a generic digest without campaign names, scene details, or
+participant names. Facilitators can pause it or change the time zone from
+**Facilitator → Scene notifications**. Existing opt-outs carry over.
 
 ### Returning to a scene
 
@@ -229,8 +239,6 @@ The Mission Desk distinguishes accepting an offer from dispatch. The Handler
 can see what is blocking the next action and open their own assigned work.
 Campaign Setup shows when a single introductory scene still needs closure or
 private bible review. Earlier campaigns retain their day-based introduction.
-
-Alerts link to the bound campaign channel and omit scene text. Facilitators can pause delivery from **Facilitator → Scene notifications**. Existing campaign opt-outs carry over, and activity from before activation is excluded. Private receipts and pending choices retain their existing access and Inbox handling.
 
 In the **Cadre introduction**, a facilitator who belongs to the approved group and has joined the room can use **Impersonate** to file dialogue for the current AI Handler. The transcript shows the Handler's name and credits the facilitator who filed the line.
 

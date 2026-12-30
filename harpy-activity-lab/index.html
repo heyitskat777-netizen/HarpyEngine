@@ -1453,11 +1453,19 @@ async function openSceneUpdates(opener) {
     if (!current()) return;
     const form = reviewElement("form");
     form.className = "terminal-form";
-    const enabledLabel = reviewElement("label", "Send scene alerts and reminders by Discord DM");
+    const enabledLabel = reviewElement("label", "Send a daily digest by Discord DM");
     const enabled = reviewElement("input");
     enabled.type = "checkbox";
     enabled.checked = policy.enabled;
     enabledLabel.prepend(enabled, " ");
+    const zoneLabel = reviewElement("label", "Time zone");
+    const zone = reviewElement("input");
+    zone.type = "text";
+    zone.value = policy.timezone;
+    zone.placeholder = "America/Chicago";
+    zone.maxLength = 80;
+    zone.required = true;
+    zoneLabel.append(zone);
     const actions = reviewElement("div");
     actions.className = "actions terminal-actions";
     const save = reviewElement("button", "File notification settings");
@@ -1465,15 +1473,15 @@ async function openSceneUpdates(opener) {
     save.className = "primary";
     actions.append(save);
     form.append(
-      reviewElement("p", "Participants receive an alert when there is new activity in their scene, and one reminder after 24 hours if they have not responded there."),
-      enabledLabel, actions
+      reviewElement("p", "One digest around 6 PM for eligible new scene activity or decisions that still need a response."),
+      enabledLabel, zoneLabel, actions
     );
     contents.append(reviewTerminalLine("Scene dispatch", "FACILITATOR CLEARANCE"), form);
     feedback.textContent = "";
     form.addEventListener("submit", async event => {
       event.preventDefault();
       if (save.disabled || !current()) return;
-      const data = {revision:policy.revision, enabled:enabled.checked};
+      const data = {revision:policy.revision, enabled:enabled.checked, timezone:zone.value.trim()};
       for (const control of form.elements) control.disabled = true;
       feedback.textContent = "";
       try {
