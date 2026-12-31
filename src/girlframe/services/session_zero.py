@@ -1473,7 +1473,9 @@ class SessionZeroService:
                     else None,
                     opening_day=anchor[1].position.day if anchor else None,
                     opening_anchor=anchor[0] if anchor else None,
-                    single_intro_scene=current.single_intro_scene,
+                    single_intro_scene=record.single_intro_scene
+                    if record
+                    else current.single_intro_scene,
                     can_open_introduction=record is None
                     and current.plan_approved
                     and viewer.user_id == self._opening_operator(c, current)

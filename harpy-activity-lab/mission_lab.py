@@ -68,7 +68,7 @@ from activity_facilitators import CampaignFacilitators, may_facilitate
 from activity_handler_launcher import CONFIG_ENV as HANDLER_CONFIG_ENV
 from activity_handler_launcher import KEY_ENV as HANDLER_KEY_ENV
 from activity_handler_launcher import load_handler_activity
-from activity_introduction import INTRO_WRITES, ActivityIntroduction
+from activity_introduction import INTRO_WRITES, ActivityIntroduction, upgrade_opening
 from activity_maintenance import (
     DISCORD_HEADER,
     HEADER,
@@ -951,6 +951,8 @@ def serve(
     participant_lookup=None,
     pilot_worker_enabled=False,
     pilot_worker_resolver=None,
+    pilot_slots=None,
+    private_beta_launch=None,
     live_sol_pilots=None,
     handler_activity: HandlerActivityEnrollment | None = None,
 ) -> None:
@@ -959,6 +961,42 @@ def serve(
 
     posts_gate = maintenance if discord and bound_roster and campaign_registry else None
     rejected_post = (TypeError, ValueError, UnicodeError, WorkflowError)
+
+    if private_beta_launch is not None and (
+        not (
+            discord
+            and bound_roster
+            and campaign_roles_only
+            and campaign_registry
+            and campaign_bot_token
+            and maintenance
+        )
+        or inbox_dms
+        or pilot_worker_enabled
+        or pilot_worker_resolver
+        or pilot_slots
+        or live_sol_pilots is not None
+        or handler_activity is not None
+        or retire_legacy_commands
+        or director
+        or rehearsal_origin
+        or p2_fixture
+        or p2_shadow_readiness
+        or discord.config.allow_dm
+        or discord.config.multi_server
+        or discord.config.member_events
+        or (discord.config.client_id, discord.config.guild_id)
+        != (private_beta_launch.scope.app, private_beta_launch.scope.guild)
+    ):
+        raise ValueError(
+            "Private beta launch requires a held single-guild Activity with inference off."
+        )
+
+    private_views = None
+    if private_beta_launch is not None:
+        from activity_private_beta_launch import PrivateBetaViews, ScopeError
+
+        private_views = PrivateBetaViews()
 
     def guarded_work():
         return maintenance.work(defer=True) if maintenance else nullcontext(True)
@@ -1061,6 +1099,8 @@ def serve(
         first, second, handler = (viewers[role] for role in ("invited", "other", "handler"))
         setup = PlayerSetup(service.store, handler, first, second, bound_roster=bound_roster)
         setup.enable_activity_records()
+        if campaign_roles_only and service.store.managed_activity:
+            upgrade_opening(setup)
         setup.enable_scene_plays(
             scene_dice,
             extra_channels=(PRIVATE_BATTLEFIELD_CHANNEL,) if bound_roster or director else (),
@@ -1155,6 +1195,12 @@ def serve(
             models = ai_trial.model_selection(connection)["models"]
         return bool(models["handler"] and models["director"])
 
+    def after_scene_close(campaign, viewer, receipt):
+        if campaign.setup.records.introduction_source(receipt["room"]):
+            adapter, _ = campaign_opening(campaign, "session-zero-bible")
+            flow = introduction_flow(campaign, adapter)
+            flow.bible.after_close(viewer, receipt)
+
     def introduction_flow(campaign, adapter):
         store = campaign.setup.store
         ai_trial = campaign.ai_trial
@@ -1213,11 +1259,19 @@ def serve(
     )
     ai_host = ActivityAIHost({})
     ai_provider_parsed = False
-    if discord and catalog:
+    if discord and catalog and private_beta_launch is None:
         try:
             from activity_paths import usage_ledger
 
-            ai_host = ActivityAIHost.from_environment(usage_ledger())
+            if pilot_slots is not None:
+                from activity_ai_roles import managed_host
+
+                ai_host = managed_host(
+                    usage_ledger(),
+                    pilot_slots if pilot_worker_enabled and campaign_roles_only else {},
+                )
+            else:
+                ai_host = ActivityAIHost.from_environment(usage_ledger())
             ai_provider_parsed = True
         except ValueError:
             print(
@@ -1290,7 +1344,11 @@ def serve(
             with runtime_lock:
                 active = tuple(runtimes.values())
             for runtime in active:
-                if runtime.ai_trial is None or runtime.reviewed_director is None:
+                if (
+                    runtime.ai_trial is None
+                    or not runtime.ai_trial.bonds_enabled
+                    or runtime.reviewed_director is None
+                ):
                     continue
                 with guarded_work() as allowed:
                     if not allowed or stopped.is_set():
@@ -1569,6 +1627,7 @@ def serve(
                 # In role-bound mode admission is dynamic. Only the configured Handler is pre-bound.
                 players = PlayerSetup(managed.store, gm, gm, gm, bound_roster=True)
                 players.enable_activity_records()
+                upgrade_opening(players)
                 if scene_updates:
                     scene_updates.attach(players)
                 players.enable_scene_plays(extra_channels=(PRIVATE_BATTLEFIELD_CHANNEL,))
@@ -1704,17 +1763,58 @@ def serve(
                     ]
                 }
 
-        def presence_principal(self):
+        def presence_principal(self, authorization=None):
             if discord:
-                identity = discord.resolve(self.headers.get("Authorization", ""))
+                auth = (
+                    self.headers.get("Authorization", "")
+                    if authorization is None
+                    else authorization
+                )
+                identity = (
+                    discord.resolve(
+                        auth, fresh=True, background=self.headers.get("X-Harpy-Background") == "1"
+                    )
+                    if private_views
+                    else discord.resolve(auth)
+                )
+                if private_views and (
+                    private_beta_launch.scope.role not in identity.role_ids
+                    or not private_beta_launch.binding_matches(bindings())
+                ):
+                    raise SignInError(
+                        HTTPStatus.FORBIDDEN,
+                        "This Activity view is outside the private beta roster.",
+                    )
                 # Deployment-wide, not scoped to the selected guild/campaign.
                 return sha256(
                     f"{discord.config.client_id}:{identity.discord_id}".encode()
                 ).hexdigest()
             return str(self.session()[1].user_id)
 
+        def private_presence_view(self, principal, *, admit=False, depart=False):
+            try:
+                if admit:
+                    private_views.admit(
+                        maintenance,
+                        self.headers.get(HEADER),
+                        self.headers.get(DISCORD_HEADER),
+                        principal,
+                    )
+                else:
+                    private_views.refresh(
+                        maintenance,
+                        self.headers.get(HEADER),
+                        self.headers.get(DISCORD_HEADER),
+                        principal,
+                        depart=depart,
+                    )
+            except ScopeError:
+                raise SignInError(
+                    HTTPStatus.FORBIDDEN, "This Activity view is not admitted."
+                ) from None
+
         def track_view(self, *, provisional=False):
-            if maintenance is None:
+            if maintenance is None or (private_views and provisional):
                 return
             try:
                 principal = self.presence_principal()
@@ -1722,9 +1822,12 @@ def serve(
                 if not provisional:
                     return  # The existing route owns its authentication errors.
                 principal = None
-            maintenance.enter(
-                self.headers.get(HEADER), principal, instance=self.headers.get(DISCORD_HEADER)
-            )
+            if private_views:
+                self.private_presence_view(principal)
+            else:
+                maintenance.enter(
+                    self.headers.get(HEADER), principal, instance=self.headers.get(DISCORD_HEADER)
+                )
 
         def presence_action(self):
             try:
@@ -1736,15 +1839,20 @@ def serve(
                 return
             try:
                 principal = self.presence_principal()
+                if private_views:
+                    self.private_presence_view(principal, depart=action == "leave")
             except SignInError as error:
                 self.send_access_error(error)
                 return
             assert maintenance is not None
-            document = self.headers.get(HEADER)
-            if action == "heartbeat":
-                maintenance.enter(document, principal, instance=self.headers.get(DISCORD_HEADER))
-            else:
-                maintenance.refresh_view(document, principal, depart=True)
+            if not private_views:
+                document = self.headers.get(HEADER)
+                if action == "heartbeat":
+                    maintenance.enter(
+                        document, principal, instance=self.headers.get(DISCORD_HEADER)
+                    )
+                else:
+                    maintenance.refresh_view(document, principal, depart=True)
             self.send_json(HTTPStatus.OK, {"active": action == "heartbeat"})
 
         def session(self):
@@ -2313,6 +2421,9 @@ def serve(
                 identity,
                 lambda packet: trial.generate_bond_reply(bonds.store, packet, AIBondReply),
                 context=director.session.context,
+                guard=(lambda c: trial.authorize(c, "bonds"))
+                if hasattr(trial, "authorize")
+                else None,
             )
 
         def admit(self, runtime, viewer, *, legacy=False):
@@ -2394,8 +2505,20 @@ def serve(
                     )
                 ):
                     raise ValueError
+                if private_views:
+                    try:
+                        private_views.ids(
+                            self.headers.get(HEADER), self.headers.get(DISCORD_HEADER)
+                        )
+                    except ScopeError:
+                        raise SignInError(
+                            HTTPStatus.FORBIDDEN, "This Activity view is not admitted."
+                        ) from None
                 result = discord.exchange(**request)
-                if maintenance:
+                if private_views:
+                    principal = self.presence_principal("Bearer " + result["session"])
+                    self.private_presence_view(principal, admit=True)
+                elif maintenance:
                     principal = sha256(
                         f"{discord.config.client_id}:{result['discord_user_id']}".encode()
                     ).hexdigest()
@@ -4437,6 +4560,7 @@ def serve(
                     (
                         "/api/player-setup/room-post",
                         "/api/player-setup/room-end",
+                        "/api/player-setup/room-suggest-close",
                         "/api/player-setup/pilot-comms-settings",
                         "/api/player-setup/campaign-replies",
                     )
@@ -4561,6 +4685,7 @@ def serve(
                             "campaign-replies",
                             "handler-scene-preference",
                             "pilot-background-settings",
+                            "room-suggest-close",
                             "room-end",
                             "scene-invite-decision",
                             "invite-redeem",
@@ -4572,12 +4697,8 @@ def serve(
                         else nullcontext()
                     )
                     with lock:
-                        if (
-                            session[1] == handler
-                            and step in ("room-post", "room-end")
-                            and not pilot_mode
-                        ):
-                            room = data.get("target" if step == "room-post" else "room")
+                        if session[1] == handler and step == "room-post" and not pilot_mode:
+                            room = data.get("target")
                             if not isinstance(room, str) or not setup.records.introduction_source(
                                 room
                             ):
@@ -4694,13 +4815,33 @@ def serve(
                             receipt = self.ai_bond_response(campaign, session[1], identity, key)
                             receipt["id"] = identity
                         else:
+                            room_cue = None
+                            if (
+                                step == "room-post"
+                                and campaign.managed
+                                and pilot_worker_enabled
+                                and pilot_worker_resolver is not None
+                                and live_sol_pilots is None
+                                and self.handler_operator is None
+                            ):
+                                from activity_pilot_room import capture
+
+                                room_cue = partial(capture, campaign, pilot_worker_resolver)
                             with (
                                 track_post(step, key)
                                 if step in {"room-post", "share-intel"}
                                 else nullcontext()
                             ):
+                                principal = session[1]
+                                if step in ("room-end", "room-suggest-close"):
+                                    principal = self.handler_operator or principal
                                 receipt = setup.perform(
-                                    session[1], key, step, data, pilot_mode=pilot_mode
+                                    principal,
+                                    key,
+                                    step,
+                                    data,
+                                    pilot_mode=pilot_mode,
+                                    room_cue=room_cue,
                                 )
                         if bound_roster and step in (
                             "profile",
@@ -4710,16 +4851,8 @@ def serve(
                             "bond-decision",
                         ):
                             setup.bot_enrollment.reconcile(owner=session[1].user_id)
-                    if step == "room-end" and setup.records.introduction_source(receipt["room"]):
-                        adapter, _ = campaign_opening(campaign, "session-zero-bible")
-                        flow = introduction_flow(campaign, adapter)
-                        try:
-                            receipt["campaign_bible"] = flow.bible.generate(
-                                session[1], target=receipt["room"]
-                            )["status"]
-                        except WorkflowError:
-                            # The authorized archive is independent of provider/review availability.
-                            pass
+                    if step == "room-end":
+                        after_scene_close(campaign, self.handler_operator or session[1], receipt)
                     if (
                         step == "live-bond"
                         and receipt.get("ai_target")
@@ -4899,9 +5032,19 @@ def serve(
             workers.append(default.worker)
         if battlefield and not isinstance(battlefield, PrivateBattlefield):
             workers.append(battlefield.start_worker(activity_work=guarded_work))
-        if ai_host.campaigns:
+        if any(trial.bonds_enabled for trial in ai_host.campaigns.values()):
+            # Reopen separately authorized Bonds campaigns even before anyone signs in.
+            for binding in bindings():
+                trial = ai_host.for_campaign(binding.id)
+                if trial and trial.bonds_enabled:
+                    try:
+                        managed_runtime(binding)
+                    except SignInError:
+                        discord_log.warning("An approved Bonds campaign could not open.")
             stopped = Event()
-            worker = Thread(target=ai_bond_work, args=(stopped,), daemon=True)
+            worker = Thread(
+                target=ai_bond_work, args=(stopped,), daemon=True, name="activity-bonds"
+            )
             worker.start()
             workers.append((stopped, worker))
         commands = nullcontext()
@@ -4919,6 +5062,7 @@ def serve(
                 scan_interactions=scan_interactions,
                 **({"activity_work": guarded_work} if maintenance else {}),
                 **({"membership": discord} if discord.config.member_events else {}),
+                **({"private_beta_launch": private_beta_launch} if private_beta_launch else {}),
             )
         try:
             with commands:
@@ -4930,7 +5074,13 @@ def serve(
 
                     workers.append(start_handler_activity_worker(handler_runtime, guarded_work))
                 if pilot_worker_enabled:
-                    if pilot_worker_resolver is None:
+                    if pilot_slots and campaign_roles_only and catalog:
+                        from activity_pilot_dispatch import start_managed_pilots
+
+                        pilot_worker_resolver = start_managed_pilots(
+                            pilot_slots, ai_host, bindings, managed_runtime, guarded_work, workers
+                        )
+                    elif pilot_worker_resolver is None:
                         logging.getLogger(__name__).warning(
                             "Activity Pilot worker remains off: no qualified Pilot chooser."
                         )
@@ -4948,7 +5098,12 @@ def serve(
                                 return tuple(active.values())
 
                         workers.append(
-                            start_pilot_worker(pilot_runtimes, pilot_worker_resolver, guarded_work)
+                            start_pilot_worker(
+                                pilot_runtimes,
+                                pilot_worker_resolver,
+                                guarded_work,
+                                ordinary_rooms=live_sol_pilots is None,
+                            )
                         )
                 server.serve_forever()
         finally:
@@ -4967,7 +5122,13 @@ def serve(
                 diagnostics.close()
 
 
-if __name__ == "__main__":
+def main():
+    from activity_ai_roles import ROLES
+    from activity_pilot_dispatch import APPROVAL, PROVIDER, take_providers
+
+    # A malformed scoped grant must never fall back to a general-purpose client.
+    scoped = any(key.startswith((APPROVAL, PROVIDER, ROLES)) for key in os.environ)
+    pilot_slots = take_providers(os.environ) if scoped else None
     parser = argparse.ArgumentParser()
     parser.add_argument("--campaign")
     parser.add_argument("--discord", action="store_true")
@@ -4976,6 +5137,12 @@ if __name__ == "__main__":
     parser.add_argument("--multi-server", action="store_true")
     parser.add_argument("--inbox-dms", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--port", type=int, default=8799)
+    parser.add_argument(
+        "--private-beta-launch",
+        type=Path,
+        metavar="PRIVATE_PROFILE",
+        help="Adopt the existing guild launch command without registering commands.",
+    )
     parser.add_argument("--audit", action="store_true")
     parser.add_argument("--p2-trial", metavar="NAME")
     parser.add_argument("--rehearsal-origin", metavar="HTTPS_ORIGIN")
@@ -5095,6 +5262,39 @@ if __name__ == "__main__":
             )
         if not registered and not bot_token:
             parser.error("Configure the setup bot before binding this server's first campaign.")
+    private_beta_launch = None
+    if args.private_beta_launch is not None:
+        from activity_private_beta_launch import PrivateBetaLaunch, ScopeError
+
+        if not (
+            args.discord
+            and args.bound_roster
+            and not args.inbox_dms
+            and maintenance
+            and bot_token
+            and not args.allow_dm
+            and not args.multi_server
+            and not args.pilot_worker
+            and not pilot_slots
+            and not args.audit
+            and os.environ.get("GIRLFRAME_ACTIVITY_RETIRE_LEGACY_COMMANDS") != "1"
+        ):
+            parser.error(
+                "Private beta launch requires a verified single-guild release with inference off."
+            )
+        try:
+            private_beta_launch = PrivateBetaLaunch.load(
+                args.private_beta_launch.absolute(),
+                runtime=RUNTIME,
+                build=os.environ["HARPY_ACTIVITY_BUILD_SHA"],
+                config=discord.config,
+                port=args.port,
+                default_port=parser.get_default("port"),
+            )
+            if not private_beta_launch.binding_matches(registered):
+                raise ScopeError("Private Activity command scope did not qualify.")
+        except (ScopeError, ValueError, TypeError, OSError, sqlite3.Error):
+            parser.error("The private beta launch profile or existing binding did not qualify.")
     service = (
         open_managed_campaign(registered[0], initialize=False)
         if registered
@@ -5118,7 +5318,7 @@ if __name__ == "__main__":
             databases.add(service.store.policy.sandbox / "missions.sqlite3")
         verify_activity_schemas(databases)
     live_sol_pilots = None
-    if args.pilot_worker and maintenance and args.bound_roster and not args.audit:
+    if args.pilot_worker and maintenance and args.bound_roster and not args.audit and not scoped:
         from activity_live_sol import LiveSolPilots
 
         try:
@@ -5131,7 +5331,14 @@ if __name__ == "__main__":
             )
     handler_activity = None
     handler_config = os.environ.get(HANDLER_CONFIG_ENV)
-    if handler_config and maintenance and campaign_registry and discord and not args.audit:
+    if (
+        handler_config
+        and maintenance
+        and campaign_registry
+        and discord
+        and not args.audit
+        and private_beta_launch is None
+    ):
         try:
             handler_activity = load_handler_activity(
                 Path(handler_config),
@@ -5161,8 +5368,14 @@ if __name__ == "__main__":
             pilot_worker_resolver=live_sol_pilots,
             live_sol_pilots=live_sol_pilots,
             handler_activity=handler_activity,
+            pilot_slots=pilot_slots,
             campaign_bot_token=bot_token,
             maintenance=maintenance,
+            **({"private_beta_launch": private_beta_launch} if private_beta_launch else {}),
             retire_legacy_commands=os.environ.get("GIRLFRAME_ACTIVITY_RETIRE_LEGACY_COMMANDS")
             == "1",
         )
+
+
+if __name__ == "__main__":
+    main()

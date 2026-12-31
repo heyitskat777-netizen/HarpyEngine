@@ -1013,7 +1013,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
   function renderScenePersonnel(room) {
     const panel = document.getElementById("present-pilots");
     const castPanel = document.getElementById("scene-cast");
-    const current = (["active", "handler"].includes(player.stage) || room?.kind === "introduction") &&
+    const current = (["active", "handler"].includes(player.stage) || room?.restricted_group) &&
       view.folder === "scenes" && room?.joined && room.archived_at == null;
     const active = current && player.active_scene?.id === room.id ? player.active_scene : null;
     const relay = current && room.id === "relay" ? player.scene?.pilot_ids : undefined;
@@ -1449,7 +1449,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const portray = dialogButton("Impersonate", () => roleActions.impersonate(room, portray));
     portray.dataset.sceneImpersonation = "dialogue";
     const actions = element("div", undefined, "scene-compose-actions");
-    if (introduction && !room.can_post) {
+    if (room.restricted_group && !room.can_post) {
       const portrayalOnly = element("div", undefined, "scene-composer");
       portrayalOnly.dataset.portrayalOnly = "";
       actions.append(portray);
@@ -1516,7 +1516,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     share.id = "compose-share-intel";
     share.hidden = true;
     actions.append(share);
-    if (!handler && room.joined && (introduction || room.handler_present)) {
+    if (!handler && room.joined && (room.restricted_group || room.handler_present)) {
       const ask = dialogButton("Ask Handler", () => roleActions.askHandler(
         selectedRoom(), handlerSources, ask, latestHandlerSource
       ));
@@ -1714,7 +1714,7 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     const introduction = room?.kind === "introduction";
     const handler = player.stage === "handler";
     const visible = (room?.joined || room?.id === "relay") &&
-      (player.stage === "active" || introduction || handler && room?.joined) && view.folder === "scenes";
+      (player.stage === "active" || room?.restricted_group || handler && room?.joined) && view.folder === "scenes";
     panel.hidden = !visible;
     if (!visible || transcriptTarget?.room !== room?.id) transcriptTarget = undefined;
     if (!visible) {
@@ -2676,6 +2676,16 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
     if (room.can_invite) roomActions.append(button("Invite to room", () => showInvite(room.id, room.name)));
     const share = document.getElementById("compose-share-intel");
     if (share) share.hidden = !hasComposer || !player.intel_targets?.length;
+    if (room.closure_requested) roomActions.append(recordStatus("Closure suggested · waiting for host"));
+    if (room.can_suggest_close) {
+      const suggest = button("Suggest closure", async () => {
+        suggest.disabled = true;
+        try {
+          await send("room-suggest-close", {room:room.id}, crypto.randomUUID());
+        } finally { suggest.disabled = false; }
+      });
+      roomActions.append(suggest);
+    }
     if (room.can_end) {
       const end = button("End Scene", () => openEndScene(room), "warning-outline");
       end.setAttribute("aria-haspopup", "dialog");

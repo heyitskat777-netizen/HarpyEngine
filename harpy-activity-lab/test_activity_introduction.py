@@ -6,6 +6,7 @@ from contextlib import closing
 from http import HTTPStatus
 from uuid import UUID, uuid4
 
+import pytest
 from p2_scene import FACILITATOR_HANDLER_READ
 from test_campaign_role_access import CONFIG, keep_legacy_setup, request, role_activity
 from test_facilitator_handler_sheet import ROOT, SETUP, ZERO, prepare_handler_campaign
@@ -457,6 +458,10 @@ def test_single_intro_closes_once_and_gates_native_first_offer(tmp_path):
             pilot,
             {"target": opened["room"], "text": "I can take the service path."},
         )
+        active = request(host, SETUP + query, pilot)
+        assert active["active_scene"]["id"] == opened["room"]
+        request(host, SETUP + "/enter-scene" + query, pilot, {"room": "relay"}, HTTPStatus.CONFLICT)
+        request(host, SETUP + "/enter-scene" + query, outside, close_form, HTTPStatus.CONFLICT)
         assert not model_calls.exists()
         ai_path = "/api/activity/ai-setup" + query
         ai_settings = request(host, ai_path, owner)["policy"]
@@ -553,3 +558,118 @@ def test_single_intro_closes_once_and_gates_native_first_offer(tmp_path):
             {"action": "dispatch", "id": offer["id"], "revision": accepted["revision"]},
         )
         assert dispatch["phase"] == "active" and dispatch["scene"] != state["opening"]["scene"]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_finished_intro_upgrades_in_place_and_awaits_host(tmp_path, monkeypatch, legacy):
+    import activity_updater as updater
+
+    options = dict(bot_handler=True, session_zero_setup=True)
+    with role_activity(tmp_path, **options) as host:
+        owner, pilot = (login(host, who) for who in ("handler", "invited"))
+        campaign = request(host, "/api/campaigns", owner)["campaigns"][0]["id"]
+        query = "?campaign=" + campaign
+        prepare_handler_campaign(host, owner, pilot, query)
+        if legacy:
+            keep_legacy_setup(tmp_path, monkeypatch, campaign)
+        file_handler(host, owner, query)
+        attach_sheets(host, (owner, pilot), query)
+        state = request(host, ZERO + query, owner)
+        room = request(
+            host,
+            ZERO + "-open" + query,
+            owner,
+            {
+                "revision": state["revision"],
+                "introduction": "Final assembly.",
+                **({"days": 2} if legacy else {}),
+            },
+        )["room"]
+    runtime = tmp_path / "role-runtime" / "playtest-campaigns" / f"activity-{UUID(campaign).hex}"
+    activity = runtime / "activity-records.sqlite3"
+    # Recreate the previous release's saved shape in this disposable offline fixture.
+    import mission_lab
+    from campaign_registry import CampaignRegistry
+
+    from girlframe.services import campaign_time_history as calendar
+
+    root = tmp_path / "role-runtime"
+    catalog = CampaignRegistry(
+        root / "playtest-campaigns" / "discord-offline-single-role" / "managed-fixture.sqlite3"
+    )
+    binding = next(
+        row for row in catalog.bindings(CONFIG.client_id, CONFIG.guild_id) if row.id == campaign
+    )
+    monkeypatch.setattr(mission_lab, "RUNTIME", root)
+    store = mission_lab.open_managed_campaign(binding, initialize=False).store
+    try:
+        if not legacy:
+            with store.transaction() as c:
+                _, booking = next(calendar.history(c, store.campaign_id, calendar.SCHEDULED))
+                booking["plan"]["narrative_only"] = True
+                store._audit(
+                    c, int(CONFIG.handler_user_id), "old-plan", calendar.SCHEDULED, booking
+                )
+    finally:
+        store.engine.dispose()
+    with closing(sqlite3.connect(activity)) as db, db:
+        db.execute("DELETE FROM room_channels WHERE room=?", (room,))
+        db.execute(
+            "INSERT INTO dialogue(room,actor,callsign,body,request_key,created) "
+            "VALUES (?,?,?,?,?,?)",
+            (room, int(CONFIG.invited_user_id), "Pilot", "Finished.", "prior", 100),
+        )
+        old = db.execute("SELECT rowid,* FROM dialogue").fetchall()
+    checkpoint = tmp_path / "pair"
+    digest = updater.backup(
+        runtime,
+        checkpoint,
+        previous="a" * 40,
+        candidate="b" * 40,
+        required=("missions.sqlite3", activity.name),
+    )
+    trial = tmp_path / "trial"
+    trial.mkdir()
+    updater.restore(trial, checkpoint, tmp_path / "unused", manifest_sha=digest)
+    for name in ("missions.sqlite3", activity.name):
+        assert updater.db_digest(trial / name) == updater.db_digest(checkpoint / "stores" / name)
+        with (
+            closing(sqlite3.connect(trial / name)) as restored,
+            closing(sqlite3.connect(runtime / name)) as source,
+        ):
+            assert list(restored.iterdump()) == list(source.iterdump())
+    for attempt in range(2):
+        with role_activity(tmp_path, **options) as host:
+            owner, pilot, outside = (login(host, who) for who in ("handler", "invited", "other"))
+            projection = request(host, ZERO + query, owner)
+            assert (
+                projection["opening"]["single_intro_scene"]
+                and not projection["can_advance_introduction"]
+            )
+            form = {"room": room}
+            suggest = SETUP + "/room-suggest-close" + query
+            request(host, suggest, outside, form, HTTPStatus.CONFLICT)
+            assert request(host, suggest, pilot, form)["closure_requested"]
+            row = next(
+                r
+                for r in request(host, SETUP + query, owner)["directory"]["rooms"]
+                if r["id"] == room
+            )
+            assert row["kind"] == "lobby" and row["can_end"] and row["closure_requested"]
+            assert not row["can_invite"] and not row["archived_at"]
+            with closing(sqlite3.connect(activity)) as db:
+                assert old == db.execute("SELECT rowid,* FROM dialogue").fetchall()
+                assert db.execute("SELECT count(*) FROM closure_requests").fetchone() == (1,)
+            if attempt:
+                assert request(host, SETUP + "/room-end" + query, owner, form)["archived_at"]
+                assert (
+                    len(request(host, f"/api/rooms/{room}/transcript" + query, pilot)["entries"])
+                    == 2
+                )
+    with closing(sqlite3.connect(runtime / "missions.sqlite3")) as db:
+        assert db.execute(
+            "SELECT count(*) FROM events WHERE kind='timeline.scene_scheduled'"
+        ).fetchone() == (2 if legacy else 3,)
+        assert db.execute(
+            "SELECT count(*) FROM events WHERE kind='m2.scene_closed'"
+        ).fetchone() == (1,)

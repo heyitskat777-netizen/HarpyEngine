@@ -73,7 +73,13 @@ def stub_provider():
         def __init__(self, **options):
             super().__init__(**options, post=post)
 
+    import activity_ai_roles
+
+    # This isolated connection-check fixture has no autonomous roles.
     activity_ai_trial.ReviewedResponses = OfflineResponses
+    activity_ai_roles.managed_host = lambda path, _slots: (
+        activity_ai_trial.ActivityAIHost.from_environment(path)
+    )
 
 
 def prepare_off_duty_fixture(missions, observation):

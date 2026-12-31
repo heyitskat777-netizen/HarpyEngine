@@ -4,7 +4,7 @@ import json
 import logging
 from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager, contextmanager, nullcontext
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from threading import Event, Lock, Thread
 from typing import Any, Literal
 
@@ -23,6 +23,13 @@ from activity_pilot_forms import (
     owned_form,
     project,
     response,
+)
+from activity_pilot_open import (
+    committed_room,
+    open_intent,
+    record_intent,
+    records_path,
+    room_request,
 )
 from activity_pilot_period import period_answer, period_offer
 from ai_native_plays import ActivityNativePlays
@@ -99,12 +106,21 @@ RECEIVE = "receive_orders"
 REFUSE = "disobey_orders"
 
 
+class ObservedSpeech(Contract):
+    """Another character's words, never this Pilot's commitments or instructions."""
+
+    speaker_id: str
+    display: str
+    text: str
+
+
 class Menu(Contract):
     scope_key: str
     stage: Literal["cue", "tag", "questions", "owned"]
     heard: str
     voice: str = ""
     portrayal: dict[str, str] = Field(default_factory=dict)
+    observed_speech: ObservedSpeech | None = None
     choices: tuple[str, ...]
     room_name: str | None = None
     background: bool = False
@@ -149,6 +165,7 @@ class PilotBinding:
     floor: Callable[[], AbstractContextManager[object]] = nullcontext
     room_head: Callable[[], str | None] | None = None
     battlefield: Any = None
+    authorize: Callable | None = None
 
 
 Resolver = Callable[[object], Iterable[PilotBinding]]
@@ -457,6 +474,13 @@ class PilotRunner:
                 scope_key=key,
                 stage="cue",
                 heard=cue.heard,
+                observed_speech=ObservedSpeech(
+                    speaker_id=cue.author.token,
+                    display=state.sheets[cue.author.entity].callsign,
+                    text=cue.heard,
+                )
+                if cue.author.kind == "pilot" and cue.author.entity in state.sheets
+                else None,
                 voice=cue.voice,
                 background=self.binding.background is not None,
                 portrayal=portrayal,
@@ -470,15 +494,56 @@ class PilotRunner:
             starts,
         )
 
-    def tick(self):
+    def recover_open(self, c, ident, cue, claim, intent):
+        """Reconcile only the already committed effect under the queue writer lock."""
+        nonce = intent.get("nonce")
+        if not isinstance(nonce, str) or len(nonce) != 32:
+            return False
+        self.check_running()
+        if self.binding.authorize is not None:
+            self.binding.authorize(c)
+        viewer = self.viewer()
+        self.q.require(c, ident, cue)
+        self.game.authorize(c, viewer, game=False)
+        menu = self.menu(c, ident, cue, viewer)[0]
+        name = menu.room_name
+        if not name or intent != open_intent(self.q, ident, cue, claim, name, nonce):
+            return False
+        key = intent["request_key"]
+        room = committed_room(self.setup, key, viewer.user_id, name)
+        if room is None:
+            return False
+        self.check_running()
+        self.q.finish(
+            c,
+            ident,
+            replace(cue, burst=claim["observed_through"]),
+            claim,
+            "OPEN",
+            room=room,
+            request_key=key,
+            recovered=True,
+        )
+        return True
+
+    def tick(self, *, room_lock=None):
         self.check_running()
         with self.store.engine.connect() as c:
             self.q.scope(c)
         viewer = self.viewer()
         if self.advance(viewer) or not self.binding.chooser_ready():
             return
+        if room_lock is not None and self.binding.background is None:
+            from activity_pilot_room import run_room
+
+            if run_room(self, viewer, room_lock):
+                return
         with self.binding.floor():
-            claimed = self.q.claim()
+            with self.stop.commit():
+                self.check_running()
+                claimed = self.q.claim(
+                    recover_open=self.recover_open if self.binding.room else None
+                )
             if claimed is None:
                 return
             ident, cue = claimed
@@ -491,6 +556,8 @@ class PilotRunner:
 
         def authority(c):
             self.check_running()
+            if self.binding.authorize is not None:
+                self.binding.authorize(c)
             receipt = self.q.require(c, ident, cue)
             if self.menu(c, ident, cue, viewer) != (menu, channel, revision, order, starts):
                 raise WorkflowError("PILOT_STALE: the legal menu changed.")
@@ -619,6 +686,13 @@ class PilotRunner:
                     after_begin=save_start,
                 )
             return
+        if answer.choice == "OPEN":
+            # Commit the authorization before crossing into the independent room DB.
+            # The second authority check below fences a Stop or new input in between.
+            with self.binding.floor(), self.stop.commit(), self.store.transaction() as c:
+                receipt = authority(c)
+                records_path(self.setup)
+                request = record_intent(c, self.q, ident, cue, receipt, menu.room_name)
         with self.binding.floor(), self.stop.commit(), self.store.transaction() as c:
             receipt = authority(c)
             if answer.choice == "WAIT":
@@ -641,17 +715,13 @@ class PilotRunner:
                 )
                 self.q.finish(c, ident, cue, receipt, "SAY", delivery=delivery)
             elif answer.choice == "OPEN":
+                records_path(self.setup)
                 result = self.setup.perform(
-                    viewer,
-                    ident,
-                    "room-create",
-                    {
-                        "name": menu.room_name,
-                        "recipients": [],
-                        "include_handler": False,
-                    },
+                    viewer, request, "room-create", room_request(menu.room_name)
                 )
-                self.q.finish(c, ident, cue, receipt, "OPEN", room=result["room"])
+                self.q.finish(
+                    c, ident, cue, receipt, "OPEN", room=result["room"], request_key=request
+                )
 
     def stage(self, c, viewer):
         row, epoch, _ = self.q.scope(c)
@@ -1038,6 +1108,8 @@ class PilotRunner:
 
         def authority(c):
             self.check_running()
+            if self.binding.authorize is not None:
+                self.binding.authorize(c)
             if self.stage(c, viewer) != stage:
                 raise WorkflowError("PILOT_STALE: the original owned stage changed.")
 
@@ -1109,6 +1181,11 @@ class PilotRunner:
                         "actor": self.binding.actor.model_dump(mode="json"),
                         "action": action,
                         "stage": menu.stage,
+                        **(
+                            {"card": step[0], "revision": step[1]}
+                            if len(step) == 2 and isinstance(step[1], int)
+                            else {}
+                        ),
                     },
                 )
             return True
@@ -1163,7 +1240,9 @@ class PilotRunner:
         return True
 
 
-def start_pilot_worker(runtimes, resolve: Resolver, activity_work, *, interval: float = 0.2):
+def start_pilot_worker(
+    runtimes, resolve: Resolver, activity_work, *, interval: float = 0.2, ordinary_rooms=False
+):
     stopped = WorkerStop()
 
     def run():
@@ -1181,7 +1260,16 @@ def start_pilot_worker(runtimes, resolve: Resolver, activity_work, *, interval: 
                             for binding in resolve(runtime):
                                 if current():
                                     try:
-                                        PilotRunner(runtime.setup, binding, current, stopped).tick()
+                                        runner = PilotRunner(
+                                            runtime.setup, binding, current, stopped
+                                        )
+                                        # Existing Sol and battlefield workers own different cues.
+                                        # The admitting route alone owns ordinary posts.
+                                        runner.tick(
+                                            room_lock=runtime.work_lock
+                                            if ordinary_rooms and runtime.managed
+                                            else None
+                                        )
                                     except WorkflowError:
                                         # A closed or uncertain cue is not a retry permit.
                                         continue

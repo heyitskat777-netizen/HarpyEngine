@@ -189,6 +189,14 @@ class ActivityCampaignBible:
             hit["status"] = "queued"
         hit["can_retry"] = hit["status"] in ("queued", "unavailable", "retry")
 
+    def after_close(self, viewer, receipt):
+        """The native close receipt and frozen archive jointly authorize generation."""
+        try:
+            receipt["campaign_bible"] = self.generate(viewer, target=receipt["room"])["status"]
+        except WorkflowError:
+            # Missing consent or review authority must never roll back a confirmed close.
+            return
+
     def generate(self, viewer, *, target=None, retry_key=None):
         with self.store.transaction() as c:
             current, record, room, close = self._context(c, viewer, target)

@@ -35,6 +35,7 @@ from girlframe.engine.m2 import ChoiceAnswer
 from girlframe.engine.m3_actor_bonds import current_ref
 from girlframe.engine.pilot_portrayal import PilotPortrayal
 from girlframe.services.activity_human_floor import ANSWERED, REQUESTED
+from girlframe.services.activity_pilot_queue import PilotQueue
 from girlframe.services.ai_pilot_intake import AIPilotIntake
 from girlframe.services.bonds import BondService
 from girlframe.services.creation import CreationService
@@ -400,6 +401,13 @@ def test_soft_turn_fifo_and_restart(monkeypatch, native):
         offered = []
 
         def wait(menu):
+            # The resolved answer is human-owned. Only visible words reach the Pilot.
+            owner = PLAYER if not offered else OTHER
+            author = current_ref(state(cold.game), owner.user_id)
+            assert menu.observed_speech.speaker_id == author.token
+            assert menu.observed_speech.display == state(cold.game).sheets[author.entity].callsign
+            assert menu.observed_speech.text == menu.heard
+            assert "point_answer" not in menu.model_dump_json()
             offered.append(menu.heard)
             return reply(menu, "WAIT")
 
@@ -480,7 +488,8 @@ def test_owned_wait_is_a_receipt_not_an_answer(monkeypatch, native):
         cold.store.engine.dispose()
 
 
-def test_owned_sensors_handoff_after_reopen(monkeypatch, native):
+@pytest.fixture
+def owned_questions(monkeypatch, native):
     native.post("pilot-test-sensor-cue", "There is an unclear signal in the training room.")
     native.idle()
     calls = []
@@ -489,9 +498,8 @@ def test_owned_sensors_handoff_after_reopen(monkeypatch, native):
         calls.append(menu.stage)
         if menu.stage == "cue":
             return reply(menu, "SENSORS")
-        if menu.stage == "tag":
-            return reply(menu, "PASS")
-        return reply(menu, "ASK", questions=menu.questions[: menu.count])
+        assert menu.stage == "tag"
+        return reply(menu, "PASS")
 
     def waiting(*_):
         def pilot_tag():
@@ -523,34 +531,97 @@ def test_owned_sensors_handoff_after_reopen(monkeypatch, native):
                 ChoiceAnswer(options=("pass",)),
             )
 
-        def handoff(*_):
-            await_effect(
-                lambda: any(
-                    c["action_id"] == action and c["kind"] == "handler_sensors"
-                    for c in cold.game.choices(ADMIN)
-                )
-            )
-
-        mount(monkeypatch, cold, handoff, choose)
-        assert calls == ["cue", "tag", "questions"]
-        assert cold.dice.calls == 1 and len(finished(cold, "SENSORS")) == 1
-        with cold.store.engine.connect() as c:
-            (pending,) = cold.game.pending(c, action)
-            assert (
-                pending["actor_id"] == str(ADMIN.user_id) and pending["kind"] == "handler_sensors"
-            )
-        for who in (PLAYER, OTHER):
-            assert not any(c["kind"] == "handler_sensors" for c in cold.game.choices(who))
-            with pytest.raises(WorkflowError):
-                cold.game.respond(
-                    who,
-                    f"pilot-test-denied-answer-{who.user_id}",
-                    pending["id"],
-                    pending["revision"],
-                    ChoiceAnswer(options=("not-their-answer",)),
-                )
+        assert calls == ["cue", "tag"] and cold.dice.calls == 1
+        yield cold, action, calls
     finally:
         cold.store.engine.dispose()
+
+
+@pytest.mark.parametrize("result", ("wait", "uncertain", "stop"))
+def test_owned_sensors_wait_receipt(monkeypatch, owned_questions, result):
+    cold, action, calls = owned_questions
+    questions = []
+
+    def choose(menu):
+        calls.append(menu.stage)
+        questions.append(menu)
+        if result == "uncertain":
+            raise WorkflowError("Synthetic interruption before receiving a choice.")
+        if result == "stop":
+            SceneSafety(cold.store).change(
+                OTHER, "pilot-test-late-wait", 900, cold.scene, pause=True
+            )
+        return reply(menu, "WAIT")
+
+    def two_ticks(ticks, _):
+        await_effect(lambda: len(ticks) >= 3)
+
+    mount(monkeypatch, cold, two_ticks, choose)
+    reopened = cold.reopened()
+    try:
+        if result == "stop":
+            with reopened.store.engine.connect() as c:
+                with pytest.raises(WorkflowError, match="SAFETY_PAUSED"):
+                    reopened.game.scene_unpaused(c, reopened.scene)
+            SceneSafety(reopened.store).change(
+                OTHER, "pilot-test-resume", 900, reopened.scene, pause=False
+            )
+        mount(monkeypatch, reopened, two_ticks, choose)
+        assert calls == ["cue", "tag", "questions"] and reopened.dice.calls == 1
+        (menu,) = questions
+        q = PilotQueue(reopened.context, reopened.scene, reopened.actor)
+        with reopened.store.engine.connect() as c:
+            (card,) = reopened.game.pending(c, action)
+            assert card["kind"] == "actor_sensors" and card["actor_id"] == reopened.actor.entity
+            assert q.find(c, menu.scope_key) == {"record_type": "activity_pilot_choice_attempt"}
+            outcome = q.find(c, menu.scope_key + ":outcome")
+            if result == "wait":
+                assert outcome == {
+                    "record_type": "activity_pilot_choice_outcome",
+                    "decision": "WAIT",
+                    "actor": reopened.actor.model_dump(mode="json"),
+                    "action": action,
+                    "stage": "questions",
+                    "card": card["id"],
+                    "revision": card["revision"],
+                }
+            else:
+                assert outcome is None
+    finally:
+        reopened.store.engine.dispose()
+
+
+def test_owned_sensors_handoff_after_reopen(monkeypatch, owned_questions):
+    cold, action, calls = owned_questions
+
+    def choose(menu):
+        calls.append(menu.stage)
+        return reply(menu, "ASK", questions=menu.questions[: menu.count])
+
+    def handoff(*_):
+        await_effect(
+            lambda: any(
+                c["action_id"] == action and c["kind"] == "handler_sensors"
+                for c in cold.game.choices(ADMIN)
+            )
+        )
+
+    mount(monkeypatch, cold, handoff, choose)
+    assert calls == ["cue", "tag", "questions"]
+    assert cold.dice.calls == 1 and len(finished(cold, "SENSORS")) == 1
+    with cold.store.engine.connect() as c:
+        (pending,) = cold.game.pending(c, action)
+        assert pending["actor_id"] == str(ADMIN.user_id) and pending["kind"] == "handler_sensors"
+    for who in (PLAYER, OTHER):
+        assert not any(c["kind"] == "handler_sensors" for c in cold.game.choices(who))
+        with pytest.raises(WorkflowError):
+            cold.game.respond(
+                who,
+                f"pilot-test-denied-answer-{who.user_id}",
+                pending["id"],
+                pending["revision"],
+                ChoiceAnswer(options=("not-their-answer",)),
+            )
 
 
 def test_ordinary_pilot_room_and_stop(monkeypatch, native):
@@ -612,6 +683,203 @@ def test_ordinary_pilot_room_and_stop(monkeypatch, native):
         cold.store.engine.dispose()
 
 
+@pytest.mark.parametrize("change", ["stop", "consent"])
+def test_room_authority_after_intent(monkeypatch, native, change):
+    from contextlib import contextmanager
+
+    from activity_pilot_worker import WorkerStop
+
+    turn = native.post("pilot-test-guard-room", "Time for a watch?")
+    native.idle()
+    rule = RoomOffer(turn, "Quiet watch")
+    q = PilotQueue(native.context, native.scene, native.actor)
+    calls = []
+    changed = Event()
+    original = WorkerStop.commit
+
+    def choose(menu):
+        calls.append(menu.scope_key)
+        return reply(menu, "OPEN")
+
+    @contextmanager
+    def change_between_commits(stop):
+        with original(stop):
+            yield
+        if calls and not changed.is_set():
+            with native.store.engine.connect() as c:
+                if not q.find(c, calls[0] + ":open-intent"):
+                    return
+            if change == "stop":
+                SceneSafety(native.store).change(
+                    OTHER, "pilot-room-stop-now", 900, native.scene, pause=True
+                )
+            else:
+                native.context.observations.set_consent(
+                    OTHER, "pilot-room-withdraw", native.scene, 1, consent=False
+                )
+            changed.set()
+
+    def observe(ticks, _):
+        assert_event(changed)
+        boundary = len(ticks)
+        await_effect(lambda: len(ticks) >= boundary + 2)
+
+    monkeypatch.setattr(WorkerStop, "commit", change_between_commits)
+    mount(monkeypatch, native, observe, choose, room=rule)
+    assert len(calls) == 1 and not finished(native, "OPEN")
+    with closing(sqlite3.connect(native.store.policy.sandbox / "activity-records.sqlite3")) as db:
+        assert db.execute("SELECT count(*) FROM rooms").fetchone() == (0,)
+
+
+@pytest.mark.parametrize(
+    "window",
+    [
+        "before",
+        "after",
+        "newer_input",
+        "stop",
+        "other_offer",
+        "wrong_revision",
+        "foreign_campaign",
+        "invitation",
+        "wrong_owner",
+        "wrong_request",
+        "wrong_name",
+        "extra_participant",
+        "handler",
+    ],
+)
+def test_room_recovery_never_reissues(monkeypatch, native, window):
+    from activity_records import ActivityRecords
+
+    turn = native.post("pilot-test-lost", "Is there room for a quiet watch?")
+    native.idle()
+    rule = RoomOffer(turn, "Quiet watch")
+    calls, writes, committed = [], [], []
+    interrupted = Event()
+    create = ActivityRecords.create_room
+
+    def choose(menu):
+        calls.append(menu.scope_key)
+        return reply(menu, "OPEN" if menu.room_name else "WAIT")
+
+    def record_write(records, viewer, key, *args, **kwargs):
+        writes.append(key)
+        if window == "before":
+            interrupted.set()
+            raise WorkflowError("Synthetic interruption before room commit.")
+        result = create(records, viewer, key, *args, **kwargs)
+        committed.append(result["room"])
+        return result
+
+    def interrupt(_queue, _c, _ident, _cue, _row, kind, **details):
+        assert kind == "OPEN" and committed == [details["room"]]
+        interrupted.set()
+        raise WorkflowError("Synthetic interruption after room commit, before cue outcome.")
+
+    monkeypatch.setattr(ActivityRecords, "create_room", record_write)
+    with monkeypatch.context() as fault:
+        fault.setattr(PilotQueue, "finish", interrupt)
+        mount(fault, native, lambda *_: assert_event(interrupted), choose, room=rule)
+    (first,) = calls
+    (request,) = writes
+    assert not finished(native, "OPEN")
+    path = native.store.policy.sandbox / "activity-records.sqlite3"
+
+    def snapshot(db):
+        return tuple(
+            db.execute("SELECT * FROM " + table).fetchall()
+            for table in ("rooms", "participants", "room_handlers", "invitations", "scene_invites")
+        )
+
+    with closing(sqlite3.connect(path)) as db, db:
+        assert db.execute("SELECT id, request_key FROM rooms").fetchall() == [
+            (room, request) for room in committed
+        ]
+        # Simulate inconsistent evidence only in the interrupted fixture.
+        if window == "wrong_owner":
+            db.execute("UPDATE rooms SET owner=?", (PLAYER.user_id,))
+        elif window == "wrong_request":
+            db.execute("UPDATE rooms SET request_key=?", (first,))
+        elif window == "wrong_name":
+            db.execute("UPDATE rooms SET name='Other watch'")
+        elif window == "extra_participant":
+            db.execute("INSERT INTO participants VALUES (?,?)", (committed[0], PLAYER.user_id))
+        elif window == "foreign_campaign":
+            from types import SimpleNamespace
+
+            from activity_pilot_open import open_intent
+
+            q = PilotQueue(native.context, native.scene, native.actor)
+            with native.store.engine.connect() as c:
+                cue, claim = q.head(c), q.find(c, first)
+                nonce = q.find(c, first + ":open-intent")["nonce"]
+            other = SimpleNamespace(scene=q.scene, store=SimpleNamespace(campaign_id=str(uuid4())))
+            foreign = open_intent(other, first, cue, claim, rule.name, nonce)
+            assert foreign["request_key"] != request
+            db.execute("UPDATE rooms SET request_key=?", (foreign["request_key"],))
+        elif window == "invitation":
+            db.execute(
+                "INSERT INTO invitations VALUES (?, ?, ?, ?, ?, ?)",
+                ("code", PLAYER.user_id, committed[0], 300, "invite", int(native.actor.entity)),
+            )
+        elif window == "handler":
+            db.execute("INSERT INTO room_handlers(room) VALUES (?)", (committed[0],))
+        original = snapshot(db)
+
+    if window == "stop":
+        safety = SceneSafety(native.store)
+        safety.change(OTHER, "pilot-room-stop", 900, native.scene, pause=True)
+        safety.change(OTHER, "pilot-room-resume", 900, native.scene, pause=False)
+    if window == "wrong_revision":
+        rule = replace(rule, turn=turn.model_copy(update={"revision": turn.revision + 1}))
+    if window == "other_offer":
+        rule = replace(rule, name="Other watch")
+
+    def inspect(ticks, _):
+        await_effect(lambda: len(ticks) >= 4)
+
+    native.store.engine.dispose()
+    cold = native.reopened()
+    try:
+        if window != "newer_input":
+            mount(monkeypatch, cold, inspect, choose, room=rule)
+            assert calls == [first] and writes == [request]
+            assert len(finished(cold, "OPEN")) == int(window == "after")
+        later = cold.post("pilot-test-independent", "I have finished my shift.", who=PLAYER)
+        cold.idle()
+        mount(monkeypatch, cold, inspect, choose, room=rule)
+        assert len(calls) == 2 and calls[1] != first
+        assert [r["turn"] for r in finished(cold, "WAIT")] == [later.model_dump(mode="json")]
+    finally:
+        cold.store.engine.dispose()
+
+    replay = cold.reopened()
+    try:
+        mount(monkeypatch, replay, inspect, choose, room=rule)
+        assert len(calls) == 2 and writes == [request]
+        assert len(finished(replay, "WAIT")) == 1 and replay.dice.calls == 0
+        queue = PilotQueue(replay.context, replay.scene, replay.actor)
+        with replay.store.engine.connect() as c:
+            outcome = queue.find(c, first + ":outcome")
+            held = queue.find(c, first + ":held")
+            claim = queue.find(c, first)
+            assert request != first
+            if window in ("after", "newer_input"):
+                assert held is None and outcome["decision"] == "OPEN"
+                assert outcome["recovered"] and outcome["room"] == committed[0]
+                assert outcome["request_key"] == request
+                assert outcome["turn"] == turn.model_dump(mode="json")
+                assert outcome["actor"] == native.actor.model_dump(mode="json")
+                assert outcome["initiative_burst"] == claim["observed_through"]
+            else:
+                assert outcome is None and held["state"] == "held"
+        with closing(sqlite3.connect(path)) as db:
+            assert snapshot(db) == original
+    finally:
+        replay.store.engine.dispose()
+
+
 def assert_event(event):
     assert event.wait(12), "Native worker barrier did not arrive"
 
@@ -628,10 +896,12 @@ def test_shutdown_during_choice_preserves_only_precommitted_effect(monkeypatch, 
     original = finished(native, "SAY")[0]["delivery"]
     native.post("pilot-test-shutdown-race", "There is another entry now.")
     native.idle()
+    held_keys = []
     entered, released, saw_shutdown = Event(), Event(), Event()
     helpers = []
 
     def holding(menu):
+        held_keys.append(menu.scope_key)
         entered.set()
         assert_event(released)
         return reply(menu, "SAY", text="This must never be written.")
@@ -668,8 +938,102 @@ def test_shutdown_during_choice_preserves_only_precommitted_effect(monkeypatch, 
         entries = DirectorSessionService(cold.context).timeline(OTHER, cold.scene)["entries"]
         assert sum(e["id"] == original for e in entries) == 1
         assert "This must never be written." not in json.dumps(entries)
+
+        human = current_ref(state(cold.game), PLAYER.user_id)
+        b = cold.post("pilot-test-b", "Will you sign the log?", reserve_point_for=human)
+        c_turn = cold.post("pilot-test-c", "The spare ledger is on the desk.")
+        cold.idle()
+        offered = []
+
+        def choose(menu):
+            offered.append((menu.heard, menu.choices))
+            if len(offered) == 1:
+                return reply(menu, "WAIT")
+            return reply(menu, "SAY", text="I can put the spare away.")
+
+        def complete(ticks, _):
+            await_effect(lambda: len(ticks) >= 5)
+
+        mount(monkeypatch, cold, complete, choose)
+        reopened = cold.reopened()
+        try:
+            mount(monkeypatch, reopened, no_late_success, choose)
+            assert offered == [
+                ("Will you sign the log?", ("WAIT", "SAY")),
+                ("The spare ledger is on the desk.", ("WAIT", "SAY")),
+            ]
+            assert [r["turn"] for r in finished(reopened, "WAIT")] == [b.model_dump(mode="json")]
+            says = finished(reopened, "SAY")
+            assert len(says) == 2 and sum(r["delivery"] == original for r in says) == 1
+            assert sum(r["turn"] == c_turn.model_dump(mode="json") for r in says) == 1
+            (key,) = held_keys
+            queue = PilotQueue(reopened.context, reopened.scene, reopened.actor)
+            with reopened.store.engine.connect() as c:
+                claim = queue.find(c, key)
+                assert claim["state"] == "claimed" and queue.find(c, key + ":outcome") is None
+                held = queue.find(c, key + ":held")
+                assert held["state"] == "held" and held["turn"] == claim["turn"]
+                assert "decision" not in held
+                assert list(
+                    c.scalars(
+                        sa.select(t.events.c.kind).where(t.events.c.kind.in_((REQUESTED, ANSWERED)))
+                    )
+                ) == [REQUESTED]
+        finally:
+            reopened.store.engine.dispose()
     finally:
         cold.store.engine.dispose()
+
+
+def test_pre_upgrade_claim_is_not_retried_or_mistaken_for_wait(native):
+    turn = native.post("pilot-test-legacy", "There was a light in the hall.")
+    native.idle()
+    q = PilotQueue(native.context, native.scene, native.actor)
+    with native.store.transaction() as c:
+        cue = q.head(c)
+        key = q.identity(cue.epoch, turn)
+        original = {
+            "record_type": "activity_pilot_wake",
+            "state": "claimed",
+            "binding": cue.epoch.binding,
+            "actor": native.actor.model_dump(mode="json"),
+            "turn": turn.model_dump(mode="json"),
+        }
+        q.save(c, key, original)
+    assert q.claim() is None
+    later = native.post("pilot-test-legacy-later", "The bell rang.", who=PLAYER)
+    native.idle()
+    assert q.claim() is None
+    with native.store.engine.connect() as c:
+        assert q.find(c, key) == original and q.find(c, key + ":outcome") is None
+        assert q.find(c, key + ":held")["reason"] == "newer_input_without_outcome"
+        assert q.head(c).turn == later
+
+
+def test_queued_input_cannot_overtake_an_active_claim(native):
+    a = native.post("pilot-test-first", "The clock has stopped.")
+    native.post("pilot-test-second", "My watch is still running.", who=PLAYER)
+    native.idle()
+    queue = PilotQueue(native.context, native.scene, native.actor)
+    key, cue = queue.claim()
+    assert cue.turn == a and cue.burst > cue.sequence
+    other = native.reopened()
+    try:
+        concurrent = PilotQueue(other.context, other.scene, other.actor)
+        assert concurrent.claim() is None
+        with native.store.engine.connect() as c:
+            assert queue.require(c, key, cue)["state"] == "claimed"
+            assert queue.find(c, key + ":held") is None
+        other.post("pilot-test-third", "The new clock has arrived.")
+        other.idle()
+        assert concurrent.claim() is None
+        with native.store.engine.connect() as c:
+            with pytest.raises(WorkflowError, match="PILOT_STALE"):
+                queue.require(c, key, cue)
+            assert queue.find(c, key + ":held")["frontier"] == cue.sequence
+            assert queue.head(c).heard == "My watch is still running."
+    finally:
+        other.store.engine.dispose()
 
 
 @pytest.mark.parametrize("change", ("off", "consent", "fresh_input"))

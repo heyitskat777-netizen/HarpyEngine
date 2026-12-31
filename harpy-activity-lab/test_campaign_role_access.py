@@ -369,7 +369,13 @@ if introduction_ai or bond_ai or scene_ai:
             super().__init__(**options, post=opening_model)
 
     activity_ai_trial.ReviewedResponses = OfflineReplies
-    trial = ActivityAITrial(service.store.campaign_id, None, 'synthetic-handler', 'offline-key',
+    class FixtureTrial(ActivityAITrial):
+        bonds_enabled = bool(bond_ai)
+
+        def authorize(self, c, role):
+            assert role == 'bonds' and self.bonds_enabled
+
+    trial = FixtureTrial(service.store.campaign_id, None, 'synthetic-handler', 'offline-key',
                             pilot_model='synthetic-pilot' if bond_ai else None,
                             director_model='synthetic-director' if scene_ai else None,
                             budget=ActivityAIBudget(runtime / 'test-ai-usage.sqlite3', 30),

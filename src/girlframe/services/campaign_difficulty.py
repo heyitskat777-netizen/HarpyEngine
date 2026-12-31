@@ -18,6 +18,7 @@ from girlframe.services import campaign_time_history as calendar
 from girlframe.services.onboarding import OnboardingStore, WorkflowError
 
 EVENT = "campaign.opening"
+PLAYABLE_OPENING = "campaign.opening_playable"
 BOUND_FACILITATOR = "activity.facilitator_bound"
 DEATH_USED = "campaign.narrative_death_used"
 LETHAL_ENDINGS = frozenset({"death", "execution"})
@@ -30,7 +31,21 @@ def opening_record(c: Connection, campaign: str) -> tuple[Opening, str] | None:
         .order_by(t.events.c.seq.desc())
         .limit(1)
     ).first()
-    return (Opening.model_validate_json(record.payload_json), record.id) if record else None
+    if not record:
+        return None
+    value = Opening.model_validate_json(record.payload_json)
+    if not value.single_intro_scene:
+        # Preserve the authored opening and original Session Zero AI preferences.
+        upgrade = c.scalar(
+            calendar.query(campaign, PLAYABLE_OPENING)
+            .with_only_columns(t.events.c.payload_json)
+            .where(sa.func.json_extract(t.events.c.payload_json, "$.opening") == record.id)
+        )
+        if upgrade is not None:
+            value = value.model_copy(
+                update={"single_intro_scene": True, "first_mission_day": json.loads(upgrade)["day"]}
+            )
+    return value, record.id
 
 
 def opening(c: Connection, campaign: str) -> Opening | None:
