@@ -92,7 +92,7 @@ class BackgroundPilots(PilotComms):
         observer = self.observer
         store = self.context.store
         try:
-            if self.setup.records.introduction_source(room):
+            if self.setup.records.narrative_room(room):
                 return
             with store.transaction() as c:
                 if not observer._activity_policy(c)["enabled"]:
@@ -171,12 +171,12 @@ class BackgroundPilots(PilotComms):
         channel, scene = int(row["channel_id"]), row["id"]
         room = (
             "relay"
-            if channel == self.relay_channel
+            if channel == self.relay_channel and not self.setup.relay_reserved_for_introduction(c)
             else self.setup.records.bound_rooms().get(channel, (None, None))[0]
         )
         if (
             room is None
-            or self.setup.records.introduction_source(room)
+            or self.setup.records.narrative_room(room)
             or protected_audience(c, self.context.store, scene) is not None
         ):
             return ()

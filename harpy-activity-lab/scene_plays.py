@@ -732,6 +732,17 @@ class ScenePlays:
         with self.game.store.engine.connect() as connection:
             self.game.authorize(connection, viewer, game=False)
             state = load_state(connection, self.game.store.campaign_id)
+            from girlframe.services.campaign_difficulty import opening
+
+            intro = opening(connection, self.game.store.campaign_id)
+            scope = sa.true()
+            if intro and str(intro.channel) in rooms:
+                if rooms[str(intro.channel)] == "relay":
+                    scope = sa.or_(table.c.scene_id.is_(None), table.c.scene_id != intro.scene)
+                else:
+                    scope = sa.or_(
+                        table.c.channel_id != str(intro.channel), table.c.scene_id == intro.scene
+                    )
             own = self.game.pending_choices(connection, viewer)
             proxy = (
                 self.game.pending_choices(connection, self.handler) if self.handler_proxy else []
@@ -747,6 +758,7 @@ class ScenePlays:
                     .where(
                         table.c.campaign_id == self.game.store.campaign_id,
                         table.c.channel_id.in_(rooms),
+                        scope,
                         sa.func.json_extract(table.c.body_json, "$.play").in_(TRANSCRIPT_PLAYS),
                         sa.select(1)
                         .select_from(participants)

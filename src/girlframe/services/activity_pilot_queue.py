@@ -275,13 +275,52 @@ class PilotQueue:
             enrolled.profile.voice,
         )
 
-    def claim(self) -> tuple[str, Cue] | None:
+    def claim(
+        self,
+        *,
+        recover_open: Callable[[Connection, str, Cue, dict[str, Any], dict[str, Any]], bool]
+        | None = None,
+    ) -> tuple[str, Cue] | None:
         with self.store.transaction() as c:
             cue = self.head(c, closure=True)
             if cue is None:
                 return None
             ident = self.identity(cue.epoch, cue.turn)
-            if self.find(c, ident) is not None:
+            prior = self.find(c, ident)
+            if prior is not None:
+                # A new comms burst invalidates the previous chooser's exact Cue in
+                # require(). Never reissue it or infer whether a delivery succeeded.
+                # Retire only this source, under the same writer lock as claim().
+                # Pre-upgrade claims lack a burst; fence them only behind later input.
+                observed = prior.get("observed_through", cue.sequence)
+                if (
+                    type(observed) is int
+                    and cue.sequence <= observed <= cue.burst
+                    and (recover_open is not None or observed < cue.burst)
+                    and prior.get("record_type") == RECORD
+                    and prior.get("state") == "claimed"
+                    and prior.get("binding") == cue.epoch.binding
+                    and prior.get("actor") == self.actor.model_dump(mode="json")
+                    and prior.get("turn") == cue.turn.model_dump(mode="json")
+                    and self.find(c, ident + ":outcome") is None
+                    and self.find(c, ident + ":held") is None
+                ):
+                    if recover_open is not None and "observed_through" in prior:
+                        intent = self.find(c, ident + ":open-intent")
+                        if intent and recover_open(c, ident, cue, prior, intent):
+                            return None
+                    if observed == cue.burst:
+                        return None
+                    self.save(
+                        c,
+                        ident + ":held",
+                        prior
+                        | {
+                            "state": "held",
+                            "reason": "newer_input_without_outcome",
+                            "frontier": cue.sequence,
+                        },
+                    )
                 return None
             self.save(
                 c,
@@ -292,6 +331,7 @@ class PilotQueue:
                     "state": "claimed",
                     "background": self.background is not None,
                     "source_sequence": cue.sequence,
+                    "observed_through": cue.burst,
                     "actor": self.actor.model_dump(mode="json"),
                     "turn": cue.turn.model_dump(mode="json"),
                 },

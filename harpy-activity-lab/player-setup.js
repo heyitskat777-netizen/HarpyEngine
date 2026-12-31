@@ -905,16 +905,30 @@ export function renderHandlerPlaybook(
       renderBasicHandlerPreparation(target, id, preparation, sendApproval);
     }
   }
-  const reference = element("section", undefined, "record-card");
-  reference.append(element("h3", "Handler rulebook"));
-  const index = element("ul", undefined, "records");
-  for (const play of book.plays) {
-    const line = element("li", undefined, "stamped-row");
-    const title = element("span");
-    title.append(element("strong", play.label));
-    if (play.page) title.append(element("small", "Rulebook p. " + play.page, "record-caption"));
-    line.append(title, recordStatus(play.playable ? "Form available" : "Reference only"));
-    index.append(line);
+  if (!scene) {
+    const reference = element("section", undefined, "record-card");
+    reference.append(element("h3", "Handler rulebook"));
+    const index = element("ul", undefined, "records");
+    for (const play of book.plays) {
+      const line = element("li", undefined, "stamped-row");
+      const title = element("span");
+      title.append(element("strong", play.label));
+      if (play.page) title.append(element("small", "Rulebook p. " + play.page, "record-caption"));
+      line.append(title, recordStatus(play.playable ? "Form available" : "Reference only"));
+      index.append(line);
+    }
+    reference.append(index);
+    target.append(reference);
+    if (book.successor) renderSuccessor(target, book.successor, book.targets, send);
+    if (book.off_duty_phase) {
+      target.append(element("p", "Off-Duty period · " + book.off_duty_phase.replaceAll("_", " ")));
+    } else if (book.targets.length) {
+      target.append(action("Prepare Off-Duty", () => send("handler-play-prepare-off-duty", {revision:book.revision})));
+    }
+    if (book.warp_zones.length) {
+      const warp = form(target, "Start zone warp", values => send("handler-play-warp", {revision:book.revision, zone:values.get("zone")}));
+      field(warp, "zone", "Owned quarantined zone", "", [["", "Choose a zone"], ...book.warp_zones.map(zone => [zone.id,zone.label])]).required = true;
+    }
   }
   if (book.targets.length && !scene?.task) {
     const request = form(target, "Start Handler Play", values => {
@@ -1036,7 +1050,9 @@ export function renderHandlerPlaybook(
       for (const play of task.plays.filter(play => play.reason && (!scene || play.id === scene.play))) {
         entry.append(element("p", play.label + " · " + play.reason));
       }
-      const account = input(effect, "account", "Information or consequence to communicate", task.brief_account ?? "", 1200);
+      const message = input(effect, "account", label === "Brief" ? "What should they know?"
+        : scene ? "What do you tell them?" : "Information or consequence to communicate", task.brief_account ?? "", 1200);
+      const account = scene ? paragraph(message) : message;
       if (task.brief_account) account.readOnly = true;
       const detail = input(effect, "detail", "What changes?", "", 1200, false);
       const stakes = input(effect, "stakes", "What is at stake?", "", 1200, false);

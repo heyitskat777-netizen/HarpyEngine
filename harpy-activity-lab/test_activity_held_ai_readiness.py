@@ -232,6 +232,11 @@ from dataclasses import replace
 from pathlib import Path
 import os
 import sys
+if sys.platform == "win32":
+    # Python's Windows version lookup can run "ver" on first use. Cache it
+    # before the audit hook so every application import stays sandboxed.
+    import platform
+    platform.system()
 root = Path(sys.argv[1])
 sys.path[:0] = [str(root / "harpy-activity-lab"), str(root / "src"), str(root / "tests")]
 def audit(event, args):
@@ -260,6 +265,7 @@ app.serve(
     bound_roster=True, campaign_roles_only=True, inbox_dms=False,
     campaign_registry=CampaignRegistry(app.RUNTIME / "activity-campaigns.sqlite3"),
     campaign_bot_token="synthetic-no-transport", participant_lookup=lambda *_: None,
+    pilot_slots={},
     maintenance=Gate(Path(os.environ["HARPY_ACTIVITY_GATE"])),
 )
 """
@@ -342,6 +348,18 @@ def test_actual_held_app_reads_canonical_scope_and_keeps_http_closed(tmp_path, m
         "HARPY_ACTIVITY_GATE": str(gate.path),
         "HARPY_ACTIVITY_RESERVATION": hold.key,
         "GIRLFRAME_ACTIVITY_AI_CAMPAIGN": campaign,
+        "OPENAI_PROJECT_ID": "proj_synthetic",
+        "GIRLFRAME_ACTIVITY_AI_ROLES_" + UUID(campaign).hex.upper(): json.dumps(
+            {
+                "version": 1,
+                "campaign": campaign,
+                "roles": ["bonds"],
+                "project": "proj_synthetic",
+                "model": "synthetic-pilot",
+                "revision": 1,
+                "policy_revision": 1,
+            }
+        ),
         "OPENAI_API_KEY": "synthetic-offline-fixture",
     }
     with (tmp_path / "fixture-stderr.log").open("wb") as stderr:
