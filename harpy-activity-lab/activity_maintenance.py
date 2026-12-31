@@ -44,6 +44,7 @@ class CampaignStorage:
 class Gate:
     def __init__(self, path: Path, *, clock=time):
         self.path, self.clock = path, clock
+        self.require_posts = False
         with self.transaction() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS host (
                 id INTEGER PRIMARY KEY CHECK (id = 1), epoch TEXT, sha TEXT, pid INTEGER,
@@ -126,6 +127,7 @@ class Gate:
     def heartbeat(self, epoch: str) -> None:
         with self.transaction() as db:
             now = self.clock()
+            previous = db.execute("SELECT ready FROM host WHERE epoch=?", (epoch,)).fetchone()
             if not db.execute(
                 """UPDATE host SET ready=?, quiet=CASE
                     WHEN ready IS NULL OR ready<? OR ready>? THEN ? ELSE quiet END
@@ -133,6 +135,19 @@ class Gate:
                 (now, now - MAX_HEARTBEAT_AGE, now, now, epoch),
             ).rowcount:
                 raise MaintenanceError("This process no longer owns Activity presence.")
+            # The monotonic journal is also read independently of the wall-clock
+            # vacancy gate. A coverage break must invalidate both atomically.
+            if (
+                previous[0] is None or not 0 <= now - previous[0] <= MAX_HEARTBEAT_AGE
+            ) and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='player_post_clock'"
+            ).fetchone():
+                from activity_player_posts import uptime
+
+                db.execute(
+                    "UPDATE player_post_clock SET last=?, revision=revision+1 WHERE epoch=?",
+                    (uptime(self), epoch),
+                )
 
     def stop(self, epoch: str) -> None:
         with self.transaction() as db:
@@ -269,8 +284,11 @@ class Gate:
                 db.execute("UPDATE host SET quiet=?", (stamp,))
 
     def _status(self, db):
+        return self._snapshot_status(db, self.clock())
+
+    @staticmethod
+    def _snapshot_status(db, stamp):
         result = dict(db.execute("SELECT * FROM host").fetchone())
-        stamp = self.clock()
         active, unknown = db.execute(
             "SELECT count(*), count(CASE WHEN heard<? THEN 1 END) FROM views WHERE retired=0",
             (stamp - MAX_HEARTBEAT_AGE,),
@@ -295,6 +313,14 @@ class Gate:
     def status(self):
         with self.transaction() as db:
             return self._status(db)
+
+    @classmethod
+    def read_status(cls, path, *, clock=time):
+        """Read a consistent snapshot without creating or locking the gate for writes."""
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            return cls._snapshot_status(db, clock())
 
     def confirm_empty(self) -> None:
         """Operator attests to an externally confirmed empty, healthy installation."""
@@ -332,6 +358,21 @@ class Gate:
             return "quiet-window"
         return None
 
+    def quiet_proof(self, db, state, seconds):
+        reason = self.waiting_reason(state, seconds)
+        if not self.require_posts:
+            return reason, None
+        from activity_player_posts import WINDOW, snapshot
+
+        if seconds != WINDOW:
+            raise MaintenanceError("Player-post window does not match the host policy.")
+        problem, proof = snapshot(self, db, state)
+        return reason or problem, proof
+
+    def preview_quiet(self, seconds):
+        with self.transaction() as db:
+            return self.quiet_proof(db, self._status(db), seconds)[0]
+
     def reserve(self, sha: str, quiet_seconds: int, *, current: str) -> Reservation | None:
         if not SHA.fullmatch(sha) or not SHA.fullmatch(current) or quiet_seconds < 1:
             raise ValueError(
@@ -345,12 +386,16 @@ class Gate:
                 raise MaintenanceError("Pointer and running build disagree.")
             if state["sha"] == sha and state["fresh"]:
                 return None
-            if reason := self.waiting_reason(state, quiet_seconds):
+            reason, proof = self.quiet_proof(db, state, quiet_seconds)
+            if reason:
                 raise WaitingForActivity(reason)
             key = uuid4().hex
             db.execute("UPDATE host SET reservation=?", (key,))
             db.execute("DELETE FROM reserved_boundary")
             db.execute("INSERT INTO reserved_boundary VALUES (?,?)", (key, state["quiet"]))
+            if proof:
+                db.execute("DELETE FROM player_post_hold")
+                db.execute("INSERT INTO player_post_hold VALUES (?,?)", (key, proof[-1]))
             return Reservation(key, current, state["epoch"], state["pid"])
 
     def defer_before_stop(self, claim: Reservation) -> None:
@@ -393,6 +438,10 @@ class Gate:
                 boundary = db.execute(
                     "SELECT quiet FROM reserved_boundary WHERE token=?", (key,)
                 ).fetchone()
+                if self.require_posts:
+                    from activity_player_posts import check_hold
+
+                    check_hold(self, db, state, Reservation(key, sha, state["epoch"], state["pid"]))
                 if boundary is None or boundary[0] != state["quiet"]:
                     raise WaitingForActivity("quiet-window")
             return state

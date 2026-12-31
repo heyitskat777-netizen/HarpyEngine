@@ -3,6 +3,7 @@
 import errno
 import io
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -29,6 +30,7 @@ from activity_updater import (
     LaunchNotStarted,
     TaskLaunch,
     stage_main,
+    transition_preflight,
     verified_run,
     wait_for,
     write_json,
@@ -36,6 +38,50 @@ from activity_updater import (
 
 BASE, NEXT = "1" * 40, "2" * 40
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_transition_preflight_is_advisory_and_binds_both_installs(tmp_path):
+    control, releases = tmp_path / "control", tmp_path / "releases"
+    control.mkdir()
+    for sha in (BASE, NEXT):
+        root = releases / sha
+        for name in REQUIRED:
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(name.encode())
+        write_json(
+            root / MANIFEST,
+            {"format": 1, "sha": sha, "files": {name: digest(name.encode()) for name in REQUIRED}},
+        )
+    write_json(control / "active.json", {"sha": BASE})
+    manifest = releases / NEXT / MANIFEST
+    expected = digest(manifest.read_bytes())
+
+    def preflight():
+        return transition_preflight(control, releases, NEXT, expected)
+
+    assert preflight()["state"] == "serving-release-unverified"
+    assert not (control / "maintenance.sqlite3").exists()
+
+    gate = Gate(control / "maintenance.sqlite3")
+    epoch = gate.start(BASE, os.getpid(), None)
+    gate.heartbeat(epoch)
+    before = gate.status()
+    status = preflight()
+    assert status == preflight()
+    assert status["state"] == "waiting-for-authorization"
+    assert status["serving"] == status["rollback"] == BASE
+    assert status["candidate"] == NEXT and status["candidate_manifest"] == expected
+    assert status["rollback_manifest"] == digest((releases / BASE / MANIFEST).read_bytes())
+    assert before == gate.status()
+    assert sorted(path.name for path in control.iterdir()) == ["active.json", "maintenance.sqlite3"]
+
+    original = manifest.read_bytes()
+    manifest.write_bytes(original + b"\n")
+    assert preflight()["state"] == "candidate-unverified"
+    manifest.write_bytes(original)
+    write_json(control / "active.json", {"sha": NEXT})
+    assert preflight()["state"] == "serving-release-unverified"
 
 
 def evidence():
@@ -620,6 +666,179 @@ def install(tmp_path, monkeypatch):
         log_handle.close()
 
 
+def stage_synthetic_target(host):
+    from activity_player_posts import POLICY, arm
+
+    host = type(host)(
+        host.control,
+        host.config
+        | {
+            "update_target": "disposable",
+            "quiet_policy": POLICY,
+            "repository": "owner/repo",
+        },
+    )
+    # The loopback fixture has no signed Discord audience. Supply only the
+    # process-bound journal and elapsed test time, never a real credential.
+    arm(host.gate, host.gate.status()["epoch"])
+    with host.gate.transaction() as db:
+        db.execute("UPDATE host SET quiet=quiet-121")
+        db.execute("UPDATE player_post_clock SET last=0")
+    host.gate.post_clock = lambda: 120
+    root = host.releases / NEXT
+    package, wrapper = io.BytesIO(), io.BytesIO()
+    with ZipFile(package, "w") as archive:
+        for name in [MANIFEST, *json.loads((root / MANIFEST).read_bytes())["files"]]:
+            archive.write(root / name, name)
+    with ZipFile(wrapper, "w") as archive:
+        archive.writestr(f"harpy-activity-{NEXT}.zip", package.getvalue())
+    raw = wrapper.getvalue()
+    run, _ = evidence()
+    required = updater.FOCUSED_REQUIRED | {
+        "release-target": {"Require main release target", "Minor release selected"}
+    }
+    jobs = [
+        {
+            "name": name,
+            "status": "completed",
+            "conclusion": "success",
+            "steps": [{"name": step, "conclusion": "success"} for step in steps],
+        }
+        for name, steps in required.items()
+    ]
+    responses = {
+        "git/ref/heads/main": {"object": {"sha": NEXT}},
+        f"actions/workflows/activity-release.yml/runs?branch=main&head_sha={NEXT}": {
+            "workflow_runs": [run]
+        },
+        "actions/runs/15/attempts/2/jobs?per_page=100": {"jobs": jobs},
+        "actions/runs/15/artifacts?per_page=100": {
+            "artifacts": [
+                {
+                    "name": f"harpy-activity-{NEXT}-attempt-2",
+                    "id": 20,
+                    "expired": False,
+                    "digest": "sha256:" + digest(raw),
+                }
+            ]
+        },
+    }
+
+    def api(path):
+        key = path.removeprefix("repos/owner/repo/")
+        return raw if key == "actions/artifacts/20/zip" else json.dumps(responses[key]).encode()
+
+    assert host.queue_stage(enqueue=True, api=api)["state"] == "staged-queued"
+    return host, api
+
+
+def synthetic_decision(plan):
+    return (
+        plan["target"],
+        plan["channel"],
+        plan["rollback"],
+        plan["candidate"],
+        plan["receipt"]["artifact"],
+    ) == ("disposable", "main", BASE, NEXT, 20)
+
+
+def test_target_quiet_main_once(install, monkeypatch):
+    host, api = stage_synthetic_target(install[0])
+    monkeypatch.setattr(host, "authorized", synthetic_decision)
+    host.gate.post_clock = lambda: 119
+    assert host.update_status()["diagnostic"] == "recent-player-post"
+    host.gate.post_clock = lambda: 120
+    with host.gate.transaction() as db:
+        db.execute("INSERT INTO player_post_pending VALUES ('attempt','ambiguous')")
+    assert host.update_status()["diagnostic"] == "player-post-outcome-unverified"
+    with host.gate.transaction() as db:
+        db.execute("DELETE FROM player_post_pending")
+    checks = []
+
+    def main():
+        checks.append(NEXT)
+        return NEXT
+
+    assert host.queue_once(current_main=main, api=api)["state"] == "applied"
+    assert checks == [NEXT, NEXT]
+    assert host.update_status()["running"] == NEXT
+    assert host.queue_once()["state"] == "applied"
+    assert len(list(host.control.glob("attempt-*"))) == 1
+
+
+def test_target_block_and_scoped_selection(install, monkeypatch):
+    host, api = stage_synthetic_target(install[0])
+    status = host.update_status()
+    assert status["target"] == "disposable" and status["channel"] == "main"
+    assert status["running"] == BASE and status["staged"] == NEXT
+    assert status["blocker"] == "waiting-for-authorization" and status["action"]
+    assert (
+        status["repository_diagnostic"] == "repository-launcher-contract-incomplete"
+        and status["diagnostic"] == "independent-transition-authorization-unverified"
+        and "independent issuer" in status["action"]
+    )
+    assert status["missing_from"] == ["serving", "candidate"]
+    assert host.queue_once() == host.queue_once()
+
+    # Keep the deterministic coverage clock independent of the fixture
+    # server's real heartbeat thread. Test both readers on the same gap.
+    from activity_player_posts import arm, snapshot
+
+    now = 0
+    gate = Gate(host.control / "coverage.sqlite3", clock=lambda: now)
+    gate.require_posts = True
+    gate.post_clock = lambda: now
+    epoch = gate.start(BASE, os.getpid(), None)
+    arm(gate, epoch)
+    gate.heartbeat(epoch)
+    gate.confirm_empty()
+    for now in (20, 40, 60, 86, 106, 120, 140, 160, 180, 200, 205, 206):
+        gate.heartbeat(epoch)
+        if now in (120, 205, 206):
+            with gate.transaction() as db:
+                problem, _ = snapshot(gate, db, gate._status(db))
+            assert problem == ("recent-player-post" if now < 206 else None)
+            assert gate.preview_quiet(120) == ("quiet-window" if now < 206 else None)
+    assert gate.status()["reservation"] is None
+    with pytest.raises(MaintenanceError, match="not allowed"):
+        host.select("beta", NEXT)
+    host.config["beta_manifests"] = {NEXT: updater.db_digest(host.releases / NEXT / MANIFEST)}
+    host.select("beta", NEXT)
+    assert host.queue_once()["state"] == "beta-selected"
+    assert (
+        Host(host.control, host.config | {"update_target": "other"}).update_status()["state"]
+        == "control-unverified"
+    )
+    host.select("paused")
+    assert host.queue_stage(enqueue=True)["state"] == "paused"
+    host.select("main")
+    assert host.queue_once()["state"] == "no-queued-release"
+    assert host.gate.status()["sha"] == BASE and not list(host.control.glob("attempt-*"))
+
+    # Same commit and passing checks, but the run-owned artifact changed
+    # while backup was being verified. Never stop the original process.
+    assert host.queue_stage(enqueue=True, api=api)["state"] == "staged-queued"
+    monkeypatch.setattr(host, "authorized", synthetic_decision)
+    before = host.gate.status()
+
+    def replaced(path):
+        response = api(path)
+        if "/artifacts?" in path:
+            assert attempt_status(host)[1]["phase"] == "stopping"
+            data = json.loads(response)
+            data["artifacts"][0]["id"] += 1
+            return json.dumps(data).encode()
+        return response
+
+    result = host.queue_once(current_main=lambda: NEXT, api=replaced)
+    assert result["state"] == "restage-required" and result["reason"] == "release-evidence-changed"
+    after = host.gate.status()
+    assert after["reservation"] is None and after["fresh"]
+    assert (after["sha"], after["pid"], after["epoch"]) == (BASE, before["pid"], before["epoch"])
+    assert attempt_status(host)[1]["phase"] == "deferred"
+    assert not json.loads((host.control / "queued-release.json").read_bytes())
+
+
 def request(meta, instance=None, path="/api/activity/config", body=None, *, client=None):
     origin = meta["origin"]
     headers = {"Origin": origin, "Content-Type": "application/json", "Idempotency-Key": uuid4().hex}
@@ -897,8 +1116,35 @@ sys.exit(int(sys.argv[2]))
             return epoch
 
         monkeypatch.setattr(host, "ready", reject_candidate)
-    with pytest.raises(MaintenanceError, match="previous build and data were restored"):
-        allowed(host, NEXT)
+    if failure == "startup":
+        host, api = stage_synthetic_target(host)
+        monkeypatch.setattr(host, "authorized", synthetic_decision)
+        assert (
+            host.queue_once(current_main=lambda: NEXT, api=api)["state"]
+            == "apply-failed-review-required"
+        )
+        assert host.update_status()["blocker"] == "apply-failed-review-required"
+        (failure_record,) = host.control.glob("failed-release-*.json")
+        original = failure_record.read_bytes()
+
+        def pending(path):
+            return b'{"workflow_runs":[]}' if "/runs?" in path else api(path)
+
+        assert (
+            host.queue_stage(enqueue=True, api=pending)["state"] == "waiting-for-exact-release-ci"
+        )
+        host.select("paused")
+        host.select("main")
+        reopened = Host(host.control, host.config)
+        assert (
+            reopened.queue_stage(enqueue=True, api=api)["state"] == "apply-failed-review-required"
+        )
+        assert reopened.update_status()["blocker"] == "apply-failed-review-required"
+        assert reopened.queue_once()["state"] == "no-queued-release"
+        assert failure_record.read_bytes() == original
+    else:
+        with pytest.raises(MaintenanceError, match="previous build and data were restored"):
+            allowed(host, NEXT)
     restored = host.gate.status()
     assert restored["sha"] == BASE and restored["reservation"] is None
     assert json.loads(host.pointer.read_bytes()) == {"sha": BASE}
