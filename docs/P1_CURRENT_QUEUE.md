@@ -1,3 +1,6 @@
+> **Historical P1 queue.** See the [product roadmap](PROJECT_ROADMAP.md) for current priorities.
+> Retain the human and independent review gates. Prior version and rollout notes are dated evidence.
+
 > Current continuation: engine-first development toward a synthetic trial is
 > authorized; Activity changes are deferred to a consolidated later handoff.
 > Tentative model preference: GPT-6.1 Terra. No spending or external calls.
