@@ -172,7 +172,12 @@ class SceneNotifications:
         if policy["enabled"]:
             for roll in committed_rolls(c, campaign, cursor[1], through):
                 channel = int(roll["channel_id"])
-                room = RELAY["id"] if channel == self.relay_channel else None
+                room = (
+                    RELAY["id"]
+                    if channel == self.relay_channel
+                    and not setup.relay_reserved_for_introduction(c)
+                    else None
+                )
                 if room is None:
                     bound = db.execute(
                         "SELECT room FROM room_channels WHERE channel = ?", (channel,)

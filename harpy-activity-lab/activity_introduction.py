@@ -279,6 +279,7 @@ class ActivityIntroduction:
                 record.audience,
                 entries,
                 announce=announce,
+                channel=record.channel if record.single_intro_scene else None,
                 connection=c,
             )
             return {"room": room, "notice_recipients": recipients}
@@ -408,3 +409,97 @@ class ActivityIntroduction:
         if route in INTRO_WRITES:
             raise ValueError("Use the current introduction review.")
         return fallback(data)
+
+
+def upgrade_opening(setup):
+    """Reconcile the existing pair before workers start. Never replay the opening."""
+    import sqlite3
+    from contextlib import closing
+
+    from girlframe.services.campaign_difficulty import historical_mission, opening_record
+    from girlframe.services.session_zero import SessionZeroService
+
+    store = setup.store
+    campaign = store.campaign_id
+    with closing(sqlite3.connect(setup.records.path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        with store.transaction() as c:
+            saved = opening_record(c, campaign)
+            if not saved or not saved[0].single_intro_scene:
+                return
+            record, event = saved
+            rows = db.execute(
+                """SELECT i.room, r.owner, r.request_key, rc.channel FROM introduction_rooms i
+                   LEFT JOIN rooms r ON r.id=i.room LEFT JOIN room_channels rc ON rc.room=i.room
+                   LEFT JOIN scene_archives a ON a.room=i.room WHERE a.room IS NULL"""
+            ).fetchall()
+            if not rows:
+                return
+            error = WorkflowError("Opening bindings need review. No scene was migrated.")
+            if len(rows) != 1:
+                raise error
+            ((room, owner, key, channel),) = rows
+            if key != "introduction:" + record.scene or setup.records._opening(db, room) != (
+                record.scene,
+            ):
+                raise error
+            plan = calendar.booking(c, campaign, record.scene)
+            if not plan or channel not in (None, record.channel):
+                raise error
+            if channel is not None and not plan.narrative_only:
+                return
+            current = SessionZeroService(store)._latest(c)
+            scene = setup.game.scene(c, record.channel, check_slot=False)
+            anchor = calendar.anchor(c, campaign)
+            group = {
+                p[0] for p in db.execute("SELECT actor FROM participants WHERE room=?", (room,))
+            }
+            brief = db.execute(
+                "SELECT request_key FROM dialogue WHERE room=? ORDER BY rowid LIMIT 1", (room,)
+            ).fetchone()
+            if (
+                scene["id"] != record.scene
+                or historical_mission(c, campaign)
+                or not anchor
+                or plan.start != anchor[1].position
+                or plan.end != plan.start
+                or set(plan.participants) != set(ActivityIntroduction._cast(record))
+                or not set(scene["participants"]) <= group | {record.handler}
+                or group != set(record.audience)
+                or group != set(current.members)
+                or not current.single_intro_scene
+                or not current.plan_approved
+                or current.plan_proposal != record.plan
+                or setup.handler.user_id != record.handler
+                or owner
+                != (
+                    record.facilitator
+                    if record.handler == store.policy.application_id
+                    else record.handler
+                )
+                or brief != (event,)
+                or db.execute(
+                    "SELECT 1 FROM room_channels WHERE channel=? AND room!=?",
+                    (record.channel, room),
+                ).fetchone()
+            ):
+                raise error
+            # Append first. A restart between commits completes only the missing binding.
+            if plan.narrative_only:
+                store._audit(
+                    c,
+                    "system",
+                    "upgrade-opening:" + record.scene,
+                    calendar.SCHEDULED,
+                    {
+                        "scene": record.scene,
+                        "channel": record.channel,
+                        "chapter": intro.CHAPTER,
+                        "plan": plan.model_copy(update={"narrative_only": False}).model_dump(
+                            mode="json"
+                        ),
+                    },
+                    ruleset_version="timeline-v1",
+                )
+        if channel is None:
+            db.execute("INSERT INTO room_channels VALUES (?,?)", (room, record.channel))

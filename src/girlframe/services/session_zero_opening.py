@@ -69,7 +69,7 @@ def launch(
             if not session.facilitator_only or member != session.facilitator
         ),
         allow_late_narration=True,
-        narrative_only=True,
+        narrative_only=not session.single_intro_scene,
     )
     rows = time._scene_rows(c)
     schedules = time._scenes(c, rows)
