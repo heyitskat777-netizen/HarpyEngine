@@ -68,7 +68,7 @@ from activity_facilitators import CampaignFacilitators, may_facilitate
 from activity_handler_launcher import CONFIG_ENV as HANDLER_CONFIG_ENV
 from activity_handler_launcher import KEY_ENV as HANDLER_KEY_ENV
 from activity_handler_launcher import load_handler_activity
-from activity_introduction import INTRO_WRITES, ActivityIntroduction
+from activity_introduction import INTRO_WRITES, ActivityIntroduction, upgrade_opening
 from activity_maintenance import (
     DISCORD_HEADER,
     HEADER,
@@ -1059,6 +1059,8 @@ def serve(
         first, second, handler = (viewers[role] for role in ("invited", "other", "handler"))
         setup = PlayerSetup(service.store, handler, first, second, bound_roster=bound_roster)
         setup.enable_activity_records()
+        if campaign_roles_only and service.store.managed_activity:
+            upgrade_opening(setup)
         setup.enable_scene_plays(
             scene_dice,
             extra_channels=(PRIVATE_BATTLEFIELD_CHANNEL,) if bound_roster or director else (),
@@ -1152,6 +1154,12 @@ def serve(
         with store.engine.connect() as connection:
             models = ai_trial.model_selection(connection)["models"]
         return bool(models["handler"] and models["director"])
+
+    def after_scene_close(campaign, viewer, receipt):
+        if campaign.setup.records.introduction_source(receipt["room"]):
+            adapter, _ = campaign_opening(campaign, "session-zero-bible")
+            flow = introduction_flow(campaign, adapter)
+            flow.bible.after_close(viewer, receipt)
 
     def introduction_flow(campaign, adapter):
         store = campaign.setup.store
@@ -1565,6 +1573,7 @@ def serve(
                 # In role-bound mode admission is dynamic. Only the configured Handler is pre-bound.
                 players = PlayerSetup(managed.store, gm, gm, gm, bound_roster=True)
                 players.enable_activity_records()
+                upgrade_opening(players)
                 if scene_updates:
                     scene_updates.attach(players)
                 players.enable_scene_plays(extra_channels=(PRIVATE_BATTLEFIELD_CHANNEL,))
@@ -4433,6 +4442,7 @@ def serve(
                     (
                         "/api/player-setup/room-post",
                         "/api/player-setup/room-end",
+                        "/api/player-setup/room-suggest-close",
                         "/api/player-setup/pilot-comms-settings",
                         "/api/player-setup/campaign-replies",
                     )
@@ -4557,6 +4567,7 @@ def serve(
                             "campaign-replies",
                             "handler-scene-preference",
                             "pilot-background-settings",
+                            "room-suggest-close",
                             "room-end",
                             "scene-invite-decision",
                             "invite-redeem",
@@ -4568,12 +4579,8 @@ def serve(
                         else nullcontext()
                     )
                     with lock:
-                        if (
-                            session[1] == handler
-                            and step in ("room-post", "room-end")
-                            and not pilot_mode
-                        ):
-                            room = data.get("target" if step == "room-post" else "room")
+                        if session[1] == handler and step == "room-post" and not pilot_mode:
+                            room = data.get("target")
                             if not isinstance(room, str) or not setup.records.introduction_source(
                                 room
                             ):
@@ -4695,8 +4702,11 @@ def serve(
                                 if step in {"room-post", "share-intel"}
                                 else nullcontext()
                             ):
+                                principal = session[1]
+                                if step in ("room-end", "room-suggest-close"):
+                                    principal = self.handler_operator or principal
                                 receipt = setup.perform(
-                                    session[1], key, step, data, pilot_mode=pilot_mode
+                                    principal, key, step, data, pilot_mode=pilot_mode
                                 )
                         if bound_roster and step in (
                             "profile",
@@ -4706,16 +4716,8 @@ def serve(
                             "bond-decision",
                         ):
                             setup.bot_enrollment.reconcile(owner=session[1].user_id)
-                    if step == "room-end" and setup.records.introduction_source(receipt["room"]):
-                        adapter, _ = campaign_opening(campaign, "session-zero-bible")
-                        flow = introduction_flow(campaign, adapter)
-                        try:
-                            receipt["campaign_bible"] = flow.bible.generate(
-                                session[1], target=receipt["room"]
-                            )["status"]
-                        except WorkflowError:
-                            # The authorized archive is independent of provider/review availability.
-                            pass
+                    if step == "room-end":
+                        after_scene_close(campaign, self.handler_operator or session[1], receipt)
                     if (
                         step == "live-bond"
                         and receipt.get("ai_target")

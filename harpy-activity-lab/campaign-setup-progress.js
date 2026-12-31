@@ -123,7 +123,7 @@ export function workflow(state) {
       notices.push(bible.reason || next[bible.status] || "Review status unavailable. Refresh Campaign Setup.");
     } else if (state.intro_advance_blocker) notices.push(state.intro_advance_blocker);
     else if (state.can_file_introduction) notices.push("File the introduction in Scenes to begin roleplay.");
-    else if (single) notices.push("Finish roleplay in Scenes. An authorized participant can close the intro there.");
+    else if (single) notices.push("Open Scenes to suggest closure. The scene host can end and archive the introduction.");
     else if (state.can_advance_introduction) notices.push("Advance the introductory day when ready.");
     else notices.push("Waiting for " + operator + " to advance the introduction.");
     if (bible && !bible.consent) notices.push("Review your own source permissions in the introduction.");

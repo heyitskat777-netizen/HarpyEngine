@@ -110,7 +110,7 @@ class ScenePortrayal:
         return pilots
 
     def _intro_handler(self, c, db, room, state):
-        if not self.records._is_introduction(db, room):
+        if not self.records._opening(db, room):
             return None, None
         record = opening(c, self.store.campaign_id)
         bot = self.store.policy.application_id
@@ -223,6 +223,9 @@ class ScenePortrayal:
         with self.store.engine.connect() as c, closing(sqlite3.connect(self.records.path)) as db:
             _, native, handler_id = self._play_room(c, db, viewer, room, handler_mode)
             pilot = self._pilot(c, load_state(c, self.store.campaign_id), actor)
+            if entering and self.records._opening(db, room):
+                # A portrayal cannot extend a private opening's audience.
+                self.records.require_member(db, self.setup.activity_scene_actor(pilot.owner), room)
             if not entering and not self._entered(db, room, native, pilot.owner):
                 raise WorkflowError("Enter this scene as the AI pilot before using its Plays.")
 

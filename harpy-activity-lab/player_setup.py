@@ -394,7 +394,7 @@ class PlayerSetup:
             return []
         handler_id = self.handler.user_id if handler or acting_handler else None
         rooms = self.records.directory(viewer, pilot_callsigns, handler_id=handler_id)
-        introductions = [room for room in rooms if room["kind"] == "introduction"]
+        introductions = [room for room in rooms if room.get("restricted_group")]
         if introductions:
             with self.store.engine.connect() as c:
                 record = opening(c, self.store.campaign_id)
@@ -404,11 +404,12 @@ class PlayerSetup:
                     and room["joined"]
                     and (not record.facilitator_only or record.facilitator != viewer.user_id)
                 )
+                room["can_suggest_close"] &= room["can_post"]
         for room in rooms:
             if room["handler_joined"]:
                 room["can_post"] = room["archived_at"] is None
         return (
-            [room for room in rooms if room["kind"] == "introduction" or room["handler_joined"]]
+            [room for room in rooms if room.get("restricted_group") or room["handler_joined"]]
             if handler
             else rooms
         )
@@ -534,15 +535,10 @@ class PlayerSetup:
                         tables.members.c.user_id.in_(str(member) for member in members),
                     )
                 ).all()
-            if introduction is not None:
-                if not intro_closed:
-                    self.game.close_scene(
-                        replace(self.handler, is_administrator=True),
-                        f"activity-end-scene:{target}",
-                        introduction.channel,
-                        expected_scene=introduction.scene,
-                    )
-                return {}, pilots
+            if introduction is not None and (
+                channel != introduction.channel or (not is_open and not intro_closed)
+            ):
+                raise WorkflowError("Verify the original opening before closing this scene.")
             # Capture only each member's own visible cast and receipt projection.
             principals = {
                 member: replace(viewer, user_id=int(member), is_administrator=False)
@@ -558,7 +554,12 @@ class PlayerSetup:
             )
             if is_open:
                 authority = replace(self.handler, is_administrator=True)
-                self.game.close_scene(authority, f"activity-end-scene:{target}", channel)
+                self.game.close_scene(
+                    authority,
+                    f"activity-end-scene:{target}",
+                    channel,
+                    expected_scene=introduction.scene if introduction else None,
+                )
             views = {
                 str(member): {
                     "cast": casts.get(member, []),
@@ -795,7 +796,7 @@ class PlayerSetup:
             room
             for room in self.scene_directory_rooms(account, pilot_callsigns, acting_handler=True)
             if room["joined"]
-            and (active_pilot or room["kind"] == "introduction" or room["handler_joined"])
+            and (active_pilot or room.get("restricted_group") or room["handler_joined"])
         ]
         if active_pilot and self.relay_member(account):
             pilots = self.game.scene_info(account, SCENE).get("pilots", ())
@@ -809,7 +810,7 @@ class PlayerSetup:
             if channel is not None and room.get("archived_at") is None:
                 channels.add(str(channel))
             room.update(
-                can_end=False,
+                can_end=room.get("can_end", False),
                 can_invite=False,
                 can_post=room.get("can_post", True) and room.get("archived_at") is None,
                 artwork=artwork.get(("scene", room["id"])),
@@ -846,6 +847,9 @@ class PlayerSetup:
         if not isinstance(target, str):
             raise TypeError
         if target == RELAY["id"]:
+            with self.store.engine.connect() as c:
+                if self.relay_reserved_for_introduction(c):
+                    raise WorkflowError("Use the approved group's scene.")
             if (
                 enter
                 and self.bound_roster
@@ -870,7 +874,14 @@ class PlayerSetup:
             bootstrap = (
                 replace(self.handler, is_administrator=True) if self.bound_roster else self.handler
             )
-            self.game.bind_scene(bootstrap, f"activity-room-bind:{target}", channel)
+            source = self.records.introduction_source(target)
+            if source:
+                self.check_room(viewer, target, posting=True)
+                with self.store.engine.connect() as c:
+                    if self.game.scene(c, channel)["id"] != source:
+                        raise WorkflowError("Scene binding changed.")
+            else:
+                self.game.bind_scene(bootstrap, f"activity-room-bind:{target}", channel)
             self.game.join_scene(self.handler, f"activity-room-handler:{target}", channel)
         return self.scene_plays.for_channel(channel)
 
@@ -909,7 +920,7 @@ class PlayerSetup:
             for room in rooms:
                 if room.get("archived_at") is not None:
                     continue
-                if room["kind"] == "introduction":
+                if room["kind"] == "introduction" or room.get("can_post") is False:
                     continue
                 if not room["joined"] and room["id"] != RELAY["id"]:
                     continue
@@ -2088,6 +2099,9 @@ class PlayerSetup:
             return self.bot_enrollment.request(viewer, key, data)
         if step == "share-intel" and self.records:
             return self.share_intel(viewer, key, data)
+        if step == "room-suggest-close" and self.records and data.keys() == {"room"}:
+            self.check_room(viewer, data["room"], posting=True)
+            return self.records.suggest_close(viewer, data["room"])
         if step == "room-end" and self.records:
             if data.keys() != {"room"} or not isinstance(data["room"], str):
                 raise ValueError("Choose a scene you host.")
@@ -2187,7 +2201,7 @@ class PlayerSetup:
             if not isinstance(data["text"], str) or not 1 <= len(data["text"].strip()) <= 1200:
                 raise WorkflowError("Enter dialogue or narration of 1 to 1200 characters.")
             pilot = self.check_room(viewer, data["target"], posting=True)
-            if not self.records.introduction_source(data["target"]):
+            if not self.records.narrative_room(data["target"]) and viewer != self.handler:
                 adapter = self.room_plays(viewer, data["target"], enter=True)
                 adapter.enter(viewer, "dialogue-join:" + key)
             return self.records.post_dialogue(

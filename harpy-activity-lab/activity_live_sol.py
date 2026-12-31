@@ -232,7 +232,9 @@ class PilotComms:
         )
 
     def scene(self, c, viewer, room):
-        if self.setup.records.introduction_source(room):
+        if self.setup.records.narrative_room(room) or (
+            room == "relay" and self.setup.relay_reserved_for_introduction(c)
+        ):
             raise WorkflowError("Pilot comms require an ordinary scene.")
         channel = (
             self.battlefield.channel
@@ -423,7 +425,7 @@ class PilotComms:
                     # Retain the room's own dialogue intact. Reproject scoped replies
                     # for this viewer only, never into the shared archive snapshot.
                     channel = self.setup.records.archived_channel(viewer, room)
-                    if channel is None or self.setup.records.introduction_source(room):
+                    if channel is None or self.setup.records.narrative_room(room):
                         return transcript
                     scenes = t.m2["m2_scenes"]
                     matches = c.scalars(
@@ -435,7 +437,8 @@ class PilotComms:
                         )
                         .limit(2)
                     ).all()
-                    if len(matches) != 1:
+                    original = self.setup.records.introduction_source(room)
+                    if len(matches) != 1 or (original and original != matches[0]):
                         return transcript
                     row = self.observer._scene(
                         c, matches[0], viewer, participant_only=True, allow_closed=True

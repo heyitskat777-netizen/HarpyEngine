@@ -139,6 +139,9 @@ class ActivityRecords:
                 CREATE TABLE IF NOT EXISTS room_channels (
                     room TEXT PRIMARY KEY, channel INTEGER NOT NULL UNIQUE
                 );
+                CREATE TABLE IF NOT EXISTS closure_requests (
+                    room TEXT PRIMARY KEY, actor INTEGER NOT NULL, created INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS introduction_rooms (
                     room TEXT PRIMARY KEY, opening TEXT NOT NULL UNIQUE
                 );
@@ -240,7 +243,10 @@ class ActivityRecords:
             db.execute("BEGIN")
             rooms = db.execute(
                 """SELECT r.id, r.name, r.location, r.owner, rc.channel, a.closed_at AS archived_at,
-                          i.room IS NOT NULL AS introduction, h.room IS NOT NULL AS handler_present,
+                          i.room IS NOT NULL AS restricted_group,
+                          i.room IS NOT NULL AND rc.room IS NULL AS introduction,
+                          EXISTS(SELECT 1 FROM closure_requests q WHERE q.room=r.id) AS suggested,
+                          h.room IS NOT NULL AS handler_present,
                           (h.room IS NOT NULL AND ? IS NOT NULL AND
                             (a.room IS NULL OR h.archived_actor = ?)) AS handler_joined,
                           a.pilots_json, p.actor IS NOT NULL AS joined
@@ -276,11 +282,23 @@ class ActivityRecords:
                 "id": row["id"],
                 "name": row["name"],
                 **location_fields(row["location"]),
+                "restricted_group": bool(row["restricted_group"]),
+                "closure_requested": bool(
+                    row["suggested"]
+                    and row["archived_at"] is None
+                    and (row["joined"] or row["handler_joined"])
+                ),
+                "can_suggest_close": bool(
+                    row["joined"]
+                    and row["owner"] != viewer.user_id
+                    and not row["suggested"]
+                    and row["archived_at"] is None
+                ),
                 "kind": "introduction" if row["introduction"] else "lobby",
                 "joined": bool(row["joined"] or row["handler_joined"]),
                 "handler_present": bool(row["handler_present"]),
                 "handler_joined": bool(row["handler_joined"]),
-                "can_invite": not row["introduction"]
+                "can_invite": not row["restricted_group"]
                 and row["owner"] == viewer.user_id
                 and row["archived_at"] is None,
                 "can_end": row["owner"] == viewer.user_id and row["archived_at"] is None,
@@ -364,13 +382,39 @@ class ActivityRecords:
 
     @staticmethod
     def _is_introduction(db, room):
+        # Only legacy, unbound narrative windows are roleplay-only.
+        return db.execute(
+            """SELECT opening FROM introduction_rooms i WHERE room=?
+               AND NOT EXISTS (SELECT 1 FROM room_channels rc WHERE rc.room=i.room)""",
+            (room,),
+        ).fetchone()
+
+    def narrative_room(self, room):
+        with closing(sqlite3.connect(self.path)) as db:
+            return bool(self._is_introduction(db, room))
+
+    def suggest_close(self, viewer, target):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if target in ("campaign", RELAY["id"]) or self.room(db, target) == viewer.user_id:
+                raise WorkflowError("Choose a created scene hosted by another participant.")
+            self.require_member(db, viewer, target)
+            self.require_open(db, target)
+            db.execute(
+                "INSERT OR IGNORE INTO closure_requests VALUES (?, ?, ?)",
+                (target, viewer.user_id, int(time())),
+            )
+            return {"room": target, "closure_requested": True}
+
+    @staticmethod
+    def _opening(db, room):
         return db.execute(
             "SELECT opening FROM introduction_rooms WHERE room = ?", (room,)
         ).fetchone()
 
     def introduction_source(self, room):
         with closing(sqlite3.connect(self.path)) as db:
-            row = self._is_introduction(db, room)
+            row = self._opening(db, room)
             return row[0] if row else None
 
     def introduction_room(self, opening):
@@ -394,7 +438,16 @@ class ActivityRecords:
             )
 
     def file_introduction(
-        self, viewer, opening, location, participants, entries, *, announce=False, connection=None
+        self,
+        viewer,
+        opening,
+        location,
+        participants,
+        entries,
+        *,
+        announce=False,
+        connection=None,
+        channel=None,
     ):
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -417,6 +470,8 @@ class ActivityRecords:
                      author_character) VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 ((room, *entry) for entry in entries),
             )
+            if channel is not None:
+                db.execute("INSERT INTO room_channels VALUES (?,?)", (room, channel))
             if announce and self.on_scene_dialogue:
                 entry = db.execute(
                     "SELECT min(rowid) FROM dialogue WHERE room = ?", (room,)
@@ -626,7 +681,7 @@ class ActivityRecords:
                 WHERE b.room = ? ORDER BY d.rowid""",
             (target,),
         ).fetchall()
-        if not rows and self._is_introduction(db, target):
+        if not rows and self._opening(db, target):
             rows = db.execute(
                 f"SELECT {fields}, 'handler' AS voice FROM dialogue d "
                 "WHERE d.room = ? AND d.portrayal_json IS NULL ORDER BY d.rowid LIMIT 1",
@@ -1030,7 +1085,7 @@ class ActivityRecords:
                 or self.room(db, room) != viewer.user_id
             ):
                 raise WorkflowError("Only the scene host may invite another pilot.")
-            if self._is_introduction(db, room):
+            if self._opening(db, room):
                 raise WorkflowError("This scene is private to the Session Zero group.")
             self.require_open(db, room)
             previous = db.execute(
@@ -1110,7 +1165,7 @@ class ActivityRecords:
             db.execute("BEGIN IMMEDIATE")
             if self.room(db, target) != viewer.user_id:
                 raise WorkflowError("Only the room host can issue an invitation.")
-            if self._is_introduction(db, target):
+            if self._opening(db, target):
                 raise WorkflowError("This scene is private to the Session Zero group.")
             self.require_open(db, target)
             row = db.execute(
