@@ -93,11 +93,15 @@ def queue_lock(path):
 
 
 def verified_run(run, jobs, *, repository: str, sha: str) -> None:
+    _check_run(run, jobs, repository, sha, "main", WORKFLOW)
+
+
+def _check_run(run, jobs, repository, sha, branch, path):
     if (
         not SHA.fullmatch(sha)
-        or run.get("path") != WORKFLOW
+        or run.get("path") != path
         or run.get("event") not in {"push", "workflow_dispatch"}
-        or run.get("head_branch") != "main"
+        or run.get("head_branch") != branch
         or run.get("head_sha") != sha
         or (run.get("head_repository") or {}).get("full_name") != repository
         or run.get("status") != "completed"
@@ -110,7 +114,7 @@ def verified_run(run, jobs, *, repository: str, sha: str) -> None:
         major = run["event"] == "workflow_dispatch"
         marker = "Major release selected" if major else "Minor release selected"
         required = (REQUIRED if major else FOCUSED_REQUIRED) | {
-            "release-target": {"Require main release target", marker},
+            "release-target": {f"Require {branch} release target", marker},
         }
         opposite = "Minor release selected" if major else "Major release selected"
         if any(
@@ -141,14 +145,22 @@ def gh(path: str) -> bytes:
 
 
 def release_evidence(repository: str, *, api=gh) -> tuple[str, dict, dict]:
+    return channel_evidence(repository, "MAIN", api=api)
+
+
+def channel_evidence(repository, channel, *, api=gh):
+    branch, filename = {
+        "MAIN": ("main", "activity-release.yml"),
+        "BETA": ("beta/releases", "activity-beta.yml"),
+    }[channel]
     if not REPO.fullmatch(repository):
         raise ValueError("Use the explicitly trusted GitHub owner/repository.")
     prefix = f"repos/{repository}"
-    sha = json.loads(api(prefix + "/git/ref/heads/main"))["object"]["sha"]
+    sha = json.loads(api(prefix + f"/git/ref/heads/{branch}"))["object"]["sha"]
     if not SHA.fullmatch(sha):
         raise ValueError("GitHub returned an invalid main SHA.")
     runs = json.loads(
-        api(prefix + f"/actions/workflows/activity-release.yml/runs?branch=main&head_sha={sha}")
+        api(prefix + f"/actions/workflows/{filename}/runs?branch={branch}&head_sha={sha}")
     )["workflow_runs"]
     runs = [
         row
@@ -170,7 +182,7 @@ def release_evidence(repository: str, *, api=gh) -> tuple[str, dict, dict]:
         raise EvidencePending(sha)
     workflow = prefix + f"/actions/runs/{run['id']}"
     jobs = json.loads(api(workflow + f"/attempts/{run['run_attempt']}/jobs?per_page=100"))["jobs"]
-    verified_run(run, jobs, repository=repository, sha=sha)
+    _check_run(run, jobs, repository, sha, branch, f".github/workflows/{filename}")
     name = f"harpy-activity-{sha}"
     artifact_name = f"{name}-attempt-{run['run_attempt']}"
     artifacts = json.loads(api(workflow + "/artifacts?per_page=100"))["artifacts"]

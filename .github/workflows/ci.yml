@@ -63,7 +63,10 @@ jobs:
               return subprocess.check_output(["git", *args]).decode().strip()
 
           base = os.environ.get("COMPARE_BASE", "")
-          if not base or set(base) == {"0"}:
+          # The private release line must cover all divergence even after a failed first push.
+          if os.environ.get("GITHUB_REF") == "refs/heads/beta/releases":
+              base = git("merge-base", "HEAD", "origin/main")
+          elif not base or set(base) == {"0"}:
               base = git("merge-base", "HEAD", "origin/main")
           paths = subprocess.check_output([
               "git", "diff", "--no-renames", "--name-only", "--diff-filter=ACMD", "-z", base, "HEAD"
@@ -88,7 +91,7 @@ jobs:
           evidence = f"Commit: {git('rev-parse', 'HEAD')}\nBase: {base}\nScope: {mode}\n"
           Path("var/ci-scope.txt").write_text(evidence)
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              output.write(f"mode={mode}\n")
+              output.write(f"mode={mode}\nbase={base}\n")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
               summary.write("### Verification scope\n\n" + evidence + "\n")
           PY
@@ -120,7 +123,7 @@ jobs:
       - name: Focused expected gameplay
         if: steps.scope.outputs.mode == 'focused'
         env:
-          COMPARE_BASE: ${{ github.event.before }}
+          COMPARE_BASE: ${{ steps.scope.outputs.base }}
           RELEASE_FOCUSED: ${{ inputs.release_focused }}
         run: |
           mapfile -t tests < <(sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' .github/ci-tests.txt)
@@ -214,6 +217,10 @@ jobs:
           HARPY_ACTIVITY_LOOPBACK_ONLY: '1'
           COMPARE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
+          if [[ "$GITHUB_REF" == refs/heads/beta/releases ]]; then
+            COMPARE_BASE=$(git merge-base HEAD origin/main)
+            export COMPARE_BASE
+          fi
           if [[ "${{ inputs.activity_only }}" == true ]]; then
             echo 'Activity coverage is focused. The full Standalone and integration suites are skipped for this PR run.' >> "$GITHUB_STEP_SUMMARY"
             uv run --no-sync python tools/focused_activity_release.py --signed-lifecycle

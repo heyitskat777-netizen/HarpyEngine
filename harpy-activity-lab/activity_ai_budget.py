@@ -1,5 +1,6 @@
 """Host-private attempt accounting shared by every campaign and model."""
 
+import os
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
@@ -12,7 +13,11 @@ class ActivityAIBudget:
     def __init__(self, path: Path, host_attempts: int):
         self.path = path
         self.host_attempts = host_attempts
+        self.enrolled = "HARPY_ACTIVITY_ACCOUNTING_ROOT" in os.environ
         with closing(self._connect()) as connection:
+            if self.enrolled:
+                connection.execute("SELECT day, campaign, attempts FROM ai_daily_attempts LIMIT 0")
+                return
             connection.execute(
                 """CREATE TABLE IF NOT EXISTS ai_daily_attempts (
                     day TEXT NOT NULL,
@@ -23,6 +28,10 @@ class ActivityAIBudget:
             )
 
     def _connect(self) -> sqlite3.Connection:
+        if self.enrolled:
+            return sqlite3.connect(
+                self.path.as_uri() + "?mode=rw", uri=True, timeout=5, isolation_level=None
+            )
         return sqlite3.connect(self.path, timeout=5, isolation_level=None)
 
     @staticmethod

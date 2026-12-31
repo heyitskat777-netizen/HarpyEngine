@@ -28,3 +28,23 @@ def engine_root(*, trial: bool = False) -> Path:
     ):
         raise RuntimeError("Set HARPY_ACTIVITY_ENGINE_ROOT to a complete HarpyEngine checkout.")
     return root
+
+
+def usage_ledger() -> Path:
+    """Standalone enrollment requires an existing independent accounting DB."""
+    name = "activity-ai-usage.sqlite3"
+    location = os.environ.get("HARPY_ACTIVITY_ACCOUNTING_ROOT")
+    if location is None:
+        return RUNTIME / name
+    path = Path(location) / name
+    if (
+        not path.is_absolute()
+        or path.resolve() != path
+        or path.is_relative_to(RUNTIME)
+        or path.is_relative_to(CHECKOUT)
+        or (RUNTIME / name).exists()
+        or not path.is_file()
+        or path.stat().st_nlink != 1
+    ):
+        raise ValueError("Separate existing Activity accounting is required.")
+    return path
