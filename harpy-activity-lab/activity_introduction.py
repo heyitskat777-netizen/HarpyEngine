@@ -416,7 +416,11 @@ def upgrade_opening(setup):
     import sqlite3
     from contextlib import closing
 
-    from girlframe.services.campaign_difficulty import historical_mission, opening_record
+    from girlframe.services.campaign_difficulty import (
+        PLAYABLE_OPENING,
+        historical_mission,
+        opening_record,
+    )
     from girlframe.services.session_zero import SessionZeroService
 
     store = setup.store
@@ -425,7 +429,7 @@ def upgrade_opening(setup):
         db.execute("BEGIN IMMEDIATE")
         with store.transaction() as c:
             saved = opening_record(c, campaign)
-            if not saved or not saved[0].single_intro_scene:
+            if not saved:
                 return
             record, event = saved
             rows = db.execute(
@@ -448,9 +452,16 @@ def upgrade_opening(setup):
                 raise error
             if channel is not None and not plan.narrative_only:
                 return
-            current = SessionZeroService(store)._latest(c)
-            scene = setup.game.scene(c, record.channel, check_slot=False)
+            zero = SessionZeroService(store)
+            current = zero._latest(c)
             anchor = calendar.anchor(c, campaign)
+            if historical_mission(c, campaign) or (
+                not record.single_intro_scene
+                and anchor
+                and anchor[1].position.day >= record.first_mission_day
+            ):
+                return
+            scene = setup.game.scene(c, record.channel, check_slot=False)
             group = {
                 p[0] for p in db.execute("SELECT actor FROM participants WHERE room=?", (room,))
             }
@@ -459,15 +470,17 @@ def upgrade_opening(setup):
             ).fetchone()
             if (
                 scene["id"] != record.scene
-                or historical_mission(c, campaign)
                 or not anchor
-                or plan.start != anchor[1].position
-                or plan.end != plan.start
+                or not plan.start.order <= anchor[1].position.order <= plan.end.order
+                or not zero._active_group(c, current)
+                or (
+                    not record.single_intro_scene
+                    and (not plan.narrative_only or plan.end.day + 1 != record.first_mission_day)
+                )
                 or set(plan.participants) != set(ActivityIntroduction._cast(record))
                 or not set(scene["participants"]) <= group | {record.handler}
                 or group != set(record.audience)
                 or group != set(current.members)
-                or not current.single_intro_scene
                 or not current.plan_approved
                 or current.plan_proposal != record.plan
                 or setup.handler.user_id != record.handler
@@ -485,6 +498,14 @@ def upgrade_opening(setup):
             ):
                 raise error
             # Append first. A restart between commits completes only the missing binding.
+            if not record.single_intro_scene:
+                store._audit(
+                    c,
+                    "system",
+                    "adopt-opening:" + record.scene,
+                    PLAYABLE_OPENING,
+                    {"opening": event, "scene": record.scene, "day": anchor[1].position.day},
+                )
             if plan.narrative_only:
                 store._audit(
                     c,

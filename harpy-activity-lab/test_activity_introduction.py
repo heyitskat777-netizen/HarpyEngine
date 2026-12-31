@@ -6,6 +6,7 @@ from contextlib import closing
 from http import HTTPStatus
 from uuid import UUID, uuid4
 
+import pytest
 from p2_scene import FACILITATOR_HANDLER_READ
 from test_campaign_role_access import CONFIG, keep_legacy_setup, request, role_activity
 from test_facilitator_handler_sheet import ROOT, SETUP, ZERO, prepare_handler_campaign
@@ -558,7 +559,8 @@ def test_single_intro_closes_once_and_gates_native_first_offer(tmp_path):
         assert dispatch["phase"] == "active" and dispatch["scene"] != state["opening"]["scene"]
 
 
-def test_finished_intro_upgrades_in_place_and_awaits_host(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_finished_intro_upgrades_in_place_and_awaits_host(tmp_path, monkeypatch, legacy):
     import activity_updater as updater
 
     options = dict(bot_handler=True, session_zero_setup=True)
@@ -567,6 +569,8 @@ def test_finished_intro_upgrades_in_place_and_awaits_host(tmp_path, monkeypatch)
         campaign = request(host, "/api/campaigns", owner)["campaigns"][0]["id"]
         query = "?campaign=" + campaign
         prepare_handler_campaign(host, owner, pilot, query)
+        if legacy:
+            keep_legacy_setup(tmp_path, monkeypatch, campaign)
         file_handler(host, owner, query)
         attach_sheets(host, (owner, pilot), query)
         state = request(host, ZERO + query, owner)
@@ -574,7 +578,11 @@ def test_finished_intro_upgrades_in_place_and_awaits_host(tmp_path, monkeypatch)
             host,
             ZERO + "-open" + query,
             owner,
-            {"revision": state["revision"], "introduction": "Final assembly."},
+            {
+                "revision": state["revision"],
+                "introduction": "Final assembly.",
+                **({"days": 2} if legacy else {}),
+            },
         )["room"]
     runtime = tmp_path / "role-runtime" / "playtest-campaigns" / f"activity-{UUID(campaign).hex}"
     activity = runtime / "activity-records.sqlite3"
@@ -594,10 +602,13 @@ def test_finished_intro_upgrades_in_place_and_awaits_host(tmp_path, monkeypatch)
     monkeypatch.setattr(mission_lab, "RUNTIME", root)
     store = mission_lab.open_managed_campaign(binding, initialize=False).store
     try:
-        with store.transaction() as c:
-            _, booking = next(calendar.history(c, store.campaign_id, calendar.SCHEDULED))
-            booking["plan"]["narrative_only"] = True
-            store._audit(c, int(CONFIG.handler_user_id), "old-plan", calendar.SCHEDULED, booking)
+        if not legacy:
+            with store.transaction() as c:
+                _, booking = next(calendar.history(c, store.campaign_id, calendar.SCHEDULED))
+                booking["plan"]["narrative_only"] = True
+                store._audit(
+                    c, int(CONFIG.handler_user_id), "old-plan", calendar.SCHEDULED, booking
+                )
     finally:
         store.engine.dispose()
     with closing(sqlite3.connect(activity)) as db, db:
@@ -629,6 +640,11 @@ def test_finished_intro_upgrades_in_place_and_awaits_host(tmp_path, monkeypatch)
     for attempt in range(2):
         with role_activity(tmp_path, **options) as host:
             owner, pilot, outside = (login(host, who) for who in ("handler", "invited", "other"))
+            projection = request(host, ZERO + query, owner)
+            assert (
+                projection["opening"]["single_intro_scene"]
+                and not projection["can_advance_introduction"]
+            )
             form = {"room": room}
             suggest = SETUP + "/room-suggest-close" + query
             request(host, suggest, outside, form, HTTPStatus.CONFLICT)
@@ -652,7 +668,7 @@ def test_finished_intro_upgrades_in_place_and_awaits_host(tmp_path, monkeypatch)
     with closing(sqlite3.connect(runtime / "missions.sqlite3")) as db:
         assert db.execute(
             "SELECT count(*) FROM events WHERE kind='timeline.scene_scheduled'"
-        ).fetchone() == (3,)
+        ).fetchone() == (2 if legacy else 3,)
         assert db.execute(
             "SELECT count(*) FROM events WHERE kind='m2.scene_closed'"
         ).fetchone() == (1,)
