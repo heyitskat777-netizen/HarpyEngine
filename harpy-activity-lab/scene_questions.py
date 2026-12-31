@@ -64,6 +64,12 @@ def resolve_address(text, people, *, explicit=False):
                 if re.match(r"^(?:@|(?:and|or|&|/)\s)", text[prefix.end() :], re.I):
                     return ""
                 matches.add(identity)
+    # A name at the end of a question beats conversational inference. Hold
+    # conflicting addresses instead of letting either role take someone else's turn.
+    tail = re.search(r",\s*@?([^,:\n?]{1,60})\s*\?\s*$", text)
+    if tail and not explicit and (matches or not text.startswith("@")):
+        name = tail[1].strip().casefold()
+        matches.update(identity for label, identity in people if label and label.casefold() == name)
     if len(matches) == 1:
         return next(iter(matches))
     return "" if matches or text.startswith("@") else None
@@ -109,6 +115,70 @@ class SceneQuestions:
         self.policy = policy
         self.setup, self.store = policy.setup, policy.store
         self.records = self.setup.records
+
+    def followup(self, viewer, room, text, entry):
+        """A short second-person question can continue an answered, visible exchange."""
+        if not SECOND_PERSON.search(text) or "?" not in text or "@" in text:
+            return None
+        try:
+            with (
+                self.store.engine.connect() as c,
+                closing(sqlite3.connect(self.records.path)) as db,
+            ):
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN")
+                self.records.require_member(db, viewer, room)
+                self.records.require_open(db, room)
+                state = load_state(c, self.store.campaign_id)
+                if addressed_person(text, state) is not None:
+                    return None
+                previous = db.execute(
+                    """SELECT q.*, d.author_character FROM scene_questions q
+                       JOIN dialogue d ON d.rowid=q.entry AND d.actor=q.author AND d.room=q.room
+                       WHERE q.room=? AND q.author=? AND q.entry<? ORDER BY q.entry DESC LIMIT 1""",
+                    (room, viewer.user_id, entry),
+                ).fetchone()
+                if not previous or previous["dismissed"] or not previous["asked"]:
+                    return None
+                row = dict(previous)
+                sheet = state.sheets.get(str(viewer.user_id))
+                if (
+                    not sheet
+                    or row["author_character"] != sheet.character_id
+                    or not self._source_visible(c, db, state, viewer, row, row["audience"])
+                ):
+                    return None
+                listeners, scene = self._listeners(c, db, viewer, room)
+                if listeners.get(row["listener"]) != row["label"]:
+                    return None
+                if self._status(c, db, row, scene, viewer, {}) != "answered":
+                    return None
+                # One same-cast aside may intervene. A competing address, portrayal,
+                # or request must never yield another person's turn to this actor.
+                after = row.get("reply_entry", row["entry"])
+                lines = db.execute(
+                    """SELECT actor, body, portrayal_json, author_character FROM dialogue
+                       WHERE room=? AND rowid>? AND rowid<? ORDER BY rowid LIMIT 2""",
+                    (room, after, entry),
+                ).fetchall()
+                if len(lines) > 1:
+                    return None
+                for actor, body, portrayal, character in lines:
+                    other = state.sheets.get(str(actor))
+                    if (
+                        not other
+                        or character != other.character_id
+                        or portrayal is not None
+                        or actor == viewer.user_id
+                        or REQUEST.search(body)
+                        or addressed_person(body, state) is not None
+                    ):
+                        return None
+                return Listener(
+                    row["role"], row["listener"], row["label"], row["scene"], direct=False
+                )
+        except (sqlite3.Error, sa.exc.SQLAlchemyError, WorkflowError, ValueError):
+            return None
 
     def remember(self, viewer, room, entry, target, parent):
         if target is None:
@@ -226,6 +296,7 @@ class SceneQuestions:
                 if status == "aside":
                     return "waiting"
                 row["reply"] = reply[0]
+                row["reply_entry"] = turn["reply"]
                 return "answered"
             if status == "held":
                 return "held"

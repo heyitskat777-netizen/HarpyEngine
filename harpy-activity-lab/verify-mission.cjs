@@ -66,7 +66,7 @@ const campaign = (discordOffline ? "discord-offline-" : "smoke-") + randomUUID()
 const args = ["-B", main, "--campaign", campaign];
 const directorName = "browser-" + randomUUID();
 const directorArgs = ["-B", main, "--p2-trial", directorName];
-const savedLabel = "Response saved · Accepted";
+const savedLabel = "You’re in. The Handler has your answer.";
 const discordUsers = {invited:"333333333333333333",other:"444444444444444444",handler:"555555555555555555","role-pilot":"666666666666666666"};
 
 async function startServer() {
@@ -1011,7 +1011,7 @@ async function verifyHud({view, page}) {
     await comms.getByRole("button",{name:"Close Communications",exact:true}).click();
     await inboxButton.click();
     await inbox.waitFor();
-    await inbox.getByText("Response saved · Accepted",{exact:true}).waitFor();
+    await inbox.getByText("You’re in. The Handler has your answer.",{exact:true}).waitFor();
     await closeInbox.click();
     assert(await inboxButton.evaluate(button => document.activeElement === button));
   }
@@ -1570,7 +1570,7 @@ print(json.dumps(catalogs))
   const popup = view.locator("#scene-action-dialog");
   await selectPlayCategory(scene, "Recover");
   await scene.locator('button[data-play="keep_your_head"]').click();
-  await popup.getByLabel("What are you trying to endure?",{exact:true}).waitFor();
+  await popup.getByLabel("What are you trying to get through?",{exact:true}).waitFor();
   await popup.getByRole("button",{name:"Close scene Play",exact:true}).click();
   await selectPlayCategory(scene, "Scan");
   await scene.getByRole("group",{name:"Scan Plays",exact:true}).getByText("Check Sensors",{exact:true}).waitFor();
@@ -1582,7 +1582,7 @@ print(json.dumps(catalogs))
   await popup.getByRole("button",{name:"Close scene Play",exact:true}).click();
   await view.getByLabel("Dialogue or narration").fill("/play Keep Your Head");
   await view.getByRole("button",{name:"File transmission",exact:true}).click();
-  await popup.getByLabel("What are you trying to endure?",{exact:true}).waitFor();
+  await popup.getByLabel("What are you trying to get through?",{exact:true}).waitFor();
   await popup.getByRole("button",{name:"Close scene Play",exact:true}).click();
 
   await folder("Battlefield").click();
@@ -1657,41 +1657,54 @@ async function verifyMissionDesk(browser, server) {
     return {
       ...connection,
       desk:connection.view.locator("#mission-desk"),
-      refresh:() => connection.view.getByRole("button", {name:"Check for updates",exact:true}).click(),
+      popup:connection.view.locator("#utility-dialog"),
     };
   }
   const handler = await control("handler");
   await handler.desk.getByText("New mission offer",{exact:true}).click();
-  await handler.desk.getByLabel("Mission objective").fill(label);
-  await handler.desk.getByRole("checkbox",{name:"NIGHT RAIL"}).check();
-  await handler.desk.getByRole("checkbox",{name:"CONTOUR"}).check();
+  await handler.popup.locator('[name="objective"]').fill(label);
+  const stake = handler.popup.locator('[name="hard_stake"]');
+  if (await stake.count()) await stake.fill("The coast will lose contact with the relay station.");
+  await handler.popup.getByRole("checkbox",{name:"NIGHT RAIL"}).check();
+  await handler.popup.getByRole("checkbox",{name:"CONTOUR"}).check();
   const filed = handler.page.waitForResponse(response =>
     new URL(response.url()).pathname === "/api/mission-desk" && response.request().method() === "POST");
-  await handler.desk.getByRole("button",{name:"File mission offer"}).click();
+  await handler.popup.getByRole("button",{name:"File mission offer"}).click();
   const response = await filed;
   assert.equal(response.status(),200,await response.text());
   const record = connection => connection.desk.locator("article").filter({hasText:label});
   await record(handler).getByText("0/2 responses",{exact:false}).waitFor();
-  for (const role of ["invited","other"]) {
-    const pilot = await control(role);
-    await record(pilot).getByRole("button",{name:"Accept mission"}).click();
-    await record(pilot).getByText("Response saved · Accepted",{exact:true}).waitFor();
-    await pilot.page.context().close();
-  }
-  await handler.refresh();
+  // Both participants must be able to answer the very same version of the offer.
+  const pilots = await Promise.all(["invited","other"].map(control));
+  const accept = pilot => record(pilot).getByRole("button",{name:"Accept mission"});
+  await Promise.all(pilots.map(pilot => accept(pilot).waitFor()));
+  const revisions = await Promise.all(pilots.map(async pilot => {
+    const response = pilot.page.waitForResponse(item =>
+      item.request().method() === "POST" && /^\/api\/mission-offers\/.+\/response$/.test(new URL(item.url()).pathname));
+    await accept(pilot).click();
+    const receipt = await response;
+    assert.equal(receipt.status(), 200, await receipt.text());
+    await record(pilot).getByText(savedLabel, {exact:true}).waitFor();
+    return receipt.request().postDataJSON().expected_revision;
+  }));
+  assert.equal(revisions[0], revisions[1]);
+  assert(Number.isInteger(revisions[0]));
+  await Promise.all(pilots.map(pilot => pilot.page.context().close()));
+  await record(handler).getByRole("button",{name:"Check replies"}).click();
+  await record(handler).getByText("2/2 responses · 2 accepted",{exact:true}).waitFor();
   await record(handler).getByRole("button",{name:"Dispatch accepted pilots"}).click();
   await record(handler).getByText("Dispatched",{exact:true}).waitFor();
   await record(handler).getByText("File debrief",{exact:true}).click();
-  await record(handler).getByLabel("Mission outcome").selectOption("success");
-  await record(handler).getByLabel("Debrief (visible to invited pilots)").fill("The relay mast is transmitting.");
-  await record(handler).getByRole("button",{name:"Record outcome"}).click();
+  await handler.popup.getByLabel("Mission outcome").selectOption("success");
+  await handler.popup.locator('[name="debrief"]').fill("The relay mast is transmitting.");
+  await handler.popup.getByRole("button",{name:"File outcome"}).click();
   await record(handler).getByText("The relay mast is transmitting.",{exact:true}).waitFor();
   assert.equal(await record(handler).getByRole("button",{name:"Close debrief"}).count(),0);
   const reopened = await control("invited");
   await record(reopened).getByText("The relay mast is transmitting.",{exact:true}).waitFor();
   assert.equal(await reopened.desk.getByText("New mission offer",{exact:true}).count(),0);
   await reopened.page.context().close();
-  await record(handler).getByRole("button",{name:"Open assigned follow-ups"}).click();
+  await record(handler).getByRole("button",{name:"Open assigned work"}).click();
   const punishment = handler.view.locator("#punishment-cases article").filter({hasText:"Dog's Punishment"});
   await punishment.getByLabel("Punishment",{exact:true}).selectOption("stimulant_injection");
   await punishment.getByRole("button",{name:"Apply the assigned Punishment"}).click();
@@ -1935,13 +1948,15 @@ async function verifyBoundRoster(browser, server, owner, other, loadSetup, postS
   await closeHandlerPlays();
   if (handlerPlaysCheck) {
     await control(handler, "Battlefield").click();
-    await handler.view.getByLabel("Private Class 0 name",{exact:true}).fill("Synthetic Class 0");
-    await handler.view.getByLabel("Two Class 0 Assets, one per line",{exact:true}).fill("Screen\nGuard");
-    await handler.view.getByLabel("Class 0 Core weakness",{exact:true}).fill("Resolve the actual briefing.");
-    await handler.view.getByLabel("Class 0 type",{exact:true}).selectOption("sentinel");
-    await handler.view.getByLabel("Class 0 starting base",{exact:true}).selectOption("0");
     await control(handler, "Open Battlefield").click();
-    await control(handler, "Open Battlefield").waitFor({state:"hidden"});
+    const setup = handler.view.locator("#utility-dialog");
+    await setup.getByLabel("Private Class 0 name",{exact:true}).fill("Synthetic Class 0");
+    await setup.getByLabel("Two Class 0 Assets, one per line",{exact:true}).fill("Screen\nGuard");
+    await setup.getByLabel("Class 0 Core weakness",{exact:true}).fill("Resolve the actual briefing.");
+    await setup.getByLabel("Class 0 type",{exact:true}).selectOption("sentinel");
+    await setup.getByLabel("Class 0 starting base",{exact:true}).selectOption("0");
+    await setup.getByRole("button",{name:"Open Battlefield",exact:true}).click();
+    await setup.waitFor({state:"hidden"});
     await control(handler, "Scenes").click();
     const subject = await openPilot(browser, server, "invited");
     let executor = await openPilot(browser, server, "other");
@@ -1956,7 +1971,7 @@ async function verifyBoundRoster(browser, server, owner, other, loadSetup, postS
       await refresh(handler);
       await openHandlerPlays();
       await handlerBook.getByLabel(pilots[0].callsign,{exact:true}).check();
-      await handlerBook.getByRole("button",{name:"Start Handler Play",exact:true}).click();
+      await handler.view.locator("#handler-plays-dialog").getByRole("button",{name:"Start Handler Play",exact:true}).click();
       await handlerBook.getByLabel("Handler Play",{exact:true}).selectOption(play);
       await handlerBook.getByLabel("Information or consequence to communicate",{exact:true}).fill("Synthetic Handler Play briefing.");
     };
@@ -1966,7 +1981,7 @@ async function verifyBoundRoster(browser, server, owner, other, loadSetup, postS
     await handlerBook.getByLabel("Campaign location",{exact:true}).selectOption({index:1});
     await handlerBook.getByLabel("Employee description",{exact:true}).fill("A Foundation field technician.");
     const submitted = handler.page.waitForResponse(response => response.url().endsWith("/api/player-setup/handler-play-submit"));
-    await handlerBook.getByRole("button",{name:"File effect",exact:true}).click();
+    await handler.view.locator("#handler-plays-dialog").getByRole("button",{name:"File effect",exact:true}).click();
     const response = await submitted;
     const post = response.request();
     const replay = await fetch(server.origin + "/api/player-setup/handler-play-submit", {
@@ -1991,13 +2006,15 @@ async function verifyBoundRoster(browser, server, owner, other, loadSetup, postS
     await start("punish");
     await handlerBook.getByLabel("Affected original",{exact:true}).selectOption({label:pilots[0].callsign});
     await handlerBook.getByLabel("Original executor",{exact:true}).selectOption({label:pilots[1].callsign});
-    await handlerBook.getByRole("button",{name:"File effect",exact:true}).click();
+    await handler.view.locator("#handler-plays-dialog").getByRole("button",{name:"File effect",exact:true}).click();
     await handler.view.locator("#handler-play-feedback").getByText("Effect filed. Follow-up assigned.",{exact:true}).waitFor();
     await closeHandlerPlays();
     const punishment = handler.view.locator("#punishment-work");
+    if (!await punishment.isVisible()) await control(handler, "Punishment assignments").click();
     await punishment.getByLabel("Punishment",{exact:true}).selectOption("stimulant_injection");
     await control(handler, "File Punishment instruction").click();
     await handler.view.locator("#punishment-feedback").getByText("Punishment step filed.",{exact:true}).waitFor();
+    if (await punishment.isVisible()) await control(handler, "Close Punishment assignments").click();
     const caseID = (await loadSetup(handler)).handler_punishments[0].id;
     const pending = async pilot => (await loadSetup(pilot)).handler_punishments.find(item => item.id === caseID);
     assert.equal((await pending(subject)).action,null);
@@ -2008,6 +2025,8 @@ async function verifyBoundRoster(browser, server, owner, other, loadSetup, postS
     const scene = {id:caseID,revision:(await pending(executor)).revision,action:"scene",answer:"The executor played the assigned scene."};
     assert.equal((await postSetup(subject,"handler-punishment",scene)).status,409);
     await closeInbox(executor);
+    await control(executor, "Scenes").click();
+    await control(executor, "Punishment assignments").click();
     await executor.view.getByLabel("Describe the scene you played",{exact:true}).fill(scene.answer);
     await control(executor,"Record Punishment scene").click();
     await executor.view.locator("#punishment-feedback").getByText("Punishment step filed.",{exact:true}).waitFor();
@@ -2017,12 +2036,15 @@ async function verifyBoundRoster(browser, server, owner, other, loadSetup, postS
     const attest = {id:caseID,revision:assigned.revision,action:"attest",answer:true};
     assert.equal((await postSetup(handler,"handler-punishment",attest)).status,409);
     await refresh(subject);
-    await control(subject,"Inbox").click();
-    await control(subject,"Confirm my attendance").first().click();
+    await control(subject, "Scenes").click();
+    await control(subject, "Punishment assignments").click();
     await subject.view.locator("#punishment-work").getByRole("button",{name:"Confirm my attendance",exact:true}).click();
     await subject.view.locator("#punishment-feedback").getByText("Punishment step filed.",{exact:true}).waitFor();
+    if (await subject.view.locator("#punishment-work").isVisible()) await control(subject, "Close Punishment assignments").click();
+    if (await executor.view.locator("#punishment-work").isVisible()) await control(executor, "Close Punishment assignments").click();
     await refresh(executor);
     assert.equal((await pending(executor)).action,"execute");
+    await control(executor, "Punishment assignments").click();
     await executor.view.getByLabel("Describe your actual execution",{exact:true}).fill("The executor carried out the saved instruction in the scene.");
     await control(executor,"File Punishment execution").click();
     await executor.view.locator("#punishment-work").waitFor({state:"hidden"});
@@ -2032,22 +2054,24 @@ async function verifyBoundRoster(browser, server, owner, other, loadSetup, postS
     await handlerBook.getByLabel("Affected original",{exact:true}).selectOption({label:pilots[0].callsign});
     await handlerBook.getByLabel("Change",{exact:true}).selectOption("tag");
     await handlerBook.getByLabel("New Tag",{exact:true}).fill("Under review");
-    await handlerBook.getByRole("button",{name:"File effect",exact:true}).click();
+    await handler.view.locator("#handler-plays-dialog").getByRole("button",{name:"File effect",exact:true}).click();
     await handler.view.locator("#handler-play-feedback").getByText("Effect filed.",{exact:true}).waitFor();
     assert((await loadSetup(subject)).profile.tags.includes("Under review"));
     await handlerBook.getByRole("button",{name:"Prepare Off-Duty",exact:true}).click();
     await handler.view.locator("#handler-play-feedback").getByText("Off-Duty preparation filed.",{exact:true}).waitFor();
     assert.equal((await loadSetup(handler)).handler_playbook.off_duty_phase,"preparing");
     await start("off_duty");
-    await handlerBook.getByRole("button",{name:"File effect",exact:true}).click();
+    await handler.view.locator("#handler-plays-dialog").getByRole("button",{name:"File effect",exact:true}).click();
     await handler.view.locator("#handler-play-feedback").getByText("Effect filed. Follow-up assigned.",{exact:true}).waitFor();
     assert.equal((await loadSetup(handler)).handler_playbook.tasks[0].state,"awaiting_effect");
     await closeHandlerPlays();
     const preparation = handler.view.locator("#off-duty-options");
+    if (!await preparation.isVisible()) await control(handler, "Off-Duty assignments").click();
     await preparation.getByLabel("Starting scenario",{exact:true}).selectOption("business_as_usual");
-    await preparation.getByRole("button",{name:"Save starting Strain",exact:true}).click();
-    await preparation.getByRole("button",{name:"File trigger review",exact:true}).waitFor();
+    await handler.view.locator("#off-duty-panel").getByRole("button",{name:"File starting Strain",exact:true}).click();
+    await handler.view.locator("#off-duty-panel").getByRole("button",{name:"File trigger review",exact:true}).waitFor();
     assert.equal((await loadSetup(handler)).off_duty.closing.strain.cards[0].action,"strain_prepare");
+    await control(handler, "Close Off-Duty").click();
     assert.equal((await loadSetup(subject)).off_duty,null);
     for (const [pilot, text] of [[subject,"First transmission"],[executor,"Newest transmission"]]) {
       assert.equal((await postSetup(pilot,"room-post",{target:"relay",text})).status,200);
@@ -2059,15 +2083,29 @@ async function verifyBoundRoster(browser, server, owner, other, loadSetup, postS
     if (await relay.isVisible()) await relay.click();
     const entries = subject.view.locator("#dialogue-entries .dialogue-entry");
     await entries.first().getByText("Newest transmission",{exact:true}).waitFor();
+    const all = subject.view.locator("#all-scene-plays");
+    await subject.view.locator("#scene-shortcuts [data-scene-menu]").click();
+    await all.getByRole("button",{name:"Basic",exact:true}).click();
+    const basics = await all.locator("[data-scene-menu-play]").evaluateAll(items =>
+      items.map(item => item.dataset.sceneMenuPlay));
+    assert.deepEqual([...basics].sort(), [
+      "keep_your_head","receive_orders","disobey_orders","flirt","engage","all_out_assault",
+      "go_for_the_core","defeat","dive_deep","go_off_duty","void_observation",
+      "check_sensors","put_someone_beneath_you",
+    ].sort());
+    assert.equal(await all.locator("button[data-scene-menu-play=disobey_orders]").count(),0);
+    assert.equal(await all.locator("[data-scene-menu-play=brief]").count(),0);
+    await all.getByRole("button",{name:"Close",exact:true}).click();
     const beneath = subject.view.locator("#scene-play-options button[data-play='put_someone_beneath_you']");
     const category = await beneath.locator("xpath=ancestor::*[@data-play-panel][1]").getAttribute("data-play-panel");
-    await subject.view.locator(`#scene-play-options [data-play-category='${category}']`).click();
+    await subject.view.locator(`#scene-command-rail [data-play-category='${category}']`).click();
     await beneath.click();
     const action = subject.view.getByRole("dialog",{name:/put someone beneath you/i});
     await action.getByLabel("Pilot",{exact:true}).selectOption(discordUsers.other);
     const heat = (await loadSetup(subject)).active_scene.options.put_someone_beneath_you.heat_options[0];
     await action.getByLabel("Heat to spend",{exact:true}).selectOption(String(heat));
-    await action.locator("#scene-action-fields input").fill("I confront the other pilot at the relay.");
+    await action.locator('[name="context"]').fill("I confront the other pilot at the relay.");
+    await action.locator('[name="trigger_reason"]').fill("I challenge the pilot in front of the crew.");
     const started = subject.page.waitForResponse(response => response.url().endsWith("/api/player-setup/scene-start"));
     await action.getByRole("button",{name:/^roll put someone beneath you$/i}).click();
     assert.equal((await started).status(),200);
@@ -2093,22 +2131,25 @@ async function verifyBoundRoster(browser, server, owner, other, loadSetup, postS
     await handler.view.getByRole("button",{name:"Relay operations · Put Someone Beneath You",exact:true}).click();
     const handlerDialog = handler.view.getByRole("dialog",{name:"Put Someone Beneath You"});
     await handlerDialog.getByRole("button",{name:"Handler · Pass Tag window",exact:true}).click();
-    await handlerDialog.getByText("No further decisions are assigned to you.",{exact:true}).waitFor();
-    await handlerDialog.getByRole("button",{name:"Close scene Play",exact:true}).click();
+    await handlerDialog.waitFor({state:"hidden"});
     await getAssigned(subject,"beneath_select");
-    await action.getByRole("button",{name:"Check for scene updates",exact:true}).click();
+    await refresh(subject);
+    const inScene = subject.view.locator("#scene-assigned-controls");
+    await inScene.getByRole("button",{name:"Review Put Someone Beneath You",exact:true}).click();
     await action.getByLabel("Choose printed effects",{exact:true}).selectOption("tag");
     await action.getByLabel("Choose one extra effect",{exact:true}).selectOption("punish");
     await action.getByLabel("Describe the actual confrontation",{exact:true}).fill("File the confrontation in the relay log.");
     await action.getByLabel("New Tag label (Tag effect only)",{exact:true}).fill("Severe");
-    await action.getByRole("button",{name:"Save confrontation effects",exact:true}).click();
+    await action.getByRole("button",{name:"File confrontation effects",exact:true}).click();
+    await inScene.getByRole("button",{name:"Apply assigned Punishment",exact:true}).click();
     await action.getByLabel("Punishment",{exact:true}).selectOption("quality_time");
     const assignedPunishment = (await loadSetup(subject)).scene_beneath_work.find(row => row.action === "apply_scene_punishment");
     assert(assignedPunishment);
     assert(!(await loadSetup(executor)).scene_beneath_work.some(row => row.id === assignedPunishment.id));
     await action.getByLabel("Inflicted Tag",{exact:true}).fill("On review");
     await action.getByRole("button",{name:"Apply assigned Punishment",exact:true}).click();
-    await action.getByRole("heading",{name:/beneath you resolved/i}).waitFor();
+    await action.getByText("No further work is assigned to you here.",{exact:true}).waitFor();
+    assert(!(await loadSetup(subject)).scene_beneath_work.some(row => row.id === assignedPunishment.id && row.action));
     assert((await loadSetup(executor)).profile.tags.includes("On review"));
     await action.getByRole("button",{name:"Close scene Play",exact:true}).click();
     // Exercise the Inbox and modal against an assigned specialty projection.
@@ -2122,7 +2163,7 @@ async function verifyBoundRoster(browser, server, owner, other, loadSetup, postS
       ],
     };
     let filed = false;
-    await subject.page.route("**/api/player-setup", async route => {
+    await subject.page.route(/\/api\/player-setup(?:\?.*)?$/, async route => {
       const request = new URL(route.request().url());
       const response = await route.fetch({url:server.origin + request.pathname + request.search});
       const data = await response.json();
@@ -2133,7 +2174,7 @@ async function verifyBoundRoster(browser, server, owner, other, loadSetup, postS
       }
       await route.fulfill({response,json:data});
     });
-    await subject.page.route("**/api/player-setup/scene-beneath-work", async route => {
+    await subject.page.route(/\/api\/player-setup\/scene-beneath-work(?:\?.*)?$/, async route => {
       const body = route.request().postDataJSON();
       assert.deepEqual(body,{
         id:feedback.id, revision:1, root:assignedPunishment.root, action:feedback.action,
@@ -2143,6 +2184,8 @@ async function verifyBoundRoster(browser, server, owner, other, loadSetup, postS
       await route.fulfill({json:{state:"complete"}});
     });
     await refresh(subject);
+    await subject.view.locator("#scene-assigned-controls").getByRole("button",
+      {name:"Answer the request for purpose",exact:true}).waitFor();
     await control(subject,"Inbox").click();
     const mail = subject.view.getByRole("region",{name:"Inbox",exact:true});
     const link = mail.getByRole("button",{name:"Answer the request for purpose",exact:true});
@@ -3154,9 +3197,9 @@ async function mainTest() {
         await selected.selectOption(actor);
         await play.getByRole("button", {name:"Keep Your Head", exact:true}).click();
         assert(await play.getByText("Acting as RELAY TEST", {exact:true}).isVisible());
-        const endurance = play.getByLabel("What are you trying to endure?", {exact:true});
+        const endurance = play.getByLabel("What are you trying to get through?", {exact:true});
         await endurance.fill("Endure the synthetic feedback.");
-        const trigger = play.getByLabel("This triggers because…", {exact:true});
+        const trigger = play.getByLabel("What makes this a Play?", {exact:true});
         assert.equal(await trigger.evaluate(input => input.validity.valueMissing), true);
         await trigger.fill("   ");
         assert.equal(await trigger.evaluate(input => input.validity.patternMismatch), true);
@@ -3791,7 +3834,7 @@ async function mainTest() {
       await record.getByRole("heading",{name:"Mission dispatch",exact:true}).waitFor();
       assert.equal(Number(await view.locator("#inbox-count").textContent()), before);
       await record.getByRole("button", {name:"Accept mission",exact:true}).click();
-      await record.getByText("RESPONSE FILED · Accepted",{exact:true}).waitFor();
+      await record.getByText("You’re in. The Handler has your answer.",{exact:true}).waitFor();
       assert.equal(await record.getByRole("button", {name:"Accept mission",exact:true}).count(),0);
       await record.getByRole("button", {name:"Close dispatch record",exact:true}).click();
       await view.locator("#inbox-toggle").click();
@@ -4205,7 +4248,7 @@ async function mainTest() {
     await refreshedRecruit.view.getByRole("heading", {name:"Scene Plays"}).waitFor();
     await refreshedRecruit.view.getByRole("region", {name:"Scenes", exact:true})
       .getByText("Describe what you are trying to endure", {exact:true}).waitFor();
-    await refreshedRecruit.view.getByLabel("What are you trying to endure?",{exact:true}).waitFor();
+    await refreshedRecruit.view.getByLabel("What are you trying to get through?",{exact:true}).waitFor();
     const joined = await playerSetup(refreshedRecruit);
     assert.equal(joined.scene.joined, true);
     assert.equal(joined.scene.keep.current, null);
@@ -4322,7 +4365,7 @@ async function mainTest() {
         await selectPlayCategory(sender.view.locator("#scene-play-options"), "Scan");
         await sender.view.locator('#scene-play-options button[data-play="check_sensors"]').click();
         await sensors.locator('input[name="context"]').fill("Sweep the relay approach.");
-        await sensors.getByLabel("This triggers because…", {exact:true}).fill("The relay just lost contact.");
+        await sensors.getByLabel("What makes this a Play?", {exact:true}).fill("The relay just lost contact.");
         await sensors.getByRole("button",{name:"Roll Check Sensors",exact:true}).click();
         await finishTags("check_sensors",refreshedRecruit);
         const questions = await firstChoice(sender,"check_sensors","actor_sensors");
@@ -4553,7 +4596,7 @@ async function mainTest() {
       assert(await profileKeep.evaluate(button => document.activeElement === button));
       await profileKeep.click();
       await keepPicker.getByRole("button",{name:"Continue in Relay operations",exact:true}).click();
-      await owner.view.getByLabel("What are you trying to endure?",{exact:true}).waitFor();
+      await owner.view.getByLabel("What are you trying to get through?",{exact:true}).waitFor();
       assert.equal((await playerSetup(owner)).scene.keep.current,null);
       await owner.view.getByRole("button",{name:"Back",exact:true}).click();
       await selectPlayCategory(profile, "Scan");
@@ -4923,11 +4966,11 @@ async function mainTest() {
       const entriesBefore = (await (await request(owner,transcriptPath)).json()).entries;
       await dialogue.fill("/play Keep Your Head");
       await addDialogue.click();
-      await owner.view.getByLabel("What are you trying to endure?").waitFor();
+      await owner.view.getByLabel("What are you trying to get through?").waitFor();
       assert.equal(await dialogue.inputValue(),"");
       assert.deepEqual((await (await request(owner,transcriptPath)).json()).entries,entriesBefore);
-      await owner.view.getByLabel("What are you trying to endure?").fill("Hold steady through the relay interference.");
-      await owner.view.getByLabel("This triggers because…", {exact:true}).fill("The feedback is getting stronger.");
+      await owner.view.getByLabel("What are you trying to get through?").fill("Hold steady through the relay interference.");
+      await owner.view.getByLabel("What makes this a Play?", {exact:true}).fill("The feedback is getting stronger.");
       const start = owner.page.waitForResponse(response => response.url().endsWith("/keep-start"));
       await owner.view.getByRole("button", {name:"Roll Keep Your Head"}).click();
       const started = await start;
@@ -5001,7 +5044,7 @@ async function mainTest() {
       };
       assert.equal((await setupPost(owner,"scene-start",{...values,play:alternate})).status,409);
       await card.getByLabel("Describe your time at base").fill(values.context);
-      await card.getByLabel("This triggers because…", {exact:true}).fill("The relay watch has ended.");
+      await card.getByLabel("What makes this a Play?", {exact:true}).fill("The relay watch has ended.");
       const starting = owner.page.waitForResponse(response => response.url().endsWith("/scene-start"));
       await card.getByRole("button", {name:"Roll " + label, exact:true}).click();
       const started = await starting;

@@ -26,6 +26,7 @@ ledger = ledger_fixture
 def test_new_activity_lines_only_after_campaign_permission(ledger, monkeypatch):
     native = enrolled(ledger, observe=False)
     calls = []
+    packets = []
     entered, resume, connected = Event(), Event(), Event()
     connected.set()
 
@@ -34,6 +35,7 @@ def test_new_activity_lines_only_after_campaign_permission(ledger, monkeypatch):
         assert payload["store"] is False
         packet = json.loads(payload["input"][1]["content"])["packet"]
         calls.append(packet["heard"])
+        packets.append(packet)
         if packet["heard"] == "Check the signal.":
             entered.set()
             assert resume.wait(10)
@@ -117,6 +119,15 @@ def test_new_activity_lines_only_after_campaign_permission(ledger, monkeypatch):
         (incoming,) = read()["campaign_replies"]["questions"]
         assert incoming["entry"] == question["entry"] and incoming["status"] == "incoming"
         assert incoming["text"] == "TALLY, you asked “Which way are you going?”"
+        post("You still think so?")
+        native.idle()
+        await_effect(lambda: len(finished(native, "SAY")) == 3)
+        packet = packets[-1]
+        assert packet["choices"] == ["WAIT", "SAY"]
+        assert packet["portrayal"]["callsign"] == "TALLY"
+        assert packet["portrayal"]["speaker"] != "TALLY"
+        assert "Which way are you going?" in packet["portrayal"]["last_reply_to_speaker"]
+        assert native.actor.entity not in str(packet) and store.campaign_id not in str(packet)
         current = read()["pilot_background_settings"]
         request(
             SETUP + "pilot-background-settings",
@@ -128,7 +139,7 @@ def test_new_activity_lines_only_after_campaign_permission(ledger, monkeypatch):
         post("After withdrawal.")
         native.idle()
         settle()
-        assert len(calls) == 3
+        assert len(calls) == 4
 
 
 def test_old_scene_withdrawal_and_role_stop_remain_effective(ledger, monkeypatch):

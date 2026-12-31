@@ -192,6 +192,28 @@ def draft_linked_reaction(app, scene, clock, pilot, key):
     return outcome["proposal_id"], ActorRef.model_validate(pilot.calls[-1]["dossier"]["actor"])
 
 
+def test_uncertain_planning_attempt_cannot_be_repeated_with_a_new_key(planning_scene, monkeypatch):
+    app, origin, scene, _, _, _, provider, _ = planning_scene
+    source = planning_source(app, origin, scene)
+    calls = []
+
+    def timeout(packet):
+        calls.append(packet.revision)
+        raise TimeoutError
+
+    monkeypatch.setattr(provider, "propose", timeout)
+    for key, code in (
+        ("first-plan", "PLANNING_PROVIDER_UNAVAILABLE"),
+        ("retry-plan", "PLANNING_HELD"),
+    ):
+        with pytest.raises(WorkflowError, match=code):
+            app.write(ADMIN, key, scene, "plan-generate", source)
+    assert len(calls) == 1
+    work = app.read(ADMIN, scene, "gm-work")["planning"]
+    assert all(option["source"] != source["source"] for option in work["sources"])
+    assert any(item["status"] == "held" for item in work["items"])
+
+
 def test_reviewed_closeout_routes_one_linked_plan_to_two_owned_pilot_responses(planning_scene):
     app, origin, scene, game, clock, pilot, provider, lark = planning_scene
     source = planning_source(app, origin, scene)

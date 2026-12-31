@@ -97,7 +97,9 @@ class DirectorSessionService:
         )
         return {"input": source.model_dump(mode="json"), "conversation": conversation}
 
-    def timeline(self, viewer: GuildViewer, scene: str) -> dict[str, Any]:
+    def timeline(
+        self, viewer: GuildViewer, scene: str, *, archived: bool = False
+    ) -> dict[str, Any]:
         """The Activity scene timeline contains persisted, viewer-visible fiction only."""
         self.observer._scope()
         with self.store.engine.connect() as c:
@@ -105,6 +107,8 @@ class DirectorSessionService:
             state = self.observer._state(c, scene)
             if state.policy.mode != "shadow" or not self.observer._consented(c, row, state):
                 raise WorkflowError("OBSERVATION_DISABLED: retain current scene consent.")
+            if archived and row["open"]:
+                raise WorkflowError("SCENE_UNAVAILABLE: the scene has not closed.")
             inputs = self.observer._pending(scene, 0, include_handled=True).subquery()
             audience = sa.func.json_each(inputs.c.body_json, "$.audience_ids").table_valued("value")
             observations = (
@@ -128,7 +132,7 @@ class DirectorSessionService:
                         ),
                     )
                     .order_by(inputs.c.sequence.desc())
-                    .limit(75)
+                    .limit(None if archived else 75)
                 )
             )
             entries = [
@@ -203,7 +207,7 @@ class DirectorSessionService:
                 "scene_id": scene,
                 "revision": row["revision"],
                 "open": row["open"],
-                "entries": entries[-75:],
+                "entries": entries if archived else entries[-75:],
             }
 
     def close_scene(

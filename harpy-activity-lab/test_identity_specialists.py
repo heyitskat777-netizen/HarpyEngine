@@ -127,7 +127,13 @@ def rolled(game, worker, gateway, action):
     for viewer in (PLAYER, OTHER, ADMIN):
         rows = [row for row in game.choices(viewer) if row["action_id"] == action]
         if any(row["kind"] == "tag_window" for row in rows):
-            respond(scoped(game, viewer, "tag_window"), viewer, "tag_window", {})
+            scope = scoped(game, viewer, "tag_window")
+            card = scope[1]
+            assert card["root"] == action
+            decision = game.decision(viewer, card["id"])
+            assert card["tag_window"]["own_roll"] == (decision["actor"] == viewer.user_id)
+            assert set(card["tag_window"]) == {"play", "own_roll", "roller"}
+            respond(scope, viewer, "tag_window", {})
     if any(row["kind"] == "mockingbird_risk" for row in game.choices(PLAYER)):
         respond(scoped(game, PLAYER, "mockingbird_risk"), PLAYER, "mockingbird_risk", {})
     return game.inspect(PLAYER, action)["receipt"]
@@ -566,3 +572,42 @@ def test_blank_slate_mid_exposes_one_overstep_to_the_original_speaker(
     assert canon.order == (PLAYER.user_id, OTHER.user_id)
     assert any(x.label == "Uncompromising" for x in canon.sheets["2"].tags)
     assert game.inspect(PLAYER, action)["receipt"] == original
+
+
+def test_blank_slate_waits_for_both_people_and_one_original_statement(ledger):
+    _, game = test_changeling.service(ledger, girl="OLDGEN", frame=m3_changeling.FRAME)
+    mission_lab.enable_private_subsystems(game)
+    with ledger.transaction() as c:
+        canon = state(game)
+        canon.world = test_changeling.initial()
+        canon = test_changeling.place(canon, 2, mode="piloting")
+        canon = test_changeling.place(canon, 3, mode="outside_frame")
+        game.event(c, 1, str(uuid4()), "synthetic.changeling_scene", canon)
+    scene = SpecialistScene(game, 900)
+
+    def operations(viewer):
+        return {
+            item["id"].split(":", 1)[0]
+            for card in scene.view(viewer, ROOM)
+            for item in card["operations"]
+        }
+
+    assert "define" not in operations(OTHER)
+    assert BLANK not in operations(PLAYER)
+    for viewer in (OTHER, PLAYER):
+        assert "body" in operations(viewer)
+        assert "define" not in operations(OTHER)
+        body = popup(scene, viewer, "body")
+        press(scene, viewer, body, {"account": "My private original body record."})
+        assert "body" not in operations(viewer)
+    assert "My private original body record." not in str(scene.view(OTHER, ROOM))
+    definition = popup(scene, OTHER, "define")
+    press(
+        scene,
+        OTHER,
+        definition,
+        {"target": option(definition, "target"), "words": "You are our rescue expert."},
+    )
+    assert BLANK in operations(PLAYER)
+    assert BLANK not in operations(OTHER)
+    assert BLANK not in operations(ADMIN)

@@ -121,14 +121,18 @@ class HandlerSceneTurns:
             after_dialogue=lambda entry: self.capture(viewer, data["target"], data["text"], entry),
         )
 
-    def capture(self, viewer, room, text, entry):
+    def capture(self, viewer, room, text, entry, *, followup=None):
         text = text.strip()
         if viewer.ai_pilot or len(text) > 1000 or is_ai_pilot_id(viewer.user_id):
             return
         try:
+            if followup and followup.role == "pilot":
+                return self._pilot(viewer, room, text, entry, followup=followup)
             if room == "relay" or not self.setup.records.handler_access(
                 room, self.setup.handler.user_id
             ):
+                if followup:
+                    return
                 return self._pilot(viewer, room, text, entry)
             with self.store.transaction() as c, self.work.write() as db:
                 self.setup.game.authorize(c, viewer, game=False)
@@ -136,6 +140,13 @@ class HandlerSceneTurns:
                 # An explicit address never falls back to a different character.
                 state = load_state(c, self.store.campaign_id)
                 recipient = addressed_person(text, state)
+                if followup and recipient is None:
+                    if (
+                        followup.token != self.handler.enrollment.actor.token
+                        or followup.scene != self._scene_id(c, db, room)
+                    ):
+                        return
+                    recipient = "handler"
                 addressed = recipient == "handler"
                 pilots = self.policy.pilots
                 eligible = False
@@ -212,7 +223,7 @@ class HandlerSceneTurns:
                                 packet.actor.token,
                                 "Handler",
                                 self._scene_id(c, db, room),
-                                direct=addressed,
+                                direct=addressed and followup is None,
                             )
             return self._pilot(viewer, room, text, entry)
         except WorkflowError:
@@ -225,9 +236,9 @@ class HandlerSceneTurns:
         channel = db.execute("SELECT channel FROM room_channels WHERE room=?", (room,)).fetchone()
         return self.setup.game.scene(c, channel[0], check_slot=False)["id"]
 
-    def _pilot(self, viewer, room, text, entry):
+    def _pilot(self, viewer, room, text, entry, *, followup=None):
         if self.policy.pilots is not None:
-            return self.policy.pilots.capture(viewer, room, text, entry)
+            return self.policy.pilots.capture(viewer, room, text, entry, followup=followup)
 
     def status(self, c, viewer, room):
         if room == "relay" or viewer.ai_pilot:

@@ -1372,7 +1372,7 @@ class ActivityShadowReview:
                 ):
                     raise WorkflowError("STALE_CLAIM: current scoped context changed.")
                 self.observer.complete_in_transaction(
-                    c, batch.run_id, batch.lease_token, success=True
+                    c, batch.run_id, batch.lease_token, success=outcome.get("status") != "failed"
                 )
                 try:
                     if pilot is not None and pilot_result is not None:
@@ -1522,7 +1522,7 @@ class ActivityShadowReview:
                 .where(
                     table.c.campaign_id == self.store.campaign_id,
                     table.c.scene_id == scene,
-                    runs.c.status.in_(("reviewed", "stale")),
+                    runs.c.status.in_(("reviewed", "stale", "failed")),
                     runs.c.run_id == run_id if run_id is not None else sa.true(),
                 )
                 .order_by(sa.func.json_extract(table.c.body_json, "$.frontier").desc())

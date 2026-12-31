@@ -10,6 +10,7 @@ from girlframe.engine import m3_changeling, m3_red_queen
 from girlframe.engine.m2 import PlayInput
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.engine.m3_actors import resolve
+from girlframe.engine.m3_girl_runtime_state import has_rule
 from girlframe.services.m2_state import load_state
 from girlframe.services.m3_access import Access
 from girlframe.services.m3_actors import profiles
@@ -86,6 +87,7 @@ class SpecialistScene:
                 cast = _cast(self.game, c, state, self.channel)
                 bound = profiles(c, self.game.store.campaign_id)
                 actors = []
+                bodies = m3_changeling.records(state, m3_changeling.BodyFact)
                 for role in cast.roles:
                     actor = resolve(state, role.actor, bound, require_current_profile=False)
                     if actor.alive:
@@ -94,6 +96,11 @@ class SpecialistScene:
                                 "ref": role.actor,
                                 "controller": role.controller,
                                 "label": actor.label,
+                                "body_recorded": any(
+                                    fact.actor == role.actor
+                                    and (actor.vessel_id is None or fact.vessel == actor.vessel_id)
+                                    for fact in bodies
+                                ),
                             }
                         )
                 mine = [x for x in actors if x["controller"] == viewer.user_id]
@@ -163,12 +170,17 @@ class SpecialistScene:
 
     @staticmethod
     def costs(sheet):
+        paired = has_rule(sheet, "girl.bonded.bonded-pair", "BONDED")
         return [
             field(
                 "heat",
-                "Heat to spend",
+                f"Heat to spend ({sheet.heat} held)",
                 [(str(n), str(n)) for n in range(sheet.heat + 6)],
-            ),
+            )
+            | {
+                "held_heat": sheet.heat,
+                "paired": [x.id for x in sheet.identities if paired and x.paired and not x.marked],
+            },
             field(
                 "identity",
                 "Optional Identity to mark",
@@ -194,13 +206,35 @@ class SpecialistScene:
         menu = self.changeling.menu(viewer, self.channel)
         forms = []
         owns_frame = any(x in mine for x in changelings)
+        guidance = []
         for speaker in mine:
             other = [x for x in actors if x["ref"] != speaker["ref"]]
             label = speaker["label"]
             encoded = speaker["ref"].model_dump_json()
-            if speaker["ref"].kind in ("pilot", "handler"):
+            # Speech needs a record for both actual vessels. Each participant
+            # supplies their own account. Never include somebody else's evidence.
+            if not speaker["body_recorded"] and speaker["ref"].kind in ("pilot", "handler"):
                 forms.append(
-                    operation("body:" + encoded, "Record original body · " + label, [ACCOUNT])
+                    operation(
+                        "body:" + encoded,
+                        "Record original body · " + label,
+                        [field("account", "Describe your original body before this conversation.")],
+                    )
+                    | {"note": "Do this once before speaking with a Changeling."}
+                )
+            partners = [x for x in other if speaker["body_recorded"] and x["body_recorded"]]
+            candidates = [x for x in other if x in changelings]
+            if (candidates and not any(x in partners for x in candidates)) or (
+                speaker in changelings and not partners
+            ):
+                guidance.append(
+                    {
+                        "id": "speech:" + encoded,
+                        "label": "Talk to another character"
+                        if speaker in changelings
+                        else "Define a Changeling",
+                        "note": "Both speakers need to record their original bodies first.",
+                    }
                 )
             appearances = [
                 x
@@ -233,19 +267,19 @@ class SpecialistScene:
                         ],
                     )
                 )
-            if targets := cast_labels([x for x in changelings if x in other]):
+            if targets := cast_labels([x for x in candidates if x in partners]):
                 forms.append(
                     operation(
                         "define:" + encoded,
-                        "Define a Changeling · " + label,
+                        "Define a Changeling as " + label,
                         [
-                            field("target", "Addressed Changeling", targets),
-                            field("words", "Your defining words"),
+                            field("target", "Who are you speaking to?", targets),
+                            field("words", "Tell them who you think they are."),
                         ],
                     )
                 )
             conversation = cast_labels(
-                other if speaker in changelings else [x for x in changelings if x in other]
+                partners if speaker in changelings else [x for x in candidates if x in partners]
             )
             if conversation:
                 forms.append(
@@ -300,11 +334,10 @@ class SpecialistScene:
                 forms.append(operation(CLAY, "Start Body of Clay", self.costs(sheet)))
             elif any(x["id"] == m3_changeling.CLAY for x in menu["requisitions"]):
                 forms.append(operation("buy-clay", "Acquire Body of Clay", [ACCOUNT]))
-        return (
-            [self.card(state, "changeling", "CHANGELING · Identity effects", forms, sheet)]
-            if forms
-            else []
-        )
+        if not forms and not guidance:
+            return []
+        card = self.card(state, "changeling", "Changeling", forms, sheet)
+        return [card | {"group": "Frame" if owns_frame else "Other", "guidance": guidance}]
 
     def overstep_forms(self, viewer, state, mine, actors):
         from girlframe.services.m3_changeling_identity import can_lower_status

@@ -4,6 +4,7 @@ import json
 
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.engine.m3_dogrunner_dress import DELEGATE_OPTIONS
+from girlframe.engine.m3_handler_character import SHARED_PLAY_TRIGGERS
 from girlframe.engine.m3_handler_consequences import active_handler
 from girlframe.engine.m3_handler_play_state import (
     DRESS_CONTACTS,
@@ -147,6 +148,8 @@ class HandlerPlaybook:
                     "id": identity,
                     "label": label,
                     "page": self.pages.get(RULES.get(identity)),
+                    "shared": identity in RULES,
+                    "trigger": SHARED_PLAY_TRIGGERS.get(identity),
                     "playable": identity in FORMS,
                 }
                 for identity, label in (*data["plays"], *EXTRA)
