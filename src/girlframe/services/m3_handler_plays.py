@@ -1731,6 +1731,15 @@ class HandlerPlayService:
                     actor = resolve(state, ref, bound, require_current_profile=False)
                 except ValueError:
                     continue
+                if grant.clause == DRESS_RULE:
+                    from girlframe.services.m3_dogrunner_dress import delegate_owner
+
+                    if stale or len(grant.targets) != 1:
+                        continue
+                    try:
+                        delegate_owner(self.game, c, state, grant, grant.targets[0], ref)
+                    except (ValueError, WorkflowError):
+                        continue
                 executors.append(
                     dict(ref=ref.model_dump(mode="json"), token=ref.token, label=actor.label)
                 )
