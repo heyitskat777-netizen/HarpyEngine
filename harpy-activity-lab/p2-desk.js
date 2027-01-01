@@ -3435,9 +3435,18 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
     const bible = state.campaign_bible;
     if (!bible) return;
     const panel = card(parent, "Campaign bible");
-    panel.append(element("p", "If everyone agrees, the finalized intro and selected character sheet fields go to the configured AI model for a private proposal."));
-    sessionZeroSave(panel, bible.consent ? "Withdraw my permission" : "Allow my intro and sheet sources",
+    panel.append(element("p", "New Activity introductions use the configured AI for a private campaign proposal. This includes the final intro and selected sheet fields. You can opt out before the scene closes."));
+    sessionZeroSave(panel, bible.consent ? "Exclude my intro and sheet sources" : "Allow my intro and sheet sources",
       "session-zero-bible-consent", () => ({scene:state.opening.scene, allow:!bible.consent}));
+    panel.append(element("p", "Story sources include your goal, story hook and desired spotlight. "
+      + "A shared starting Bond history and its current depth are excluded if either pilot opts out. "
+      + "The model and private reviewers can use these sources for the Bible and later plans. "
+      + "Changing permission invalidates the previous review."));
+    sessionZeroSave(panel, bible.shares_hooks ? "Stop sharing story sources" : "Allow intro, sheets and story sources",
+      "session-zero-bible-consent", () => ({scene:state.opening.scene, allow:true, hooks:!bible.shares_hooks, cast_bonds:!!bible.shares_cast_bonds}));
+    panel.append(element("p", "NPC and Handler Bonds can share the linked, revealed NPC’s name and role, your starting perspective, accepted Handler history and current depths with the Director model and private reviewers. Either participant can exclude a shared history. Changing permissions invalidates the review."));
+    sessionZeroSave(panel, bible.shares_cast_bonds ? "Stop sharing NPC and Handler Bonds" : "Allow intro, sheets and NPC / Handler Bonds",
+      "session-zero-bible-consent", () => ({scene:state.opening.scene, allow:true, hooks:!!bible.shares_hooks, cast_bonds:!bible.shares_cast_bonds}));
     const status = {
       awaiting_close:"Waiting for the authorized scene close.",
       awaiting_review:"The intro is closed. Any invitation for you will appear in Missions and your Inbox.",
@@ -3462,6 +3471,15 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       ["End condition", mission.end_condition], ["Sources", mission.sheet + " · " + mission.intro],
     ]));
     if (proposal.direction) missionDirection(panel, proposal.direction);
+    for (const hook of proposal.hooks ?? []) {
+      const source = bible.sources.character_sources?.find(item => item.ref === hook.source);
+      if (!source) continue;
+      panel.append(element("h4", source.cast.join(" / ") + " · " + hook.kind),
+        campaignFacts([["Sources", hook.source + " · " + hook.intro],
+          ["Approved input", source.notes ? Object.values(source.notes).join(" · ") : source.history + " · Depth " + source.depth],
+          ["When", hook.trigger], ["Opportunity", hook.opportunity],
+          ["Potential payoff", hook.payoff], ["Boundary", hook.boundary]]));
+    }
     panel.append(element("h4", "Proposed themes"));
     for (const theme of proposal.themes) {
       panel.append(element("p", theme.tension + " " + theme.counterpoint + " (" + theme.sheet + ", " + theme.intro + ")"));
@@ -4058,6 +4076,14 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         const decision = review.decision;
         if (review.status === "stale" || !decision) return;
         if (decision.reasoning) row.append(element("p", decision.reasoning));
+        for (const [key, id] of Object.entries(review.front_corrections ?? {})) {
+          row.append(element("p", "Check the proposed Front correction before approval. "
+            + key + " → " + (review.fronts?.[id] ?? "Front") + " (" + id + ")"));
+        }
+        for (const context of review.character_hooks ?? []) {
+          row.append(element("p", "Private hook · " + context.cast.join(" / ") + " · "
+            + context.hook.source + " · " + context.hook.opportunity + " · " + context.hook.boundary));
+        }
         if (review.arc_outdated) row.append(element("p", "Planning context changed. Earlier arc advice is hidden."));
         missionRevision(row, review);
         if (!decision.moves.length) row.append(element("p",

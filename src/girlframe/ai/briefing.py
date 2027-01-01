@@ -13,7 +13,7 @@ from girlframe.scenes.campaign_time import Identity, nonblank
 from girlframe.scenes.canon import FactRefs, Statement
 
 BriefingProviderError = ProviderError
-PROMPT_VERSION = "mission-briefing-v2"
+PROMPT_VERSION = "mission-briefing-v3"
 Objective = Annotated[str, Field(max_length=1200), AfterValidator(nonblank)]
 Obstacle = Annotated[str, Field(max_length=300), AfterValidator(nonblank)]
 

@@ -19,8 +19,12 @@ from girlframe.ai.director_planning import (
     PlanningKind,
     PlanningSource,
 )
+from girlframe.ai.mission_direction import Rhythm
 from girlframe.database import tables as t
 from girlframe.engine.m3_actor_state import ActorRef
+from girlframe.engine.m3_strain import effective_levels
+from girlframe.engine.m3_strain_state import TRACKS
+from girlframe.services.campaign_bible import approved_hooks
 from girlframe.services.campaign_difficulty import opening
 from girlframe.services.director_context import DirectorContextService
 from girlframe.services.director_dossiers import DirectorDossierService
@@ -33,6 +37,7 @@ from girlframe.services.read_only_bot import GuildViewer
 
 RECORD = "director_ensemble_plan"
 REVIEW = "director_ensemble_review"
+HOOK_REVIEW = "director.hook_review"
 
 
 class DirectorPlanningService:
@@ -169,7 +174,27 @@ class DirectorPlanningService:
     def _planned_roles(self, c: Connection, scene: str) -> set[ActorRef]:
         roles = set(self.dossiers.activity_pilots(c, scene))
         approved = opening(c, self.store.campaign_id)
-        if approved is not None and approved.handler_control == "ai":
+        if approved is not None and (
+            approved.handler_control == "ai"
+            or (
+                approved.handler_control is None
+                and approved.single_intro_scene
+                and self.store.managed_activity
+                and approved.handler == self.store.policy.application_id
+            )
+        ):
+            if approved.handler == self.store.policy.application_id:
+                control = c.scalar(
+                    sa.select(t.events.c.payload_json)
+                    .where(
+                        t.events.c.campaign_id == self.store.campaign_id,
+                        t.events.c.kind == "activity.handler_control_changed",
+                    )
+                    .order_by(t.events.c.seq.desc())
+                    .limit(1)
+                )
+                if control and int(json.loads(control)["controller"]) != approved.handler:
+                    return roles
             row = self.observer._scene(c, scene)
             roles.update(
                 role.ref
@@ -177,6 +202,33 @@ class DirectorPlanningService:
                 if role.ref.kind == "handler" and role.controller == approved.handler
             )
         return roles
+
+    def _rhythm(self, c: Connection, off_duty: bool) -> Rhythm:
+        # No mission transcripts, private debriefs, rolled events or character state.
+        missions = t.m3["m3_missions"]
+        completed = c.scalar(
+            sa.select(sa.func.count())
+            .select_from(missions)
+            .where(
+                missions.c.campaign_id == self.store.campaign_id,
+                missions.c.phase == "complete",
+            )
+        )
+        periods = t.m3["m3_off_duty"]
+        quiet = off_duty or bool(
+            c.scalar(
+                sa.select(periods.c.id)
+                .where(
+                    periods.c.campaign_id == self.store.campaign_id,
+                    periods.c.phase != "complete",
+                )
+                .limit(1)
+            )
+        )
+        strain = load_state(c, self.store.campaign_id).strain
+        levels = effective_levels(strain) if strain is not None else None
+        high = tuple(t for t in TRACKS if levels[t] == "high") if levels is not None else None
+        return Rhythm.suggest(completed or 0, high, quiet)
 
     def _snapshot(
         self, c: Connection, scene: str, source: PlanningSource
@@ -225,7 +277,24 @@ class DirectorPlanningService:
             revision="",
         )
         revision = _digest((packet.model_dump(mode="json"), self._binding(c, scene, source.scene)))
-        return packet.model_copy(update={"revision": revision})
+        # A change in advice must never bypass the reservation for an uncertain call.
+        # Compare rhythm separately at save and review, retaining legacy source identities.
+        rhythm = self._rhythm(c, bool(packet.opening and packet.opening.off_duty))
+        last = c.scalar(
+            sa.select(t.events.c.payload_json)
+            .where(
+                t.events.c.campaign_id == self.store.campaign_id,
+                t.events.c.kind == HOOK_REVIEW,
+                sa.func.json_extract(t.events.c.payload_json, "$.scene") != scene,
+            )
+            .order_by(t.events.c.seq.desc())
+            .limit(1)
+        )
+        previous = set(json.loads(last)["refs"]) if last else set()
+        hooks = approved_hooks(c, self.store, set(row["participants"]), previous)
+        return packet.model_copy(
+            update={"revision": revision, "rhythm": rhythm, "character_hooks": hooks}
+        )
 
     def _binding(self, c: Connection, scene: str, origin: str) -> str:
         from girlframe.services.activity_scene_opening import opening_head
@@ -277,11 +346,71 @@ class DirectorPlanningService:
                 sources.append(candidate)
         return sources
 
+    @staticmethod
+    def _reviewable_ids(
+        packet: DirectorPlanningPacket, decision: DirectorPlanningDecision
+    ) -> tuple[DirectorPlanningDecision, dict[str, str]]:
+        """A unique local key can be proposed for review. Never guess from prose."""
+        ids = {entry.front.id for entry in packet.fronts}
+        changes: dict[str, str] = {}
+        data = decision.model_dump(mode="json")
+        citations = list(data["moves"])
+        if data.get("arc_revision"):
+            citations.append(data["arc_revision"])
+        for item in citations:
+            value = item["front"]
+            if value in ids:
+                continue
+            matches = [entry.front.id for entry in packet.fronts if entry.front.key == value]
+            if len(matches) != 1 or value.startswith("director-front:"):
+                raise WorkflowError("PLANNING_SCOPE: cite a unique eligible Front ID.")
+            changes[value] = item["front"] = matches[0]
+        if changes:
+            # Recheck uniqueness after substitution, then run normal evidence checks.
+            try:
+                decision = DirectorPlanningDecision.model_validate_json(json.dumps(data))
+            except ValueError:
+                raise WorkflowError("PLANNING_SCOPE: conflicting Front citations.") from None
+        return decision, changes
+
     def _validate(self, packet: DirectorPlanningPacket, decision: DirectorPlanningDecision) -> None:
         fronts = {item.front.id: item for item in packet.fronts}
         actors = {item.actor: set(item.known_refs) for item in packet.actors}
         rationales = (decision.reasoning, *(item.why for item in decision.moves))
         connected = []
+        arc = decision.arc_revision
+        if arc is not None:
+            allowed = {context.hook.source for context in packet.character_hooks}
+            if len(set(arc.hook_refs)) != len(arc.hook_refs) or not set(arc.hook_refs) <= allowed:
+                raise WorkflowError("PLANNING_SCOPE: cite only distinct approved character hooks.")
+            basis = fronts.get(arc.front)
+            sources = set(arc.evidence)
+            if (
+                basis is None
+                or not sources <= {ref.id for ref in packet.references}
+                or not sources.intersection(packet.trigger_refs)
+                or not sources.intersection(basis.evidence)
+            ):
+                raise WorkflowError("PLANNING_SCOPE: ground arc advice in the trigger and Front.")
+            # Private advice cannot be a bridge between otherwise unrelated actor moves.
+            participants = {entry.subject for entry in basis.front.participants}
+            if decision.moves and not any(
+                move.front in fronts
+                and (
+                    sources.intersection(move.evidence)
+                    or participants.intersection(
+                        entry.subject for entry in fronts[move.front].front.participants
+                    )
+                )
+                for move in decision.moves
+            ):
+                raise WorkflowError("PLANNING_SCOPE: relate arc advice to the proposed moves.")
+            private = [arc.changed, arc.preserve, arc.drop, arc.off_duty_question, arc.if_declined]
+            if arc.next_job:
+                private.extend(
+                    value for value in arc.next_job.model_dump().values() if isinstance(value, str)
+                )
+            rationales = (*rationales, *private)
         for move in decision.moves:
             front = fronts.get(move.front)
             cited = set(move.evidence)
@@ -351,6 +480,10 @@ class DirectorPlanningService:
     def _status(self, c: Connection, scene: str, record: dict[str, Any]) -> str:
         review = self._read(c, scene, record["id"] + ":review")
         try:
+            if record.get("hook_basis"):
+                live = self._snapshot(c, scene, PlanningSource.model_validate(record["source"]))
+                if record["hook_basis"] != self._hook_basis(live):
+                    return "stale"
             if review and review["decision"] == "approve":
                 self._approved_refs(c, scene, record)
             else:
@@ -421,6 +554,15 @@ class DirectorPlanningService:
                 + held[:4],
             }
 
+    @staticmethod
+    def _hook_basis(packet: DirectorPlanningPacket) -> str:
+        return _digest(
+            sorted(
+                (x.hook.source, x.model_dump(mode="json", exclude={"last_suggested"}))
+                for x in packet.character_hooks
+            )
+        )
+
     def generate(
         self,
         viewer: GuildViewer,
@@ -478,10 +620,16 @@ class DirectorPlanningService:
             )
         except (OSError, ValueError, RuntimeError, TypeError, AttributeError):
             raise WorkflowError("PLANNING_PROVIDER_UNAVAILABLE: no decision was saved.") from None
+        decision, corrections = self._reviewable_ids(packet, decision)
         self._validate(packet, decision)
 
         def save(c: Connection) -> dict[str, Any]:
-            if self._snapshot(c, scene, actual).revision != packet.revision:
+            current = self._snapshot(c, scene, actual)
+            if (
+                current.character_hooks != packet.character_hooks
+                or current.revision != packet.revision
+                or (decision.arc_revision and current.rhythm != packet.rhythm)
+            ):
                 raise WorkflowError("STALE_PLANNING: the scoped planning evidence changed.")
             if not self._read(c, scene, identity):
                 self.reactions._save(
@@ -492,11 +640,31 @@ class DirectorPlanningService:
                     source=actual.model_dump(mode="json"),
                     revision=packet.revision,
                     decision=decision.model_dump(mode="json"),
+                    **(
+                        {
+                            "hook_basis": self._hook_basis(packet),
+                            "character_hooks": [
+                                x.model_dump(mode="json")
+                                for x in packet.character_hooks
+                                if decision.arc_revision
+                                and x.hook.source in decision.arc_revision.hook_refs
+                            ],
+                        }
+                        if packet.character_hooks
+                        else {}
+                    ),
+                    **({"front_corrections": corrections} if corrections else {}),
+                    **(
+                        {"rhythm": packet.rhythm.model_dump(mode="json")}
+                        if decision.arc_revision and packet.rhythm
+                        else {}
+                    ),
                     binding=self._binding(c, scene, actual.scene),
                     evidence={
                         ref.id: ref.model_dump(mode="json")
                         for ref in packet.references
                         if any(ref.id in move.evidence for move in decision.moves)
+                        or (decision.arc_revision and ref.id in decision.arc_revision.evidence)
                     },
                 )
             return {"id": identity, "effects_applied": False}
@@ -519,13 +687,32 @@ class DirectorPlanningService:
             self._scope(c, viewer, scene)
             item = self.reactions._get(c, scene, identity, RECORD)
             status = self._status(c, scene, item)
-            view = {"id": identity, "status": status}
+            view: dict[str, Any] = {"id": identity, "status": status}
             if status == "stale":
                 return view
+            if item.get("front_corrections"):
+                view["front_corrections"] = item["front_corrections"]
             selected = {move["front"] for move in item["decision"]["moves"]}
+            arc = item["decision"].get("arc_revision")
+            if arc:
+                selected.add(arc["front"])
+                live = self._snapshot(c, scene, PlanningSource.model_validate(item["source"]))
+                if live.revision != item["revision"] or (
+                    live.rhythm and item.get("rhythm") != live.rhythm.model_dump(mode="json")
+                ):
+                    # A changed tempo never invalidates a separately sourced actor move.
+                    # Suppress obsolete mission advice without opening another model attempt.
+                    view["arc_outdated"] = True
             handler_moves = self._handler_move_review(c, scene, item, status)
+            if item.get("character_hooks") and not view.get("arc_outdated"):
+                view["character_hooks"] = item["character_hooks"]
             return view | {
-                "decision": item["decision"],
+                "decision": {
+                    key: value
+                    for key, value in item["decision"].items()
+                    if key != "arc_revision" or not view.get("arc_outdated")
+                },
+                **({"rhythm": item["rhythm"]} if arc and not view.get("arc_outdated") else {}),
                 "evidence": {key: ref["text"] for key, ref in item["evidence"].items()},
                 "fronts": {
                     front.id: front.title
@@ -596,6 +783,17 @@ class DirectorPlanningService:
             if self._status(c, scene, item) != "pending":
                 raise WorkflowError("STALE_PLANNING: use a current unreviewed proposal.")
             self.reactions._save(c, scene, identity + ":review", REVIEW, decision=decision)
+            if decision == "approve" and item.get("hook_basis"):
+                self.store._audit(
+                    c,
+                    viewer.user_id,
+                    key,
+                    HOOK_REVIEW,
+                    {
+                        "scene": scene,
+                        "refs": [x["hook"]["source"] for x in item["character_hooks"]],
+                    },
+                )
             return {
                 "id": identity,
                 "status": "approved" if decision == "approve" else "rejected",
@@ -619,6 +817,11 @@ class DirectorPlanningService:
 
         source = PlanningSource.model_validate(item["source"])
         self._scene(c, scene)
+        if (
+            item.get("hook_basis")
+            and self._hook_basis(self._snapshot(c, scene, source)) != item["hook_basis"]
+        ):
+            raise WorkflowError("STALE_PLANNING: character hooks changed.")
         refs = self.context._current(c, scene)
         if (
             not self._source_refs(c, scene, source, refs)
@@ -638,9 +841,22 @@ class DirectorPlanningService:
             for role in self.dossiers.knowledge._actor_views(c, self.observer._scene(c, scene))
         }
         planned_roles = self._planned_roles(c, scene)
-        for move in DirectorPlanningDecision.model_validate_json(
-            json.dumps(item["decision"])
-        ).moves:
+        decision = DirectorPlanningDecision.model_validate_json(json.dumps(item["decision"]))
+        if decision.arc_revision:
+            # Re-resolve carried refs, consent and Front ownership even for a quiet plan.
+            available = self._fronts(
+                c,
+                scene,
+                refs,
+                {key: role.controller for key, role in roles.items() if key in planned_roles},
+            )
+            arc = decision.arc_revision
+            if not any(
+                entry.front.id == arc.front and set(arc.evidence).intersection(entry.evidence)
+                for entry in available
+            ):
+                raise WorkflowError("STALE_PLANNING: the advised Front is no longer available.")
+        for move in decision.moves:
             front, role = fronts.get(move.front), roles.get(move.actor)
             if (
                 front is None
