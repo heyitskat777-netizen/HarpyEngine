@@ -99,3 +99,6 @@ tests/test_managed_handler_approval.py
 
 # Provider accounting and unknown usage on failed requests.
 tests/test_model_usage.py
+
+# Synthetic Director mission comparison and optional actor initiative.
+tests/test_rehearsal_turn.py

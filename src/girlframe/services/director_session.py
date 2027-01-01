@@ -9,6 +9,7 @@ from sqlalchemy import Connection
 from girlframe.ai.conversation import RULES_IN_PROSE, HandlerNeedProvider
 from girlframe.ai.director import PilotHandoff
 from girlframe.ai.director_dossiers import HandlerExperienceSelection
+from girlframe.ai.director_planning import TransitionReview
 from girlframe.ai.knowledge import KnowledgeProvider
 from girlframe.ai.observation import AppendSceneInput, Observation
 from girlframe.database import tables as t
@@ -419,6 +420,83 @@ class DirectorSessionService:
                 if self.observer.reviewed_activity_trial
                 else "synthetic_only",
             }
+
+    def _rehearsal_floor(
+        self, c: Connection, viewer: GuildViewer, scene: str, owed_replies: tuple[str, ...] | None
+    ) -> dict[str, Any]:
+        blocker = self.reactions.initiative.rehearsal_blocker(c, scene)
+        if blocker:
+            return {"disposition": blocker}
+        if (
+            owed_replies != ()
+            or self.responses.pending(viewer, scene, gm=True)
+            or self.conversation.pending_handler(viewer, scene)
+            or self.conversation.delivery.pending(viewer, scene)
+            or self.conversation.pending_handler_needs(viewer, scene)
+            or self._gm_requests(c, viewer, scene)
+        ):
+            return {"disposition": "reply"}
+        if any(
+            item["status"]
+            in ("awaiting_controller_review", "awaiting_delivery", "approved_native_suggestion")
+            for item in self.reactions.pending(viewer, scene, gm=True)
+        ):
+            return {"disposition": "owner_review"}
+        # A crash after reserving a turn is not permission to try a different actor.
+        table = t.director_context["shadow"]
+        for raw in c.scalars(
+            sa.select(table.c.body_json).where(
+                table.c.campaign_id == self.store.campaign_id,
+                table.c.scene_id == scene,
+                sa.func.json_extract(table.c.body_json, "$.record_type") == "reaction_request",
+                sa.func.json_extract(table.c.body_json, "$.packet.rehearsal") == 1,
+            )
+        ):
+            record = json.loads(raw)
+            if not self.reactions._initiative_proposal(c, scene, record["id"]):
+                try:
+                    self.reactions._fresh(c, record["packet"])
+                except WorkflowError:
+                    continue
+                return {"disposition": "resume", "request": record["id"]}
+        return {}
+
+    def rehearsal_turn(
+        self,
+        viewer: GuildViewer,
+        scene: str,
+        *,
+        owed_replies: tuple[str, ...],
+        plan: str | None = None,
+        review: TransitionReview | None = None,
+    ) -> dict[str, Any]:
+        """Private, synthetic advisory view. The host retains its own addressed reply queue."""
+        from girlframe.services.director_planning import DirectorPlanningService
+
+        initiative = self.reactions.initiative
+        with self.store.engine.connect() as c:
+            c.exec_driver_sql("BEGIN")
+            initiative.scope(c, viewer, scene)
+            result: dict[str, Any] = {"options": [], "effects_applied": False}
+            if hold := self._rehearsal_floor(c, viewer, scene, owed_replies):
+                return result | hold
+            if review and review.change == "declined":
+                return result | {"disposition": "defer"}
+            if review and not plan:
+                raise WorkflowError("TRANSITION_PLAN: use the approved plan.")
+            if plan:
+                result.update(
+                    DirectorPlanningService(self.context).transition(
+                        viewer, scene, plan, review or TransitionReview()
+                    )
+                )
+                result["transition"] = result["disposition"]
+                if result["status"] != "approved":
+                    return result
+            options = initiative.rehearsal_options(c, scene)
+            if options:
+                return result | {"options": options, "disposition": "opportunity"}
+            return {"disposition": "defer"} | result
 
     def campaign_work(
         self, viewer: GuildViewer, scene: str, *, period_id: str | None = None

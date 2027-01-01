@@ -1,0 +1,281 @@
+"""No provider. Exercise native ownership and the operator's read-only comparison."""
+
+import pytest
+from test_activity_shadow_readiness import submission
+from test_ledger import ADMIN, OTHER, PLAYER
+from test_m2_game import start, state
+from test_m5_activity_pilots import NPC, PLOVER
+from test_m5_director_planning import (
+    GM_REASON,
+    planning_source,
+)
+from test_m5_director_planning import (
+    fixture as fixture,
+)
+from test_m5_director_planning import (
+    ledger as ledger,
+)
+from test_m5_director_planning import (
+    planning_scene as planning_scene,
+)
+from test_m5_director_planning import (
+    rehearsal as rehearsal,
+)
+
+from girlframe.ai.director import KnowledgeReference
+from girlframe.ai.director_planning import (
+    DirectorPlanningDecision,
+    DirectorPlanningPacket,
+    PlanningSource,
+    TransitionReview,
+)
+from girlframe.ai.director_reactions import ReactionProposal
+from girlframe.ai.mission_direction import ArcRevision, NextJob
+from girlframe.services.director_session import DirectorSessionService
+from girlframe.services.onboarding import WorkflowError
+
+
+def compare(
+    review,
+    *,
+    objective="Bring workers to muster",
+    completion="All workers accounted for",
+    kind="approved_outcome",
+    trigger="lost",
+    quiet=False,
+):
+    packet = DirectorPlanningPacket(
+        scene="review",
+        revision="one",
+        trigger_refs=(trigger,),
+        source=PlanningSource(kind="closeout", scene="dock", source="close", label="Report"),
+        actors=(),
+        fronts=(),
+        references=(
+            KnowledgeReference(
+                id="lost",
+                source_id="ruling",
+                order=1,
+                source_revision=1,
+                classification=kind,
+                text="The freight window closed without a transfer.",
+            ),
+        ),
+    )
+    decision = arc_plan("dock", "lost", objective, completion, quiet)
+    return review.compare(packet, decision, objective="Move freight", completion="Freight moved")
+
+
+def arc_plan(front, evidence, objective, completion, quiet=False):
+    return DirectorPlanningDecision(
+        reasoning="Private editorial advice.",
+        arc_revision=ArcRevision(
+            front=front,
+            evidence=(evidence,),
+            changed="Rotation over",
+            preserve="Clearance",
+            drop="Old shift",
+            off_duty_question="Rest?",
+            quiet_intensity=2,
+            if_declined="Stand down",
+            next_job=None
+            if quiet
+            else NextJob(
+                structure="Rescue",
+                intensity=7,
+                foundation_priority="Protect the crew",
+                opposition="Swinging load",
+                hard_choice="Commit the one crew",
+                reward="Safety",
+                only_if="The freight opening is lost",
+                objective=objective,
+                way_out="Withdraw",
+                completion=completion,
+            ),
+        ),
+    )
+
+
+def test_review_compares_the_completion_and_price_with_confirmed_changes():
+    change = TransitionReview(change="objective", costs=("lost",), condition="lost")
+    assert compare(change) == "handler_review"
+    assert compare(change, completion=" FREIGHT   MOVED.") == "continue"
+    assert compare(TransitionReview(), objective="Check the same route again") == "continue"
+    assert compare(change, quiet=True) == "defer"
+    assert compare(TransitionReview(change="declined")) == "defer"
+    assert compare(TransitionReview(change="price", condition="lost")) == "defer"
+    assert compare(TransitionReview(change="objective", costs=("lost",))) == "defer"
+    assert compare(change.model_copy(update={"change": "price"}), objective="Move freight") == (
+        "handler_review"
+    )
+    for invalid in ({"kind": "reported_claim"}, {"kind": "committed_play"}, {"trigger": "old"}):
+        with pytest.raises(ValueError, match="confirmed trigger"):
+            compare(change, **invalid)
+
+
+def approved(app, origin, scene):
+    plan = app.write(ADMIN, "plan", scene, "plan-generate", planning_source(app, origin, scene))
+    app.write(
+        ADMIN, "approve", scene, "plan-review", {"proposal": plan["id"], "decision": "approve"}
+    )
+    return plan["id"]
+
+
+def test_scoped_front_can_initiate_without_speech_and_wait_once(planning_scene):
+    app, origin, scene, game, _, _, provider, _ = planning_scene
+    session = app.session
+    plan = approved(app, origin, scene)
+    initial = state(game)
+    with pytest.raises(WorkflowError):
+        session.rehearsal_turn(PLAYER, scene, owed_replies=(), plan=plan)
+    for owed in (("a", "b"), ("b",)):
+        hold = session.rehearsal_turn(ADMIN, scene, owed_replies=owed, plan=plan)
+        assert hold == {"options": [], "effects_applied": False, "disposition": "reply"}
+    result = session.rehearsal_turn(ADMIN, scene, owed_replies=(), plan=plan)
+    assert result["disposition"] == "opportunity", result
+    assert {x["actor"]["entity"] for x in result["options"]} == {NPC.entity, PLOVER.entity}
+    option = result["options"][0]["id"]
+    reactions = session.reactions
+    assert result["transition"] == "defer"
+    assert (
+        session.rehearsal_turn(
+            ADMIN, scene, owed_replies=(), review=TransitionReview(change="declined")
+        )["disposition"]
+        == "defer"
+    )
+    with pytest.raises(WorkflowError, match="REHEARSAL_BUSY"):
+        reactions.open_initiative(ADMIN, "held", scene, option, rehearsal=True, owed_replies=("a",))
+    request = reactions.open_initiative(
+        ADMIN, "unsolicited", scene, option, rehearsal=True, owed_replies=()
+    )
+    assert request == reactions.open_initiative(
+        ADMIN, "unsolicited", scene, option, rehearsal=True, owed_replies=()
+    )
+    resume = session.rehearsal_turn(ADMIN, scene, owed_replies=())
+    assert resume["disposition"] == "resume" and resume["request"] == request["id"]
+    packet = reactions.packet(ADMIN, scene, request["id"])
+    assert packet["tracked_move"] == packet["role"]["initiative"]["agenda"]["id"]
+    assert GM_REASON not in str(packet)
+    assert packet["role"]["initiative"]["agenda"]["evidence"] == [provider.evidence]
+    assert packet["role"]["initiative"]["personal_focus"]["references"] == []
+    proposal = reactions.propose(
+        ADMIN,
+        "quiet",
+        scene,
+        request["id"],
+        ReactionProposal(
+            request_id=request["id"], kind="WAIT", rationale="Leave space for the other pilot."
+        ),
+    )
+    assert session.rehearsal_turn(ADMIN, scene, owed_replies=())["disposition"] == "owner_review"
+    reactions.review(OTHER, "approve-wait", scene, proposal["id"], "approve", "Room to think.")
+    assert option not in {entry["id"] for entry in reactions.initiative_options(ADMIN, scene)}
+    game.store.engine.dispose()
+    reopened = DirectorSessionService(session.context)
+    again = reopened.rehearsal_turn(ADMIN, scene, owed_replies=(), plan=plan)
+    assert len(again["options"]) == 1
+    assert again["options"][0]["id"] != option
+    with pytest.raises(WorkflowError, match="INITIATIVE_STALE"):
+        reopened.reactions.open_initiative(
+            ADMIN, "duplicate", scene, option, rehearsal=True, owed_replies=()
+        )
+    assert state(game) == initial
+    assert len(provider.calls) == 1
+    from test_activity_shadow_readiness import consent
+
+    consent(app, origin, PLAYER, value=False)
+    stale = reopened.rehearsal_turn(ADMIN, scene, owed_replies=(), plan=plan)
+    assert stale["status"] == "stale" and not stale["options"] and "terms" not in stale
+
+
+def test_pending_native_roll_outranks_unsolicited_work(fixture):
+    app, scene, game, *_ = fixture
+    from test_activity_shadow_readiness import configure, opt
+
+    opt(app, scene)
+    configure(app, scene)
+    start(game, context="Hold the relay until relief.")
+    assert app.session.rehearsal_turn(ADMIN, scene, owed_replies=())["disposition"] == "native"
+
+
+def test_new_message_preempts_the_rehearsal_offer(planning_scene):
+    app, origin, scene, *_ = planning_scene
+    plan = approved(app, origin, scene)
+    turn = app.session.rehearsal_turn(ADMIN, scene, plan=plan, owed_replies=())
+    option = turn["options"][0]["id"]
+    submission(app, scene, PLAYER, "owed", "Tern, will you take this watch?")
+    assert app.session.rehearsal_turn(ADMIN, scene, owed_replies=())["disposition"] == "batch"
+    with pytest.raises(WorkflowError, match="REHEARSAL_BUSY"):
+        app.session.reactions.open_initiative(
+            ADMIN, "preempted", scene, option, rehearsal=True, owed_replies=()
+        )
+
+
+def test_carried_world_change_compares_a_closed_native_mission_without_dispatch(ledger):
+    from test_m5_handler_planning import make_handler_plan
+
+    from girlframe.ai.worldbuilding import DevelopmentAction, WorldbuildingProposal
+    from girlframe.engine.m3_world_development import DevelopmentDraft, Subject
+
+    loss = "The freight window closed without a transfer."
+
+    def disclose(relay, source, witnesses):
+        world = relay.session.worldbuilding
+        scene = relay.scene
+        request = world.open(ADMIN, "world-open", scene, source)
+        saved = world.propose(
+            ADMIN,
+            "world-propose",
+            scene,
+            request["id"],
+            WorldbuildingProposal(
+                request_id=request["id"],
+                action=DevelopmentAction(
+                    development=DevelopmentDraft(
+                        key="loading-bay",
+                        kind="detail",
+                        subject=Subject(kind="faction", id="stores"),
+                        title="Loading bay",
+                        text=loss,
+                    )
+                ),
+                cited_evidence=("source", "native"),
+                private_reasoning="GM local detail.",
+            ),
+        )
+        world.review(ADMIN, "world-review", scene, saved["id"], "approve", "Local detail.")
+        committed = world.confirm(ADMIN, "world-confirm", scene, saved["id"])
+        return world.disclose(ADMIN, "world-disclose", scene, committed["id"], loss, witnesses)[
+            "reference_ids"
+        ][0]
+
+    relay, origin, evidence = make_handler_plan(ledger, disclose=disclose)
+
+    class Planner:
+        def propose(self, packet):
+            assert evidence in packet.trigger_refs
+            return arc_plan(
+                packet.fronts[0].front.id,
+                evidence,
+                "Bring workers to muster",
+                "Account for each worker",
+            )
+
+    relay.app.planning.provider = Planner()
+    scene = relay.scene
+    plan = approved(relay.app, origin, scene)
+    before = state(relay.game)
+    review = TransitionReview(change="objective", costs=(evidence,), condition=evidence)
+    first = relay.app.planning.transition(ADMIN, scene, plan, TransitionReview())
+    assert first["disposition"] == "continue", first
+    assert first["terms"]["completion"] == relay.brief.completion
+    assert first["candidate"] is None
+    turn = relay.session.rehearsal_turn(ADMIN, scene, owed_replies=(), plan=plan, review=review)
+    assert turn["transition"] == "handler_review", turn
+    assert loss in turn["evidence"][evidence]
+    assert turn["candidate"]["completion"] == "Account for each worker"
+    assert not turn["effects_applied"] and before == state(relay.game)
+    with pytest.raises(WorkflowError, match="TRANSITION_EVIDENCE"):
+        relay.app.planning.transition(
+            ADMIN, scene, plan, review.model_copy(update={"condition": "unrelated"})
+        )
