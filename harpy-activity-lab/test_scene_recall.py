@@ -1,0 +1,173 @@
+"""Run real Activity planning and signed room requests with synthetic responses."""
+
+import json
+
+import pytest
+from test_activity_handler_launcher import (
+    ANSWER,
+    calls,
+    launch,
+    registered_config,
+)
+from test_activity_handler_launcher import verified_release as verified_release
+from test_activity_shadow_readiness import submission
+from test_campaign_role_access import request
+from test_facilitator_handler_sheet import SETUP
+from test_handler_pilot_view import login
+from test_knowledge_contract_revision import commit
+from test_ledger import ADMIN, PLAYER
+from test_m5_director_planning import NPC, PLOVER, planning_source
+from test_m5_director_planning import fixture as fixture
+from test_m5_director_planning import ledger as ledger
+from test_m5_director_planning import planning_scene as planning_scene
+from test_m5_director_planning import rehearsal as rehearsal
+from test_managed_handler_scene import prepare
+from test_ordinary_handler_reply import set_clock, wait_for
+from test_peak_direction_memory import hook
+
+from girlframe.ai.director import KnowledgeRelation
+from girlframe.ai.knowledge import Acquisition
+from girlframe.ai.model_adapters import ModelDirectorPlanning
+from girlframe.ai.model_transport import ModelInvalidResponse
+from girlframe.ai.scene_recall import earlier_replies
+from girlframe.services.director_knowledge import DirectorKnowledgeService
+
+
+def test_private_closeout_preserves_the_dispute_and_forgets_retired_sources(planning_scene):
+    app, origin, scene, _, _, _, probe, lark = planning_scene
+    context = app.session.context
+    knowledge = DirectorKnowledgeService(context)
+
+    def learn(key, words, *links):
+        _, line = submission(app, scene, PLAYER, key, words)
+        observation = Acquisition(
+            basis="testimony", quote=words, recipients=(lark, NPC), relations=links
+        )
+        return commit(knowledge, scene, line["source_id"], key, (observation,))["references"][0]
+
+    report = learn("bench", "The radio has a broken fuse.")
+    dispute = learn(
+        "alternative",
+        "It might be unplugged.",
+        KnowledgeRelation(kind="competes_with", reference_id=report),
+    )
+    correction = learn(
+        "revision", "I misread the dial.", KnowledgeRelation(kind="corrects", reference_id=report)
+    )
+    unused = learn("other", "The orchards need pruning.")
+    packets = []
+
+    class Local:
+        def generate(self, rules, packet, contract, **kw):
+            packets.append(packet)
+            return contract(reasoning="Leave them time to check the equipment.")
+
+    model = ModelDirectorPlanning(Local())
+    app.planning.provider = model
+    source = planning_source(app, origin, scene)
+    first = app.write(ADMIN, "quiet-one", scene, "plan-generate", source)
+    (packet,) = packets
+    assert [r["id"] for r in packet["references"]] == [probe.evidence, report, dispute, correction]
+    assert packet["references"][-1]["relations"] == [{"kind": "corrects", "reference_id": report}]
+    assert all(r["classification"] == "reported_claim" for r in packet["references"])
+    known = {r["actor"]["entity"]: r["known_refs"] for r in packet["actors"]}
+    assert report in known[NPC.entity] and report not in known[PLOVER.entity]
+    assert unused not in json.dumps(packet) and "orchards" not in json.dumps(packet)
+    assert first["effects_applied"] is False
+    assert unused in context.build(ADMIN, scene).model_dump_json()
+
+    # Exercise the model boundary with the same snapshot and synthetic reviewed source cards.
+    with context.store.engine.connect() as c:
+        actual = next(s for s in app.planning._candidates(c, scene) if s.source == source["source"])
+        snapshot = app.planning._snapshot(c, scene, actual)
+    relevant = hook("npc-1", ("Tern", "Orr"))
+    relevant = relevant.model_copy(
+        update={"hook": relevant.hook.model_copy(update={"trigger": "When the radio goes quiet."})}
+    )
+    other = hook("story-2", ("Zinc",))
+    expanded = snapshot.model_copy(update={"character_hooks": (other, relevant)})
+    model.propose(expanded)
+    assert [h["hook"]["source"] for h in packets[-1]["character_hooks"]] == ["npc-1"]
+
+    class WrongCitation(Local):
+        def generate(self, rules, packet, contract, **kw):
+            decision = probe.propose(snapshot)
+            move = decision.moves[0]
+            return decision.model_copy(
+                update={"moves": (move.model_copy(update={"evidence": (probe.evidence, unused)}),)}
+            )
+
+    with pytest.raises(ModelInvalidResponse):
+        ModelDirectorPlanning(WrongCitation()).propose(expanded)
+    context.archive(
+        ADMIN,
+        "retire-fuse",
+        scene,
+        context.archive_review(ADMIN, scene)["revision"],
+        (report, dispute, correction),
+        "Retire these accounts together.",
+    )
+    assert app.read(ADMIN, scene, "plan-review", first["id"])["status"] == "stale"
+    second = app.write(ADMIN, "quiet-two", scene, "plan-generate", source)
+    assert second["id"] != first["id"]
+    assert [r["id"] for r in packets[-1]["references"]] == [probe.evidence]
+    assert "broken fuse" not in json.dumps(packets[-1])
+
+
+def test_installed_handler_respects_a_listener_withdrawing_memory(
+    tmp_path, monkeypatch, verified_release
+):
+    runtime, query, room, _, _, now = prepare(tmp_path)
+    config = registered_config(runtime, query, monkeypatch)
+    with launch(verified_release, runtime, config) as host:
+        lead, pilot = (login(host, code) for code in ("handler", "invited"))
+        transcript = "/api/rooms/" + room + "/transcript" + query
+        policy = request(host, SETUP + query, lead)["campaign_replies"]
+        request(
+            host,
+            SETUP + "/campaign-replies" + query,
+            lead,
+            {"enabled": True, "revision": policy["revision"]},
+        )
+
+        def remember(user, enabled):
+            state = request(host, transcript, user)["campaign_replies"]
+            request(
+                host,
+                SETUP + "/handler-scene-preference" + query,
+                user,
+                {
+                    "target": room,
+                    "memory": enabled,
+                    "revision": state["handler_memory_revision"],
+                },
+            )
+
+        def ask(number, text):
+            request(host, SETUP + "/room-post" + query, pilot, {"target": room, "text": text})
+            set_clock(runtime, now + 120 * number)
+            wait_for(
+                lambda: request(host, transcript, pilot),
+                lambda data: sum(e["body"] == ANSWER for e in data["entries"]) == number,
+            )
+            return calls(runtime)[-1]
+
+        remember(lead, True)
+        remember(pilot, True)
+        assert "earlier_replies" not in ask(1, "Handler, can you check the hatch?")
+        recalled = ask(2, "Handler, did you mention the hatch?")
+        assert recalled["earlier_replies"] == [ANSWER]
+        assert "memory_scope" not in recalled and "promise_keys" not in recalled
+        remember(lead, False)
+        assert "earlier_replies" not in ask(3, "Handler, which hatch?")
+        assert len(calls(runtime)) == 3
+
+
+def test_older_replies_are_whole_words_bounded_and_chronological():
+    replies = ["Orr took the spare.", "The corridor is empty.", "Old spare.", "Orr left."]
+    assert earlier_replies("ORR?", replies, latest="Go on.") == (
+        "Orr took the spare.",
+        "Orr left.",
+        "Go on.",
+    )
+    assert not earlier_replies("Orr?", ["corridor", "Orr " + "雪" * 200])
