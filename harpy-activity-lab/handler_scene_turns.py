@@ -115,6 +115,18 @@ def interjections(db, room, entry, cast, state):
     return tuple(BACKGROUND_SOURCE + str(row[0]) for row in rows)
 
 
+def immediate_company(quote):
+    """A duration by itself does not defer a shared moment to the next room."""
+    return bool(
+        re.fullmatch(
+            r"i(?:['’]ll| will| promise to) (?:sit|stay|wait) (?:here )?with you"
+            r"(?: (?:for )?(?:a (?:minute|moment|while|bit)|a few minutes|now|right now))?[.!]?",
+            quote.strip(),
+            re.I,
+        )
+    )
+
+
 class HandlerSceneTurns:
     def __init__(self, policy):
         self.policy = policy
@@ -234,6 +246,7 @@ class HandlerSceneTurns:
             not current.automatic
             or not quote
             or len(quote) > 320
+            or immediate_company(quote)
             or choice.line.count(quote) != 1
             or not re.match(r"^I(?:['’]ll| will| promise to)\s+\w+", quote, re.I)
             or not self._terms(quote)

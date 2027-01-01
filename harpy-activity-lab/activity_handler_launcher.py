@@ -370,7 +370,9 @@ def _choose(client: OpenAIResponses, prompt: HandlerPrompt) -> ActivityDecision 
             )
         if prompt.automatic and not prompt.initiate:
             instructions += (
-                " When asked for a future commitment, clarify an ambiguous action, person "
+                " For immediate company or care, respond in the current scene. Leave commitment "
+                "empty unless you explicitly undertake a later action. Never infer acceptance. "
+                "When asked for a future commitment, clarify an ambiguous action, person "
                 "or trigger before agreeing. A side remark is not a duty. If you agree, "
                 "state one specific, feasible first-person undertaking in a standalone "
                 "sentence starting with I'll, I will or I promise to. Include the object "

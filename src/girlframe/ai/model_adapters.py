@@ -25,7 +25,8 @@ from girlframe.ai.gm_outcomes import OutcomePacket, OutcomeProposal
 from girlframe.ai.mission_direction import REVISION
 from girlframe.ai.model_transport import ModelInvalidResponse, OpenAIResponses
 from girlframe.ai.pilot_initiative import pilot_lenses
-from girlframe.ai.scene_recall import handler_context, pilot_context, planning_context
+from girlframe.ai.pilot_voice import STYLE
+from girlframe.ai.scene_recall import handler_context, pilot_brief, pilot_context, planning_context
 from girlframe.ai.worldbuilding import WorldbuildingPacket, WorldbuildingProposal
 from girlframe.engine.campaign_opening import PlannedAIPilot
 from girlframe.engine.m3_handler_character import PlaybookProfile
@@ -186,6 +187,9 @@ HANDLER_FOLLOW_THROUGH = (
     "requires now. A past offer or draft alone establishes no agreement or completed action. "
     + FICTION_CHOICE
     + "Let the Handler's stake determine which cost they are willing to carry themselves. "
+    "If duty conflicts with a personal commitment, show what it costs you to choose. "
+    "Distinguish your own decision from one requiring someone else’s authority. "
+    "During downtime follow the Pilot’s chosen subject and leave her next move open. "
     "For NPC_DIALOGUE on a material tradeoff, "
     "fill tradeoff.accepted_cost and tradeoff.next_move with the proposed loss and next step. "
     "Use the step in the line itself. These fields are private planning; fill them only "
@@ -259,11 +263,14 @@ class ModelActivityBatch:
 
     def draft_pilot_portrayal(self, pilot: PlannedAIPilot) -> AIPilotPortrayalDraft:
         return self.client.generate(
-            "Write private portrayal guidance for the approved AI Girl. Use one short, concrete "
+            STYLE
+            + "Write private portrayal guidance for the approved AI Girl. Use one short, concrete "
             "sentence per field. Keep specific personality details and commitments from the seed. "
             "Use the Girl playbook to shape what she cares about and the Frame to shape what "
             "she notices and tries. Give her a distinct speaking rhythm, personal goal, and "
             "contradiction. Show observable habits and name what makes her speak up or wait. "
+            "Give her a want she can pursue away from the mission and a reason to hesitate. "
+            "Let her cadence change with the listener. Avoid stock catchphrases. "
             "Leave rule outcomes, assets, rank, Bonds, and the actions of other characters "
             "to HarpyEngine and their controllers. Write possibilities, not past campaign events.",
             {
@@ -428,7 +435,12 @@ class ModelActivityPilot:
     def select_audience(self, packet: ActivityPilotPacket) -> PilotAudienceDecision:
         return self.client.generate(
             EVIDENCE_GUIDE
-            + "Choose who this AI Girl would address before her line is drafted. Read her own "
+            + "personal_focus indexes dossier.state lists from zero. These are private cues, "
+            "never new facts or duties. Weigh an open aim against the latest terms with this "
+            "speaker. If trust changed, consider changing what you risk, share or ask. "
+            "Respect a refusal even if the goal remains open. A changed native outcome can "
+            "close an option. In Off-Duty you can pursue your own interest or leave room. "
+            "Choose who this AI Girl would address before her line is drafted. Read her own "
             "pressures, obligations, memories and the heard turns. Use latest_heard_report_id "
             "to notice where the conversation has moved. Choose the person she wants something "
             "from or has something specific to say to. A pause or a peer's useful answer can "
@@ -461,7 +473,7 @@ class ModelActivityPilot:
             "in private review (including a fitting native_plays entry), or NEEDS_REVIEW "
             "when authority is unclear. Return the mode and applicable intent. "
             "The next step drafts the line.",
-            pilot_context(packet).model_dump(mode="json"),
+            pilot_brief(packet),
             PilotAudienceDecision,
         )
 
@@ -558,7 +570,8 @@ class ModelActivityPilot:
             "which heard turn prompted the reply. Leave source_refs empty for a question, "
             "acknowledgment or offer that asserts no separate evidence. Leave out "
             "details that need a separate approved disclosure to this company. "
-            + PILOT_DIALOGUE_VOICE,
+            + PILOT_DIALOGUE_VOICE
+            + STYLE,
             pilot_context(packet).model_dump(mode="json"),
             ActivityPilotDecision,
         )

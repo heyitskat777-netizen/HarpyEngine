@@ -7,6 +7,7 @@ from typing import Literal, NamedTuple
 from pydantic import Field
 
 from girlframe.ai.contracts import Contract
+from girlframe.ai.pilot_voice import writing_guide
 from girlframe.engine.pilot_portrayal import PilotPortrayal
 from girlframe.engine.playbooks import FRAME_TYPES, GIRL_TYPES
 
@@ -157,6 +158,7 @@ class PilotInitiative(Contract):
 
 
 class PilotLenses(Contract):
+    writing_style: str | None = Field(default=None, exclude_if=lambda value: value is None)
     girl: str | None = Field(default=None, exclude_if=lambda value: value is None)
     frame: str | None = Field(default=None, exclude_if=lambda value: value is None)
     archetype: str | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -170,6 +172,7 @@ def pilot_lenses(
     girl = girl or traits.girl_playbook
     frame = frame or traits.frame_playbook
     return PilotLenses(
+        writing_style=writing_guide(traits.archetype),
         girl=GIRL_PROMPTS[girl].offer if girl in GIRL_PROMPTS else None,
         frame=FRAME_PROMPTS[frame].offer if frame in FRAME_PROMPTS else None,
         archetype=(

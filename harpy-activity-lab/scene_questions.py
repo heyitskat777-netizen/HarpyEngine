@@ -14,6 +14,7 @@ from hashlib import sha256
 
 import sqlalchemy as sa
 
+from girlframe.ai.addressee import resolve_address as resolve_address
 from girlframe.engine.ai_pilot_intake import is_ai_pilot_id
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.services.activity_pilot_queue import BACKGROUND_SOURCE, T
@@ -22,7 +23,6 @@ from girlframe.services.m3_scene_requisitions import audience as protected_audie
 from girlframe.services.onboarding import WorkflowError
 
 LOG = logging.getLogger(__name__)
-ADDRESS = re.compile(r"^(@?)([^,:\n]{1,60})[,:]")
 MISSING = "This question is no longer available. Refresh the scene."
 PUBLIC_CLARIFICATIONS = ("Who should I ask?", "Who was that for?", "Who should answer?")
 REQUEST = re.compile(
@@ -41,38 +41,6 @@ class Listener:
     scene: str
     attempt: str | None = None
     direct: bool = True
-
-
-def resolve_address(text, people, *, explicit=False):
-    """A known addressee, an unsafe explicit address, or an undirected line."""
-    text = text.lstrip()
-    match = ADDRESS.match(text)
-    written = match[2].strip().casefold() if match else None
-    matches = {identity for label, identity in people if label and label.casefold() == written}
-    if match:
-        parts = re.split(r"\s+(?:and|or|&|/)\s+", written)
-        names = {label.casefold() for label, _ in people if label}
-        if ((matches or text.startswith("@")) and text[match.end() :].lstrip().startswith("@")) or (
-            len(parts) > 1 and all(part.lstrip("@") in names for part in parts)
-        ):
-            return ""
-    if not matches and (not explicit or text.startswith("@")):
-        # Also recognize a leading @name followed by a space. Do not redirect a
-        # partial match to one of two possible listeners.
-        for label, identity in people:
-            if label and (prefix := re.match(r"^@?" + re.escape(label) + r"(?:\s+|$)", text, re.I)):
-                if re.match(r"^(?:@|(?:and|or|&|/)\s)", text[prefix.end() :], re.I):
-                    return ""
-                matches.add(identity)
-    # A name at the end of a question beats conversational inference. Hold
-    # conflicting addresses instead of letting either role take someone else's turn.
-    tail = re.search(r",\s*@?([^,:\n?]{1,60})\s*\?\s*$", text)
-    if tail and not explicit and (matches or not text.startswith("@")):
-        name = tail[1].strip().casefold()
-        matches.update(identity for label, identity in people if label and label.casefold() == name)
-    if len(matches) == 1:
-        return next(iter(matches))
-    return "" if matches or text.startswith("@") else None
 
 
 def addressed_person(text, state, *, explicit=False):
