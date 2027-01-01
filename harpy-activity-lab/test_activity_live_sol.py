@@ -291,6 +291,8 @@ def test_normal_room_http_accepts_explicit_pilot_comms(tmp_path, ledger, monkeyp
                 assert menu["heard"] == "Comms check."
                 assert "KEEP starts Keep Your Head" in instructions
                 assert "question_text" not in menu
+                assert "tag_effects" not in menu
+                assert menu["sensors_preview"]["topics"] == list(SENSOR_QUESTION_TEXT.values())
                 assert 'the choice for this step, for example {"choice":"SENSORS"}' in instructions
                 assert "Leave text, questions, values, and heat empty or omitted" in instructions
                 declarations = next(
@@ -299,6 +301,7 @@ def test_normal_room_http_accepts_explicit_pilot_comms(tmp_path, ledger, monkeyp
                 assert "KEEP" in declarations and "SENSORS" not in declarations
                 return reply(decision={"choice": "SENSORS"})
             assert menu["stage"] == "questions" and menu["count"] == 1
+            assert "sensors_preview" not in menu
             assert set(sensor_questions) <= set(menu["questions"])
             assert menu["question_text"] == {k: SENSOR_QUESTION_TEXT[k] for k in menu["questions"]}
             return reply(decision={"choice": "ASK", "questions": sensor_questions})
@@ -501,6 +504,10 @@ def test_basic_sol_play_commits_once_with_native_owner_choices(tmp_path, ledger,
                 )
             decision = {"choice": chosen, "text": "I act in response to your reported cue."}
         elif packet["stage"] == "tag":
+            assert "sensors_preview" not in packet
+            assert set(packet["tag_effects"]) == set(packet["choices"]) == {"WAIT", "PASS"}
+            assert "open" in packet["tag_effects"]["WAIT"]
+            assert "without proposing" in packet["tag_effects"]["PASS"]
             decision = {"choice": "PASS"}
         else:
             assert packet["stage"] == "owned"
