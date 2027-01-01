@@ -1,7 +1,7 @@
 # Reviewed Activity API usage
 
-This change is for development on a branch derived from MAIN 0.1.39.
-It makes no release, model selection, pricing, cache policy or permission changes.
+Activity records provider usage without changing model selection, pricing,
+cache policy or permissions.
 
 ## Reading the numbers
 
