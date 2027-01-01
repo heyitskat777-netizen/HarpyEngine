@@ -327,6 +327,24 @@ def _choose(client: OpenAIResponses, prompt: HandlerPrompt) -> ActivityDecision 
                     "Do not repeat a resolved clarification. You may offer an item directly "
                     "but never narrate its acceptance or decide an outcome. No recap is required."
                 )
+        instructions += (
+            " Let your established voice shape one personal detail: a familiar turn of "
+            "phrase, dry humour, hesitation or brief reassurance where earned. Respect "
+            "distance and silence. Never invent intimacy, memories or the pilot's feelings. "
+            "Keep an exact promised question verbatim, without extra dialogue."
+        )
+        if prompt.next_break_busy:
+            instructions += (
+                " Your next quiet opening is already committed. If asked to act at that "
+                "same break, negotiate a different time before agreeing. Never name or "
+                "describe another commitment. Do not silently defer an agreed deadline."
+            )
+        if prompt.missed_break:
+            instructions += (
+                " An eligible break passed without this opening. For a flexible action "
+                "acknowledge the delay briefly and offer to follow through. Exact speech "
+                "still takes priority. Do not claim completion or blame a pilot."
+            )
         contract = HandlerDecision
         if prompt.listeners or "REPLY" in prompt.choices:
             packet["listeners"] = prompt.listeners

@@ -8,7 +8,7 @@ from girlframe.ai.contracts import Contract
 from girlframe.ai.director import KnowledgeReference, SceneTime
 from girlframe.ai.director_dossiers import DossierProfile, DossierState
 from girlframe.ai.director_fronts import Front
-from girlframe.ai.mission_direction import ArcRevision, HookContext, Rhythm
+from girlframe.ai.mission_direction import ArcRevision, EditorialMemory, HookContext, Rhythm
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.scenes.opening import SceneOpening
 
@@ -47,6 +47,7 @@ class DirectorPlanningPacket(Contract):
     fronts: tuple[PlanningFront, ...]
     revision: str
     character_hooks: tuple[HookContext, ...] = Field(default=(), exclude_if=lambda x: not x)
+    editorial_memory: EditorialMemory | None = Field(default=None, exclude_if=lambda x: x is None)
     rhythm: Rhythm | None = Field(default=None, exclude_if=lambda x: x is None)
 
 

@@ -5,7 +5,7 @@ import json
 import sqlalchemy as sa
 from pydantic import ValidationError
 
-from girlframe.ai.mission_direction import OPENING
+from girlframe.ai.mission_direction import OPENING, MissionIdea, pattern
 from girlframe.ai.model_transport import ModelUnavailable
 from girlframe.database import tables as t
 from girlframe.services import campaign_bible as bible
@@ -321,6 +321,13 @@ class ActivityCampaignBible:
                         "consents": consents,
                         "draft": draft["receipt"],
                         "hooks": hooks,
+                        "pattern": (
+                            pattern(
+                                MissionIdea.model_validate(draft["proposal"]["direction"])
+                            ).model_dump(mode="json")
+                            if draft["proposal"].get("direction")
+                            else None
+                        ),
                         "hook_basis": bible.history_basis(sources, bindings),
                         "cast_basis": bible.cast_basis(sources, bindings),
                         "objective": draft["proposal"]["first_mission"]["objective"],

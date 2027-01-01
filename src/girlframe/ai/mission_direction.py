@@ -1,5 +1,6 @@
 """Private editorial advice. No dispatch, time, rules or campaign writes."""
 
+import re
 from typing import Annotated, Literal
 
 from pydantic import Field, StringConstraints, model_validator
@@ -49,6 +50,60 @@ class MissionIdea(Contract):
     opposition: Note
     hard_choice: Note
     reward: Note
+
+
+class Pattern(Contract):
+    """Coarse editorial metadata only. No source dialogue or proposed outcomes."""
+
+    structure: Job
+    motifs: tuple[str, ...]
+    intensity: Intensity
+
+
+def pattern(job: MissionIdea) -> Pattern:
+    prose = " ".join((job.opposition, job.hard_choice, job.foundation_priority)).casefold()
+    motifs = {
+        "sentinel": r"sentinel",
+        "rebel": r"rebel",
+        "gorgon": r"gorgon",
+        "harpy": r"harp(?:y|ies)",
+        "evacuation": r"evacuat|rescue|safe passage|escape",
+        "obedience": r"disobey|orders?|command|insubordinat",
+        "secrecy": r"secre|expos|reveal|identit|anonym",
+        "scarcity": r"last |scarce|only |power|ration",
+        "trust": r"betray|trust|truce|ceasefire|negotiat",
+    }
+    return Pattern(
+        structure=job.structure,
+        motifs=tuple(tag for tag, expression in motifs.items() if re.search(expression, prose)),
+        intensity=job.intensity,
+    )
+
+
+class EditorialMemory(Contract):
+    recent_proposals: tuple[Pattern, ...] = ()
+    suggestions_by_pilot: dict[str, int]
+    consider_first: tuple[str, ...]
+
+
+def editorial_memory(
+    hooks: tuple[HookContext, ...],
+    history: list[list[str]],
+    patterns: list[Pattern],
+) -> EditorialMemory:
+    # Derive names exclusively from still-approved sources. Only pilot Bonds have two pilots.
+    cast = {
+        h.hook.source: h.cast if h.hook.source.startswith("bond-") else h.cast[:1] for h in hooks
+    }
+    counts = dict.fromkeys((pilot for names in cast.values() for pilot in names), 0)
+    for refs in history[:4]:
+        for pilot in {p for ref in refs for p in cast.get(ref, ())}:
+            counts[pilot] += 1
+    return EditorialMemory(
+        recent_proposals=tuple(patterns[:3]),
+        suggestions_by_pilot=counts,
+        consider_first=tuple(p for p in counts if counts[p] == min(counts.values())),
+    )
 
 
 class Rhythm(Contract):
@@ -135,6 +190,8 @@ OPENING = (
     "For npc and handler sources, prefer a concrete reciprocal choice tied to the "
     "shared history or the pilot's stated perspective. Respect the other person's "
     "agency. Never assume presence, cooperation, access, or knowledge. "
+    "Make the possible arcs distinct in pressure and opposition. Give each willing pilot "
+    "a different way to change what happens, including a noncombat solution. "
     "With no sources leave hooks empty. Never disclose source text or secrets in the offer."
 )
 REVISION = (
@@ -161,5 +218,16 @@ REVISION = (
     "can ask, risk or offer. Carry promises and limits forward. Do not turn every "
     "relationship into leverage. Depth is live rules data, not a trust score. "
     "Hooks never count as Front evidence. Keep them out of moves and public objectives. "
-    "Never infer feelings, modify Bonds or grant mechanical benefits."
+    "Never infer feelings, modify Bonds or grant mechanical benefits. "
+    "When a live Front has unresolved pressure, originate a plausible complication even "
+    "without a supplied next crisis. In reasoning name the evidence and the warning sign "
+    "that would test your idea. Put that unconfirmed trigger in next_job.only_if. "
+    "Do not insert it into facts or moves. If nothing remains, stop. "
+    "Editorial memory lists reviewed suggestions, newest first, never played outcomes. "
+    "Compare both structure and motifs. Prefer a different pressure, opponent or decision "
+    "over reskinning the same rescue. Explain a repeat when the evidence calls for it. "
+    "Consider an eligible underused pilot first for a choice or earned opportunity, even "
+    "through a different Bond. A shared Bond counts for both. Respect spotlight limits. "
+    "Explain a repeated focus or a skipped hook briefly. Scale pressure to what remains "
+    "at risk and let a decisive success bypass the suggested climax."
 )

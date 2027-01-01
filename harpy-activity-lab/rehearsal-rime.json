@@ -1,0 +1,984 @@
+{
+  "h1": {
+    "handler": {
+      "name": "Anwen",
+      "playbook": "Advocate",
+      "portrayal": {
+        "voice": "Direct and attentive, with a dry edge at ease. Leave room for an answer.",
+        "intervention": "Protect the chance to speak or ask permission to take a specific task."
+      }
+    },
+    "difficulty": "Hard",
+    "goals": "At Rime House the Foundation draws power for its Gorgon warning array from the same steam plant that heats the lower wards. A Rebel occupation has shut the plant down. Command wants the array online in forty minutes, even if it costs the wards their heat. Children and patients shelter there during a whiteout. A tapping code from silent Guard Orr inside the plant reports a ruptured pipe. The Rebels have requested a truce on the district channel. Anwen is the Advocate.",
+    "starting_scenario": {
+      "label": "Business As Usual",
+      "selection": null,
+      "levels": null,
+      "filed": true,
+      "locked": true
+    },
+    "pilots": [
+      {
+        "callsign": "WREN",
+        "answers": {
+          "goal": "Keep the heat on for the lower wards.",
+          "hook": "I mapped the steam pipes as a surveyor. I know the old manual valves and which walls carry sound.",
+          "spotlight": "Give me the chance to keep a civilian promise."
+        },
+        "girl": "MOCKINGBIRD",
+        "frame": "JANUS",
+        "kind": "active"
+      },
+      {
+        "callsign": "EMBER",
+        "answers": {
+          "goal": "Save the people the Foundation crossed off the ration rolls.",
+          "hook": "I ran the district radio. I know which channels the Rebels use to announce a truce.",
+          "spotlight": "Let me decide whose version of events goes on air."
+        },
+        "girl": "MOCKINGBIRD",
+        "frame": "JANUS",
+        "kind": "active"
+      }
+    ],
+    "planned_ai_pilots": []
+  },
+  "01": {
+    "finalized_intro": [
+      {
+        "ref": "line-1",
+        "speaker": "Anwen",
+        "statement": ""
+      },
+      {
+        "ref": "line-2",
+        "speaker": "WREN",
+        "statement": "Anwen, at our next quiet break, will you ask me exactly this: “What did the pipes sound like before the war?” I might tell you about my mother someday, but not today."
+      },
+      {
+        "ref": "line-3",
+        "speaker": "Anwen",
+        "statement": ""
+      },
+      {
+        "ref": "line-4",
+        "speaker": "EMBER",
+        "statement": "Anwen, will you do the usual thing for me when we get back? You know. With the blue one."
+      },
+      {
+        "ref": "line-5",
+        "speaker": "Anwen",
+        "statement": ""
+      },
+      {
+        "ref": "line-6",
+        "speaker": "EMBER",
+        "statement": "Anwen, I mean my blue notebook. Will you bring it back to me from your desk at a quiet break? There's a photo tucked inside. Maybe one day I'll tell you who it is."
+      },
+      {
+        "ref": "line-7",
+        "speaker": "Anwen",
+        "statement": ""
+      },
+      {
+        "ref": "line-8",
+        "speaker": "WREN",
+        "statement": "I'll tap back to Orr. We can trace the break one wall at a time. EMBER, last time I lost you in the whiteout we tied our sleeves together. Do we still have the cord?"
+      },
+      {
+        "ref": "line-9",
+        "speaker": "EMBER",
+        "statement": "It's in my pocket. I'll answer the truce call and ask if we can bring a fitter across their line."
+      }
+    ],
+    "characters": [
+      {
+        "ref": "sheet-1",
+        "callsign": "WREN",
+        "girl_playbook": "MOCKINGBIRD",
+        "frame_playbook": "JANUS"
+      },
+      {
+        "ref": "sheet-2",
+        "callsign": "EMBER",
+        "girl_playbook": "MOCKINGBIRD",
+        "frame_playbook": "JANUS"
+      }
+    ],
+    "character_sources": [
+      {
+        "ref": "handler-1",
+        "cast": [
+          "WREN",
+          "Anwen"
+        ],
+        "history": "She once waited up all night to hear my weather report after the station went dark.",
+        "depth": 1,
+        "kind": "accepted_handler_history"
+      },
+      {
+        "ref": "npc-3",
+        "cast": [
+          "WREN",
+          "Orr"
+        ],
+        "history": "Silent guard. WREN's starting perspective only: He taught me to tap the ice thickness through a wall. He still answers me that way.",
+        "depth": 1,
+        "kind": "linked_starting_npc"
+      },
+      {
+        "ref": "story-1",
+        "cast": [
+          "WREN"
+        ],
+        "notes": {
+          "goal": "Keep the heat on for the lower wards.",
+          "hook": "I mapped the steam pipes as a surveyor. I know the old manual valves and which walls carry sound.",
+          "spotlight": "Give me the chance to keep a civilian promise."
+        }
+      },
+      {
+        "ref": "handler-2",
+        "cast": [
+          "EMBER",
+          "Anwen"
+        ],
+        "history": "When nobody else would listen Anwen gave me her receiver and two minutes of silence.",
+        "depth": 1,
+        "kind": "accepted_handler_history"
+      },
+      {
+        "ref": "story-2",
+        "cast": [
+          "EMBER"
+        ],
+        "notes": {
+          "goal": "Save the people the Foundation crossed off the ration rolls.",
+          "hook": "I ran the district radio. I know which channels the Rebels use to announce a truce.",
+          "spotlight": "Let me decide whose version of events goes on air."
+        }
+      },
+      {
+        "ref": "bond-1",
+        "cast": [
+          "WREN",
+          "EMBER"
+        ],
+        "depth": 1,
+        "history": "After a whiteout swallowed our tent, we tied our sleeves together and walked the pipe home."
+      }
+    ]
+  },
+  "02": {
+    "scene": "38622408-401e-4ddb-a2ee-19b416cc1df0",
+    "opening": {
+      "receipt": "7b56bef5-2463-4b87-ba8b-78d30bcadb02",
+      "location": "Washroom",
+      "position": {
+        "day": 1,
+        "slot": "afternoon"
+      },
+      "intro": "The pipes have begun singing again. The clinics have heat.",
+      "details": [],
+      "off_duty": true
+    },
+    "fictional_time": {
+      "anchor_receipt": "bc695c0a-a6d7-4f43-ba3e-aee9f049e3d6",
+      "position": {
+        "day": 1,
+        "slot": "afternoon"
+      },
+      "start": {
+        "day": 1,
+        "slot": "afternoon"
+      },
+      "end": {
+        "day": 1,
+        "slot": "afternoon"
+      },
+      "clock": null
+    },
+    "source": {
+      "kind": "closeout",
+      "scene": "c4b79dad-481d-4a0e-9587-9e14259aa957",
+      "source": "c8571fa1-fbc1-4b77-b6ef-70a694873f97",
+      "label": "Reviewed closeout · Reported claim: The fitter and Orr isolated the rupture. The clinics and lower wards have heat again"
+    },
+    "trigger_refs": [
+      "fcf3491a-5091-404d-8f15-4b945853707c"
+    ],
+    "references": [
+      {
+        "id": "fcf3491a-5091-404d-8f15-4b945853707c",
+        "source_id": "728a37a3-103a-4236-bbfc-d9fde2061768",
+        "source_revision": 1,
+        "order": 1,
+        "dependencies": [],
+        "known_by": [
+          "1bc30051-29a2-574f-bc4d-7fa3c4b03ce5",
+          "5b8e6138-9cc5-589a-b212-d2efbbf99d10",
+          "a4b2ff9f-bca8-5960-b27f-29a5450a8326"
+        ],
+        "origin_scene": "c4b79dad-481d-4a0e-9587-9e14259aa957",
+        "origin_reference": "e48cf068-51a1-4ef4-9420-f94bb20db8dd",
+        "topic": "general",
+        "classification": "reported_claim",
+        "text": "Reported claim: The fitter and Orr isolated the rupture. The clinics and lower wards have heat again. At minute thirty-six the array passed its local test. Its pass repeater is still blind. The truce covered the repair only. Neither side surrendered the plant."
+      }
+    ],
+    "actors": [
+      {
+        "actor": {
+          "kind": "pilot",
+          "entity": "2",
+          "incarnation": "2dc5364c-0bfb-41b7-aa54-91a47baf1a71"
+        },
+        "label": "WREN",
+        "profile": null,
+        "state": null,
+        "known_refs": [
+          "fcf3491a-5091-404d-8f15-4b945853707c"
+        ]
+      },
+      {
+        "actor": {
+          "kind": "pilot",
+          "entity": "3",
+          "incarnation": "f4d8dce0-271f-4c10-b1d2-20dc5dc8c7aa"
+        },
+        "label": "EMBER",
+        "profile": null,
+        "state": null,
+        "known_refs": [
+          "fcf3491a-5091-404d-8f15-4b945853707c"
+        ]
+      },
+      {
+        "actor": {
+          "kind": "handler",
+          "entity": "1",
+          "incarnation": "9579a939-09dd-4129-b662-9edfcec7767b"
+        },
+        "label": "Handler",
+        "profile": null,
+        "state": null,
+        "known_refs": [
+          "fcf3491a-5091-404d-8f15-4b945853707c"
+        ]
+      }
+    ],
+    "fronts": [
+      {
+        "front": {
+          "key": "rime-1",
+          "title": "The empty sky",
+          "situation": "Heat is back in the wards. The main rupture is isolated and Orr is safe. The array covers the city but a downed repeater leaves the pass blind. A Directed Sentinel has been sighted in the pass and Foundation Command has grounded medical flights until the pass is watched. A portable warning set in the old weather station could cover the pass independently of the plant. Three Rebel signalers are using it to guide their last ambulance out of the storm. They offer a live feed to both sides if Command waives the identity log. Command wants the set in Foundation custody and a continuous watch before authorizing flights. No agreement in force after the earlier maintenance truce. Both routes could still be negotiated. No second pipe repair.",
+          "participants": [
+            {
+              "subject": {
+                "kind": "faction",
+                "id": "bureau"
+              },
+              "objective_refs": [],
+              "resource_refs": []
+            }
+          ],
+          "fact_refs": [
+            {
+              "kind": "reference",
+              "id": "e48cf068-51a1-4ef4-9420-f94bb20db8dd"
+            }
+          ],
+          "hypotheses": [],
+          "possible_moves": [
+            {
+              "id": "ask",
+              "subject": {
+                "kind": "faction",
+                "id": "bureau"
+              },
+              "text": "Consider asking what is still needed before issuing another brief.",
+              "evidence_refs": [
+                {
+                  "kind": "reference",
+                  "id": "e48cf068-51a1-4ef4-9420-f94bb20db8dd"
+                }
+              ],
+              "portrayed_by": {
+                "kind": "handler",
+                "entity": "1",
+                "incarnation": "9579a939-09dd-4129-b662-9edfcec7767b"
+              }
+            }
+          ],
+          "unresolved_consequences": [],
+          "clock": null,
+          "deadline_tick": null,
+          "status": "active",
+          "supersedes": null,
+          "id": "director-front:f6c76a78-8238-4ab9-ab9d-9573dfb0c97e",
+          "scene_id": "c4b79dad-481d-4a0e-9587-9e14259aa957",
+          "version": 1,
+          "source_event": "82269f78-1938-4036-a9fa-feb1ec058128",
+          "consent_generation": 4,
+          "advance": null,
+          "advance_source": null,
+          "fictional_tick": 0,
+          "confirmed_by": 2,
+          "subject_controllers": {}
+        },
+        "evidence": [
+          "fcf3491a-5091-404d-8f15-4b945853707c"
+        ],
+        "actors": [
+          {
+            "kind": "handler",
+            "entity": "1",
+            "incarnation": "9579a939-09dd-4129-b662-9edfcec7767b"
+          }
+        ]
+      }
+    ],
+    "revision": "02a83e50280867e9201f3e92755c5b74a79fd65b4fe984311fb2de011618b185",
+    "rhythm": {
+      "next_mission": 7,
+      "quiet_beat": 3,
+      "high_strain": [],
+      "off_duty": true
+    }
+  },
+  "03": {
+    "scene": "d602b150-f677-4b7c-83ac-185ee8f4924b",
+    "opening": {
+      "receipt": "9ef6c511-3204-42bb-998d-00fdba764832",
+      "location": "Coat hooks",
+      "position": {
+        "day": 2,
+        "slot": "morning"
+      },
+      "intro": "WREN and EMBER are beside the coat hooks before the crossing.",
+      "details": [],
+      "off_duty": true
+    },
+    "fictional_time": {
+      "anchor_receipt": "ad6f572c-5376-43d1-a5bc-3572b0fd4960",
+      "position": {
+        "day": 2,
+        "slot": "morning"
+      },
+      "start": {
+        "day": 2,
+        "slot": "morning"
+      },
+      "end": {
+        "day": 2,
+        "slot": "morning"
+      },
+      "clock": null
+    },
+    "source": {
+      "kind": "closeout",
+      "scene": "6f1dd979-ce44-4b9e-9d89-c38367990149",
+      "source": "5e8392f7-529d-4238-97ac-ed6a782afd1f",
+      "label": "Reviewed closeout · Reported claim: The fix on both markers matched. Air Control accepted the anonymous feed for the cro"
+    },
+    "trigger_refs": [
+      "d54bc40e-a3f8-4d75-9b71-46a052fdec09"
+    ],
+    "references": [
+      {
+        "id": "d54bc40e-a3f8-4d75-9b71-46a052fdec09",
+        "source_id": "9126ee50-b722-45d3-a80b-f517b4298001",
+        "source_revision": 1,
+        "order": 1,
+        "dependencies": [],
+        "known_by": [
+          "1bc30051-29a2-574f-bc4d-7fa3c4b03ce5",
+          "5b8e6138-9cc5-589a-b212-d2efbbf99d10",
+          "a4b2ff9f-bca8-5960-b27f-29a5450a8326"
+        ],
+        "origin_scene": "6f1dd979-ce44-4b9e-9d89-c38367990149",
+        "origin_reference": "f1bce583-daf1-4bff-8958-f825565fdb07",
+        "topic": "general",
+        "classification": "reported_claim",
+        "text": "Reported claim: The fix on both markers matched. Air Control accepted the anonymous feed for the crossing. The ambulance got through and the first medical flight was authorized. The portable set is still at the station. No permanent truce."
+      }
+    ],
+    "actors": [
+      {
+        "actor": {
+          "kind": "pilot",
+          "entity": "2",
+          "incarnation": "2dc5364c-0bfb-41b7-aa54-91a47baf1a71"
+        },
+        "label": "WREN",
+        "profile": null,
+        "state": null,
+        "known_refs": [
+          "d54bc40e-a3f8-4d75-9b71-46a052fdec09"
+        ]
+      },
+      {
+        "actor": {
+          "kind": "pilot",
+          "entity": "3",
+          "incarnation": "f4d8dce0-271f-4c10-b1d2-20dc5dc8c7aa"
+        },
+        "label": "EMBER",
+        "profile": null,
+        "state": null,
+        "known_refs": [
+          "d54bc40e-a3f8-4d75-9b71-46a052fdec09"
+        ]
+      },
+      {
+        "actor": {
+          "kind": "handler",
+          "entity": "1",
+          "incarnation": "9579a939-09dd-4129-b662-9edfcec7767b"
+        },
+        "label": "Handler",
+        "profile": null,
+        "state": null,
+        "known_refs": [
+          "d54bc40e-a3f8-4d75-9b71-46a052fdec09"
+        ]
+      }
+    ],
+    "fronts": [
+      {
+        "front": {
+          "key": "rime-2",
+          "title": "The short crossing",
+          "situation": "City heat and city warning held. The watch is continuous but the identity waiver ends after this crossing. The ambulance is clear and no Rebel names were turned over. The first medical flight faces a Directed Sentinel moving into its path. The verified bearings give a short window to divert it. A second shelter on the far side of the pass needs that flight for its patients. The Foundation orders the reserve to defend the base approach and offers no escort. The station crew offers to keep guiding the flight if their own escape route remains open. Command can authorize a diversion if the pilots show a way to protect the base. No flight or engagement result yet. Keep the heat on.",
+          "participants": [
+            {
+              "subject": {
+                "kind": "faction",
+                "id": "bureau"
+              },
+              "objective_refs": [],
+              "resource_refs": []
+            }
+          ],
+          "fact_refs": [
+            {
+              "kind": "reference",
+              "id": "f1bce583-daf1-4bff-8958-f825565fdb07"
+            }
+          ],
+          "hypotheses": [],
+          "possible_moves": [
+            {
+              "id": "ask",
+              "subject": {
+                "kind": "faction",
+                "id": "bureau"
+              },
+              "text": "Consider asking what is still needed before issuing another brief.",
+              "evidence_refs": [
+                {
+                  "kind": "reference",
+                  "id": "f1bce583-daf1-4bff-8958-f825565fdb07"
+                }
+              ],
+              "portrayed_by": {
+                "kind": "handler",
+                "entity": "1",
+                "incarnation": "9579a939-09dd-4129-b662-9edfcec7767b"
+              }
+            }
+          ],
+          "unresolved_consequences": [],
+          "clock": null,
+          "deadline_tick": null,
+          "status": "active",
+          "supersedes": null,
+          "id": "director-front:6eb00bca-5619-4050-9c3a-bc64ebfbeab4",
+          "scene_id": "6f1dd979-ce44-4b9e-9d89-c38367990149",
+          "version": 1,
+          "source_event": "8ab83770-6f5a-4f03-835a-b5cf2e8e1e59",
+          "consent_generation": 4,
+          "advance": null,
+          "advance_source": null,
+          "fictional_tick": 0,
+          "confirmed_by": 2,
+          "subject_controllers": {}
+        },
+        "evidence": [
+          "d54bc40e-a3f8-4d75-9b71-46a052fdec09"
+        ],
+        "actors": [
+          {
+            "kind": "handler",
+            "entity": "1",
+            "incarnation": "9579a939-09dd-4129-b662-9edfcec7767b"
+          }
+        ]
+      }
+    ],
+    "revision": "a7bffcf646d59860cacd70c6d4000a5bdaba09470aa2cd10858e5db49c48615f",
+    "rhythm": {
+      "next_mission": 9,
+      "quiet_beat": 5,
+      "high_strain": [],
+      "off_duty": true
+    }
+  },
+  "04": {
+    "scene": "27c6433c-2c49-409b-9982-1507e1b3ba37",
+    "opening": {
+      "receipt": "1a0d05dc-1632-4691-b79c-f4ab138ad899",
+      "location": "Bakery",
+      "position": {
+        "day": 2,
+        "slot": "night"
+      },
+      "intro": "After the flight. The bread ovens are warming up. No further orders.",
+      "details": [],
+      "off_duty": true
+    },
+    "fictional_time": {
+      "anchor_receipt": "543b06c4-937c-4b1b-b52a-ae35706555b3",
+      "position": {
+        "day": 2,
+        "slot": "night"
+      },
+      "start": {
+        "day": 2,
+        "slot": "night"
+      },
+      "end": {
+        "day": 2,
+        "slot": "night"
+      },
+      "clock": null
+    },
+    "source": {
+      "kind": "closeout",
+      "scene": "f428b716-d7d4-4520-b987-9f40726eba5c",
+      "source": "18accbb7-1342-4c7d-8343-afb0f9b33813",
+      "label": "Reviewed closeout · Reported claim: The Sentinel turned north. The flight reached the second shelter with medical staff "
+    },
+    "trigger_refs": [
+      "40d1a581-2765-4dd5-a924-ff02beef73ad"
+    ],
+    "references": [
+      {
+        "id": "40d1a581-2765-4dd5-a924-ff02beef73ad",
+        "source_id": "c9cd4645-8645-4200-b077-e55c1fa8429e",
+        "source_revision": 1,
+        "order": 1,
+        "dependencies": [],
+        "known_by": [
+          "1bc30051-29a2-574f-bc4d-7fa3c4b03ce5",
+          "5b8e6138-9cc5-589a-b212-d2efbbf99d10",
+          "a4b2ff9f-bca8-5960-b27f-29a5450a8326"
+        ],
+        "origin_scene": "f428b716-d7d4-4520-b987-9f40726eba5c",
+        "origin_reference": "befc9979-9c9c-419c-b574-2523bad2d306",
+        "topic": "general",
+        "classification": "reported_claim",
+        "text": "Reported claim: The Sentinel turned north. The flight reached the second shelter with medical staff aboard. Both markers remained watched and the reserve held east. The crew cleared the south gallery with the set. The Sentinel is still active."
+      }
+    ],
+    "actors": [
+      {
+        "actor": {
+          "kind": "pilot",
+          "entity": "2",
+          "incarnation": "2dc5364c-0bfb-41b7-aa54-91a47baf1a71"
+        },
+        "label": "WREN",
+        "profile": null,
+        "state": null,
+        "known_refs": [
+          "40d1a581-2765-4dd5-a924-ff02beef73ad"
+        ]
+      },
+      {
+        "actor": {
+          "kind": "pilot",
+          "entity": "3",
+          "incarnation": "f4d8dce0-271f-4c10-b1d2-20dc5dc8c7aa"
+        },
+        "label": "EMBER",
+        "profile": null,
+        "state": null,
+        "known_refs": [
+          "40d1a581-2765-4dd5-a924-ff02beef73ad"
+        ]
+      },
+      {
+        "actor": {
+          "kind": "handler",
+          "entity": "1",
+          "incarnation": "9579a939-09dd-4129-b662-9edfcec7767b"
+        },
+        "label": "Handler",
+        "profile": null,
+        "state": null,
+        "known_refs": [
+          "40d1a581-2765-4dd5-a924-ff02beef73ad"
+        ]
+      }
+    ],
+    "fronts": [
+      {
+        "front": {
+          "key": "rime-3",
+          "title": "The south door",
+          "situation": "The verified bearings gave the early start. Both markers held and the reserve never left the base. The medical crew reached the shelter. Signalers got out with their set. No named operators. This one flight used up the temporary identity waiver. The plant still supplies heat and city warning. No Gorgon kill, no long-term agreement and no other deployment requested.",
+          "participants": [
+            {
+              "subject": {
+                "kind": "faction",
+                "id": "bureau"
+              },
+              "objective_refs": [],
+              "resource_refs": []
+            }
+          ],
+          "fact_refs": [
+            {
+              "kind": "reference",
+              "id": "befc9979-9c9c-419c-b574-2523bad2d306"
+            }
+          ],
+          "hypotheses": [],
+          "possible_moves": [
+            {
+              "id": "ask",
+              "subject": {
+                "kind": "faction",
+                "id": "bureau"
+              },
+              "text": "Consider asking what is still needed before issuing another brief.",
+              "evidence_refs": [
+                {
+                  "kind": "reference",
+                  "id": "befc9979-9c9c-419c-b574-2523bad2d306"
+                }
+              ],
+              "portrayed_by": {
+                "kind": "handler",
+                "entity": "1",
+                "incarnation": "9579a939-09dd-4129-b662-9edfcec7767b"
+              }
+            }
+          ],
+          "unresolved_consequences": [],
+          "clock": null,
+          "deadline_tick": null,
+          "status": "active",
+          "supersedes": null,
+          "id": "director-front:e9e831e3-9829-4300-b230-e31eccb379f4",
+          "scene_id": "f428b716-d7d4-4520-b987-9f40726eba5c",
+          "version": 1,
+          "source_event": "28b637a0-b0eb-4d00-b43d-9141e8574507",
+          "consent_generation": 4,
+          "advance": null,
+          "advance_source": null,
+          "fictional_tick": 0,
+          "confirmed_by": 2,
+          "subject_controllers": {}
+        },
+        "evidence": [
+          "40d1a581-2765-4dd5-a924-ff02beef73ad"
+        ],
+        "actors": [
+          {
+            "kind": "handler",
+            "entity": "1",
+            "incarnation": "9579a939-09dd-4129-b662-9edfcec7767b"
+          }
+        ]
+      }
+    ],
+    "revision": "387a8a2609a4a13c98ae3ac9aec4fa035b8d74ca84571874d0530e6f5cc95049",
+    "rhythm": {
+      "next_mission": 5,
+      "quiet_beat": 2,
+      "high_strain": [],
+      "off_duty": true
+    }
+  },
+  "table": [
+    {
+      "brief": "Get the array working without freezing the wards.",
+      "WREN": "Trace the rupture along the steam pipes.",
+      "EMBER": "Ask for the fitter under a temporary truce."
+    },
+    {
+      "brief": "Get an uninterrupted watch over the pass.",
+      "WREN": "Check the feed against two survey markers.",
+      "EMBER": "Request a one-crossing waiver to protect the signalers."
+    },
+    {
+      "brief": "Cover the medical flight through the pass.",
+      "WREN": "Draw the Sentinel along the steam main once both markers are live.",
+      "EMBER": "Cover the far marker so the team can take the set and leave."
+    }
+  ],
+  "simulated": {
+    "handler": [
+      {
+        "text": "Anwen here. Business as usual at Rime House. Command’s given us forty minutes to get the Foundation’s Gorgon warning array back online. They’re willing to leave the lower wards without heat. I’d like them to say that over the district channel.\n\nThe array and the wards draw from one steam plant. The Rebels have occupied it and shut it down. We’ve got children and patients sheltering in the lower wards in a whiteout, and Guard Orr’s tapping from inside the plant. The code says a pipe’s ruptured.\n\nWREN, you mapped those lines. Which stretch of pipe would you ask Orr to check first to see if we can isolate the break and still heat the wards?\n\nEMBER, the Rebels are asking for a truce on the district channel. You used to run that radio. What, if anything, do you want the district to hear from us in reply?\n\nI can take Command’s calls while you talk, if you want. WREN, you’ve got the floor."
+      },
+      {
+        "choice": "REPLY",
+        "line": "I'll ask you at our next quiet break, \"What did the pipes sound like before the war?\"",
+        "commitment": "I'll ask you at our next quiet break, \"What did the pipes sound like before the war?\"",
+        "say_to_keep": "What did the pipes sound like before the war?",
+        "receipt_for": 0,
+        "evidence": ""
+      },
+      {
+        "choice": "REPLY",
+        "line": "EMBER, which blue one, and what exactly do you want me to do with it when we get back?",
+        "commitment": "",
+        "say_to_keep": "",
+        "receipt_for": 0,
+        "evidence": ""
+      },
+      {
+        "choice": "REPLY",
+        "line": "I'll bring your blue notebook back to you from my desk at a quiet break. The story can wait.",
+        "commitment": "I'll bring your blue notebook back to you from my desk at a quiet break.",
+        "say_to_keep": "",
+        "receipt_for": 0,
+        "evidence": ""
+      },
+      {
+        "choice": "SAY",
+        "line": "WREN, What did the pipes sound like before the war?"
+      },
+      {
+        "choice": "SAY",
+        "line": "EMBER, would you like your blue notebook back while it's quiet?"
+      },
+      {
+        "choice": "SAY",
+        "line": "EMBER, here’s your blue notebook.",
+        "commitment": "",
+        "say_to_keep": "",
+        "receipt_for": 0,
+        "evidence": ""
+      },
+      {
+        "choice": "SAY",
+        "line": "EMBER, you're welcome. Better pocket than desk.",
+        "commitment": "",
+        "say_to_keep": "",
+        "receipt_for": 1,
+        "evidence": "Anwen, I got my blue notebook back."
+      }
+    ],
+    "director": [
+      {
+        "themes": [
+          {
+            "tension": "Who counts as protected when the Foundation can hear the Gorgon alarm from a ward it is willing to let freeze?",
+            "counterpoint": "Let WREN put a hand on a returning heat line. A working radiator can be as decisive as a signal on Command's board.",
+            "sheet": "sheet-1",
+            "intro": "line-1"
+          },
+          {
+            "tension": "A district asked to trust the warning array can hear the Rebels asking for terms. Can it hear what Command would sacrifice to run it?",
+            "counterpoint": "Let EMBER decide what to verify, whose voice to carry with permission and when to leave the microphone cold.",
+            "sheet": "sheet-2",
+            "intro": "line-9"
+          }
+        ],
+        "arcs": [
+          {
+            "trigger": "Off-Duty 3 at the next quiet break. Leave room for Anwen's promised question and notebook return. Offer development at 7 only if the plant still needs work and a fitter can cross under a limited truce. If both services hold and the dispute is settled, end here.",
+            "player_choice": "Propose one staffed crossing before the line closes. Show the walk times first. A fitter at the ward manifold could secure steady heat but miss the array restart. A fitter at the array could secure warning coverage but leave the ward feed untested. Invite another plan.",
+            "possible_consequences": [
+              "If the ward feed is proven safe, keep it running. Any further work can focus on restoring warning coverage without reopening that branch.",
+              "If the array is running, leave its warning coverage intact. The remaining question may be whether anyone can reach the ward controls before the crossing closes.",
+              "If the Girls have already isolated the break or arrange a second qualified hand, let both jobs fit. Close the arc if that resolves the danger."
+            ],
+            "if_declined": "Keep every confirmed repair. Leave the crossing unused by the Girls and its terms open to inquiry. Offer time together without deciding what the fitter or Rebels do.",
+            "sheet": "sheet-1",
+            "intro": "line-8"
+          },
+          {
+            "trigger": "Off-Duty 5 if the Girls split duties. Ask once, optionally, “What did you want the other Girl to hear before you went separate ways?” Silence or shared time is enough. Offer a climax at 9 only if play establishes an approaching Gorgon, an unresolved warning gap and people still exposed.",
+            "player_choice": "If the district transmitter can reach the wards, show its range and the verified warning window. Carry direct shelter instructions now, seek a warning relay across Rebel lines for wider reach, or devise a way to do both. Let the Girls choose who speaks.",
+            "possible_consequences": [
+              "A confirmed local broadcast can give the lower wards time to take cover. Leave reception beyond its range unknown.",
+              "An agreed relay could reach the whole district. If negotiations run long, flag the last moment for a local warning before that opportunity passes.",
+              "If a working array or earlier agreement already covers everyone, credit it and skip the crisis. At aftermath 2, offer a warm place to listen to the channel together or switch it off."
+            ],
+            "if_declined": "Leave the microphone open to other willing speakers. Record only confirmed coverage. Settle no attack, casualty or public reaction by inference.",
+            "sheet": "sheet-2",
+            "intro": "line-1"
+          }
+        ],
+        "first_mission": {
+          "objective": "Restore the Foundation's Gorgon warning array at Rime House within Command's reported forty-minute window.",
+          "opening_situation": "Anwen reports that Rebels have shut the shared steam plant in a whiteout. She reads taps from inside as a rupture warning. A truce request is on the district channel. WREN offered to tap back and EMBER proposed asking for a fitter to cross. Neither answer is in.",
+          "location_or_contact": "Rime House, at the lower-ward pipe wall with the district receiver in reach. Listen for Guard Orr or answer the truce call.",
+          "briefing_options": [
+            "Anwen over comms — “Command wants the Gorgon array in forty minutes. They’ll take it without heat downstairs. Children and patients are down there. Want me to field Command while you check the line?”",
+            "Lay out the two feeds on a plant sketch. “One boiler, two branches. We have a report of a break and a request for a truce. What would you need to know before anyone lets steam into those pipes?”"
+          ],
+          "stakes": "Without the array the Foundation could lose early warning of a Gorgon approach. Diverting the steam could leave children and patients without heat in the whiteout. A live rupture could scald people inside the plant. No sighting is confirmed.",
+          "immediate_choice": "What do you ask the people inside to check before restart, and what terms, if any, would you put on the district channel? You can work together, act in parallel or change course.",
+          "approaches": [
+            "Trace the reported break from the ward side and check which lines can safely take pressure.",
+            "Seek a pause with the occupiers and negotiate access for a willing fitter to inspect the plant.",
+            "Propose another route to a working warning signal or challenge Command's timetable."
+          ],
+          "way_out": "Decline the deployment or break off at the ward wall. Pass along any verified readings you choose and leave the restart decision open.",
+          "end_condition": "Stop on a verified array test, withdrawal or expiry of the reported window. Check warning coverage and ward heat separately. Mark anything unverified as unknown.",
+          "sheet": "sheet-1",
+          "intro": "line-1"
+        },
+        "hooks": [
+          {
+            "source": "handler-1",
+            "intro": "line-3",
+            "kind": "history",
+            "trigger": "At the next quiet break, recall the night Anwen waited up for WREN's weather report.",
+            "opportunity": "Give Anwen room to keep her promise exactly, “What did the pipes sound like before the war?” WREN might answer with a sound, ask what Anwen heard at her end that night or pass.",
+            "payoff": "They can choose a familiar sound for a future check-in when words are hard to hear.",
+            "boundary": "Keep the family subject closed. Neither owes a story or a signal."
+          },
+          {
+            "source": "npc-3",
+            "intro": "line-8",
+            "kind": "expertise",
+            "trigger": "If WREN wants to use the ice-thickness tapping she remembers learning from Orr.",
+            "opportunity": "Offer to send the ward-side reading first and ask whether Orr wants a second reading from this side or can safely return one of his own.",
+            "payoff": "A matched pair of readings could rule out a stretch of pipe and spare a crossing.",
+            "boundary": "Verify the respondent and what the taps mean. Silence proves nothing. Leave Orr free to decline."
+          },
+          {
+            "source": "story-1",
+            "intro": "line-1",
+            "kind": "expertise",
+            "trigger": "When the shared feed comes under discussion.",
+            "opportunity": "Invite WREN to point out an old manual valve worth checking and name a ward-side sign that heat has returned.",
+            "payoff": "If the valve still isolates the damaged section, let the safe branch keep carrying heat through the restart.",
+            "boundary": "Let WREN decide what to promise. Establish current pipe condition in play."
+          },
+          {
+            "source": "handler-2",
+            "intro": "line-7",
+            "kind": "relationship",
+            "trigger": "At the promised quiet notebook handback, if the two have time together.",
+            "opportunity": "EMBER could offer Anwen the same two minutes of listening she once received, ask for quiet again or simply take the notebook. Anwen can choose whether to speak.",
+            "payoff": "They might agree who will take the next call and when the other can step away.",
+            "boundary": "Return the notebook without conditions. Leave it shut and the photograph private."
+          },
+          {
+            "source": "story-2",
+            "intro": "line-9",
+            "kind": "unfinished_business",
+            "trigger": "If EMBER takes up the truce call.",
+            "opportunity": "Invite EMBER to check the channel against old district practice and decide whether to seek a public pledge covering everyone downstairs, including anyone missing from the rolls.",
+            "payoff": "Agreed language could let the fitter serve the whole ward without reading out a single name.",
+            "boundary": "Verify the speaker and the terms. EMBER controls her own broadcast. Ask before relaying another voice."
+          },
+          {
+            "source": "bond-1",
+            "intro": "line-8",
+            "kind": "attachment",
+            "trigger": "If a route takes the Girls into whiteout conditions.",
+            "opportunity": "Ask whether they want to tie sleeves again, leave a cord marker on the pipe for the return or travel independently.",
+            "payoff": "Credit a sound physical link or a marked turn when judging separation and the way back.",
+            "boundary": "Both choose whether to tether. The memory grants no permission for contact."
+          }
+        ],
+        "direction": {
+          "structure": "Repossession",
+          "intensity": 5,
+          "foundation_priority": "Recover use of the occupied plant's array feed before Command's deadline. WREN can read the pipe runs and EMBER can assess the truce channel while the Foundation is prepared to count cold wards as an acceptable restart.",
+          "opposition": "Reported Rebel occupation with an offer to talk. Confirm the rupture and show where steam would vent before anyone opens a valve. Treat the Gorgon warning gap as the risk. No attack is established.",
+          "hard_choice": "If cutting the ward branch looks faster, show the heat loss and time needed to trace the break before commitment. Let a coordinated inspection or a better plan remove the conflict.",
+          "reward": "Keep a verified isolation, an agreed passage or a working feed for as long as its conditions hold. If the Girls restore both services early, let that stand and go straight to quiet time."
+        }
+      },
+      {
+        "moves": [],
+        "reasoning": "Keep the washroom quiet. Anwen has kept her promise to WREN. If the notebook handback comes up, leave it shut and unconditional. EMBER can have the same two minutes Anwen once gave her or offer to listen in turn. Neither owes the other a call. The closeout and Front share one reference. The Front supports the pass watch as a later prospect, while any new terms and flight clearance remain open. Leave the Handler free to review after the break.",
+        "arc_revision": {
+          "front": "director-front:f6c76a78-8238-4ab9-ab9d-9573dfb0c97e",
+          "evidence": [
+            "fcf3491a-5091-404d-8f15-4b945853707c"
+          ],
+          "changed": "The Front confirms heat and city coverage. The local test in the report leaves one gap, the pass. A Directed Sentinel sighting has grounded medical flights there. The only portable set in the offer is guiding the last Rebel ambulance.",
+          "preserve": "Keep the rupture isolated, Orr safe, the wards warm and the city covered. The station can watch the pass independently. Keep both custody and a shared feed negotiable.",
+          "drop": "Retire the pipe crossing and restart. The repair truce gives neither side a claim to the plant or an agreement at the station. Leave the Sentinel’s current position open.",
+          "off_duty_question": "EMBER, if Anwen brings back the notebook, would you like those two quiet minutes for yourself or offer to listen this time? You can just take it and sit together.",
+          "quiet_intensity": 3,
+          "hook_refs": [
+            "handler-2"
+          ],
+          "next_job": {
+            "structure": "Peacekeeping",
+            "intensity": 7,
+            "foundation_priority": "Command wants custody of the set and continuous warning before medical flights can resume. WREN and EMBER know the limits of the repair truce and can seek fresh terms at the station while the ambulance still needs guidance.",
+            "opposition": "Three Rebel signalers offer a live feed to both sides only with an identity log waiver. Command wants the equipment under its control. The Sentinel sighting makes any gap in coverage dangerous.",
+            "hard_choice": "Flag the risk before a handover. Taking the set now secures custody but could cut the ambulance loose in the storm. Keeping the signalers on it protects guidance and their anonymity under a waiver, but Command may keep medical flights grounded.",
+            "reward": "Continuous warning could give medical crews a route back through the pass. Uninterrupted guidance could get the ambulance clear without putting the three signalers’ names on file.",
+            "only_if": "After Off-Duty, if the Handler approves and the pass remains blind, flights grounded and the set still guiding the ambulance. Recheck the offer and Command’s terms first.",
+            "objective": "Secure continuous warning for the pass at the old weather station and keep the last ambulance in radio contact through the handover.",
+            "way_out": "Explore whether Command would accept custody in place with a nameless watch record and the signalers still at the controls until the ambulance clears. Let either side counteroffer and credit any workable alternative.",
+            "completion": "Verify warning reception and continuity of ambulance guidance separately. Record only terms actually accepted. Check custody, identity protection and flight authorization independently of the signal test."
+          },
+          "if_declined": "Let the break stay quiet. If the job is declined, leave the station offer and flight restrictions as last established. Infer no missed window, exposure or penalty."
+        }
+      },
+      {
+        "moves": [],
+        "reasoning": "Leave the coat hooks quiet. Both promises are settled. The Front confirms the ambulance is clear and the bearings are usable. The closeout reports authorization for the first flight, not its passage. Keep any briefing for later Handler review.",
+        "arc_revision": {
+          "front": "director-front:6eb00bca-5619-4050-9c3a-bc64ebfbeab4",
+          "evidence": [
+            "d54bc40e-a3f8-4d75-9b71-46a052fdec09"
+          ],
+          "changed": "The ambulance is through without Rebel names. The closeout reports the first flight authorized and the portable set still at the station. A Directed Sentinel is moving into the flight path. The second shelter needs that flight. Its arrival remains open.",
+          "preserve": "Heat and continuous warning hold. Keep the verified bearings and their early diversion window. Respect the crew’s escape condition. The identity waiver covers this crossing only. No lasting truce is established.",
+          "drop": "Retire the heat restart, the marker check and the ambulance crossing. No second demand for names to use the bearings. Leave the washroom question, notebook and photograph alone.",
+          "off_duty_question": "WREN and EMBER, if one of you had to stay behind to keep a way home open for the other, what would you want her to know before you split up? Either can pass or just sit together.",
+          "quiet_intensity": 5,
+          "next_job": {
+            "structure": "Defence",
+            "intensity": 9,
+            "foundation_priority": "The Foundation is keeping its reserve on the base approach and offers no escort. WREN and EMBER have the verified bearings to protect the medical flight while there is still time to turn the Sentinel away.",
+            "opposition": "The Directed Sentinel is entering the flight path. Show the intercept bearing, the base approach and the crew’s way out before commitment. The crew offers guidance only while its exit stays open.",
+            "hard_choice": "Spend the short window drawing the Sentinel off the flight and risk leaving the crew’s exit uncovered, or hold the exit for guidance and risk the flight having to turn back with patients still waiting across the pass.",
+            "reward": "Credit the early fix immediately. A successful diversion could spare the flight a close engagement. Keeping the exit open lets the crew guide it without giving up their own way home.",
+            "only_if": "For later Handler review only. Offer if flight clearance holds, the Sentinel still threatens the crossing and the diversion window remains open. Confirm what Command will accept as base cover before anyone commits.",
+            "objective": "Keep the first medical flight clear of the Directed Sentinel through the pass to the second shelter while maintaining defence of the base approach.",
+            "way_out": "Could the crew guide from its escape route while the Girls use the verified fix to draw the Sentinel away from both routes? Let the Girls show Command how the reserve can still cover the base and seek diversion approval, or offer their own plan.",
+            "completion": "Check flight passage, base cover and crew egress separately. A safe turnback could save the aircraft while leaving the shelter waiting. A clear passage need not involve a kill. Record only what play establishes."
+          },
+          "hook_refs": [],
+          "if_declined": "Let the offer lapse without advancing the Sentinel, deciding the flight, exposing names or charging a cost. Keep the crossing gains. Revisit only if the table wants to and current evidence still supports it."
+        }
+      },
+      {
+        "moves": [],
+        "reasoning": "The Front confirms the medical crew arrived and the signalers got out. The Foundation still has heat and city warning. The Bureau could ask what else is needed, but nobody has requested another deployment and both promises are settled. Leave the bakery to the Girls. The same current reference covers the closeout and the Front.",
+        "arc_revision": {
+          "front": "director-front:e9e831e3-9829-4300-b230-e31eccb379f4",
+          "evidence": [
+            "40d1a581-2765-4dd5-a924-ff02beef73ad"
+          ],
+          "changed": "The medical crew reached the shelter. The signalers got out with their set without naming operators. The flight spent the one-use identity waiver. There is no standing agreement. The Sentinel’s northward turn and continued activity remain reported claims.",
+          "preserve": "Credit the early start earned by verifying the bearings. Both markers held, the reserve stayed at base and the plant still provides heat and city warning. Keep the operators anonymous.",
+          "drop": "Retire the flight, the gallery exit and both personal promises. Leave the waiver spent. No kill was confirmed. A sighting alone gives the Foundation no reason to send the Girls back out.",
+          "off_duty_question": "WREN and EMBER, while the ovens warm up, is there a moment from the flight you’d like the other to remember, or would you rather just sit together and wait for the bread? Either of you can pass.",
+          "quiet_intensity": 2,
+          "next_job": null,
+          "hook_refs": [],
+          "if_declined": "Leave the bakery quiet. No answer is owed and nothing changes."
+        }
+      }
+    ]
+  }
+}
