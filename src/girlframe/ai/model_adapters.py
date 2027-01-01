@@ -23,8 +23,9 @@ from girlframe.ai.director_planning import DirectorPlanningDecision, DirectorPla
 from girlframe.ai.director_reactions import ReactionProposal
 from girlframe.ai.gm_outcomes import OutcomePacket, OutcomeProposal
 from girlframe.ai.mission_direction import REVISION
-from girlframe.ai.model_transport import OpenAIResponses
+from girlframe.ai.model_transport import ModelInvalidResponse, OpenAIResponses
 from girlframe.ai.pilot_initiative import pilot_lenses
+from girlframe.ai.scene_recall import handler_context, pilot_context, planning_context
 from girlframe.ai.worldbuilding import WorldbuildingPacket, WorldbuildingProposal
 from girlframe.engine.campaign_opening import PlannedAIPilot
 from girlframe.engine.m3_handler_character import PlaybookProfile
@@ -245,6 +246,13 @@ class ModelHandler:
         )
 
 
+EVIDENCE_GUIDE = (
+    "References are selected in source order. Follow their classifications. "
+    "A reported correction or competing claim alone establishes no outcome. "
+    "Absence proves nothing. Cite only supplied IDs. "
+)
+
+
 class ModelActivityBatch:
     def __init__(self, client: OpenAIResponses):
         self.client = client
@@ -266,8 +274,10 @@ class ModelActivityBatch:
         )
 
     def decide(self, packet: ActivityBatchPacket) -> ActivityBatchDecision:
+        packet = handler_context(packet)
         return self.client.generate(
-            "Review one beat in the story. The approved opening frames the place, the starting "
+            EVIDENCE_GUIDE
+            + "Review one beat in the story. The approved opening frames the place, the starting "
             "moment, and what was apparent then. Follow heard developments since it opened. "
             "An opening by itself does not call for a line. "
             "Reports are what the Handler heard, not confirmed "
@@ -417,7 +427,8 @@ class ModelActivityPilot:
 
     def select_audience(self, packet: ActivityPilotPacket) -> PilotAudienceDecision:
         return self.client.generate(
-            "Choose who this AI Girl would address before her line is drafted. Read her own "
+            EVIDENCE_GUIDE
+            + "Choose who this AI Girl would address before her line is drafted. Read her own "
             "pressures, obligations, memories and the heard turns. Use latest_heard_report_id "
             "to notice where the conversation has moved. Choose the person she wants something "
             "from or has something specific to say to. A pause or a peer's useful answer can "
@@ -450,13 +461,14 @@ class ModelActivityPilot:
             "in private review (including a fitting native_plays entry), or NEEDS_REVIEW "
             "when authority is unclear. Return the mode and applicable intent. "
             "The next step drafts the line.",
-            packet.model_dump(mode="json"),
+            pilot_context(packet).model_dump(mode="json"),
             PilotAudienceDecision,
         )
 
     def decide(self, packet: ActivityPilotPacket) -> ActivityPilotDecision:
         return self.client.generate(
-            "Portray this one AI Girl with the priorities, approach and voice on her dossier. "
+            EVIDENCE_GUIDE
+            + "Portray this one AI Girl with the priorities, approach and voice on her dossier. "
             "Use character_setup for her cadence at ease, under pressure, or when repairing trust. "
             "Her playbook suggests what matters, her Frame gives a way to think about "
             "equipment and risks, and her individual portrayal determines how she responds. "
@@ -547,7 +559,7 @@ class ModelActivityPilot:
             "acknowledgment or offer that asserts no separate evidence. Leave out "
             "details that need a separate approved disclosure to this company. "
             + PILOT_DIALOGUE_VOICE,
-            packet.model_dump(mode="json"),
+            pilot_context(packet).model_dump(mode="json"),
             ActivityPilotDecision,
         )
 
@@ -612,6 +624,7 @@ class ModelDirectorPlanning:
         self.client = client
 
     def propose(self, packet: DirectorPlanningPacket) -> DirectorPlanningDecision:
+        packet = planning_context(packet)
         # A fresh prompt schema per packet. The service still checks all citations.
         schema = DirectorPlanningDecision.model_json_schema()
         ids = [entry.front.id for entry in packet.fronts]
@@ -621,7 +634,7 @@ class ModelDirectorPlanning:
         else:
             schema["properties"]["moves"]["maxItems"] = 0
             schema["properties"]["arc_revision"] = {"type": "null"}
-        return self.client.generate(
+        decision = self.client.generate(
             "Privately weigh how this one confirmed outcome or closeout changes the current "
             "cast's plans. Look across competing obligations and eligible Fronts. Use up to "
             "three related options. A move should reflect what the eligible actor wants now "
@@ -634,7 +647,9 @@ class ModelDirectorPlanning:
             "or consequence. Leave unrelated actors alone. The move text may reach this actor "
             "after review. Keep secrets, private motives of other actors and reasoning in why "
             "or reasoning. Suggest possibilities. Do not write dialogue, assign player feelings, "
-            "declare a completed action, change time, or apply a rule." + REVISION,
+            "declare a completed action, change time, or apply a rule. "
+            + EVIDENCE_GUIDE
+            + REVISION,
             packet.model_dump(
                 mode="json",
                 exclude={"fronts": {"__all__": {"front": {"subject_controllers", "confirmed_by"}}}},
@@ -642,6 +657,16 @@ class ModelDirectorPlanning:
             DirectorPlanningDecision,
             response_schema=schema,
         )
+        # The service still validates against the full snapshot, including withheld
+        # evidence that must never appear in an actor's move.
+        cited = {key for move in decision.moves for key in move.evidence}
+        if arc := decision.arc_revision:
+            cited.update(arc.evidence)
+            if not set(arc.hook_refs) <= {h.hook.source for h in packet.character_hooks}:
+                raise ModelInvalidResponse("Cite only supplied character hooks.")
+        if not cited <= {ref.id for ref in packet.references}:
+            raise ModelInvalidResponse("Cite only supplied planning evidence.")
+        return decision
 
 
 class ModelWorldbuilding:
