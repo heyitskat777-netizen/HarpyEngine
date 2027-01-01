@@ -24,6 +24,16 @@ from girlframe.services.m3_handler_creation import HandlerCreationService
 from girlframe.services.onboarding import WorkflowError
 from girlframe.services.session_zero import INTRO_POST
 
+INTRO_BRIEF = (
+    "Draft the Handler's opening briefing as in-character speech of at most 1200 "
+    "characters. Use the shared Session Zero plan, starting Strain and Handler portrayal. "
+    "Give each named pilot one pointed question grounded in its shared worksheet or "
+    "sheet, so the Handler has a clear reply to follow up on. Respect their agency. "
+    "Keep worksheet intimacies and Handler-only details private. Invent no events, mission "
+    "results, rolls, or mechanical changes."
+    " Let the Handler's voice show through one specific, grounded sign of care or tension."
+)
+
 SUGGESTION = "activity.introduction_suggestion"
 INTRO_WRITES = {
     "session-zero-intro-draft",
@@ -194,12 +204,7 @@ class ActivityIntroduction:
                 {"kind": kind, "basis": basis, "status": "drafting"},
             )
         instructions = (
-            "Draft the Handler's opening briefing as in-character speech of at most 1200 "
-            "characters. Use the shared Session Zero plan, starting Strain and Handler portrayal. "
-            "Give each named pilot one pointed question grounded in its shared worksheet or "
-            "sheet, so the Handler has a clear reply to follow up on. Respect their agency. "
-            "Keep worksheet intimacies and Handler-only details private. Invent no events, mission "
-            "results, rolls, or mechanical changes."
+            INTRO_BRIEF
             if kind == "brief"
             else "As the Handler, recommend the given day in one or two short sentences. "
             "The scenes are closed. Give a reason tied to the Handler's duties and the schedule. "
