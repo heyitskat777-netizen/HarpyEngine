@@ -37,6 +37,7 @@ from snoop_play import SNOOP
 from girlframe.ai.contracts import Contract
 from girlframe.ai.observation import Observation, SceneTurn
 from girlframe.ai.pilot_initiative import pilot_lenses
+from girlframe.ai.scene_recall import earlier_replies
 from girlframe.database import tables as t
 from girlframe.engine import m3_oldgen
 from girlframe.engine.m2 import QUESTIONS, ChoiceAnswer, PlayInput
@@ -349,19 +350,19 @@ class PilotRunner:
                 if value and value != cue.voice:
                     portrayal[label] = value
             actor = self.binding.actor
-            prior = next(
-                (
-                    ref
-                    for ref in reversed(self.binding.context._current(c, self.binding.scene))
-                    if ref.reported_by == actor
-                    and ref.source_id.startswith("npc-delivery:activity-pilot:")
-                    and actor.token in ref.known_by
-                    and cue.author.token in ref.known_by
-                ),
-                None,
-            )
-            if prior:
-                portrayal["last_reply_to_speaker"] = prior.text
+            shared = [
+                ref.text
+                for ref in self.binding.context._current(c, self.binding.scene)
+                if ref.reported_by == actor
+                and ref.source_id.startswith("npc-delivery:activity-pilot:")
+                and actor.token in ref.known_by
+                and cue.author.token in ref.known_by
+            ]
+            if shared:
+                prior = earlier_replies(cue.heard, shared[:-1], latest=shared[-1], limit=1)
+                if len(prior) > 1:
+                    portrayal["earlier_reply_to_speaker"] = prior[0]
+                portrayal["last_reply_to_speaker"] = prior[-1]
             inferred = bool((self.q.find(c, cue.turn.source_id) or {}).get("inferred"))
         choices = ["WAIT"]
         heat = ()
