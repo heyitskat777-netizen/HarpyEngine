@@ -1497,6 +1497,14 @@ def test_projection_matches_owned_native_scene_controls_and_stops_when_a_play_is
         actor = ActorRef(kind="pilot", entity=actor_id, incarnation=sheet.character_id)
         options = {option["id"]: option for option in projection(c, scene, actor)}
         assert options["keep_your_head"]["room"] == "relay"
+        assert "check_sensors" in options
+        assert "engage" not in options  # M3 needs an opposing Battlefield actor.
+        approved = ledger.policy
+        try:
+            ledger.policy = approved.model_copy(update={"m3_approval": None})
+            assert "engage" in {item["id"] for item in projection(c, scene, actor)}
+        finally:
+            ledger.policy = approved
         assert options["flirt"]["destination"] == "scene"
         assert "receive_orders" not in options
         assert "red_queen_memory" not in options
