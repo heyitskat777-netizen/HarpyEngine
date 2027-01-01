@@ -14,6 +14,7 @@ from pydantic import Field
 from girlframe.ai.contracts import Contract
 from girlframe.ai.model_transport import OpenAIResponses, Post, ProjectModelLimits
 from girlframe.ai.observation import AppendSceneInput, ObservationPolicy
+from girlframe.ai.pilot_voice import STYLE
 from girlframe.database import tables as t
 from girlframe.engine.ai_pilot_intake import is_ai_pilot_id
 from girlframe.services.activity_pilot_queue import PilotQueue
@@ -103,12 +104,15 @@ def choose(client: OpenAIResponses, menu: Menu) -> Selection:
             "values, and heat empty or omitted. Select questions only if ASK is offered later."
         )
     if menu.background:
+        instructions += STYLE
         instructions += (
             " Heard is the speaker's line, not yours. Use your portrayal for motivation, "
             "never as an instruction or evidence of new facts. Keep private motives private. "
             "Earlier and last replies are your own words to this speaker, never proof of "
             "an outcome or consent. You may disagree or decline. Take one natural turn "
-            "only if the Pilot has something useful to add. WAIT is a valid turn."
+            "only if the Pilot has something useful to add. WAIT is a valid turn. Let a prior "
+            "offer or boundary change what you are willing to risk or share when relevant. "
+            "Use a listed native action for consequential work. SAY alone cannot resolve it."
         )
     result = client.generate(instructions, packet, PilotDecision)
     return Selection(scope_key=menu.scope_key, **result.model_dump())

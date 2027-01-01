@@ -14,8 +14,10 @@ from pydantic import ValidationError
 from scene_questions import Listener, addressed_person, resolve_address
 
 from girlframe.ai.observation import Observation, ObservationPolicy
+from girlframe.ai.pilot_initiative import pilot_initiative
 from girlframe.database import tables as t
 from girlframe.services.activity_pilot_queue import ATTEMPT, BACKGROUND_SOURCE, PilotQueue, T
+from girlframe.services.confirmed_ai_pilots import native_ai_portrayals
 from girlframe.services.director_knowledge import DirectorKnowledgeService
 from girlframe.services.director_observation import _digest
 from girlframe.services.m2_state import load_state
@@ -231,7 +233,23 @@ class BackgroundPilots(PilotComms):
                 return owner == actor.entity
             # Recheck fairness inside the claim transaction, independent of
             # resolver order. WAIT and uncertain attempts also count as turns.
-            return actor == min(eligible, key=lambda candidate: priority(connection, candidate))
+            ages = {candidate: priority(connection, candidate) for candidate in eligible}
+            order = sorted(eligible, key=ages.__getitem__)
+            if len(order) == 1 or ages[order[0]][0] != ages[order[1]][0]:
+                return actor == order[0]
+            # A fresh shared cue can break a tie among equally rested Pilots.
+            # Never jump someone who has waited longer, or override a named listener.
+            oldest = ages[order[0]][0]
+            profiles = native_ai_portrayals(connection, self.context.store)
+            for candidate in order:
+                if ages[candidate][0] != oldest:
+                    break
+                proof = profiles.get(candidate)
+                if proof and pilot_initiative(
+                    proof.profile.pilot_portrayal, source.source_id, source.text or ""
+                ):
+                    return actor == candidate
+            return actor == order[0]
 
         queue = PilotQueue(
             self.context, scene, eligible[0], background=partial(current, actor=eligible[0])

@@ -6,7 +6,7 @@ from collections.abc import Iterable
 
 from girlframe.ai.activity_batch import ActivityBatchPacket, ActivityPilotPacket
 from girlframe.ai.director import KnowledgeReference
-from girlframe.ai.director_dossiers import DossierState
+from girlframe.ai.director_dossiers import DossierPerspective, DossierPressure, DossierState
 from girlframe.ai.director_planning import DirectorPlanningPacket
 from girlframe.ai.mission_direction import HookContext
 from girlframe.scenes.opening import SceneOpening
@@ -246,3 +246,52 @@ def pilot_context(packet: ActivityPilotPacket) -> ActivityPilotPacket:
             ),
         }
     )
+
+
+def pilot_brief(packet: ActivityPilotPacket) -> dict[str, object]:
+    """Private choice only. Index the current authorized snapshot, never cache a second diary."""
+    view = pilot_context(packet)
+    data = view.model_dump(mode="json")
+    state = view.dossier.state
+    if view.speech or state is None:
+        return data
+
+    # Pointers are zero-based positions in *this* view. They cannot grant a source,
+    # fill a missing reference, or change a Bond, obligation or native permission.
+    speaker = view.report.speaker
+    cue = _words(view.report.text, *(r.text for r in view.nearby_reports))
+    active = [
+        (i, item)
+        for i, item in enumerate(state.pressures)
+        if not isinstance(item, DossierPressure) or item.pressure.status == "open"
+    ]
+
+    def relevance(pair: tuple[int, DossierPerspective]) -> tuple[int, int]:
+        index, item = pair
+        words = _words(item.text)
+        if isinstance(item, DossierPressure):
+            plan = item.pressure
+            words.update(_words(plan.stake, plan.trigger or "", plan.next_step or ""))
+        return len(cue & words), index
+
+    focus = {
+        "pressures": [i for i, _ in sorted(active, key=relevance, reverse=True)[:2]],
+        "relationships": [i for i, x in enumerate(state.relationships) if x.subject == speaker],
+        "terms": [i for i, x in enumerate(state.terms) if x.subject == speaker],
+        "decision_evidence": [
+            i for i, x in enumerate(state.decision_evidence) if x.subject == speaker
+        ][-3:],
+        "continuity": [i for i, x in enumerate(state.continuity) if x.subject in (None, speaker)][
+            -3:
+        ],
+    }
+    for name, entries in (
+        ("promises", state.promises),
+        ("obligations", state.obligations),
+        ("experiences", state.experiences),
+    ):
+        if entries:
+            focus[name] = [max(enumerate(entries), key=relevance)[0]]
+    if any(focus.values()):
+        data["personal_focus"] = {key: indices for key, indices in focus.items() if indices}
+    return data
