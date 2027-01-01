@@ -62,6 +62,13 @@ class AIBondReply(Model):
         return line
 
 
+def held_automatic_attempt(prior: dict[str, Any], basis: str) -> bool:
+    """Elapsed time cannot prove a timed-out or interrupted generation was unbilled."""
+    return prior.get("basis") == basis and (
+        prior.get("status") == "drafting" or prior.get("uncertain") is True
+    )
+
+
 class LiveBondService:
     def __init__(self, game: GameService):
         self.game, self.store = game, game.store
@@ -285,6 +292,7 @@ class LiveBondService:
                 and prior.get("automatic", False) == automatic
                 and (
                     settled
+                    or (automatic and held_automatic_attempt(prior, basis))
                     or prior.get("status") in ("drafting", "unavailable")
                     and self.store.clock() - prior["started"] < 120
                 )
@@ -302,9 +310,11 @@ class LiveBondService:
             self.store._audit(c, viewer.user_id, command, AI_RESPONSE, claim)
         try:
             draft = generate(packet)
-            result = {"status": "ready", "reply": draft.model_dump(mode="json")}
-        except ModelUnavailable:
+            result: dict[str, Any] = {"status": "ready", "reply": draft.model_dump(mode="json")}
+        except ModelUnavailable as error:
             result = {"status": "unavailable"}
+            if automatic and error.status == "timeout":
+                result["uncertain"] = True
         with self.store.transaction() as c:
             if guard is not None:
                 guard(c)

@@ -172,7 +172,13 @@ Resolver = Callable[[object], Iterable[PilotBinding]]
 
 
 def select(binding: PilotBinding, menu: Menu) -> Selection:
-    answer = binding.choose(menu)
+    # A forced silent turn has no creative choice. Keep the usual scope, validation,
+    # reauthorization and durable WAIT receipt, including the original frontier.
+    answer = (
+        Selection(scope_key=menu.scope_key, choice="WAIT")
+        if menu.choices == ("WAIT",) and binding.authorize is None
+        else binding.choose(menu)
+    )
     if not isinstance(answer, Selection):
         raise WorkflowError("PILOT_CHOICE: use a typed result.")
     answer = Selection.model_validate_json(answer.model_dump_json())
