@@ -23,7 +23,7 @@ from girlframe.ai import model_transport
 from girlframe.ai.model_transport import ModelInvalidResponse, ModelTimeout, ModelUnavailable
 from girlframe.ai.observation import ObservationPolicy
 from girlframe.engine.ai_pilot_intake import ai_pilot_id
-from girlframe.engine.m2 import ChoiceAnswer
+from girlframe.engine.m2 import SENSOR_QUESTION_TEXT, ChoiceAnswer
 from girlframe.services.ai_pilot_intake import AIPilotIntake
 from girlframe.services.confirmed_ai_pilots import native_ai_portrayals
 from girlframe.services.director_npc_delivery import NpcDeliveryService
@@ -289,6 +289,8 @@ def test_normal_room_http_accepts_explicit_pilot_comms(tmp_path, ledger, monkeyp
             if menu["stage"] == "cue":
                 assert {"SENSORS", "KEEP"} <= set(menu["choices"])
                 assert menu["heard"] == "Comms check."
+                assert "KEEP starts Keep Your Head" in instructions
+                assert "question_text" not in menu
                 assert 'the choice for this step, for example {"choice":"SENSORS"}' in instructions
                 assert "Leave text, questions, values, and heat empty or omitted" in instructions
                 declarations = next(
@@ -298,6 +300,7 @@ def test_normal_room_http_accepts_explicit_pilot_comms(tmp_path, ledger, monkeyp
                 return reply(decision={"choice": "SENSORS"})
             assert menu["stage"] == "questions" and menu["count"] == 1
             assert set(sensor_questions) <= set(menu["questions"])
+            assert menu["question_text"] == {k: SENSOR_QUESTION_TEXT[k] for k in menu["questions"]}
             return reply(decision={"choice": "ASK", "questions": sensor_questions})
         return reply()
 
