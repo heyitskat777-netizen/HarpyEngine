@@ -5080,6 +5080,25 @@ export function mountActivityAISetup(parent, activityFetch, openReview, showStat
     providerBody.append(element("p", attempts === null
       ? "Campaign usage is unavailable."
       : attempts + " of " + limit + " campaign attempts used today (UTC)."));
+    const tokens = view.tokens_today;
+    if (tokens && attempts !== null && attempts > 0) {
+      const reported = tokens.reported_usage_calls;
+      providerBody.append(element("p",
+        "Token totals today (UTC) · " + reported + " of " + attempts + " attempts reported" +
+        (reported ? " · " + tokens.input_tokens + " input · " + tokens.output_tokens + " output" : "")));
+      if (reported) {
+        const part = (count, calls) => calls ? count + (calls < reported ? " (partial)" : "") : "unknown";
+        providerBody.append(element("p",
+          "Included in input · Cached " + part(tokens.cached_tokens, tokens.cached_calls) +
+          " · Written " + part(tokens.cache_write_tokens, tokens.write_calls) +
+          " · 30m " + part(tokens.ttl_30m_tokens, tokens.split_calls) +
+          " · 12h " + part(tokens.ttl_12h_tokens, tokens.split_calls)));
+        providerBody.append(element("p",
+          "Included in output · Reasoning " + part(tokens.reasoning_tokens, tokens.reasoning_calls)));
+      }
+    } else if (tokens === null) {
+      providerBody.append(element("p", "Daily token details unavailable."));
+    }
     for (const [role, config] of Object.entries(view.roles)) {
       if (!config) providerBody.append(element("p", roleLabels[role] + " · No model selected"));
     }
@@ -5087,7 +5106,7 @@ export function mountActivityAISetup(parent, activityFetch, openReview, showStat
       const row = element("section");
       row.append(element("h3", labels.join(" · ")), element("p", config.model));
       if (config.reported_usage_calls) {
-        row.append(element("p", "Reported tokens · " + config.input_tokens + " input · " + config.output_tokens + " output"));
+        row.append(element("p", "Reported tokens · Since startup for this model and limit · " + config.input_tokens + " input · " + config.output_tokens + " output"));
       }
       const connection = providerLabels[config.connection];
       if (connection) row.append(element("p", connection));
