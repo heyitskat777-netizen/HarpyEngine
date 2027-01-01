@@ -45,6 +45,19 @@ def require(condition):
         raise WorkflowError("This line is not eligible for an automatic Handler reply.")
 
 
+def due_next(line):
+    # Quoted speech is content, never a scheduling instruction.
+    prose = re.sub(r'["“][^"”]*["”]', "", line)
+    return bool(
+        re.search(
+            r"\bnext\s+(?:(?:quiet|off[- ]duty)\s+)?(?:break|rest|downtime)\b"
+            r"|\bnext\s+off[- ]duty\b",
+            prose,
+            re.I,
+        )
+    )
+
+
 def radio_outcome(prompt, choice, state, author):
     """Validate a new choice against the original shared cue and current cast."""
     if not isinstance(choice, HandlerChoice) or choice.choice not in prompt.choices:
@@ -59,6 +72,13 @@ def radio_outcome(prompt, choice, state, author):
     if not line.strip() or len(line) > 360 or RULES_IN_PROSE.search(line):
         return "unconfirmed"
     if line.strip().casefold() in {item.casefold() for item in PUBLIC_CLARIFICATIONS}:
+        return "held"
+    if (
+        prompt.next_break_busy
+        and due_next(line)
+        and re.search(r"\bI(?:['’]ll| will| promise to)\b", line, re.I)
+    ):
+        # A conflicting agreement must not reach the ledger even if untagged.
         return "held"
     request = REQUEST.search(line)
     recipient = addressed_person(line, state, explicit=not request)
@@ -131,6 +151,9 @@ class HandlerSceneTurns:
 
             db.execute("""CREATE TABLE IF NOT EXISTS handler_auto_grants(
                 actor INTEGER PRIMARY KEY,revision INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS handler_missed_breaks(
+                reply INTEGER PRIMARY KEY, opportunities INTEGER NOT NULL,
+                waits INTEGER NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS handler_auto_terms(
                 reply INTEGER PRIMARY KEY,start INTEGER, size INTEGER,
                 spoken_start INTEGER, spoken_size INTEGER)""")
@@ -551,7 +574,20 @@ class HandlerSceneTurns:
             db.execute("DELETE FROM handler_starts WHERE room=? AND status='pending'", (room,))
         return {"quiet": data["quiet"], "revision": rev + 1}
 
-    def _initiative(self, c, db, room):
+    def _busy(self, c, db, state, control, epoch, cast, entry, room):
+        # Only a scheduling constraint crosses turns. Never send another pilot's words.
+        for member in cast:
+            _, _, cards = self._remembered(
+                c, db, state, control, epoch, cast, int(member), entry, room
+            )
+            if any(
+                card["status"] == "open" and not card["asked"] and due_next(card["line"])
+                for card in cards
+            ):
+                return True
+        return False
+
+    def _initiative(self, c, db, room, *, scheduling=False):
         state, _, _ = self.handler._actor(c)
         scene, people, _, _, _ = self._audience(c, db, room, state)
         require(self._can_start(c, db, room, scene["id"]))
@@ -580,7 +616,21 @@ class HandlerSceneTurns:
                         )
                     )
         require(options)
-        reply, user, scope, name, line, rev, words = min(options)
+
+        def breaks(item):
+            row = db.execute(
+                "SELECT opportunities, waits FROM handler_missed_breaks WHERE reply=?", (item[0],)
+            ).fetchone()
+            return (row[0], row[1]) if row else (0, 0)
+
+        # A deadline wins over flexible work. After a wait rotate equally urgent work.
+        ranked = sorted(
+            options,
+            key=lambda item: (not due_next(item[4]), breaks(item)[1], -breaks(item)[0], item[0]),
+        )
+        reply, user, scope, name, line, rev, words = ranked[0]
+        deadlines = tuple(item[0] for item in ranked if due_next(item[4]))
+        missed = bool(breaks(ranked[0])[0])
         actor = self.handler.enrollment.actor
         notes = HandlerCreationService(self.store).active_notes(c, state, actor)
         packet = SceneReplyPrompt(
@@ -598,6 +648,7 @@ class HandlerSceneTurns:
             True,
             promise_keys=((reply, rev),),
             say_to_keep=words,
+            missed_break=missed,
         )
         token = sha256(
             json.dumps(
@@ -610,6 +661,8 @@ class HandlerSceneTurns:
                     line,
                     rev,
                     words,
+                    missed,
+                    deadlines,
                     listeners,
                     packet.voice,
                     packet.foundation_priority,
@@ -617,13 +670,14 @@ class HandlerSceneTurns:
                 sort_keys=True,
             ).encode()
         ).hexdigest()
-        return packet, state, user, reply, token
+        result = packet, state, user, reply, token
+        return (*result, deadlines) if scheduling else result
 
     def _valid_start(self, c, db, row):
         try:
             require(row["ready"] <= self.store.clock() <= row["ready"] + MAX_AGE_SECONDS)
-            data = self._initiative(c, db, row["room"])
-            require(row["stamp"] == data[-1])
+            data = self._initiative(c, db, row["room"], scheduling=True)
+            require(row["stamp"] == data[4])
             return data
         except (WorkflowError, ValueError):
             return None
@@ -714,7 +768,7 @@ class HandlerSceneTurns:
         status, posted = "blocked", None
         data = self._valid_start(c, db, row)
         if data and packet == data[0]:
-            _, state, user, reply, _ = data
+            _, state, user, reply, _, deadlines = data
             status = radio_outcome(packet, choice, state, user)
             if status == "committed":
                 bot = self.setup.handler.user_id
@@ -754,6 +808,16 @@ class HandlerSceneTurns:
                             choice.line,
                             "spoken",
                         )
+            if status in ("waiting", "committed"):
+                for due in deadlines:
+                    if status == "committed" and due == reply:
+                        continue
+                    db.execute(
+                        """INSERT INTO handler_missed_breaks VALUES(?,1,?)
+                           ON CONFLICT(reply) DO UPDATE SET opportunities=opportunities+1,
+                           waits=waits+excluded.waits""",
+                        (due, int(due == reply)),
+                    )
         db.execute(
             "UPDATE handler_starts SET status=?,reply=? WHERE room=?", (status, posted, room)
         )
@@ -1195,6 +1259,11 @@ class HandlerSceneTurns:
             scope,
             tuple((x["status"], x["line"]) for x in cards if x["revision"]),
             automatic=bool(scope and self._automatic(db, cast)),
+            next_break_busy=bool(
+                scope
+                and self._automatic(db, cast)
+                and self._busy(c, db, state, control, epoch, cast, entry, room)
+            ),
             promise_keys=tuple((x["reply"], x["revision"]) for x in cards if x["revision"]),
         )
         stamp = sha256(
@@ -1228,6 +1297,7 @@ class HandlerSceneTurns:
                     packet.earlier_replies,
                     packet.promises,
                     packet.automatic,
+                    packet.next_break_busy,
                     packet.promise_keys,
                 ],
                 sort_keys=True,

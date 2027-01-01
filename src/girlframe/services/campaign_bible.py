@@ -432,4 +432,4 @@ def approved_hooks(
                 )
             )
         )
-    return tuple(sorted(eligible, key=lambda h: h.last_suggested)[:6])
+    return tuple(sorted(eligible, key=lambda h: h.last_suggested))

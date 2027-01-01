@@ -19,12 +19,12 @@ from girlframe.ai.director_planning import (
     PlanningKind,
     PlanningSource,
 )
-from girlframe.ai.mission_direction import Rhythm
+from girlframe.ai.mission_direction import Pattern, Rhythm, editorial_memory, pattern
 from girlframe.database import tables as t
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.engine.m3_strain import effective_levels
 from girlframe.engine.m3_strain_state import TRACKS
-from girlframe.services.campaign_bible import approved_hooks
+from girlframe.services.campaign_bible import GATE, approved_hooks
 from girlframe.services.campaign_difficulty import opening
 from girlframe.services.director_context import DirectorContextService
 from girlframe.services.director_dossiers import DirectorDossierService
@@ -280,20 +280,35 @@ class DirectorPlanningService:
         # A change in advice must never bypass the reservation for an uncertain call.
         # Compare rhythm separately at save and review, retaining legacy source identities.
         rhythm = self._rhythm(c, bool(packet.opening and packet.opening.off_duty))
-        last = c.scalar(
-            sa.select(t.events.c.payload_json)
-            .where(
-                t.events.c.campaign_id == self.store.campaign_id,
-                t.events.c.kind == HOOK_REVIEW,
-                sa.func.json_extract(t.events.c.payload_json, "$.scene") != scene,
+        recent = [
+            json.loads(raw)
+            for raw in c.scalars(
+                sa.select(t.events.c.payload_json)
+                .where(
+                    t.events.c.campaign_id == self.store.campaign_id,
+                    t.events.c.kind.in_((HOOK_REVIEW, GATE)),
+                    sa.func.json_extract(t.events.c.payload_json, "$.scene") != scene,
+                )
+                .order_by(t.events.c.seq.desc())
+                .limit(5)
             )
-            .order_by(t.events.c.seq.desc())
-            .limit(1)
-        )
-        previous = set(json.loads(last)["refs"]) if last else set()
+        ]
+        history = [item["refs"] for item in recent if "refs" in item]
+        patterns = [
+            Pattern.model_validate_json(json.dumps(item["pattern"]))
+            for item in recent
+            if item.get("pattern")
+        ]
+        previous = set(history[0]) if history else set()
         hooks = approved_hooks(c, self.store, set(row["participants"]), previous)
+        memory = editorial_memory(hooks, history, patterns)
         return packet.model_copy(
-            update={"revision": revision, "rhythm": rhythm, "character_hooks": hooks}
+            update={
+                "revision": revision,
+                "rhythm": rhythm,
+                "character_hooks": hooks,
+                "editorial_memory": memory if patterns or hooks else None,
+            }
         )
 
     def _binding(self, c: Connection, scene: str, origin: str) -> str:
@@ -783,7 +798,11 @@ class DirectorPlanningService:
             if self._status(c, scene, item) != "pending":
                 raise WorkflowError("STALE_PLANNING: use a current unreviewed proposal.")
             self.reactions._save(c, scene, identity + ":review", REVIEW, decision=decision)
-            if decision == "approve" and item.get("hook_basis"):
+            arc = item["decision"].get("arc_revision") or {}
+            if decision == "approve" and (item.get("hook_basis") or arc.get("next_job")):
+                from girlframe.ai.mission_direction import NextJob
+
+                job = arc.get("next_job")
                 self.store._audit(
                     c,
                     viewer.user_id,
@@ -791,7 +810,10 @@ class DirectorPlanningService:
                     HOOK_REVIEW,
                     {
                         "scene": scene,
-                        "refs": [x["hook"]["source"] for x in item["character_hooks"]],
+                        "refs": list(arc.get("hook_refs", [])),
+                        "pattern": pattern(NextJob.model_validate(job)).model_dump(mode="json")
+                        if job
+                        else None,
                     },
                 )
             return {

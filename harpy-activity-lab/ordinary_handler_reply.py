@@ -92,6 +92,8 @@ class SceneReplyPrompt(OpeningReplyPrompt):
     # Parallel to promises. Local keys are never exposed to a model.
     promise_keys: tuple[tuple[int, int], ...] = ()
     say_to_keep: str = ""
+    next_break_busy: bool = False
+    missed_break: bool = False
 
 
 @dataclass(frozen=True)
