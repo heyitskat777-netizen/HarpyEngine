@@ -132,6 +132,11 @@ def test_new_activity_lines_only_after_campaign_permission(ledger, monkeypatch):
         assert "loose, understated" in packet["portrayal"]["writing_style"]
         assert packet["voice"] == "Short factual reports."
         assert packet["portrayal"]["speaker"] != "TALLY"
+        assert packet["exchange"] == {
+            "self": "TALLY",
+            "heard_from": packet["portrayal"]["speaker"],
+            "question_in_cue": True,
+        }
         assert "Which way are you going?" in packet["portrayal"]["last_reply_to_speaker"]
         assert native.actor.entity not in str(packet) and store.campaign_id not in str(packet)
         post("TALLY, how about the lights?")
