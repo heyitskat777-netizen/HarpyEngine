@@ -151,6 +151,7 @@ def enrolled(
     observe=True,
     extra_callsigns=(),
     activate_extras=(),
+    archetype="",
     girl="MOCKINGBIRD",
     frame="JANUS",
 ):
@@ -166,6 +167,7 @@ def enrolled(
     seat = PlannedAIPilot(
         callsign="TALLY",
         portrayal=PilotPortrayal(
+            archetype=archetype,
             girl_playbook=girl,
             frame_playbook=frame,
             voice="Short factual reports.",

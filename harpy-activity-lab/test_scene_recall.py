@@ -171,3 +171,33 @@ def test_older_replies_are_whole_words_bounded_and_chronological():
         "Go on.",
     )
     assert not earlier_replies("Orr?", ["corridor", "Orr " + "雪" * 200])
+
+
+def test_immediate_company_is_not_a_future_debt(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from handler_scene_turns import HandlerSceneTurns
+    from ordinary_handler_reply import HandlerChoice
+
+    db_path = tmp_path / "shared-room.sqlite"
+    service = HandlerSceneTurns.__new__(HandlerSceneTurns)
+    current = SimpleNamespace(
+        automatic=True, promises=(), memory_scope="same-cast", source_listener="Opal"
+    )
+    with closing(sqlite3.connect(db_path)) as db:
+        db.execute("CREATE TABLE handler_promises(reply, scope, status, revision, asked)")
+        db.execute("CREATE TABLE handler_auto_terms(reply, start, length, word_start, word_length)")
+        for i, line in enumerate(
+            (
+                "I'll sit with you a minute.",
+                "I’ll stay here with you for a moment.",
+                "I'll sit with you at the next break.",
+            )
+        ):
+            service._capture_commitment(db, current, HandlerChoice("SAY", line, line), i)
+        db.commit()
+    with closing(sqlite3.connect(db_path)) as db:
+        assert db.execute("SELECT reply, status FROM handler_promises").fetchall() == [(2, "open")]
+        assert db.execute("SELECT reply FROM handler_auto_terms").fetchall() == [(2,)]

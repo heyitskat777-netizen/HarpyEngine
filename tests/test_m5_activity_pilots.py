@@ -428,6 +428,8 @@ def test_ai_pilot_keeps_authorized_memories_when_one_source_is_retired(rehearsal
     approve("approve-promise", second)
     assert play_batch(app, scene, clock, "review-memory")["status"] == "wait"
     assert pilot.calls[-1]["dossier"]["state"]["promises"][0]["text"] == promise
+    assert pilot.plans[-1]["personal_focus"]["promises"] == [0]
+    assert "personal_focus" not in pilot.calls[-1]
     assert promise not in json.dumps(handler.calls)
 
     revision = context.archive_review(ADMIN, scene)["revision"]
@@ -438,6 +440,7 @@ def test_ai_pilot_keeps_authorized_memories_when_one_source_is_retired(rehearsal
     assert play_batch(app, scene, clock, "review-after-retirement")["status"] == "wait"
     assert pilot.calls[-1]["dossier"]["profile"]["voice"] == VOICE
     assert pilot.calls[-1]["dossier"]["state"]["pressures"][0]["text"] == prompt
+    assert "promises" not in pilot.plans[-1]["personal_focus"]
     assert promise not in json.dumps(pilot.calls[-1])
     history = app.session.dossiers.gm(ADMIN, scene, NPC)["history"]
     assert history[-1]["state"]["promises"][0]["text"] == promise
@@ -501,6 +504,7 @@ def test_pilot_pressure_revision_needs_new_known_evidence_and_preserves_other_pl
     game.store.engine.dispose()
     assert play_batch(app, scene, clock, "pressure-packet")["status"] == "wait"
     assert pilot.calls[-1]["dossier"]["state"]["pressures"] == [finished, wheel]
+    assert pilot.plans[-1]["personal_focus"]["pressures"] == [1]
 
 
 def test_pilot_prompt_catalog_matches_the_playable_books():
@@ -736,6 +740,8 @@ def test_pilot_keeps_spoken_term_for_its_counterpart(rehearsal):
     pilot.audience_answer = {"kind": "ADDRESS", "recipients": [PLOVER.model_dump(mode="json")]}
     assert play_batch(app, scene, clock, "other-audience")["status"] == "wait"
     assert pilot.plans[-1]["dossier"]["state"]["terms"][0]["text"] == terms
+    assert pilot.plans[-1]["personal_focus"]["terms"] == [0]
+    assert "personal_focus" not in pilot.calls[-1]
     assert "terms" not in pilot.calls[-1]["dossier"]["state"]
     pilot.audience_answer = None
     assert play_batch(app, scene, clock, "actual-counterpart")["status"] == "wait"
@@ -1098,3 +1104,40 @@ def test_explicit_peer_reply_keeps_both_ai_models_out_of_the_covered_turn(rehear
         report["source_id"] != reply["source_id"] for report in pilot.calls[-1]["nearby_reports"]
     )
     assert state(game) == before
+
+
+def test_direct_question_wins_across_aside_and_other_archetype_cue(rehearsal):
+    app, scene, game, clock, _, pilot = rehearsal
+    attach(app, scene)
+    attach(app, scene, PLOVER, "Plover")
+    _, question = submission(app, scene, PLAYER, "direct-tern", "Tern, will you sit with me?")
+    submission(app, scene, OTHER, "aside", "Someone go first on the untested route.")
+    submission(app, scene, OTHER, "private", "Plover, can you hear me?", channel="private")
+    game.store.engine.dispose()
+    clock.now += 120
+    assert review(app, scene)["model_outcome"]["pilot"] == NPC.token
+    assert pilot.calls[0]["report"]["source_id"] == question["source_id"]
+    assert "can you hear me?" not in json.dumps(pilot.calls)
+    assert "sensory detail" in pilot.calls[0]["portrayal_lenses"]["writing_style"]
+    assert len(pilot.calls) == 1
+    assert not review(app, scene)
+
+
+def test_voluntary_initiative_can_precede_rotation_then_yields(rehearsal):
+    app, scene, _, clock, _, pilot = rehearsal
+    attach(app, scene)
+    attach(app, scene, PLOVER, "Plover")
+    for i, expected in enumerate((NPC, PLOVER)):
+        submission(app, scene, PLAYER, f"corner-{i}", "There's a blind spot at the corner.")
+        clock.now += 120
+        assert review(app, scene)["model_outcome"]["pilot"] == expected.token
+    assert "bravado" in pilot.calls[-1]["portrayal_lenses"]["writing_style"]
+
+
+def test_each_archetype_has_distinct_writing_advice_and_custom_voices_remain_custom():
+    from girlframe.ai.pilot_voice import VOICES, writing_guide
+
+    assert {p.archetype.casefold() for p in PILOT_PORTRAYALS} == set(VOICES)
+    assert len({v.guide() for v in VOICES.values()}) == len(PILOT_PORTRAYALS)
+    assert writing_guide("  SKEPTIC ") == VOICES["skeptic"].guide()
+    assert writing_guide("original") is None
