@@ -50,6 +50,10 @@ class HandlerPlanner:
 
 @pytest.fixture
 def handler_plan(ledger, request):
+    return make_handler_plan(ledger, handler_only=getattr(request, "param", None) == "handler-only")
+
+
+def make_handler_plan(ledger, *, handler_only=False, disclose=None):
     from run_m5_model_campaign import Campaign
 
     relay = RelayRehearsal(ledger, "Advocate")
@@ -75,17 +79,20 @@ def handler_plan(ledger, request):
         lark = relay.observer._authorize_input(connection, PLAYER, origin, "pilot")[2]
         order = len(context._references(connection, origin))
     _, report = relay.line("thermos", PLAYER, "Your borrowed thermos has left a ring on the table.")
-    known_by = (handler,) if getattr(request, "param", None) == "handler-only" else (handler, lark)
-    ref = context.record(
-        ADMIN, "remember-thermos", origin, report["source_id"], order, known_by=known_by
-    )["id"]
-    evidence = FrontEvidence(kind="reference", id=ref)
+    known_by = (handler,) if handler_only else (handler, lark)
     relay.session.worldbuilding.world.faction(
         ADMIN,
         "stores-faction",
         state(relay.game).revision,
         Faction(id="stores", name="Stores", kind="political", cells=()),
     )
+    if disclose:
+        ref = disclose(relay, report["source_id"], known_by)
+    else:
+        ref = context.record(
+            ADMIN, "remember-thermos", origin, report["source_id"], order, known_by=known_by
+        )["id"]
+    evidence = FrontEvidence(kind="reference", id=ref)
     subject = Subject(kind="faction", id="stores")
     fronts = DirectorFrontService(context)
     front = fronts.save(

@@ -301,7 +301,9 @@ class DirectorInitiative:
             return source
         return None
 
-    def candidates(self, c: Connection, scene: str) -> list[dict[str, Any]]:
+    def candidates(
+        self, c: Connection, scene: str, *, claimed: str | None = None
+    ) -> list[dict[str, Any]]:
         row = self.observer._scene(c, scene)
         self.observer.game.scene_unpaused(c, scene)
         state = self.observer._state(c, scene)
@@ -441,6 +443,7 @@ class DirectorInitiative:
                 refs,
                 pilot[1] if pilot else None,
                 approved.goals if handler else "",
+                claimed=claimed,
             )
             for subject, agenda in agendas:
                 sources = []
@@ -493,6 +496,8 @@ class DirectorInitiative:
         references: tuple[KnowledgeReference, ...],
         portrayal: PilotPortrayal | None,
         handler_goals: str,
+        *,
+        claimed: str | None = None,
     ) -> list[tuple[str, dict[str, Any]]]:
         source_map = reference_map(references)
         visible = set(source_map)
@@ -527,7 +532,13 @@ class DirectorInitiative:
                     },
                 )
             )
-        move = self.fronts.portrayal_move(c, scene, dossier.actor)
+        move = (
+            self.fronts.tracked_portrayal(c, scene, dossier.actor, claimed=claimed)
+            if claimed and dossier.actor.kind == "npc"
+            else None
+        )
+        if move is None:
+            move = self.fronts.portrayal_move(c, scene, dossier.actor)
         if move is not None and set(move.source_refs) <= visible:
             active.append(
                 (
@@ -541,9 +552,124 @@ class DirectorInitiative:
             )
         return active
 
-    def packet(self, c: Connection, scene: str, option: str) -> dict[str, Any]:
+    def rehearsal_blocker(self, c: Connection, scene: str) -> str | None:
+        """Reserve the floor for real choices, replies and the ordinary batch first."""
+        from girlframe.services.activity_human_floor import has_pending_point
+        from girlframe.services.director_play_review import DirectorPlayReviewService
+
+        if not self.observer.synthetic or not self.observer.activity_shadow:
+            raise WorkflowError("SYNTHETIC_ONLY: use an isolated Activity rehearsal.")
+        row = self.observer._scene(c, scene)
+        work = DirectorPlayReviewService(self.context)._work(c, scene, None)
+        if self.observer.game.pending_actions(c) or any(work.values()):
+            return "native"
+        state = self.observer._state(c, scene)
+        if has_pending_point(c, self.observer, row):
+            return "reply"
+        runs = t.director["runs"]
+        if (
+            state.sequence > state.reviewed_sequence
+            and c.execute(self.observer._pending(scene, state.reviewed_sequence).limit(1)).first()
+        ):
+            return "batch"
+        if c.scalar(
+            sa.select(runs.c.run_id)
+            .where(
+                runs.c.campaign_id == self.store.campaign_id,
+                runs.c.scene_id == scene,
+                runs.c.status == "running",
+            )
+            .limit(1)
+        ):
+            return "batch"
+        return None
+
+    def rehearsal_options(self, c: Connection, scene: str) -> list[dict[str, Any]]:
+        """Rank optional turns only. A recorded request consumes its actor's source even on WAIT."""
+        table = t.director_context["shadow"]
+        used = set()
+        for raw in c.scalars(
+            sa.select(table.c.body_json).where(
+                table.c.campaign_id == self.store.campaign_id,
+                table.c.scene_id == scene,
+                sa.func.json_extract(table.c.body_json, "$.record_type") == "reaction_request",
+                sa.func.json_extract(table.c.body_json, "$.packet.initiative").is_not(None),
+            )
+        ):
+            packet = json.loads(raw)["packet"]
+            used.add((_digest(packet["actor"]), packet["source_id"]))
+
+        options = []
+        seen = set()
+        # Prefer the evidenced event over the generic opening for the same pressure.
+        for entry in sorted(
+            self.candidates(c, scene),
+            key=lambda x: (
+                x["option"]["source"]["kind"] != "event",
+                x["option"]["subject"] != "Front opportunity",
+            ),
+        ):
+            option = entry["option"]
+            source = option["source"]
+            if source["kind"] not in ("event", "opening") or not entry["agenda"]["evidence"]:
+                continue
+            actor = _digest(option["actor"])
+            agenda = (actor, entry["agenda"]["id"])
+            if agenda in seen:
+                continue
+            seen.add(agenda)
+            if (actor, source["id"]) not in used:
+                options.append(option)
+        return options
+
+    @staticmethod
+    def _focus(role: dict[str, Any]) -> dict[str, list[int]]:
+        """Index this actor's existing evidence. Never copy another perspective."""
+        refs = role["references"]
+        state = role["dossier"].get("state") or {}
+        evidence = set(role["initiative"]["agenda"]["evidence"])
+        known = [
+            i
+            for i, ref in enumerate(refs)
+            if ref["classification"] in ("approved_outcome", "established_world")
+            and ref["id"] in evidence
+        ]
+        focus = {"references": known[-3:]}
+        for name in (
+            "decision_evidence",
+            "terms",
+            "relationships",
+            "promises",
+            "obligations",
+            "continuity",
+        ):
+            indices = []
+            for i, item in enumerate(state.get(name, ())):
+                if item.get("reference") in evidence or evidence.intersection(
+                    item.get("knowledge_refs", ())
+                ):
+                    indices.append(i)
+            if indices:
+                focus[name] = indices[-3:]
+        return focus
+
+    def packet(
+        self,
+        c: Connection,
+        scene: str,
+        option: str,
+        *,
+        rehearsal: bool = False,
+        claimed: str | None = None,
+    ) -> dict[str, Any]:
+        if rehearsal and self.rehearsal_blocker(c, scene):
+            raise WorkflowError("REHEARSAL_BUSY: finish the current turn first.")
         candidate = next(
-            (entry for entry in self.candidates(c, scene) if entry["option"]["id"] == option),
+            (
+                entry
+                for entry in self.candidates(c, scene, claimed=claimed)
+                if entry["option"]["id"] == option
+            ),
             None,
         )
         if candidate is None:
@@ -573,6 +699,13 @@ class DirectorInitiative:
         }
         if candidate.get("competing"):
             role["initiative"]["competing_priorities"] = candidate["competing"]
+        tracked = None
+        if rehearsal:
+            if selected["subject"] == "Front opportunity" and actor.kind == "npc":
+                move = self.fronts.tracked_portrayal(c, scene, actor, claimed=claimed)
+                if move and move.id == candidate["agenda"]["id"]:
+                    tracked = move.id
+            role["initiative"]["personal_focus"] = self._focus(role)
         if dialogue:
             role["question"] = selected["quote"]
         # A pause and resume can leave the cast, source and native work unchanged.
@@ -598,6 +731,8 @@ class DirectorInitiative:
             "role": role,
             "revision": revision,
             "initiative": option,
+            **({"rehearsal": True} if rehearsal else {}),
+            **({"tracked_move": tracked} if tracked else {}),
             **(
                 {"activity_alternate_dialogue": candidate["alternate"]}
                 if dialogue

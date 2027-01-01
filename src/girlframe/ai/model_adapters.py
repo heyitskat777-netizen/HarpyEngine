@@ -755,6 +755,12 @@ class ModelReactions:
             "Waiting or declining may fit. Write only this actor's contribution. "
             "The actual controller reviews the proposal and owns its decisions. "
         )
+        if packet.get("rehearsal"):
+            instructions += (
+                "In initiative.personal_focus, references index role.references and the other "
+                "keys index dossier.state, all from zero. Use settled facts to decide what you "
+                "can offer or challenge. Ask only for something still unknown. You may wait. "
+            )
         if packet.get("activity_alternate") or packet.get("activity_alternate_dialogue"):
             instructions += (
                 "Use identity only to ground this character's own role and instincts. "

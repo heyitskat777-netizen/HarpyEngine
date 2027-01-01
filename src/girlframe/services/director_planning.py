@@ -18,6 +18,7 @@ from girlframe.ai.director_planning import (
     PlanningFront,
     PlanningKind,
     PlanningSource,
+    TransitionReview,
 )
 from girlframe.ai.mission_direction import Pattern, Rhythm, editorial_memory, pattern
 from girlframe.database import tables as t
@@ -693,6 +694,72 @@ class DirectorPlanningService:
             authorize=lambda c: self._scope(c, viewer, scene),
             auto_audit=False,
         )
+
+    def transition(
+        self, viewer: GuildViewer, scene: str, identity: str, review: TransitionReview
+    ) -> dict[str, Any]:
+        """Read-only private comparison. Rebuild both sides from the operator's ledger."""
+        from girlframe.services.director_mission_briefing import mission_references
+
+        if not self.observer.synthetic or not self.observer.activity_shadow:
+            raise WorkflowError("SYNTHETIC_ONLY: offline mission review required.")
+        with self.store.engine.connect() as c:
+            c.exec_driver_sql("BEGIN")
+            self._scope(c, viewer, scene)
+            item = self.reactions._get(c, scene, identity, RECORD)
+            status = self._status(c, scene, item)
+            result = {"disposition": "defer", "status": status, "effects_applied": False}
+            if status != "approved":
+                return result
+            source = PlanningSource.model_validate(item["source"])
+            packet = self._snapshot(c, scene, source)
+            if packet.revision != item["revision"] or (
+                (packet.rhythm.model_dump(mode="json") if packet.rhythm else None)
+                != item.get("rhythm")
+                and item["decision"].get("arc_revision")
+            ):
+                return result | {"status": "outdated"}
+            decision = DirectorPlanningDecision.model_validate_json(json.dumps(item["decision"]))
+            terms = {
+                ref.topic: ref.text
+                for ref in mission_references(self.context, c, source.scene, allow_closed=True)
+            }
+            review = TransitionReview.model_validate_json(review.model_dump_json())
+            try:
+                disposition = review.compare(
+                    packet,
+                    decision,
+                    objective=terms.get("objective", ""),
+                    completion=terms.get("completion", ""),
+                )
+            except ValueError as exc:
+                raise WorkflowError("TRANSITION_EVIDENCE: " + str(exc)) from None
+            missions = t.m3["m3_missions"]
+            if disposition == "handler_review" and c.scalar(
+                sa.select(missions.c.id)
+                .where(
+                    missions.c.campaign_id == self.store.campaign_id,
+                    missions.c.phase.not_in(("complete", "cancelled")),
+                )
+                .limit(1)
+            ):
+                disposition = "defer"
+            return result | {
+                "disposition": disposition,
+                "terms": terms,
+                "review": review.model_dump(mode="json") if disposition != "defer" else None,
+                "candidate": decision.arc_revision.next_job.model_dump(mode="json")
+                if disposition == "handler_review"
+                and decision.arc_revision
+                and decision.arc_revision.next_job
+                else None,
+                "evidence": {
+                    ref.id: ref.text
+                    for ref in packet.references
+                    if ref.id in (*review.gains, *review.costs, review.condition)
+                    and disposition != "defer"
+                },
+            }
 
     def private(self, viewer: GuildViewer, scene: str, identity: str) -> dict[str, Any]:
         from girlframe.services.director_fronts import records
