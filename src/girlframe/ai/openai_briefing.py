@@ -3,6 +3,7 @@
 from pydantic import ValidationError
 
 from girlframe.ai.briefing import BriefingContext, DraftText, GatewayResult
+from girlframe.ai.mission_direction import FOUNDATION
 from girlframe.ai.openai_responses import request_text
 from girlframe.ai.provider import ProviderError
 
@@ -17,6 +18,10 @@ INSTRUCTIONS = (
     "rather than asserting that anyone already acted or that a location or outcome is established. "
     "Do not speak for a player or Handler, decide consent, resolve a roll, spend resources, "
     "advance fictional time, prescribe a punishment, or declare a result. Use plain text."
+    + FOUNDATION
+    + " Use only supplied facts for continuity. Reflect achieved advantages in the available "
+    "approaches, respect closed routes and give a way out. Keep private planning and "
+    "intensity ratings out of the briefing. A Hard obstacle must be disclosed up front."
 )
 FORMAT = {
     "type": "json_schema",

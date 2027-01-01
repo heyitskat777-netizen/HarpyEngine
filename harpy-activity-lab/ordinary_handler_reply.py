@@ -84,6 +84,14 @@ class SceneReplyPrompt(OpeningReplyPrompt):
 
     listeners: tuple[str, ...] = ()
     source_listener: str = ""
+    earlier_replies: tuple[str, ...] = ()
+    memory_scope: str = ""  # Local verification only. Never sent to the chooser model.
+    promises: tuple[tuple[str, str], ...] = ()
+    initiate: bool = False
+    automatic: bool = False
+    # Parallel to promises. Local keys are never exposed to a model.
+    promise_keys: tuple[tuple[int, int], ...] = ()
+    say_to_keep: str = ""
 
 
 @dataclass(frozen=True)
@@ -212,6 +220,10 @@ class SensorAnswersDecision(Contract):
 class HandlerChoice:
     choice: Literal["SAY", "BRIEF", "WAIT", "REPLY", "CLARIFY_PUBLIC"]
     line: str = ""
+    commitment: str = ""
+    say_to_keep: str = ""
+    receipt_for: int = 0
+    evidence: str = ""
 
 
 HandlerPrompt = (

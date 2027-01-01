@@ -171,6 +171,17 @@ def launch(
         event_index=4,
         ruleset_version="session-zero-v1",
     )
+    if reuse_empty and session.single_intro_scene:
+        # Record one Activity policy, never a fabricated action by another participant.
+        store._audit(
+            c,
+            viewer.user_id,
+            key,
+            "campaign_bible.activity_defaults",
+            {"scene": result.scene, "hooks": True, "cast_bonds": True},
+            event_index=6,
+            ruleset_version="session-zero-v1",
+        )
     return result
 
 

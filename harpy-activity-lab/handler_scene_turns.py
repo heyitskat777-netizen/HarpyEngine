@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import sqlite3
 from contextlib import closing
 from hashlib import sha256
@@ -29,6 +30,7 @@ from girlframe.database import tables as t
 from girlframe.engine.ai_pilot_intake import is_ai_pilot_id
 from girlframe.services.activity_human_floor import has_pending_point
 from girlframe.services.activity_pilot_queue import BACKGROUND_SOURCE
+from girlframe.services.campaign_difficulty import opening
 from girlframe.services.m2_state import load_state
 from girlframe.services.m3_handler_creation import HandlerCreationService
 from girlframe.services.m3_scene_requisitions import audience as protected_audience
@@ -110,6 +112,651 @@ class HandlerSceneTurns:
             db.execute("""CREATE TABLE IF NOT EXISTS handler_scene_stops (
                 room TEXT NOT NULL, actor INTEGER NOT NULL, stopped INTEGER NOT NULL,
                 revision INTEGER NOT NULL, PRIMARY KEY(room, actor))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS handler_memory_grants (
+                actor INTEGER PRIMARY KEY, revision INTEGER NOT NULL, binding TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS handler_memory_refs (
+                reply INTEGER PRIMARY KEY, scope TEXT NOT NULL, scene TEXT NOT NULL,
+                fingerprint TEXT NOT NULL)""")
+            db.execute("""CREATE INDEX IF NOT EXISTS handler_memory_recent
+                          ON handler_memory_refs(scope,reply)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS handler_promises(
+                reply INTEGER PRIMARY KEY,scope TEXT NOT NULL,status TEXT NOT NULL,
+                revision INTEGER NOT NULL, asked INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS handler_quiet(
+                room TEXT NOT NULL,actor INTEGER NOT NULL,revision INTEGER NOT NULL,
+                scope TEXT NOT NULL,PRIMARY KEY(room,actor))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS handler_starts(
+                room TEXT PRIMARY KEY, stamp TEXT NOT NULL,ready REAL NOT NULL,
+                status TEXT NOT NULL,reply INTEGER)""")
+
+            db.execute("""CREATE TABLE IF NOT EXISTS handler_auto_grants(
+                actor INTEGER PRIMARY KEY,revision INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS handler_auto_terms(
+                reply INTEGER PRIMARY KEY,start INTEGER, size INTEGER,
+                spoken_start INTEGER, spoken_size INTEGER)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS handler_opening_links(
+                reply INTEGER PRIMARY KEY,pledge INTEGER NOT NULL,signature TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS handler_receipts(
+                reply INTEGER PRIMARY KEY,entry INTEGER NOT NULL,room TEXT NOT NULL,
+                scene TEXT NOT NULL,kind TEXT NOT NULL,fingerprint TEXT NOT NULL)""")
+
+    @staticmethod
+    def _automatic(db, cast):
+        return bool(cast) and all(
+            db.execute(
+                """SELECT 1 WHERE NOT EXISTS (
+                  SELECT 1 FROM handler_memory_grants g LEFT JOIN handler_auto_grants a
+                  ON g.actor=a.actor AND g.revision=a.revision
+                  WHERE g.actor=? AND a.actor IS NULL)""",
+                (int(user),),
+            ).fetchone()
+            for user in cast
+        )
+
+    @staticmethod
+    def _terms(text):
+        stop = {
+            "the",
+            "your",
+            "have",
+            "with",
+            "that",
+            "from",
+            "this",
+            "will",
+            "when",
+            "about",
+            "they",
+            "there",
+            "then",
+            "first",
+            "next",
+            "break",
+            "after",
+            "before",
+            "been",
+            "just",
+            "you",
+            "for",
+            "and",
+            "our",
+            "was",
+            "already",
+            "time",
+            "quiet",
+            "here",
+            "back",
+            "promise",
+            "thank",
+            "thanks",
+            "gave",
+            "received",
+            "brought",
+            "handed",
+            "returned",
+            "get",
+            "got",
+            "bring",
+            "return",
+            "again",
+            "anwen",
+        }
+        return set(re.findall(r"[a-z]{3,}", text.casefold())) - stop
+
+    def _capture_commitment(self, db, current, choice, posted):
+        # Never store the pilot's request, a paraphrase, or undispatched dialogue.
+        quote = choice.commitment.strip()
+        if (
+            not current.automatic
+            or not quote
+            or len(quote) > 320
+            or choice.line.count(quote) != 1
+            or not re.match(r"^I(?:['’]ll| will| promise to)\s+\w+", quote, re.I)
+            or not self._terms(quote)
+            or re.search(
+                r"\b(?:maybe|might|could|try|if|unless|possibly|perhaps|not|won't)\b",
+                quote.split('"')[0].split("“")[0],
+                re.I,
+            )
+            or len([s for s, _ in current.promises if s == "open"]) >= 6
+        ):
+            return
+        start = choice.line.index(quote)
+        prefix = choice.line[:start].strip()
+        if prefix and not (
+            prefix.endswith((".", "!", "?"))
+            or prefix.casefold() == current.source_listener.casefold() + ","
+        ):
+            return
+        if choice.line[start + len(quote) :].strip() and not quote.endswith(
+            (".", "!", "?", "”", '"')
+        ):
+            return
+        words = choice.say_to_keep.strip()
+        if words:
+            if (
+                len(words) > 160
+                or not re.search(r"""["“‘']""" + re.escape(words) + r"""["”’']""", quote)
+                or words not in current.opening
+                or not re.search(r"\b(say|ask|tell|speak)\b", quote, re.I)
+                or not re.search(r"\b(break|quiet|off[- ]duty|rest|downtime)\b", quote, re.I)
+            ):
+                words = ""
+        if "?" in quote and not words:
+            return
+        if any(self._terms(quote) == self._terms(old) for _, old in current.promises):
+            return
+        db.execute(
+            "INSERT INTO handler_promises VALUES(?,?,'open',1,0)", (posted, current.memory_scope)
+        )
+        db.execute(
+            "INSERT INTO handler_auto_terms VALUES(?,?,?,?,?)",
+            (posted, start, len(quote), quote.find(words) if words else 0, len(words)),
+        )
+
+    def _receipt(self, c, db, current, choice, entry, room):
+        index = choice.receipt_for
+        if (
+            not current.automatic
+            or type(index) is not int
+            or not 1 <= index <= len(current.promise_keys)
+        ):
+            return
+        status, pledge = current.promises[index - 1]
+        proof = choice.evidence.strip()
+        if (
+            status != "open"
+            or not proof
+            or proof not in current.opening
+            or not re.search(
+                r"\b(?:received|handed|gave|brought|returned|got|kept|read|finished|delivered|signed|showed|sent|heard|told|did|gave|held|sat|took|put|left)\b",
+                proof,
+                re.I,
+            )
+            or re.search(
+                r"\?|\b(?:never|not|would|could|might|if|unless|maybe|almost|before|haven't|without|yet|still|pretend|example|suppose|wish|hope|quote)\b|n['’]t\b",
+                current.opening,
+                re.I,
+            )
+            or not self._terms(proof).intersection(self._terms(pledge))
+        ):
+            return
+        reply, rev = current.promise_keys[index - 1]
+        self._settle(
+            db,
+            reply,
+            current.memory_scope,
+            rev,
+            entry,
+            room,
+            self._scene_id(c, db, room),
+            current.opening,
+            "pilot",
+        )
+
+    def _settle(self, db, reply, scope, revision, entry, room, scene, line, kind):
+        result = db.execute(
+            """UPDATE handler_promises SET status='fulfilled',revision=revision+1
+                WHERE reply=? AND scope=? AND revision=? AND status='open'""",
+            (reply, scope, revision),
+        )
+        if result.rowcount:
+            db.execute(
+                "INSERT INTO handler_receipts VALUES(?,?,?,?,?,?)",
+                (
+                    reply,
+                    entry,
+                    room,
+                    scene,
+                    kind,
+                    self._fingerprint(scope, scene, room, entry, line),
+                ),
+            )
+
+    def _verified_receipt(self, c, db, scope, receipt, bot, user, character, state):
+        if (
+            self.policy.withdrawn(c, receipt["scene"])
+            or db.execute(
+                "SELECT 1 FROM handler_scene_stops WHERE room=? AND stopped=1", (receipt["room"],)
+            ).fetchone()
+        ):
+            return False
+        row = db.execute(
+            """SELECT body,actor,author_character,portrayal_json FROM dialogue
+                              WHERE room=? AND rowid=?""",
+            (receipt["room"], receipt["entry"]),
+        ).fetchone()
+        actor, subject = (
+            (user, character)
+            if receipt["kind"] == "pilot"
+            else (bot, current_handler_subject(state, bot))
+        )
+        return bool(
+            row
+            and row["actor"] == actor
+            and row["author_character"] == subject
+            and row["portrayal_json"] is None
+            and self._fingerprint(
+                scope, receipt["scene"], receipt["room"], receipt["entry"], row["body"]
+            )
+            == receipt["fingerprint"]
+        )
+
+    def _grant(self, c, db, state, user, control):
+        sheet = state.sheets.get(str(user))
+        binding = ""
+        if sheet and sheet.character_id and not sheet.frame_scrapped and not is_ai_pilot_id(user):
+            binding = sha256(
+                json.dumps([self.handler.policy_scope, control, sheet.character_id, user]).encode()
+            ).hexdigest()
+        row = db.execute(
+            "SELECT revision,binding FROM handler_memory_grants WHERE actor=?", (user,)
+        ).fetchone()
+        return (
+            row[0] if row else 0,
+            bool(binding and (row[1] == binding if row else self._defaults(c))),
+            binding,
+        )
+
+    def _remembered(self, c, db, state, control, epoch, cast, user, entry, room):
+        # A consent change, fresh body, different provider or different audience
+        # changes the lookup key. No scan of pre-consent dialogue or other pairs.
+        grants = []
+        for person in sorted(map(int, cast)):
+            revision, enabled, binding = self._grant(c, db, state, person, control)
+            if not enabled:
+                return "", (), ()
+            grants.append((binding, revision))
+        if self.work.records._opening(db, room):
+            intro = opening(c, self.store.campaign_id)
+            if not intro or intro.facilitator_only:
+                return "", (), ()
+        scope = sha256(json.dumps([grants, user, epoch]).encode()).hexdigest()
+        bot = self.setup.handler.user_id
+        rows = db.execute(
+            """SELECT m.reply,m.scene,m.fingerprint,h.room,h.entry,d.body,d.author_character,
+                      x.status,x.revision,x.asked
+               FROM handler_memory_refs m JOIN handler_scene_turns h ON h.reply=m.reply
+               JOIN dialogue d ON d.rowid=m.reply AND d.room=h.room
+               JOIN dialogue p ON p.rowid=h.entry AND p.room=h.room
+               LEFT JOIN handler_promises x ON x.reply=m.reply AND x.scope=m.scope
+               WHERE m.scope=? AND m.reply<? AND d.actor=? AND p.actor=?
+               AND p.author_character=? AND p.portrayal_json IS NULL
+               AND d.portrayal_json IS NULL AND d.request_key='scene-handler:' || h.entry
+               AND h.status IN ('committed','aside')
+               AND (m.reply IN (SELECT reply FROM handler_memory_refs WHERE scope=?
+                  AND reply<? ORDER BY reply DESC LIMIT 4) OR x.status='open' OR
+                  m.reply IN (SELECT reply FROM handler_promises WHERE scope=? AND
+                      status='fulfilled' AND reply<? ORDER BY reply DESC LIMIT 4))
+               ORDER BY m.reply DESC""",
+            (scope, entry, bot, user, cast[str(user)], scope, entry, scope, entry),
+        ).fetchall()
+        lines, cards = [], []
+        for row in reversed(rows):
+            line = row["body"]
+            if (
+                row["author_character"] != current_handler_subject(state, bot)
+                or self._fingerprint(scope, row["scene"], row["room"], row["entry"], line)
+                != row["fingerprint"]
+                or self.policy.withdrawn(c, row["scene"])
+                or db.execute(
+                    "SELECT 1 FROM handler_scene_stops WHERE room=? AND stopped=1",
+                    (row["room"],),
+                ).fetchone()
+            ):
+                continue
+            if row["status"] == "released":
+                continue
+            if not row["status"]:
+                lines.append(line)
+            words = ""
+            receipt = db.execute(
+                "SELECT * FROM handler_receipts WHERE reply=?", (row["reply"],)
+            ).fetchone()
+            if receipt and not self._verified_receipt(
+                c, db, scope, receipt, bot, user, cast[str(user)], state
+            ):
+                continue
+            part = db.execute(
+                "SELECT * FROM handler_auto_terms WHERE reply=?", (row["reply"],)
+            ).fetchone()
+            if part:
+                line = line[part["start"] : part["start"] + part["size"]]
+                words = line[part["spoken_start"] : part["spoken_start"] + part["spoken_size"]]
+            cards.append(
+                dict(
+                    automatic=bool(part),
+                    settled_by=receipt["kind"] if receipt else "",
+                    say_to_keep=words,
+                    reply=row["reply"],
+                    line=line,
+                    status=row["status"] or "recent",
+                    revision=row["revision"] or 0,
+                    asked=bool(row["asked"]),
+                )
+            )
+        return scope, tuple(lines), cards
+
+    @staticmethod
+    def _fingerprint(scope, scene, room, entry, line):
+        return sha256(json.dumps([scope, scene, room, entry, line]).encode()).hexdigest()
+
+    def _history(self, c, db, room, user):
+        state, persona, control = self.handler._actor(c)
+        epoch = self.handler._enabled(c, db)
+        scene, people, cast, obs, stops = self._audience(c, db, room, state)
+        require(user in people and self.policy.current())
+        scope, recent, cards = self._remembered(
+            c, db, state, control, epoch, cast, user, 2**63 - 1, room
+        )
+        require(scope)
+        stamp = [
+            scope,
+            persona.source_event,
+            scene["id"],
+            scene["revision"],
+            stops,
+            obs.generation,
+            obs.policy_revision,
+            obs.consent_generation,
+            self.handler._stop_revision(c, scene["id"]),
+        ]
+        return state, people, scope, cards, stamp
+
+    def _can_start(self, c, db, room, scene):
+        return (
+            not self.work.records._opening(db, room)
+            and not self.handler._native_floor(c, scene)
+            and not db.execute("SELECT 1 FROM dialogue WHERE room=? LIMIT 1", (room,)).fetchone()
+        )
+
+    def _promise_view(self, c, db, room, user):
+        _, _, scope, cards, stamp = self._history(c, db, room, user)
+        info = {"handler_promises": cards}
+        if self._can_start(c, db, room, stamp[2]):
+            row = db.execute(
+                "SELECT revision,scope FROM handler_quiet WHERE room=? AND actor=?", (room, user)
+            ).fetchone()
+            info.update(
+                handler_quiet=row[1] == scope if row else self._defaults(c),
+                handler_quiet_revision=row[0] if row else 0,
+            )
+        return info
+
+    def _preference(self, c, db, room, user, data):
+        rev = data.get("revision")
+        require(type(rev) is int)
+        if "promise" in data:
+            require(
+                data.keys() == {"target", "promise", "revision", "status"}
+                and type(data["promise"]) is int
+                and type(data["status"]) is str
+            )
+            _, _, scope, cards, _ = self._history(c, db, room, user)
+            card = next((x for x in cards if x["reply"] == data["promise"]), None)
+            require(card and card["revision"] == rev)
+            status = data["status"]
+            if status == "reopen" and card["settled_by"]:
+                db.execute("DELETE FROM handler_receipts WHERE reply=?", (card["reply"],))
+                db.execute(
+                    "UPDATE handler_promises SET status='open',asked=0,revision=revision+1 "
+                    "WHERE reply=?",
+                    (card["reply"],),
+                )
+                return {"status": "open", "revision": rev + 1}
+            require(status in (("open",) if not rev else ("fulfilled", "released")))
+            if not rev:
+                require(sum(x["status"] == "open" for x in cards) < 6)
+                db.execute(
+                    "INSERT INTO handler_promises VALUES(?,?,?,1,0)",
+                    (data["promise"], scope, status),
+                )
+            else:
+                require(card["status"] == "open")
+                db.execute(
+                    "UPDATE handler_promises SET status=?,revision=revision+1 "
+                    "WHERE reply=? AND scope=?",
+                    (status, data["promise"], scope),
+                )
+            return {"status": status, "revision": rev + 1}
+        require(data.keys() == {"target", "quiet", "revision"} and type(data["quiet"]) is bool)
+        row = db.execute(
+            "SELECT revision,scope FROM handler_quiet WHERE room=? AND actor=?", (room, user)
+        ).fetchone()
+        require(rev == (row[0] if row else 0))
+        scope = ""
+        if data["quiet"]:
+            _, _, scope, _, stamp = self._history(c, db, room, user)
+            require(
+                self._can_start(c, db, room, stamp[2])
+                and (row[1] != scope if row else not self._defaults(c))
+            )
+        else:
+            require(row[1] if row else self._defaults(c))
+        db.execute(
+            "INSERT OR REPLACE INTO handler_quiet VALUES(?,?,?,?)", (room, user, rev + 1, scope)
+        )
+        if scope:
+            try:
+                _, _, _, _, token = self._initiative(c, db, room)
+            except (WorkflowError, ValueError):
+                pass
+            else:
+                db.execute(
+                    """INSERT OR IGNORE INTO handler_starts
+                              VALUES(?,?,?,'pending',NULL)""",
+                    (room, token, self.store.clock() + QUIET_SECONDS),
+                )
+        else:
+            db.execute("DELETE FROM handler_starts WHERE room=? AND status='pending'", (room,))
+        return {"quiet": data["quiet"], "revision": rev + 1}
+
+    def _initiative(self, c, db, room):
+        state, _, _ = self.handler._actor(c)
+        scene, people, _, _, _ = self._audience(c, db, room, state)
+        require(self._can_start(c, db, room, scene["id"]))
+        options, grants, listeners = [], [], []
+        for user in sorted(people):
+            _, _, scope, cards, stamp = self._history(c, db, room, user)
+            row = db.execute(
+                "SELECT revision,scope FROM handler_quiet WHERE room=? AND actor=?", (room, user)
+            ).fetchone()
+            require(row[1] == scope if row else self._defaults(c))
+            grants.append((stamp, row[0] if row else 0))
+            name = state.sheets[str(user)].callsign
+            require(addressed_person(name, state) == str(user))
+            listeners.append(name)
+            for card in cards:
+                if card["status"] == "open" and not card["asked"]:
+                    options.append(
+                        (
+                            card["reply"],
+                            user,
+                            scope,
+                            name,
+                            card["line"],
+                            card["revision"],
+                            card["say_to_keep"],
+                        )
+                    )
+        require(options)
+        reply, user, scope, name, line, rev, words = min(options)
+        actor = self.handler.enrollment.actor
+        notes = HandlerCreationService(self.store).active_notes(c, state, actor)
+        packet = SceneReplyPrompt(
+            actor,
+            room,
+            "",
+            notes.voice if notes else "",
+            (notes.priority or notes.obligation) if notes else "",
+            ("SAY", "WAIT"),
+            tuple(listeners),
+            name,
+            (),
+            scope,
+            (("open", line),),
+            True,
+            promise_keys=((reply, rev),),
+            say_to_keep=words,
+        )
+        token = sha256(
+            json.dumps(
+                [
+                    grants,
+                    room,
+                    reply,
+                    user,
+                    name,
+                    line,
+                    rev,
+                    words,
+                    listeners,
+                    packet.voice,
+                    packet.foundation_priority,
+                ],
+                sort_keys=True,
+            ).encode()
+        ).hexdigest()
+        return packet, state, user, reply, token
+
+    def _valid_start(self, c, db, row):
+        try:
+            require(row["ready"] <= self.store.clock() <= row["ready"] + MAX_AGE_SECONDS)
+            data = self._initiative(c, db, row["room"])
+            require(row["stamp"] == data[-1])
+            return data
+        except (WorkflowError, ValueError):
+            return None
+
+    def _defaults(self, c):
+        from girlframe.services.campaign_bible import DEFAULTS
+
+        return bool(
+            c.scalar(
+                sa.select(t.events.c.id)
+                .where(
+                    t.events.c.campaign_id == self.store.campaign_id,
+                    t.events.c.kind == DEFAULTS,
+                )
+                .limit(1)
+            )
+        )
+
+    def _schedule_openings(self, c, db):
+        # The same transaction and room primary key prevent duplicate starts across polls.
+        if not db.execute(
+            "SELECT 1 FROM handler_promises WHERE status='open' AND asked=0 LIMIT 1"
+        ).fetchone():
+            return
+        rooms = db.execute(
+            """SELECT h.room FROM room_handlers h JOIN room_channels ch ON ch.room=h.room
+               LEFT JOIN handler_starts s ON s.room=h.room
+               LEFT JOIN scene_archives a ON a.room=h.room
+               WHERE a.room IS NULL AND s.room IS NULL
+               AND NOT EXISTS(SELECT 1 FROM dialogue d WHERE d.room=h.room)
+               AND NOT EXISTS(SELECT 1 FROM handler_quiet q WHERE q.room=h.room AND q.scope='')"""
+        ).fetchall()
+        for (room,) in rooms:
+            try:
+                _, _, _, _, token = self._initiative(c, db, room)
+            except (WorkflowError, ValueError):
+                continue
+            db.execute(
+                "INSERT OR IGNORE INTO handler_starts VALUES(?,?,?,'pending',NULL)",
+                (room, token, self.store.clock() + QUIET_SECONDS),
+            )
+
+    def _claim_start(self, c, db):
+        self._schedule_openings(c, db)
+        row = db.execute(
+            """SELECT * FROM handler_starts WHERE status='pending'
+            AND ready<=? ORDER BY ready LIMIT 1""",
+            (self.store.clock(),),
+        ).fetchone()
+        if not row:
+            return None
+        data = self._valid_start(c, db, row)
+        db.execute(
+            "UPDATE handler_starts SET status=? WHERE room=?",
+            ("claimed" if data else "blocked", row["room"]),
+        )
+        if data:
+            return ("quiet", row["room"]), data[0]
+
+    def _last_opening(self, db, room, entry, scope, cards, state, scene):
+        # A bare acceptance belongs to the immediately preceding offer only.
+        row = db.execute(
+            """SELECT s.reply, a.pledge, a.signature, d.body, d.author_character
+               FROM handler_starts s JOIN handler_opening_links a ON a.reply=s.reply
+               JOIN dialogue d ON d.rowid=s.reply AND d.room=s.room
+               WHERE s.status='committed' AND s.room=? AND d.actor=?
+               AND d.portrayal_json IS NULL AND d.request_key='handler-start:' || s.room
+               AND d.rowid=(SELECT MAX(rowid) FROM dialogue WHERE room=? AND rowid<?)""",
+            (room, self.setup.handler.user_id, room, entry),
+        ).fetchone()
+        if (
+            row
+            and row["author_character"]
+            == current_handler_subject(state, self.setup.handler.user_id)
+            and any(x["reply"] == row["pledge"] and x["asked"] for x in cards)
+            and self._fingerprint(scope, scene, room, row["pledge"], row["body"])
+            == row["signature"]
+        ):
+            return row["body"]
+        return ""
+
+    def _apply_start(self, c, db, room, packet, choice):
+        row = db.execute(
+            "SELECT * FROM handler_starts WHERE room=? AND status='claimed'", (room,)
+        ).fetchone()
+        if not row:
+            return
+        status, posted = "blocked", None
+        data = self._valid_start(c, db, row)
+        if data and packet == data[0]:
+            _, state, user, reply, _ = data
+            status = radio_outcome(packet, choice, state, user)
+            if status == "committed":
+                bot = self.setup.handler.user_id
+                posted = self.work.records._append_dialogue(
+                    db,
+                    bot,
+                    f"handler-start:{room}",
+                    state.handler_persona.draft.name,
+                    room,
+                    choice.line,
+                    current_handler_subject(state, bot) or "handler",
+                    response=False,
+                    connection=c,
+                )["entry"]
+                db.execute(
+                    "UPDATE handler_promises SET asked=1, revision=revision+1 WHERE reply=?",
+                    (reply,),
+                )
+                signature = self._fingerprint(
+                    packet.memory_scope, self._scene_id(c, db, room), room, reply, choice.line
+                )
+                db.execute(
+                    "INSERT INTO handler_opening_links VALUES (?,?,?)", (posted, reply, signature)
+                )
+                if packet.say_to_keep:
+                    phrase = packet.say_to_keep.casefold()
+                    actual = choice.line.strip().casefold()
+                    if actual in (phrase, packet.source_listener.casefold() + ", " + phrase):
+                        self._settle(
+                            db,
+                            reply,
+                            packet.memory_scope,
+                            packet.promise_keys[0][1] + 1,
+                            posted,
+                            room,
+                            self._scene_id(c, db, room),
+                            choice.line,
+                            "spoken",
+                        )
+        db.execute(
+            "UPDATE handler_starts SET status=?,reply=? WHERE room=?", (status, posted, room)
+        )
 
     def room_post(self, viewer, key, data, *, pilot_mode):
         return self.setup.perform(
@@ -128,8 +775,9 @@ class HandlerSceneTurns:
         try:
             if followup and followup.role == "pilot":
                 return self._pilot(viewer, room, text, entry, followup=followup)
-            if room == "relay" or not self.setup.records.handler_access(
-                room, self.setup.handler.user_id
+            if room == "relay" or not (
+                self.setup.records.handler_access(room, self.setup.handler.user_id)
+                or self.setup.records.introduction_source(room)
             ):
                 if followup:
                     return
@@ -246,7 +894,7 @@ class HandlerSceneTurns:
         with closing(sqlite3.connect(self.work.records.path)) as db:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
-            if not self.work.records._handler_access(db, room, self.setup.handler.user_id):
+            if not self.work.handler_room(c, db, room):
                 return {}
             try:
                 self.work.records.require_member(db, viewer, room)
@@ -263,18 +911,44 @@ class HandlerSceneTurns:
                 "handler_opt_out": bool(row and row[1]),
             }
             try:
-                state, _, _ = self.handler._actor(c)
+                state, _, control = self.handler._actor(c)
+                revision, enabled, binding = self._grant(c, db, state, viewer.user_id, control)
+                if binding:
+                    info.update(
+                        handler_memory=enabled,
+                        handler_memory_revision=revision,
+                        handler_automatic=enabled and self._automatic(db, (viewer.user_id,)),
+                    )
                 self.handler._enabled(c, db)
                 self._audience(c, db, room, state)
             except WorkflowError:
                 return info
+            if enabled:
+                try:
+                    info.update(self._promise_view(c, db, room, viewer.user_id))
+                except WorkflowError:
+                    pass
             return info | {"handler_here": True}
 
     def membership(self, viewer, data):
-        if data.keys() != {"target", "participate", "revision"} or (
-            type(data["participate"]) is not bool
-            or type(data["revision"]) is not int
-            or not isinstance(data["target"], str)
+        setting = "memory" if "memory" in data else "participate"
+        special = "quiet" in data or "promise" in data
+        if (
+            not special
+            and (
+                (
+                    data.keys() != {"target", setting, "revision"}
+                    and not (
+                        data.keys() == {"target", "memory", "revision", "automatic"}
+                        and data["memory"] is True
+                        and data["automatic"] is True
+                    )
+                )
+                or type(data[setting]) is not bool
+            )
+        ) or (
+            type(data.get("revision")) is not int
+            or not isinstance(data.get("target"), str)
             or viewer.ai_pilot
             or is_ai_pilot_id(viewer.user_id)
             or viewer.user_id == self.setup.handler.user_id
@@ -286,8 +960,39 @@ class HandlerSceneTurns:
             self.work.records.require_member(db, viewer, room)
             self.work.records.require_open(db, room)
             require(self.policy.current() and self.store._binding_matches(c) and room != "relay")
-            require(self.work.records._handler_access(db, room, self.setup.handler.user_id))
+            require(self.work.handler_room(c, db, room))
             require(not self.work.records._is_introduction(db, room))
+            if special:
+                return self._preference(c, db, room, viewer.user_id, data)
+            if setting == "memory":
+                state, _, control = self.handler._actor(c)
+                rev, enabled, binding = self._grant(c, db, state, viewer.user_id, control)
+                require(binding and rev == data["revision"])
+                upgrade = enabled and data.get("automatic") is True
+                require(upgrade or enabled != data["memory"])
+                if data["memory"]:
+                    self.handler._enabled(c, db)
+                    _, _, cast, _, _ = self._audience(c, db, room, state)
+                    require(str(viewer.user_id) in cast)
+                if upgrade:
+                    require(not self._automatic(db, (viewer.user_id,)))
+                    db.execute(
+                        "INSERT OR REPLACE INTO handler_auto_grants VALUES(?,?)",
+                        (viewer.user_id, rev),
+                    )
+                    return {"automatic": True, "revision": rev}
+                db.execute(
+                    """INSERT INTO handler_memory_grants VALUES (?,?,?)
+                    ON CONFLICT(actor) DO UPDATE SET revision=excluded.revision,
+                    binding=excluded.binding""",
+                    (viewer.user_id, rev + 1, binding if data["memory"] else ""),
+                )
+                if data.get("automatic"):
+                    db.execute(
+                        "INSERT OR REPLACE INTO handler_auto_grants VALUES(?,?)",
+                        (viewer.user_id, rev + 1),
+                    )
+                return {"memory": data["memory"], "revision": rev + 1}
             row = db.execute(
                 "SELECT revision,stopped FROM handler_scene_stops WHERE room=? AND actor=?",
                 (room, viewer.user_id),
@@ -321,9 +1026,30 @@ class HandlerSceneTurns:
             require(not has_pending_point(c, observer, observer._scene(c, scene["id"])))
         people = {r[0] for r in db.execute("SELECT actor FROM participants WHERE room=?", (room,))}
         bot = self.setup.handler.user_id
-        require(
-            set(scene["participants"]) == people | {bot} and bot not in people and len(people) >= 2
-        )
+        bound = work.records._opening(db, room)
+        if bound:
+            # An introduction has a frozen audience, not an ordinary room invitation.
+            # Its facilitator can be a non-playing reader. Pilots enter on first post.
+            intro = opening(c, self.store.campaign_id)
+            require(
+                intro
+                and intro.single_intro_scene
+                and intro.handler == bot
+                and intro.handler_control != "player"
+                and intro.scene == bound[0] == scene["id"]
+                and intro.channel == channel[0]
+                and set(intro.audience) == people
+            )
+            people.discard(bot)
+            if intro.facilitator_only:
+                people.discard(intro.facilitator)
+            require(people and set(scene["participants"]) <= people | {bot})
+        else:
+            require(
+                set(scene["participants"]) == people | {bot}
+                and bot not in people
+                and len(people) >= 2
+            )
         cast = {}
         for user in sorted(people):
             sheet = state.sheets.get(str(user))
@@ -403,6 +1129,8 @@ class HandlerSceneTurns:
             and 0 < len(latest["body"]) <= 1000
         )
         require(cast[str(latest["actor"])] == latest["author_character"])
+        if self.work.records._opening(db, room):
+            require(latest["actor"] in scene["participants"])
         actor = self.handler.enrollment.actor
         notes = HandlerCreationService(self.store).active_notes(c, state, actor)
         # The exact audience is already verified above. Labels are distinct
@@ -445,7 +1173,15 @@ class HandlerSceneTurns:
             choices += ("REPLY",)
         elif address is None and not request and len(listeners) >= 2:
             choices += ("CLARIFY_PUBLIC",)
-        # No history, private messages, profile fields, orders, GM notes or actor IDs in the packet.
+        scope, earlier, cards = "", (), []
+        if source_listener in listeners:
+            scope, earlier, cards = self._remembered(
+                c, db, state, control, epoch, cast, latest["actor"], entry, room
+            )
+        if scope:
+            last = self._last_opening(db, room, entry, scope, cards, state, scene["id"])
+            if last:
+                earlier = (*earlier[-3:], last)
         packet = SceneReplyPrompt(
             actor,
             str(entry),
@@ -455,6 +1191,11 @@ class HandlerSceneTurns:
             choices,
             listeners,
             source_listener if source_listener in listeners else "",
+            earlier,
+            scope,
+            tuple((x["status"], x["line"]) for x in cards if x["revision"]),
+            automatic=bool(scope and self._automatic(db, cast)),
+            promise_keys=tuple((x["reply"], x["revision"]) for x in cards if x["revision"]),
         )
         stamp = sha256(
             json.dumps(
@@ -483,6 +1224,11 @@ class HandlerSceneTurns:
                     packet.choices,
                     packet.listeners,
                     packet.source_listener,
+                    packet.memory_scope,
+                    packet.earlier_replies,
+                    packet.promises,
+                    packet.automatic,
+                    packet.promise_keys,
                 ],
                 sort_keys=True,
             ).encode()
@@ -511,7 +1257,7 @@ class HandlerSceneTurns:
                 (self.connection, self.store.clock()),
             ).fetchone()
             if not turn:
-                return None
+                return self._claim_start(c, db)
             packet, _ = self._current(c, db, turn)
             db.execute(
                 "UPDATE handler_scene_turns SET status=? WHERE entry=?",
@@ -522,6 +1268,8 @@ class HandlerSceneTurns:
 
     def apply(self, entry, packet, choice):
         with self.store.transaction() as c, self.work.write() as db:
+            if isinstance(entry, tuple) and entry[0] == "quiet":
+                return self._apply_start(c, db, entry[1], packet, choice)
             turn = db.execute(
                 """SELECT * FROM handler_scene_turns WHERE entry=? AND connection=?
                    AND status='claimed'""",
@@ -550,6 +1298,22 @@ class HandlerSceneTurns:
                         response=False,
                         connection=c,
                     )["entry"]
+                    if current.memory_scope and status in ("committed", "aside"):
+                        scene_id = self._scene_id(c, db, turn["room"])
+                        db.execute(
+                            "INSERT INTO handler_memory_refs VALUES (?,?,?,?)",
+                            (
+                                posted,
+                                current.memory_scope,
+                                scene_id,
+                                self._fingerprint(
+                                    current.memory_scope, scene_id, turn["room"], entry, choice.line
+                                ),
+                            ),
+                        )
+                        self._capture_commitment(db, current, choice, posted)
+                if status in ("committed", "aside", "waiting") and current.automatic:
+                    self._receipt(c, db, current, choice, entry, turn["room"])
             db.execute(
                 "UPDATE handler_scene_turns SET status=?,reply=? WHERE entry=?",
                 (status, posted, entry),

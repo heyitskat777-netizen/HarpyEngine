@@ -8,6 +8,7 @@ from girlframe.ai.contracts import Contract
 from girlframe.ai.director import KnowledgeReference, SceneTime
 from girlframe.ai.director_dossiers import DossierProfile, DossierState
 from girlframe.ai.director_fronts import Front
+from girlframe.ai.mission_direction import ArcRevision, HookContext, Rhythm
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.scenes.opening import SceneOpening
 
@@ -45,6 +46,8 @@ class DirectorPlanningPacket(Contract):
     actors: tuple[PlanningActor, ...]
     fronts: tuple[PlanningFront, ...]
     revision: str
+    character_hooks: tuple[HookContext, ...] = Field(default=(), exclude_if=lambda x: not x)
+    rhythm: Rhythm | None = Field(default=None, exclude_if=lambda x: x is None)
 
 
 class PlannedMove(Contract):
@@ -70,6 +73,7 @@ class PlannedMove(Contract):
 class DirectorPlanningDecision(Contract):
     moves: tuple[PlannedMove, ...] = Field(default=(), max_length=3)
     reasoning: str = Field(min_length=1, max_length=1600)
+    arc_revision: ArcRevision | None = Field(default=None, exclude_if=lambda x: x is None)
 
     @model_validator(mode="after")
     def unique_proposals(self) -> "DirectorPlanningDecision":
