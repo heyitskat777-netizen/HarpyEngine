@@ -372,6 +372,11 @@ class ActivityNativePlays:
             False,
             adapter.off_duty_status(viewer),
         )
+        # Ordinary room forms have no opposing actor. M3 Engage belongs to the
+        # Battlefield projection, just as it does in the native Pilot worker.
+        approval = self.game.store.policy.m3_approval
+        if approval is not None and "plays" in approval.subsystems:
+            options = {key: value for key, value in options.items() if key != "engage"}
         cards = SpecialistScene(self.game, channel).view(viewer, room)
         forms = {operation["id"]: card["id"] for card in cards for operation in card["operations"]}
         blocked = {entry.play for entry in sheet.blocked_plays}
