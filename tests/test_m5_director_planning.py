@@ -377,3 +377,81 @@ def test_confirmed_native_outcome_can_be_reviewed_without_forcing_a_cue(fixture,
     with game.store.engine.connect() as c:
         assert fronts.portrayal_move(c, scene, NPC) is None
     assert state(game) == frozen
+
+    # Without a planned cue, even a witnessed effect needs an actor's own agenda.
+    session = app.session
+    assert session.rehearsal_turn(ADMIN, scene, owed_replies=())["disposition"] == "defer"
+    with game.store.engine.connect() as c:
+        lark = session.observer._authorize_input(c, PLAYER, scene, "pilot")[2]
+    actor = NPC.model_dump(mode="json")
+    for version, memory in enumerate(
+        (
+            {
+                "kind": "relationships",
+                "text": "I trust her judgement on the instrument.",
+                "subject": lark.model_dump(mode="json"),
+            },
+            {
+                "kind": "pressures",
+                "text": "Get the relief shift some practice.",
+                "pressure": {
+                    "stake": "The relief shift is short of hands.",
+                    "next_step": "Offer to coach someone.",
+                },
+            },
+        ),
+        1,
+    ):
+        saved = app.write(
+            OTHER,
+            f"memory-{version}",
+            scene,
+            "portrayal-memory",
+            {
+                "actor": actor,
+                "version": version,
+                "memory": memory | {"knowledge_refs": [reference]},
+            },
+        )
+        app.write(
+            OTHER,
+            f"accept-{version}",
+            scene,
+            "portrayal-confirm",
+            {"actor": actor, "id": saved["id"]},
+        )
+    frozen = state(game)  # The controller has now confirmed both memories.
+    turn = session.rehearsal_turn(ADMIN, scene, owed_replies=())
+    (option,) = turn["options"]
+    assert option["source"] == {"kind": "event", "id": reference}
+    reactions = session.reactions
+    opened = reactions.open_initiative(
+        ADMIN, "initiative", scene, option["id"], rehearsal=True, owed_replies=()
+    )
+    packet = reactions.packet(ADMIN, scene, opened["id"])
+    role = packet["role"]
+    focus = role["initiative"]["personal_focus"]
+    assert focus["relationships"] == [0]
+    assert role["references"][focus["references"][0]]["id"] == reference
+    from girlframe.ai.director_reactions import ReactionProposal
+
+    proposal = reactions.propose(
+        ADMIN,
+        "offer",
+        scene,
+        opened["id"],
+        ReactionProposal(
+            request_id=opened["id"],
+            kind="SCENE_OFFER",
+            text="I can take the next trainee. Let the relief crew have a go?",
+            rationale="The instrument held steady.",
+            cited_references=(reference,),
+        ),
+    )
+    with pytest.raises(WorkflowError):
+        reactions.review(PLAYER, "wrong-owner", scene, proposal["id"], "approve", "Proceed.")
+    reactions.review(
+        OTHER, "decline", scene, proposal["id"], "reject", "Leave that for the next shift."
+    )
+    assert session.rehearsal_turn(ADMIN, scene, owed_replies=())["disposition"] == "defer"
+    assert state(game) == frozen

@@ -213,9 +213,29 @@ class DirectorReactionService:
             )
         )
 
-    def open_initiative(self, gm: GuildViewer, key: str, scene: str, option: str) -> dict[str, Any]:
+    def open_initiative(
+        self,
+        gm: GuildViewer,
+        key: str,
+        scene: str,
+        option: str,
+        *,
+        rehearsal: bool = False,
+        owed_replies: tuple[str, ...] | None = None,
+    ) -> dict[str, Any]:
         def operation(c: Connection) -> dict[str, Any]:
-            packet = self.initiative.packet(c, scene, option)
+            if rehearsal:
+                from girlframe.services.director_session import DirectorSessionService
+
+                if DirectorSessionService(self.context)._rehearsal_floor(
+                    c, gm, scene, owed_replies
+                ):
+                    raise WorkflowError("REHEARSAL_BUSY: finish the current turn first.")
+            if rehearsal and option not in {
+                row["id"] for row in self.initiative.rehearsal_options(c, scene)
+            }:
+                raise WorkflowError("INITIATIVE_STALE: refresh the available opportunities.")
+            packet = self.initiative.packet(c, scene, option, rehearsal=rehearsal)
             identity = packet["request_id"]
             table = t.director_context["shadow"]
             if (
@@ -235,7 +255,7 @@ class DirectorReactionService:
             gm,
             key,
             "director.initiative_open",
-            {"scene": scene, "option": option},
+            {"scene": scene, "option": option, **({"rehearsal": True} if rehearsal else {})},
             operation,
             authorize=lambda c: self.initiative.scope(c, gm, scene),
             auto_audit=False,
@@ -243,7 +263,16 @@ class DirectorReactionService:
 
     def _fresh(self, c: Connection, packet: dict[str, Any], *, approved_run: bool = False) -> None:
         if option := packet.get("initiative"):
-            if self.initiative.packet(c, packet["scene_id"], option) != packet:
+            if (
+                self.initiative.packet(
+                    c,
+                    packet["scene_id"],
+                    option,
+                    rehearsal=packet.get("rehearsal", False),
+                    claimed=packet.get("tracked_move"),
+                )
+                != packet
+            ):
                 raise WorkflowError("STALE_REACTION: refresh actual agenda, opening and context.")
             return
         current = self._packet(
@@ -323,6 +352,8 @@ class DirectorReactionService:
         self._route(c, gm, scene, proposal)
         if packet.get("initiative") and (prior := self._initiative_proposal(c, scene, request)):
             return {"id": prior, "effects_applied": False}
+        if packet.get("tracked_move"):
+            front_move = packet["tracked_move"]
         if front_move:
             from girlframe.services.director_fronts import DirectorFrontService
 
