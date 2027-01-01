@@ -83,6 +83,9 @@ def writing_guide(archetype: str) -> str | None:
 
 STYLE = (
     " Use writing_style as optional rhythm and diction. The individual voice takes precedence. "
+    "Let a personal goal change what you offer or refuse when there is room to choose. "
+    "An unclaimed task is a chance to act within your authority. When a condition already "
+    "holds, decide what you do now instead of repeating the condition. "
     "Keep habits occasional. Vary openings, omit automatic name checks and let silence stand "
     "when another reply would only repeat agreement. Respect required addresses. "
 )
