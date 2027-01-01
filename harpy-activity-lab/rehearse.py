@@ -302,11 +302,48 @@ def execute(data, handler, director, record, interactive=False, delay=0):
     rooms.db.close()
 
 
+def import_archive(directory, source):
+    """Local, explicit migration of synthetic report excerpts only. Never update a live ID."""
+    import sqlite3
+    from contextlib import closing
+
+    from rehearsal_watch import Projection
+
+    if source.stat().st_size > 2_000_000:
+        raise ValueError("Archive exceeds two megabytes")
+    rows = [Projection.model_validate(row) for row in json.loads(source.read_bytes())]
+    if not rows or any(
+        row.status != "Archive"
+        or not row.mode.startswith("Archive · ")
+        or row.active
+        or any(event.actor not in {s.name for s in row.seats} for event in row.timeline)
+        for row in rows
+    ):
+        raise ValueError("Expected only archived rehearsal excerpts")
+    directory.mkdir(mode=0o700, exist_ok=True, parents=True)
+    with closing(sqlite3.connect(directory / "rehearsals.sqlite3")) as db, db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS spectator_runs("
+            "id TEXT PRIMARY KEY, started TEXT NOT NULL, body TEXT NOT NULL)"
+        )
+        for row in reversed(rows):
+            old = db.execute("SELECT body FROM spectator_runs WHERE id=?", (row.id,)).fetchone()
+            if old and old[0] != row.model_dump_json():
+                raise ValueError("Conflicting run ID")
+            if not old:
+                db.execute(
+                    "INSERT INTO spectator_runs VALUES(?,?,?)",
+                    (row.id, row.started, row.model_dump_json()),
+                )
+    return watch_file(directory)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--simulate", action="store_true")
     mode.add_argument("--live", action="store_true")
+    mode.add_argument("--import-archive", type=Path)
     mode.add_argument("--watch", action="store_true")
     parser.add_argument(
         "--interactive", action="store_true", help="Facilitated API session with table input"
@@ -320,6 +357,9 @@ def main():
     args = parser.parse_args()
     if args.history.resolve().is_relative_to(ROOT):
         parser.error("Keep rehearsal history outside the source or release tree.")
+    if args.import_archive:
+        print(import_archive(args.history, args.import_archive))
+        return
     if args.watch:
         import webbrowser
 

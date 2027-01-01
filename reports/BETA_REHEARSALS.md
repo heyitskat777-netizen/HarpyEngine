@@ -17,3 +17,5 @@ The source of truth for public history is a dedicated SQLite file under the oper
 - The separate Windows private publisher must integrate the signed spectator overlay before Discord can read a selected rehearsal folder. No update to a running service, signed grant, purchase authorization or existing ledger follows from this release. A remote host such as MOTHDEN has a separate history unless the qualified host supplies the same owner-scoped projection.
 
 The rehearsal uses the BETA introduction, Bible, Front validation, Handler dialogue and promise services. Fixture pilot lines are identified explicitly. A dedicated in-memory ledger isolates dialogue. The shared history contains public actions and cost totals only. No draft escalates itself into a real mission, dispatch or penalty.
+
+To add the supplied earlier synthetic reports once, use `python harpy-activity-lab/rehearse.py --import-archive earlier-rehearsals.json`. Reimporting identical records is safe. A conflicting run ID stops the transaction. Archived excerpts carry no fabricated timestamps or live state.

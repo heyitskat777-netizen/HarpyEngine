@@ -66,10 +66,10 @@ function mountRehearsals(container, standalone = false) {
       if(event.scene!==last&&event.intensity)beats.append(create("li",event.scene+"  "+event.intensity+"/10"));
       last=event.scene;
     }
-    const lines=run.timeline;
+    const lines=run.timeline.filter(x=>x.public!==x.scene);
     if(seat){const latest=lines.filter(x=>x.actor===seat).at(-1);log.append(create("p",latest?"Latest from "+seat+" · "+latest.public:"No shared action from this seat yet."));}
     log.append(create("h3",seat?"Following "+seat:"Shared transmissions"));
-    if(!lines.length)log.append(create("p","Waiting for the first shared action."));
+    if(!lines.length)log.append(create("p",run.status==="Archive"?"No dialogue excerpt available.":"Waiting for the first shared action."));
     for(const event of lines.slice().reverse()){
       const row=create("article");row.dataset.focus=String(seat===event.actor);
       row.append(create("time",event.at?event.at.slice(11,19)+" UTC":""),create("strong",event.actor+" · "+event.scene),create("p",event.public));
@@ -82,7 +82,7 @@ function mountRehearsals(container, standalone = false) {
     if(signature===previous)return;
     previous=signature;runs=next;list.replaceChildren();
     for(const row of runs){
-      const option=create("option",row.status+" · "+row.title+" · "+(row.started?row.started.slice(0,16).replace("T"," ")+" UTC · "+row.id.slice(0,6):"current session"));
+      const option=create("option",row.status+" · "+row.title+" · "+(row.started?row.started.slice(0,16).replace("T"," ")+" UTC · "+row.id.slice(0,6):row.status==="Archive"?"report excerpts":"current session"));
       option.value=row.id;list.append(option);
     }
     if(runs.some(x=>x.id===selected))list.value=selected;

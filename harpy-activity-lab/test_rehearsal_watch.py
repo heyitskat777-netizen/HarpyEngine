@@ -151,3 +151,27 @@ def test_live_rate_breakdown():
     assert Decimal(rehearse.account(usage, rates)) == Decimal("0.161534")
     del usage["ttl_30m_tokens"]
     assert rehearse.account(usage, rates) is None
+
+
+def test_refuses_stale_beta_before_spending(tmp_path, monkeypatch):
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(rehearse, "ROOT", tmp_path)
+    results = iter(["a" * 40, "", "b" * 40 + " refs/heads/beta/releases"])
+    monkeypatch.setattr(rehearse.subprocess, "check_output", lambda *a, **kw: next(results))
+    with pytest.raises(ValueError, match="Update to the current"):
+        rehearse.checkout(True)
+
+
+def test_archive_idempotent_and_cannot_replace_live_run(tmp_path):
+    source = tmp_path / "archived.json"
+    original = record(tmp_path)
+    archive = original.item.model_dump()
+    archive.update(status="Archive", mode="Archive · API")
+    source.write_text(json.dumps([archive]))
+    with pytest.raises(ValueError, match="Conflicting"):
+        rehearse.import_archive(tmp_path, source)
+    archive.update(id="a" * 32)
+    source.write_text(json.dumps([archive]))
+    for _ in range(2):
+        rehearse.import_archive(tmp_path, source)
+    assert len(read_runs(tmp_path)) == 2
