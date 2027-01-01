@@ -63,6 +63,19 @@ def choose(client: OpenAIResponses, menu: Menu) -> Selection:
         "heard": menu.heard,
         "choices": menu.choices,
     }
+    if menu.stage == "tag" and "PASS" in menu.choices:
+        effects = {
+            "WAIT": "Leave my Tag choice open. The roll is still waiting for my decision.",
+            "PASS": "Finish my Tag choice without proposing a modifier to the roll.",
+        }
+        packet["tag_effects"] = {k: effects[k] for k in menu.choices if k in effects}
+    if menu.stage == "cue" and "SENSORS" in menu.choices:
+        # Preview the printed scope before committing a roll. The later owned
+        # question menu alone determines which IDs and how many may be filed.
+        packet["sensors_preview"] = {
+            "purpose": "Seek information still missing or changed since the last report.",
+            "topics": tuple(SENSOR_QUESTION_TEXT.values()),
+        }
     if menu.voice:
         packet["voice"] = menu.voice
     if menu.portrayal:
