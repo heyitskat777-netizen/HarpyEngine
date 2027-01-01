@@ -17,6 +17,7 @@ from girlframe.ai.observation import AppendSceneInput, ObservationPolicy
 from girlframe.ai.pilot_voice import STYLE
 from girlframe.database import tables as t
 from girlframe.engine.ai_pilot_intake import is_ai_pilot_id
+from girlframe.engine.m2 import SENSOR_QUESTION_TEXT
 from girlframe.services.activity_pilot_queue import PilotQueue
 from girlframe.services.confirmed_ai_pilots import native_ai_portrayals
 from girlframe.services.director_context import DirectorContextService
@@ -68,6 +69,9 @@ def choose(client: OpenAIResponses, menu: Menu) -> Selection:
         packet["portrayal"] = menu.portrayal
     if menu.questions:
         packet.update(questions=menu.questions, count=menu.count)
+        packet["question_text"] = {
+            key: SENSOR_QUESTION_TEXT[key] for key in menu.questions if key in SENSOR_QUESTION_TEXT
+        }
     if menu.heat_options:
         packet["heat_options"] = menu.heat_options
     if menu.options:
@@ -97,6 +101,13 @@ def choose(client: OpenAIResponses, menu: Menu) -> Selection:
             f" For {', '.join(declarations)}, put the Pilot's short declaration of its actual "
             "fictional trigger and intent in text."
         )
+    if "KEEP" in menu.choices:
+        instructions += (
+            " KEEP starts Keep Your Head. Use it for your own attempt under pressure. "
+            "Leave the roll and the ruling to the table."
+        )
+    if "ASK" in menu.choices:
+        instructions += " Use question_text for meaning. Return only the selected question IDs."
     if "SENSORS" in menu.choices:
         instructions += (
             " SENSORS starts Check Sensors using the supplied cue as its trigger. Return only "
