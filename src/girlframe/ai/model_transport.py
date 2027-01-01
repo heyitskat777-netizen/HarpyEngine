@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from email.utils import parsedate_to_datetime
 from threading import Lock
 from time import monotonic, time
@@ -27,6 +27,50 @@ CallStatus = Literal[
     "invalid_response",
     "unavailable",
 ]
+
+
+def _count(fields: object, name: str, limit: int = 2**31 - 1) -> int | None:
+    value = fields.get(name) if isinstance(fields, dict) else None
+    return value if type(value) is int and 0 <= value <= limit else None
+
+
+@dataclass(frozen=True)
+class TokenUsage:
+    """Provider totals include cache activity and reasoning. Unknown details stay null."""
+
+    input_tokens: int
+    output_tokens: int
+    cached_tokens: int | None
+    cache_write_tokens: int | None
+    ttl_30m_tokens: int | None
+    ttl_12h_tokens: int | None
+    reasoning_tokens: int | None
+
+    @classmethod
+    def parse(cls, usage: object) -> "TokenUsage | None":
+        if not isinstance(usage, dict):
+            return None
+        inputs = _count(usage, "input_tokens")
+        outputs = _count(usage, "output_tokens")
+        if inputs is None or outputs is None:
+            return None
+        if "total_tokens" in usage and _count(usage, "total_tokens") != inputs + outputs:
+            return None
+        details = usage.get("input_tokens_details")
+        cached = _count(details, "cached_tokens", inputs)
+        written = _count(details, "cache_write_tokens", inputs)
+        if cached is not None and written is not None and cached + written > inputs:
+            cached = written = None
+        split = details.get("cache_write_tokens_details") if isinstance(details, dict) else None
+        short = _count(split, "ttl_30m_tokens", inputs)
+        long = _count(split, "ttl_12h_tokens", inputs)
+        if short is None or long is None or short + long != written:
+            short = long = None
+        reasoning = _count(usage.get("output_tokens_details"), "reasoning_tokens", outputs)
+        return cls(inputs, outputs, cached, written, short, long, reasoning)
+
+
+FinishAttempt = Callable[[CallStatus, TokenUsage | None], None]
 
 
 class ModelUnavailable(ValueError):
@@ -139,7 +183,7 @@ class OpenAIResponses:
         self._require_exact_model = require_exact_model
         self._attempts = 0
         self._backoff_until = 0.0
-        self._input_tokens = self._output_tokens = self._known_usage_calls = 0
+        self._token_totals: dict[str, int] = {}
         self._last_status: CallStatus = "unused"
         self._lock = Lock()
 
@@ -150,37 +194,47 @@ class OpenAIResponses:
                 "attempt_limit": (
                     self.limits.attempts if isinstance(self.limits, ModelLimits) else "project"
                 ),
-                "input_tokens": self._input_tokens,
-                "output_tokens": self._output_tokens,
-                "reported_usage_calls": self._known_usage_calls,
+                "input_tokens": self._token_totals.get("input_tokens", 0),
+                "output_tokens": self._token_totals.get("output_tokens", 0),
+                "reported_usage_calls": self._token_totals.get("input_tokens_calls", 0),
                 "last_status": self._last_status,
             }
 
-    def _record(self, status: CallStatus, usage: tuple[int, int] | None) -> None:
+    def token_usage(self) -> dict[str, int]:
+        """Per-client totals with reporting coverage for each field. Omitted means unknown."""
+        with self._lock:
+            return {"attempts": self._attempts, **self._token_totals}
+
+    def _record(self, status: CallStatus, usage: TokenUsage | None) -> None:
         with self._lock:
             self._last_status = status
             if usage is not None:
-                self._known_usage_calls += 1
-                self._input_tokens += usage[0]
-                self._output_tokens += usage[1]
+                for name, count in asdict(usage).items():
+                    if count is not None:
+                        totals = self._token_totals
+                        totals[name] = totals.get(name, 0) + count
+                        totals[name + "_calls"] = totals.get(name + "_calls", 0) + 1
 
     def ready(self) -> bool:
         with self._lock:
             return monotonic() >= self._backoff_until
 
-    def _reserve_attempt(self) -> None:
+    def _reserve_attempt(self, role: str, task: str) -> FinishAttempt:
         with self._lock:
             if monotonic() < self._backoff_until:
                 raise ModelUnavailable("The provider requested a delay.", status="rate_limit")
             if isinstance(self.limits, ModelLimits) and self._attempts >= self.limits.attempts:
                 raise ModelBudgetExhausted("The configured model attempt budget is exhausted.")
             self._attempts += 1
+        return self._record
 
     def generate(
         self,
         instructions: str,
         packet: dict[str, object],
         result_type: type[Result],
+        *,
+        usage_role: str = "unassigned",
     ) -> Result:
         data = json.dumps(
             {
@@ -223,7 +277,7 @@ class OpenAIResponses:
             },
         )
         # A timeout may still count with the provider. Reserve before sending.
-        self._reserve_attempt()
+        finish = self._reserve_attempt(usage_role, result_type.__name__)
         status: CallStatus = "invalid_response"
         usage = None
         try:
@@ -233,18 +287,7 @@ class OpenAIResponses:
             response = json.loads(raw)
             if not isinstance(response, dict):
                 raise ValueError("Expected a response object.")
-            reported = response.get("usage")
-            if isinstance(reported, dict):
-                input_tokens, output_tokens = (
-                    reported.get("input_tokens"),
-                    reported.get("output_tokens"),
-                )
-                if (
-                    type(input_tokens) is int
-                    and type(output_tokens) is int
-                    and min(input_tokens, output_tokens) >= 0
-                ):
-                    usage = (input_tokens, output_tokens)
+            usage = TokenUsage.parse(response.get("usage"))
             if response["status"] != "completed":
                 if response["status"] == "incomplete":
                     status = "incomplete"
@@ -303,4 +346,4 @@ class OpenAIResponses:
                 "The model did not return a usable reply.", status=status
             ) from None
         finally:
-            self._record(status, usage)
+            finish(status, usage)

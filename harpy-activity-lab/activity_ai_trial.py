@@ -75,11 +75,34 @@ class ReviewedResponses(OpenAIResponses):
 
         self._post = exchange
 
-    def _reserve_attempt(self) -> None:
+    def _reserve_attempt(self, role, task):
         # The durable campaign/host cap replaces the per-model process cap here.
-        self._reserve_campaign(self.model, self.limits.output_tokens)
+        complete = self._reserve_campaign(self.model, self.limits.output_tokens, role, task)
         with self._lock:
             self._attempts += 1
+
+        def finish(status, usage):
+            self._record(status, usage)
+            complete(status, usage)
+
+        return finish
+
+
+@dataclass(frozen=True)
+class _RoleClient:
+    """A shared connection still needs a per-invocation role for accounting."""
+
+    client: ReviewedResponses
+    role: str
+
+    def generate(self, instructions, packet, result_type):
+        return self.client.generate(instructions, packet, result_type, usage_role=self.role)
+
+
+@dataclass
+class _Probe:
+    identity: tuple[str, int]
+    result: str = "checking"
 
 
 @dataclass(frozen=True)
@@ -94,16 +117,16 @@ class ActivityAITrial:
     output_tokens: int = 700
     budget: ActivityAIBudget = field(kw_only=True, repr=False, compare=False)
     director_assigned: bool = field(default=False, kw_only=True)
-    _clients: dict[tuple[str, int], OpenAIResponses] = field(
+    _clients: dict[tuple[str, int], ReviewedResponses] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
     _models: dict[str, str | None] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
-    _checks: dict[tuple[str, int], str] = field(
+    _checks: dict[tuple[str, int], _Probe] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
-    _check_keys: dict[str, tuple[tuple[str, int], str]] = field(
+    _check_keys: dict[str, _Probe] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
     _lock: Lock = field(default_factory=Lock, init=False, repr=False, compare=False)
@@ -113,7 +136,7 @@ class ActivityAITrial:
 
     _active_limits: dict[str, int] = field(default_factory=dict, init=False, repr=False)
 
-    def _reserve(self, model: str, output_tokens: int) -> None:
+    def _reserve(self, model: str, output_tokens: int, role: str, task: str):
         # The Activity serializes policy/settings changes and AI work per campaign.
         # Recheck here as well before any delayed batch can reach the provider.
         try:
@@ -124,11 +147,14 @@ class ActivityAITrial:
             raise ModelUnavailable("AI assistance is off for this campaign.")
         with self._lock:
             if (
-                model not in self._models.values()
+                model != self._models.get(role)
                 or output_tokens != self._active_limits["output_tokens"]
             ):
                 raise ModelUnavailable("Campaign AI settings changed. Review again.")
-            self.budget.reserve(self.campaign, self._active_limits["attempts"])
+            identity = self.budget.reserve(
+                self.campaign, self._active_limits["attempts"], role=role, task=task, model=model
+            )
+            return lambda status, usage: self.budget.finish(identity, status, usage)
 
     def default_limits(self):
         return {"attempts": self.attempts, "output_tokens": self.output_tokens}
@@ -145,7 +171,9 @@ class ActivityAITrial:
             self._models.update(models)
             self._active_limits.update(selection["limits"])
             return {
-                role: self._clients.get((model, limits.output_tokens))
+                role: _RoleClient(self._clients[model, limits.output_tokens], role)
+                if model
+                else None
                 for role, model in models.items()
             }
 
@@ -257,10 +285,14 @@ class ActivityAITrial:
                     "attempts": self.budget.used(self.campaign),
                     "attempt_limit": self._active_limits["attempts"],
                 },
+                # The legacy role entries below mirror shared clients. Only sum real attempts.
+                "tokens_today": self.budget.tokens_today(self.campaign),
                 "roles": {
                     role: {
                         "model": model,
-                        "connection": self._checks.get((model, output_tokens), "unchecked"),
+                        "connection": probe.result
+                        if (probe := self._checks.get((model, output_tokens)))
+                        else "unchecked",
                         **self._clients[model, output_tokens].status(),
                     }
                     if model
@@ -277,13 +309,16 @@ class ActivityAITrial:
             identity = (model, self._active_limits["output_tokens"])
             client = self._clients[identity]
             if prior := self._check_keys.get(key):
-                if prior[0] != identity:
+                if prior.identity != identity:
                     raise ValueError("Use a new request for a different model or output limit.")
-                return prior[1]
-            if self._checks.get(identity) == "checking":
-                return "checking"
-            self._checks[identity] = "checking"
-            self._check_keys[key] = (identity, "checking")
+                return prior.result
+            current = self._checks.get(identity)
+            if current and current.result == "checking":
+                # Polling this second key after the first call finishes must not spend again.
+                self._check_keys[key] = current
+                return current.result
+            probe = _Probe(identity)
+            self._checks[identity] = self._check_keys[key] = probe
 
         outcome = "unavailable"
         try:
@@ -291,6 +326,7 @@ class ActivityAITrial:
                 'Return the JSON object {"status":"ok"} for a synthetic connection check.',
                 {},
                 ConnectionCheck,
+                usage_role=role,
             )
         except ModelBudgetExhausted as error:
             outcome = "host_attempt_limit" if error.scope == "host" else "attempt_limit"
@@ -300,8 +336,7 @@ class ActivityAITrial:
             outcome = "ok"
         finally:
             with self._lock:
-                self._checks[identity] = outcome
-                self._check_keys[key] = (identity, outcome)
+                probe.result = outcome
         return outcome
 
     def adapter(

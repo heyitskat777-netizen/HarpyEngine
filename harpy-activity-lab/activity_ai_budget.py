@@ -1,11 +1,13 @@
 """Host-private attempt accounting shared by every campaign and model."""
 
+import logging
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
-from girlframe.ai.model_transport import ModelBudgetExhausted, ModelUnavailable
+from girlframe.ai.model_transport import ModelBudgetExhausted, ModelUnavailable, TokenUsage
 
 
 class ActivityAIBudget:
@@ -20,6 +22,21 @@ class ActivityAIBudget:
                     attempts INTEGER NOT NULL,
                     PRIMARY KEY (day, campaign)
                 )"""
+            )
+
+            connection.execute(
+                """CREATE TABLE IF NOT EXISTS ai_provider_attempts (
+                    id TEXT PRIMARY KEY, day TEXT NOT NULL, campaign TEXT NOT NULL,
+                    role TEXT NOT NULL, task TEXT NOT NULL, model TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'reserved',
+                    input_tokens INTEGER, output_tokens INTEGER, cached_tokens INTEGER,
+                    cache_write_tokens INTEGER, ttl_30m_tokens INTEGER, ttl_12h_tokens INTEGER,
+                    reasoning_tokens INTEGER
+                )"""
+            )
+            connection.execute(
+                """CREATE INDEX IF NOT EXISTS ai_provider_day
+                   ON ai_provider_attempts (day, campaign)"""
             )
 
     def _connect(self) -> sqlite3.Connection:
@@ -45,7 +62,16 @@ class ActivityAIBudget:
             # A missing count is unknown, not an empty budget.
             return None
 
-    def reserve(self, campaign: str, limit: int) -> None:
+    def reserve(
+        self,
+        campaign: str,
+        limit: int,
+        *,
+        role: str = "unassigned",
+        task: str = "unknown",
+        model: str = "unknown",
+    ) -> str:
+        identity = uuid4().hex
         try:
             with closing(self._connect()) as connection, connection:
                 connection.execute("BEGIN IMMEDIATE")
@@ -67,5 +93,60 @@ class ActivityAIBudget:
                        ON CONFLICT (day, campaign) DO UPDATE SET attempts = attempts + 1""",
                     (day, campaign),
                 )
+                connection.execute(
+                    """INSERT INTO ai_provider_attempts (id, day, campaign, role, task, model)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (identity, day, campaign, role, task, model),
+                )
+                return identity
         except sqlite3.Error:
             raise ModelUnavailable("The Activity AI usage ledger is unavailable.") from None
+
+    def finish(self, identity: str, status: str, usage: TokenUsage | None) -> None:
+        # A lost accounting write must never make the caller retry a paid response.
+        fields = (
+            "input_tokens",
+            "output_tokens",
+            "cached_tokens",
+            "cache_write_tokens",
+            "ttl_30m_tokens",
+            "ttl_12h_tokens",
+            "reasoning_tokens",
+        )
+        counts = tuple(getattr(usage, name, None) for name in fields)
+        try:
+            with closing(self._connect()) as connection:
+                connection.execute(
+                    """UPDATE ai_provider_attempts SET status=?, input_tokens=?, output_tokens=?,
+                       cached_tokens=?, cache_write_tokens=?, ttl_30m_tokens=?, ttl_12h_tokens=?,
+                       reasoning_tokens=? WHERE id=? AND status='reserved'""",
+                    (status, *counts, identity),
+                )
+        except sqlite3.Error:
+            logging.getLogger(__name__).warning("Activity AI usage could not be finalized.")
+
+    def tokens_today(self, campaign: str) -> dict[str, int | None] | None:
+        """Sum reported values only. Keep coverage visible even after restart or upgrade."""
+        try:
+            with closing(self._connect()) as connection:
+                connection.row_factory = sqlite3.Row
+                row = connection.execute(
+                    """SELECT COUNT(*) AS tracked_attempts,
+                              COUNT(input_tokens) AS reported_usage_calls,
+                              SUM(input_tokens) AS input_tokens,
+                              SUM(output_tokens) AS output_tokens,
+                              COUNT(cached_tokens) AS cached_calls,
+                              SUM(cached_tokens) AS cached_tokens,
+                              COUNT(cache_write_tokens) AS write_calls,
+                              SUM(cache_write_tokens) AS cache_write_tokens,
+                              COUNT(ttl_30m_tokens) AS split_calls,
+                              SUM(ttl_30m_tokens) AS ttl_30m_tokens,
+                              SUM(ttl_12h_tokens) AS ttl_12h_tokens,
+                              COUNT(reasoning_tokens) AS reasoning_calls,
+                              SUM(reasoning_tokens) AS reasoning_tokens
+                       FROM ai_provider_attempts WHERE day=? AND campaign=?""",
+                    (self._day(), campaign),
+                ).fetchone()
+                return dict(row)
+        except sqlite3.Error:
+            return None

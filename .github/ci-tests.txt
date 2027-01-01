@@ -96,3 +96,6 @@ tests/test_activity_handler_transfer.py
 
 # Managed Session Zero Handler proposal authority and legacy opening compatibility.
 tests/test_managed_handler_approval.py
+
+# Provider accounting and unknown usage on failed requests.
+tests/test_model_usage.py

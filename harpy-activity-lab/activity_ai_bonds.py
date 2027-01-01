@@ -13,7 +13,7 @@ from girlframe.database import tables
 from girlframe.engine.bonds import PROMPTS, BondProposal, starting_kind
 from girlframe.services.confirmed_ai_pilots import native_ai_portrayals
 from girlframe.services.live_bond_knowledge import shared_bond_knowledge
-from girlframe.services.live_bonds import AIBondReply
+from girlframe.services.live_bonds import AIBondReply, held_automatic_attempt
 from girlframe.services.m2_state import load_state
 from girlframe.services.onboarding import WorkflowError
 from girlframe.services.read_only_bot import GuildViewer
@@ -105,6 +105,8 @@ class ActivityAIBonds:
                 if prior.get("basis") != basis:
                     return False, None
                 return False, contract.model_validate_json(json.dumps(prior["result"]))
+            if held_automatic_attempt(prior, basis):
+                return False, None
             if prior and self.store.clock() - prior["started"] < RETRY_SECONDS:
                 return False, None
             claim = {"work": key, "started": self.store.clock(), "attempt": command, "basis": basis}
@@ -112,8 +114,10 @@ class ActivityAIBonds:
         try:
             choice = self.trial.generate_pilot_bond(self.store, instructions, packet, contract)
             result = {"status": "ready", "result": choice.model_dump(mode="json")}
-        except ModelUnavailable:
+        except ModelUnavailable as error:
             choice, result = None, {"status": "unavailable"}
+            if error.status == "timeout":
+                result["uncertain"] = True
         with self.store.transaction() as c:
             guard(c)
             if self._result(c, key).get("attempt") != command:
