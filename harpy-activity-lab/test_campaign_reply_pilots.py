@@ -24,7 +24,7 @@ ledger = ledger_fixture
 
 
 def test_new_activity_lines_only_after_campaign_permission(ledger, monkeypatch):
-    native = enrolled(ledger, observe=False)
+    native = enrolled(ledger, observe=False, archetype="Drifter")
     calls = []
     packets = []
     entered, resume, connected = Event(), Event(), Event()
@@ -129,6 +129,8 @@ def test_new_activity_lines_only_after_campaign_permission(ledger, monkeypatch):
         packet = packets[-1]
         assert packet["choices"] == ["WAIT", "SAY"]
         assert packet["portrayal"]["callsign"] == "TALLY"
+        assert "loose, understated" in packet["portrayal"]["writing_style"]
+        assert packet["voice"] == "Short factual reports."
         assert packet["portrayal"]["speaker"] != "TALLY"
         assert "Which way are you going?" in packet["portrayal"]["last_reply_to_speaker"]
         assert native.actor.entity not in str(packet) and store.campaign_id not in str(packet)

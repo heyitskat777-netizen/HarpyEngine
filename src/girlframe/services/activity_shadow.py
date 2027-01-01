@@ -36,6 +36,7 @@ from girlframe.ai.activity_batch import (
     StaySilent,
     scene_details,
 )
+from girlframe.ai.addressee import resolve_address
 from girlframe.ai.conversation import (
     RULES_IN_PROSE,
     ConversationReply,
@@ -531,7 +532,6 @@ class ActivityShadowReview:
         if (index := next((i for i, actor in enumerate(actors) if actor.token == last), -1)) >= 0:
             actors = actors[index + 1 :] + actors[: index + 1]
         opportunities = {actor: self.fronts.portrayal_move(c, scene, actor) for actor in actors}
-        actors.sort(key=lambda actor: not bool((move := opportunities[actor]) and move.tracked))
         cast_views = self.knowledge._actor_views(c, row)
         cast = {view.ref: view.controller for view in cast_views}
         captured = {role.token: controller for role, controller in cast.items()}
@@ -555,6 +555,33 @@ class ActivityShadowReview:
             and item.cast_controllers == captured
             and cast.get(item.actor) == int(item.author_id)
         ]
+        # Prefer the explicitly addressed question through intervening asides.
+        # Only the current shared batch can affect routing, never private history.
+        labels = [(view.label, view.ref.token) for view in cast_views]
+        labels.extend((pilots[ref][0], ref.token) for ref in actors)
+        questions: dict[str, str] = {}
+        for report in common_reports:
+            target = resolve_address(report.text, labels)
+            if target and "?" in report.text and report.speaker.token != target:
+                questions[target] = report.source_id
+
+        def turn_priority(candidate: ActorRef) -> int:
+            if candidate.token in questions:
+                return 0
+            move = opportunities[candidate]
+            if move and move.tracked:
+                return 1
+            # Let the next eligible speaker have a turn after voluntary initiative.
+            if candidate.token != last and any(
+                report.speaker != candidate
+                and resolve_address(report.text, labels) is None
+                and pilot_initiative(pilots[candidate][1], report.source_id, report.text)
+                for report in common_reports
+            ):
+                return 2
+            return 3
+
+        actors.sort(key=turn_priority)
         for actor in actors:
             callsign, traits = pilots[actor]
             selected: tuple[Observation, str, PilotInitiative | None] | None = None
@@ -579,9 +606,12 @@ class ActivityShadowReview:
                     heard,
                     seed=f"{self.store.campaign_id}:{scene}:{actor.token}:{source.actor.token}",
                 )
-                if selected is None or initiative is not None:
+                if source.source_id == questions.get(actor.token):
                     selected = (source, heard, initiative)
-                if initiative is not None:
+                    break
+                if selected is None or (initiative is not None and selected[2] is None):
+                    selected = (source, heard, initiative)
+                if initiative is not None and actor.token not in questions:
                     break
             if selected is None:
                 continue

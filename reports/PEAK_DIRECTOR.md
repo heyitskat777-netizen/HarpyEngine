@@ -152,3 +152,35 @@ remaining evidence, the right listener and an explicit opt-out. Let a quiet
 opening pass, then check that a later eligible commitment can surface once.
 Review the private plan and spectator transcript separately for disclosure,
 voice and pacing. Compare the usage ledger for comparable turns.
+
+## Pilot voice and continuity in 0.1.44 and 0.1.44b1
+
+Read the [writing guide](../docs/PILOT_WRITING_GUIDE.md) for the twelve Pilot archetypes. Each has a different cadence at ease, under pressure and during repair. The short runtime guidance follows the approved archetype at creation, in reviewed scenes and in ordinary background Pilot dialogue. Custom voice text remains in place. Unknown archetypes receive no borrowed style.
+
+**Persistence.** The approved dossier and current source records remain authoritative. File changes to personal pressures, intentions and relationships through the existing reviewed memory controls. The private audience decision receives a short index into the Pilot's current view. It highlights up to two open pressures, terms with the speaker, related decisions, recent continuity and relevant experiences. Exact word overlap and record order break ties. After reopening, rebuilding the index uses current evidence and the same consent checks. The public drafting step receives no index. Ordinary rooms still use their own narrower memory path. No extra provider request, automatic personality rewrite, private transcript store or migration is needed.
+
+**Conversation.** During a reviewed batch, an eligible named question can stay in focus across an aside. Named questions take precedence over tracked opportunities, then a matching initiative cue can lead before ordinary rotation. A voluntary match yields priority on the next batch. Existing holds and human ownership still apply. This is one reviewed choice per batch. Several questions to the same Pilot can still need separate follow-up. In ordinary rooms, an undirected line can favor a matching Pilot among equally rested candidates only. Explicit addressees, quiet windows and the original claim guard remain in force.
+
+**Care and consequences.** The Handler distinguishes immediate company from future duties. A narrow check excludes simple offers to sit, wait or stay with someone now. Explicit future offers remain eligible and require the existing evidence for settlement. Old records are unchanged. Use the existing review controls for ambiguous cases. Director guidance asks who can implement a recommendation, which established NPC has an independent interest and what a different downtime activity could offer. The Handler still judges mission outcomes. Only native resolutions can change mechanics.
+
+**Evaluation.** These controls create opportunities. They do not establish that personalities are distinguishable in play, that two Pilots will disagree, or that a past interaction will materially change a later decision. Evaluate those on fresh scenes with the scoring criteria outside actor instructions. Local operator extensions need their own integration check.
+
+### Offline checks for this change
+
+MAIN started at `e8f60433` and BETA at `006bd298`. The following commands used Python 3.12, the repository dependencies, the locally built SDK and synthetic responses. Run from the checkout with `PYTHONPATH=src:tests:harpy-activity-lab`.
+
+```sh
+# Both branches, 14 cases
+python -m pytest -q harpy-activity-lab/test_scene_recall.py harpy-activity-lab/test_scene_questions.py harpy-activity-lab/test_campaign_reply_pilots.py tests/test_peak_direction_memory.py tests/test_native_ai_pilot_initiative.py
+
+# MAIN, another 33 cases
+python -m pytest -q tests/test_m5_activity_pilots.py
+python -m pytest -q harpy-activity-lab/test_background_pilots.py::test_ordinary_dialogue_reserves_one_current_pilot_turn
+python -m pytest -q tests/test_director_decision_evidence.py::test_kept_promise_needs_two_parties_and_an_actual_result_then_reopens tests/rules/test_handler_personality_pairs.py::test_approved_pilot_experience_changes_the_same_handlers_next_mission tests/test_m5_activity_batch.py::test_handler_action_use_rechecks_attestation_through_review_and_reopen
+
+# BETA, another 16 cases
+python -m pytest -q tests/test_m5_activity_pilots.py -k 'each_archetype or direct_question or voluntary_initiative or pressure_revision or keeps_authorized or keeps_spoken_term or eligible_girls_rotate'
+python -m pytest -q harpy-activity-lab/test_rehearsal_watch.py
+```
+
+All 47 MAIN and 30 BETA cases passed. Reruns are counted once. MAIN initially lacked Pillow and the compiled SDK. Installing the locked dependencies and building the SDK resolved those setup errors. Both branches passed Ruff lint and format checks on the changed Python files and mypy on the changed engine modules. Full regression, paid model play, remote CI and deployment are outside these local results.
