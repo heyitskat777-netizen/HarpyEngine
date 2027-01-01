@@ -95,8 +95,11 @@ class _RoleClient:
     client: ReviewedResponses
     role: str
 
-    def generate(self, instructions, packet, result_type):
-        return self.client.generate(instructions, packet, result_type, usage_role=self.role)
+    def generate(self, instructions, packet, result_type, *, response_schema=None):
+        options = {} if response_schema is None else {"response_schema": response_schema}
+        return self.client.generate(
+            instructions, packet, result_type, usage_role=self.role, **options
+        )
 
 
 @dataclass

@@ -5,6 +5,7 @@ import json
 import sqlalchemy as sa
 from pydantic import ValidationError
 
+from girlframe.ai.mission_direction import OPENING
 from girlframe.ai.model_transport import ModelUnavailable
 from girlframe.database import tables as t
 from girlframe.services import campaign_bible as bible
@@ -51,7 +52,13 @@ class ActivityCampaignBible:
         return current, record
 
     def consent(self, viewer, key, data):
-        if data.keys() != {"scene", "allow"} or type(data["allow"]) is not bool:
+        if (
+            not {"scene", "allow"} <= data.keys() <= {"scene", "allow", "hooks", "cast_bonds"}
+            or type(data["allow"]) is not bool
+            or type(data.get("hooks", False)) is not bool
+            or type(data.get("cast_bonds", False)) is not bool
+            or ((data.get("hooks") or data.get("cast_bonds")) and not data["allow"])
+        ):
             raise ValueError("Use the current introduction consent controls.")
 
         def authorize(c):
@@ -62,13 +69,27 @@ class ActivityCampaignBible:
         def operation(c):
             _, record = self._record(c, viewer, operator=False)
             saved = bible.consent_receipts(c, self.campaign, record)
-            if (str(viewer.user_id) in saved) != data["allow"]:
+            receipt = saved.get(str(viewer.user_id))
+            if bool(receipt) != data["allow"] or any(
+                self._shares(c, receipt, field) != data.get(field, False)
+                for field in ("hooks", "cast_bonds")
+            ):
                 self.store._audit(c, viewer.user_id, key, bible.CONSENT, data)
             return {"saved": True}
 
         return self.store._write(
             viewer, key, bible.CONSENT, data, operation, authorize=authorize, auto_audit=False
         )
+
+    def _shares(self, c, receipt, field="hooks"):
+        if not receipt:
+            return False
+        raw = c.scalar(
+            calendar.query(self.campaign, bible.CONSENT, bible.DEFAULTS)
+            .with_only_columns(t.events.c.payload_json)
+            .where(t.events.c.id == receipt)
+        )
+        return bool(raw and json.loads(raw).get(field))
 
     def _attempt(self, c, record, close):
         row = (
@@ -91,7 +112,9 @@ class ActivityCampaignBible:
         self.intro.setup.game.scene_unpaused(c, record.scene)
         consents = bible.consent_receipts(c, self.campaign, record)
         if set(consents) != set(map(str, record.audience)):
-            raise WorkflowError("The intro group must agree before their roleplay is sent to AI.")
+            raise WorkflowError(
+                "One or more participants excluded the introduction from AI review."
+            )
         archive = self.intro.records.transcript(viewer, room["id"])
         if archive.get("archived_at") is None:
             raise WorkflowError("End the introductory scene in Scenes first.")
@@ -134,6 +157,10 @@ class ActivityCampaignBible:
                 {key: value for key, value in sheet.items() if key != "profile"} for sheet in sheets
             ],
         }
+        sources, bindings = bible.character_sources(c, self.store, record, current, consents)
+        if sources:
+            packet["character_sources"] = sources
+            snapshot["hook_basis"] = bible.digest([sources, bindings])
         return bible.digest(snapshot), packet, consents
 
     def _context(self, c, viewer, target=None):
@@ -155,6 +182,8 @@ class ActivityCampaignBible:
         consents = bible.consent_receipts(c, self.campaign, record)
         hit = {
             "consent": str(viewer.user_id) in consents,
+            "shares_hooks": self._shares(c, consents.get(str(viewer.user_id))),
+            "shares_cast_bonds": self._shares(c, consents.get(str(viewer.user_id)), "cast_bonds"),
             "status": "awaiting_close",
         }
         projection["campaign_bible"] = hit
@@ -231,10 +260,11 @@ class ActivityCampaignBible:
         proposal = None
         if self.provider is not None:
             try:
-                draft = self.provider(INSTRUCTIONS, packet, bible.BibleProposal)
+                draft = self.provider(INSTRUCTIONS + OPENING, packet, bible.BibleProposal)
                 if draft.uses_sources(
                     {row["ref"] for row in packet["characters"]},
                     {row["ref"] for row in packet["finalized_intro"]},
+                    {row["ref"] for row in packet.get("character_sources", [])},
                 ):
                     proposal = draft.model_dump(mode="json")
             except (ModelUnavailable, ValidationError):
@@ -276,6 +306,10 @@ class ActivityCampaignBible:
             ):
                 raise WorkflowError("The sources changed. Review a fresh campaign bible.")
             if bible.reviewed_objective(c, self.campaign, record) is None:
+                sources, bindings = bible.character_sources(
+                    c, self.store, record, current, consents
+                )
+                hooks = draft["proposal"].get("hooks", [])
                 self.store._audit(
                     c,
                     viewer.user_id,
@@ -286,6 +320,9 @@ class ActivityCampaignBible:
                         "close": close,
                         "consents": consents,
                         "draft": draft["receipt"],
+                        "hooks": hooks,
+                        "hook_basis": bible.history_basis(sources, bindings),
+                        "cast_basis": bible.cast_basis(sources, bindings),
                         "objective": draft["proposal"]["first_mission"]["objective"],
                     },
                 )
