@@ -42,6 +42,10 @@ def test_new_activity_lines_only_after_campaign_permission(ledger, monkeypatch):
             return reply(decision={"choice": "SAY", "text": "Superseded."})
         if packet["heard"] == "TALLY, is the route clear?":
             return reply(decision={"choice": "SAY", "text": "Which way are you going?"})
+        if packet["heard"] == "You still think so?":
+            return reply(decision={"choice": "SAY", "text": "Try the north stairs."})
+        if packet["heard"] == "TALLY, how about the lights?":
+            return reply(decision={"choice": "WAIT"})
         return reply(decision={"choice": "SAY", "text": "The lights are still on."})
 
     store = native.store
@@ -128,6 +132,14 @@ def test_new_activity_lines_only_after_campaign_permission(ledger, monkeypatch):
         assert packet["portrayal"]["speaker"] != "TALLY"
         assert "Which way are you going?" in packet["portrayal"]["last_reply_to_speaker"]
         assert native.actor.entity not in str(packet) and store.campaign_id not in str(packet)
+        post("TALLY, how about the lights?")
+        native.idle()
+        await_effect(lambda: len(finished(native, "WAIT")) == 1)
+        remembered = packets[-1]["portrayal"]
+        assert "lights are still on" in remembered["earlier_reply_to_speaker"]
+        assert "north stairs" in remembered["last_reply_to_speaker"]
+        assert "Which way" not in str(remembered)
+        assert len(finished(native, "SAY")) == 3
         current = read()["pilot_background_settings"]
         request(
             SETUP + "pilot-background-settings",
@@ -139,7 +151,7 @@ def test_new_activity_lines_only_after_campaign_permission(ledger, monkeypatch):
         post("After withdrawal.")
         native.idle()
         settle()
-        assert len(calls) == 4
+        assert len(calls) == 5
 
 
 def test_old_scene_withdrawal_and_role_stop_remain_effective(ledger, monkeypatch):

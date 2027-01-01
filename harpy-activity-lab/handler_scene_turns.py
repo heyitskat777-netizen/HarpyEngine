@@ -26,6 +26,7 @@ from scene_questions import (
 
 from girlframe.ai.conversation import RULES_IN_PROSE
 from girlframe.ai.observation import SceneObservationState
+from girlframe.ai.scene_recall import earlier_replies
 from girlframe.database import tables as t
 from girlframe.engine.ai_pilot_intake import is_ai_pilot_id
 from girlframe.services.activity_human_floor import has_pending_point
@@ -381,7 +382,7 @@ class HandlerSceneTurns:
             binding,
         )
 
-    def _remembered(self, c, db, state, control, epoch, cast, user, entry, room):
+    def _remembered(self, c, db, state, control, epoch, cast, user, entry, room, *, cue=""):
         # A consent change, fresh body, different provider or different audience
         # changes the lookup key. No scan of pre-consent dialogue or other pairs.
         grants = []
@@ -407,31 +408,50 @@ class HandlerSceneTurns:
                AND p.author_character=? AND p.portrayal_json IS NULL
                AND d.portrayal_json IS NULL AND d.request_key='scene-handler:' || h.entry
                AND h.status IN ('committed','aside')
-               AND (m.reply IN (SELECT reply FROM handler_memory_refs WHERE scope=?
-                  AND reply<? ORDER BY reply DESC LIMIT 4) OR x.status='open' OR
+               AND ((x.status IS NULL AND m.reply IN (
+                  SELECT reply FROM handler_memory_refs WHERE scope=?
+                  AND reply<? ORDER BY reply DESC LIMIT ?)) OR x.status='open' OR
                   m.reply IN (SELECT reply FROM handler_promises WHERE scope=? AND
                       status='fulfilled' AND reply<? ORDER BY reply DESC LIMIT 4))
                ORDER BY m.reply DESC""",
-            (scope, entry, bot, user, cast[str(user)], scope, entry, scope, entry),
+            # Only an actual shared turn can look further back. The promise UI,
+            # scheduling and receipt positions retain their original windows.
+            (
+                scope,
+                entry,
+                bot,
+                user,
+                cast[str(user)],
+                scope,
+                entry,
+                24 if cue else 4,
+                scope,
+                entry,
+            ),
         ).fetchall()
         lines, cards = [], []
+        latest = ""
+        eligibility = {}
         for row in reversed(rows):
             line = row["body"]
             if (
                 row["author_character"] != current_handler_subject(state, bot)
                 or self._fingerprint(scope, row["scene"], row["room"], row["entry"], line)
                 != row["fingerprint"]
-                or self.policy.withdrawn(c, row["scene"])
-                or db.execute(
-                    "SELECT 1 FROM handler_scene_stops WHERE room=? AND stopped=1",
-                    (row["room"],),
-                ).fetchone()
             ):
                 continue
-            if row["status"] == "released":
+            # Recheck consent once per source room inside this transaction.
+            source = row["scene"], row["room"]
+            if source not in eligibility:
+                eligibility[source] = (
+                    not self.policy.withdrawn(c, row["scene"])
+                    and not db.execute(
+                        "SELECT 1 FROM handler_scene_stops WHERE room=? AND stopped=1",
+                        (row["room"],),
+                    ).fetchone()
+                )
+            if not eligibility[source] or row["status"] == "released":
                 continue
-            if not row["status"]:
-                lines.append(line)
             words = ""
             receipt = db.execute(
                 "SELECT * FROM handler_receipts WHERE reply=?", (row["reply"],)
@@ -440,6 +460,12 @@ class HandlerSceneTurns:
                 c, db, scope, receipt, bot, user, cast[str(user)], state
             ):
                 continue
+            if not row["status"]:
+                lines.append(line)
+                if cue:
+                    if row is rows[0] and row["room"] == room:
+                        latest = line
+                    continue
             part = db.execute(
                 "SELECT * FROM handler_auto_terms WHERE reply=?", (row["reply"],)
             ).fetchone()
@@ -458,6 +484,8 @@ class HandlerSceneTurns:
                     asked=bool(row["asked"]),
                 )
             )
+        if cue:
+            return scope, earlier_replies(cue, lines, latest=latest), cards
         return scope, tuple(lines), cards
 
     @staticmethod
@@ -1240,7 +1268,7 @@ class HandlerSceneTurns:
         scope, earlier, cards = "", (), []
         if source_listener in listeners:
             scope, earlier, cards = self._remembered(
-                c, db, state, control, epoch, cast, latest["actor"], entry, room
+                c, db, state, control, epoch, cast, latest["actor"], entry, room, cue=latest["body"]
             )
         if scope:
             last = self._last_opening(db, room, entry, scope, cards, state, scene["id"])

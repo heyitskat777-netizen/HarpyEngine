@@ -175,3 +175,33 @@ def test_archive_idempotent_and_cannot_replace_live_run(tmp_path):
     for _ in range(2):
         rehearse.import_archive(tmp_path, source)
     assert len(read_runs(tmp_path)) == 2
+
+
+def test_return_to_orr_recalls_only_the_original_speakers_authorized_line(tmp_path, scenario):
+    seen = []
+
+    class Chooser(rehearse.Replay):
+        def generate(self, rules, packet, contract, **kw):
+            seen.append(packet)
+            return super().generate(rules, packet, contract, **kw)
+
+    original = "Orr left the lantern under the stairs."
+    other = "Orr keeps the lantern key in a boot."
+    unrelated = [f"My shift ended at {number}." for number in range(5)]
+    decisions = [{"choice": "SAY", "line": text} for text in (original, other, *unrelated)]
+    provider = Chooser(decisions + [{"choice": "WAIT", "line": ""}] * 2)
+    rooms = Rooms(scenario["01"]["characters"], "", provider, record(tmp_path))
+    rooms.answer("Clinic", "WREN", "I found a light.")
+    rooms.answer("Clinic", "EMBER", "I found a key.")
+    for number in range(5):
+        rooms.answer("Mess", "WREN", f"Shift {number} is over.")
+    cue = "Where did Orr leave the lantern?"
+    assert rooms.answer("Yard", "WREN", cue) == ""
+    assert seen[-1]["earlier_replies"] == (original,)
+    assert other not in str(seen[-1]) and "shift" not in str(seen[-1])
+    rooms.policy.withdrawn = lambda c, scene: scene == "Clinic"
+    assert rooms.answer("Yard", "WREN", cue) == ""
+    assert "earlier_replies" not in seen[-1]
+    assert rooms.quiet("Empty room", 2) is None
+    assert len(seen) == 9
+    rooms.db.close()

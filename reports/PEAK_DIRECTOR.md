@@ -91,3 +91,64 @@ An opening can itself keep a promise to say particular words at a quiet break. T
 These are conservative English-language checks. They cannot prove an offscreen event, infer the right trigger for every future condition or resolve all pronouns. A commitment is a relationship record only. It cannot alter a Bond, dispatch an order, settle a rules decision or certify a mission result. The feature adds no separate classifier call.
 
 When the addressed pilot answers an opening, the Handler can see her own verified opening in the same room with the same listeners. Preserve the owner of an item and the agreed timing. If the pilot accepts a clear offer, follow through on Anwen’s side and leave the pilot’s response to them. The opening and an acceptance alone do not establish that an item changed hands.
+
+## Scene recall in 0.1.43 and 0.1.43b1
+
+Activity keeps the original campaign ledger, consent checks, audience projection,
+quiet windows and review steps. The shared selector in
+`src/girlframe/ai/scene_recall.py` works only on the sources available for one
+request. It adds no storage, provider calls or game effects. The engine still
+checks the complete source snapshot before applying a response.
+
+- In **Private ensemble planning**, the confirmed trigger, eligible Front evidence,
+  mission terms, native outcomes and dossier sources stay in scope. Location,
+  scene details, the current event and Front situation can recall other matching
+  evidence and approved hooks. Off-Duty can surface a quiet-break hook. Recent
+  suggestions and pilot spotlight break ties. A hook can suggest an opportunity
+  only in private planning. It cannot serve as evidence for an actor's move.
+- **Reviewed Activity** builds the Handler and Pilot views independently. The
+  latest two current references, scene details and sources for active opportunities,
+  decisions, relationships and prior contributions remain available. Private
+  Handler debriefs stay separate. Pilot speech is selected again from the view
+  shared with the intended listeners. A link between accounts is visible only
+  if the native view supplied it. Keep competing claims and corrections together
+  in source order. Use their original classifications to assess what is confirmed.
+- In an **ordinary shared room**, the Handler can recall up to two matching older
+  lines from the last 24 memory references for that speaker and exact consenting
+  cast, plus the latest eligible follow-up in the same room. Promise receipts,
+  quiet openings and their priority retain their own checks. The background Pilot
+  can recall one matching earlier reply alongside its latest one to that speaker.
+  These are the character's own words. Another Pilot's dialogue, a private
+  request or an unapproved transcript cannot supply new memories here.
+
+Matching uses case-folded whole words of at least three characters and skips
+common words. It can miss a paraphrase or match a word used in two senses.
+Optional references are limited to six and 8 KiB per collection. An entire
+linked group must fit. Optional hooks are limited to four and 12 KiB. Older
+dialogue has a 1 KiB allowance. These budgets count escaped JSON items.
+Required evidence takes priority and the existing transport limit still applies.
+
+The design draws on WyvernChat's [lorebook triggers](https://wiki.wyvern.chat/Features/Lorebooks),
+[personal and story timelines](https://wiki.wyvern.chat/en/Features/Memories)
+and [location context](https://wiki.wyvern.chat/en/Features/Worlds/Environments-Locations).
+HarpyEngine keeps its own campaign and character boundaries.
+
+### Offline comparison and later rehearsal
+
+The three synthetic Rime House closeouts used 18 hook inclusions on 0.1.42
+and 10 with scene recall. Together the three Director requests went from
+60,548 to 54,425 serialized bytes with the same offline transport settings.
+The two input message contents, including the supplied schema, went from
+15,431 to 14,026 tokens under the offline o200k_base encoding (9.1% fewer).
+All three recorded decisions still passed source validation. This measures
+one fixture. Live token counts, cache behavior, costs and prose quality remain
+unknown. A relevant older Pilot reply can increase a short request.
+
+Use the focused Activity checks in `test_scene_recall.py` and
+`test_campaign_reply_pilots.py`. In a later authorized rehearsal, revisit a
+named location or NPC after a topic change, check two speakers' different
+accounts, and retire one source. Confirm that the next response respects the
+remaining evidence, the right listener and an explicit opt-out. Let a quiet
+opening pass, then check that a later eligible commitment can surface once.
+Review the private plan and spectator transcript separately for disclosure,
+voice and pacing. Compare the usage ledger for comparable turns.

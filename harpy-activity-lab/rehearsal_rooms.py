@@ -65,9 +65,9 @@ class Rooms(HandlerSceneTurns):
         scope, _, cards = self.memory(user, room)
         return self.state, self.people, scope, cards, [room, scope]
 
-    def memory(self, user, room):
+    def memory(self, user, room, *, cue=""):
         return self._remembered(
-            None, self.db, self.state, "fixture", 1, self.cast, user, 2**62, room
+            None, self.db, self.state, "fixture", 1, self.cast, user, 2**62, room, cue=cue
         )
 
     def _append_dialogue(self, db, user, key, name, room, line, subject, **kw):
@@ -81,7 +81,7 @@ class Rooms(HandlerSceneTurns):
         entry = self._append_dialogue(self.db, user, None, name, room, line, self.cast[str(user)])[
             "entry"
         ]
-        scope, earlier, cards = self.memory(user, room)
+        scope, earlier, cards = self.memory(user, room, cue=line)
         last = self._last_opening(self.db, room, entry, scope, cards, self.state, room)
         if last:
             earlier = (*earlier[-3:], last)
