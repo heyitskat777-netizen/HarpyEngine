@@ -138,7 +138,7 @@ class ManagedTrial(ActivityAITrial):
     def check(self, role, key):
         raise ModelUnavailable("General model checks are unavailable.")
 
-    def _reserve(self, model, output_tokens):
+    def _reserve(self, model, output_tokens, role, task):
         raise ModelUnavailable("No general generation role is authorized.")
 
     def adapter(self, game, **kwargs):
@@ -207,9 +207,9 @@ class ManagedTrial(ActivityAITrial):
             except WorkflowError:
                 raise ModelUnavailable("Bonds authorization changed.") from None
 
-        def reserve(model, output_tokens):
+        def reserve(model, output_tokens, role, task):
             current()
-            self._reserve_checked(model, output_tokens, pilot=True)
+            return self._reserve_checked(model, output_tokens, role="pilot", task=task)
 
         def post(request, timeout):
             current()
@@ -224,4 +224,4 @@ class ManagedTrial(ActivityAITrial):
             reserve=reserve,
             post=post,
         )
-        return client.generate(instructions, packet, result_type)
+        return client.generate(instructions, packet, result_type, usage_role="pilot")

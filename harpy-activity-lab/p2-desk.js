@@ -37,6 +37,43 @@ function campaignFacts(rows) {
   return list;
 }
 
+function missionDirection(parent, job) {
+  parent.append(element("h4", job.structure + " · Intensity " + job.intensity + "/10"));
+  parent.append(campaignFacts([
+    ...(job.only_if ? [["Only if", job.only_if], ["Possible objective", job.objective]] : []),
+    ["Foundation priority", job.foundation_priority], ["Opposition", job.opposition],
+    ["Hard choice", job.hard_choice], ["What success can secure", job.reward],
+    ...(job.completion ? [["Way out", job.way_out], ["Completion", job.completion]] : []),
+  ]));
+}
+
+function missionRevision(parent, review) {
+  const arc = review.decision.arc_revision;
+  if (!arc) return;
+  const panel = element("section");
+  panel.append(element("h4", "Private arc revision · " + (review.fronts?.[arc.front] ?? arc.front)),
+    element("p", "Planning advice only. The Handler reviews a separate briefing before any offer."));
+  const rhythm = review.rhythm;
+  if (rhythm) {
+    const high = rhythm.high_strain?.join(", ") || (rhythm.high_strain ? "none" : "unknown");
+    panel.append(element("p", "At drafting · High Strain " + high
+      + " · Suggested Off-Duty " + rhythm.quiet_beat + "/10 and next mission "
+      + rhythm.next_mission + "/10. Follow the outcome if it changes the pace."));
+  }
+  panel.append(campaignFacts([
+    ["What changed", arc.changed], ["Keep", arc.preserve], ["Drop", arc.drop],
+    ["Off-Duty · " + arc.quiet_intensity + "/10", arc.off_duty_question],
+  ]));
+  if (arc.next_job) missionDirection(panel, arc.next_job);
+  else panel.append(element("p", "Leave the next mission open."));
+  panel.append(element("p", "If declined · " + arc.if_declined));
+  const sources = element("details");
+  sources.append(element("summary", "Evidence for this revision"));
+  for (const id of arc.evidence) sources.append(element("p", review.evidence?.[id] ?? id));
+  panel.append(sources);
+  parent.append(panel);
+}
+
 function worksheetPilot(pilot, ai = false) {
   const row = element("li");
   const callsign = pilot.callsign || pilot.discord_name || "Unregistered pilot";
@@ -3424,6 +3461,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
       ["Approaches", mission.approaches.join(" · ")], ["Way out", mission.way_out],
       ["End condition", mission.end_condition], ["Sources", mission.sheet + " · " + mission.intro],
     ]));
+    if (proposal.direction) missionDirection(panel, proposal.direction);
     panel.append(element("h4", "Proposed themes"));
     for (const theme of proposal.themes) {
       panel.append(element("p", theme.tension + " " + theme.counterpoint + " (" + theme.sheet + ", " + theme.intro + ")"));
@@ -4020,7 +4058,10 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         const decision = review.decision;
         if (review.status === "stale" || !decision) return;
         if (decision.reasoning) row.append(element("p", decision.reasoning));
-        if (!decision.moves.length) row.append(element("p", "No follow-up proposed."));
+        if (review.arc_outdated) row.append(element("p", "Planning context changed. Earlier arc advice is hidden."));
+        missionRevision(row, review);
+        if (!decision.moves.length) row.append(element("p",
+          decision.arc_revision ? "No character move proposed." : "No follow-up proposed."));
         for (const move of decision.moves) {
           const actor = gm.response_targets.find(target => target.actor.kind === move.actor.kind
             && target.actor.entity === move.actor.entity && target.actor.incarnation === move.actor.incarnation);
@@ -4677,6 +4718,25 @@ export function mountActivityAISetup(parent, activityFetch, openReview, showStat
     providerBody.append(element("p", attempts === null
       ? "Campaign usage is unavailable."
       : attempts + " of " + limit + " campaign attempts used today (UTC)."));
+    const tokens = view.tokens_today;
+    if (tokens && attempts !== null && attempts > 0) {
+      const reported = tokens.reported_usage_calls;
+      providerBody.append(element("p",
+        "Token totals today (UTC) · " + reported + " of " + attempts + " attempts reported" +
+        (reported ? " · " + tokens.input_tokens + " input · " + tokens.output_tokens + " output" : "")));
+      if (reported) {
+        const part = (count, calls) => calls ? count + (calls < reported ? " (partial)" : "") : "unknown";
+        providerBody.append(element("p",
+          "Included in input · Cached " + part(tokens.cached_tokens, tokens.cached_calls) +
+          " · Written " + part(tokens.cache_write_tokens, tokens.write_calls) +
+          " · 30m " + part(tokens.ttl_30m_tokens, tokens.split_calls) +
+          " · 12h " + part(tokens.ttl_12h_tokens, tokens.split_calls)));
+        providerBody.append(element("p",
+          "Included in output · Reasoning " + part(tokens.reasoning_tokens, tokens.reasoning_calls)));
+      }
+    } else if (tokens === null) {
+      providerBody.append(element("p", "Daily token details unavailable."));
+    }
     for (const [role, config] of Object.entries(view.roles)) {
       if (!config) providerBody.append(element("p", roleLabels[role] + " · No model selected"));
     }
@@ -4684,7 +4744,7 @@ export function mountActivityAISetup(parent, activityFetch, openReview, showStat
       const row = element("section");
       row.append(element("h3", labels.join(" · ")), element("p", config.model));
       if (config.reported_usage_calls) {
-        row.append(element("p", "Reported tokens · " + config.input_tokens + " input · " + config.output_tokens + " output"));
+        row.append(element("p", "Reported tokens · Since startup for this model and limit · " + config.input_tokens + " input · " + config.output_tokens + " output"));
       }
       const connection = providerLabels[config.connection];
       if (connection) row.append(element("p", connection));
