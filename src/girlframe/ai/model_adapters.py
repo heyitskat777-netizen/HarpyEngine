@@ -22,6 +22,7 @@ from girlframe.ai.director_dossiers import AIPilotPortrayalDraft
 from girlframe.ai.director_planning import DirectorPlanningDecision, DirectorPlanningPacket
 from girlframe.ai.director_reactions import ReactionProposal
 from girlframe.ai.gm_outcomes import OutcomePacket, OutcomeProposal
+from girlframe.ai.mission_direction import REVISION
 from girlframe.ai.model_transport import OpenAIResponses
 from girlframe.ai.pilot_initiative import pilot_lenses
 from girlframe.ai.worldbuilding import WorldbuildingPacket, WorldbuildingProposal
@@ -611,6 +612,15 @@ class ModelDirectorPlanning:
         self.client = client
 
     def propose(self, packet: DirectorPlanningPacket) -> DirectorPlanningDecision:
+        # A fresh prompt schema per packet. The service still checks all citations.
+        schema = DirectorPlanningDecision.model_json_schema()
+        ids = [entry.front.id for entry in packet.fronts]
+        if ids:
+            for name in ("PlannedMove", "ArcRevision"):
+                schema["$defs"][name]["properties"]["front"]["enum"] = ids
+        else:
+            schema["properties"]["moves"]["maxItems"] = 0
+            schema["properties"]["arc_revision"] = {"type": "null"}
         return self.client.generate(
             "Privately weigh how this one confirmed outcome or closeout changes the current "
             "cast's plans. Look across competing obligations and eligible Fronts. Use up to "
@@ -624,12 +634,13 @@ class ModelDirectorPlanning:
             "or consequence. Leave unrelated actors alone. The move text may reach this actor "
             "after review. Keep secrets, private motives of other actors and reasoning in why "
             "or reasoning. Suggest possibilities. Do not write dialogue, assign player feelings, "
-            "declare a completed action, change time, or apply a rule.",
+            "declare a completed action, change time, or apply a rule." + REVISION,
             packet.model_dump(
                 mode="json",
                 exclude={"fronts": {"__all__": {"front": {"subject_controllers", "confirmed_by"}}}},
             ),
             DirectorPlanningDecision,
+            response_schema=schema,
         )
 
 

@@ -2005,6 +2005,36 @@ export function foundationUI(send, readTranscript, showBattlefield, battlefield,
       command(background.consent ? "Opt out in this scene" : "Undo my opt-out", "pilot-background-settings",
         {target:room, action:background.consent ? "withdraw" : "consent", revision:background.revision}, "membership");
     }
+    if (Number.isInteger(campaign.handler_memory_revision) && (campaign.handler_here || campaign.handler_memory)) {
+      details.append(element("p", "The AI Handler remembers up to four recent public replies and tracks commitments to each pilot separately by default. Anyone in the cast can turn this off. Delivered words or a clear pilot receipt can settle a promise. Turning memory off prevents reuse even after rejoining. Transcripts stay intact."));
+      command(campaign.handler_memory ? "Turn off my Handler memory permission" : "Allow Handler memory for this character",
+        "handler-scene-preference", {target:room, memory:!campaign.handler_memory, revision:campaign.handler_memory_revision,
+          ...(!campaign.handler_memory ? {automatic:true} : {})}, "memory");
+    }
+    if (campaign.handler_here && campaign.handler_memory && campaign.handler_automatic === false) {
+      command("Add automatic tracking to my existing memory", "handler-scene-preference",
+        {target:room, memory:true, automatic:true, revision:campaign.handler_memory_revision}, "automatic");
+    }
+    if (campaign.handler_promises?.length) {
+      details.append(element("p", "Check your promises here. You can track a missed commitment, reopen an incorrect automatic completion or release a promise. Manual completion and release are final."));
+      for (const card of campaign.handler_promises) {
+        details.append(element("p", card.status + (card.automatic ? " · auto-tracked" : "") +
+          (card.asked ? " · followed up" : "") + (card.settled_by === "spoken" ? " · words delivered" :
+            card.settled_by === "pilot" ? " · receipt detected" : "") + " — " + card.line));
+        const options = card.status === "recent" ? [["open", "Track promise"]] :
+          card.status === "open" ? [["fulfilled", "Confirm fulfilled"], ["released", "Release promise"]] :
+          card.settled_by ? [["reopen", "Reopen promise"]] : [];
+        for (const [status, label] of options) {
+          command(label, "handler-scene-preference",
+            {target:room, promise:card.reply, status, revision:card.revision}, status + card.reply);
+        }
+      }
+    }
+    if (Number.isInteger(campaign.handler_quiet_revision)) {
+      details.append(element("p", "After two quiet minutes the Handler may start one public conversation about an open promise. Speaking first or opting out cancels it."));
+      command(campaign.handler_quiet ? "Keep the Handler quiet here" : "Allow the Handler to speak first here",
+        "handler-scene-preference", {target:room, quiet:!campaign.handler_quiet, revision:campaign.handler_quiet_revision}, "quiet");
+    }
     if (Number.isInteger(campaign.handler_stop_revision) && (campaign.handler_opt_out || (!background?.configured && campaign.handler_here))) {
       command(campaign.handler_opt_out ? "Undo my Handler opt-out" : "Opt out of Handler replies here",
         "handler-scene-preference", {target:room, participate:campaign.handler_opt_out, revision:campaign.handler_stop_revision}, "handler");

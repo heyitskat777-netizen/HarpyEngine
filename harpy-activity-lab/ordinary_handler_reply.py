@@ -84,6 +84,14 @@ class SceneReplyPrompt(OpeningReplyPrompt):
 
     listeners: tuple[str, ...] = ()
     source_listener: str = ""
+    earlier_replies: tuple[str, ...] = ()
+    memory_scope: str = ""  # Local verification only. Never sent to the chooser model.
+    promises: tuple[tuple[str, str], ...] = ()
+    initiate: bool = False
+    automatic: bool = False
+    # Parallel to promises. Local keys are never exposed to a model.
+    promise_keys: tuple[tuple[int, int], ...] = ()
+    say_to_keep: str = ""
 
 
 @dataclass(frozen=True)
@@ -212,6 +220,10 @@ class SensorAnswersDecision(Contract):
 class HandlerChoice:
     choice: Literal["SAY", "BRIEF", "WAIT", "REPLY", "CLARIFY_PUBLIC"]
     line: str = ""
+    commitment: str = ""
+    say_to_keep: str = ""
+    receipt_for: int = 0
+    evidence: str = ""
 
 
 HandlerPrompt = (
@@ -833,7 +845,7 @@ class OrdinaryHandlerReplies:
 def start_handler_activity_worker(snapshot, activity_work, *, interval=1):
     from activity_pilot_worker import WorkerStop
 
-    from girlframe.ai.model_transport import ModelUnavailable
+    from girlframe.ai.model_transport import ModelInvalidResponse, ModelUnavailable
 
     stop = WorkerStop()
 
@@ -887,6 +899,11 @@ def start_handler_activity_worker(snapshot, activity_work, *, interval=1):
                 try:
                     try:
                         choice = work.enrollment.choose(packet)
+                    except ModelInvalidResponse:
+                        logging.getLogger(__name__).warning(
+                            "Handler returned an unconfirmed reply. Held for review."
+                        )
+                        continue
                     except ModelUnavailable:
                         # The durable claim holds this turn. Other work remains independent.
                         logging.getLogger(__name__).warning(

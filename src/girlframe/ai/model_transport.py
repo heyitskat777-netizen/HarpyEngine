@@ -235,6 +235,7 @@ class OpenAIResponses:
         result_type: type[Result],
         *,
         usage_role: str = "unassigned",
+        response_schema: dict[str, object] | None = None,
     ) -> Result:
         data = json.dumps(
             {
@@ -256,7 +257,9 @@ class OpenAIResponses:
                         "role": "user",
                         "content": json.dumps(
                             {
-                                "contract": result_type.model_json_schema(),
+                                "contract": response_schema
+                                if response_schema is not None
+                                else result_type.model_json_schema(),
                                 "packet": packet,
                             }
                         ),

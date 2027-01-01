@@ -815,13 +815,18 @@ class HandlerCreationService:
         self, c: Connection, viewer: GuildViewer, identity: str
     ) -> tuple[dict[str, Any], Offer]:
         self.game.authorize(c, viewer, game=False)
+        return self._participant_receipt(c, viewer.user_id, identity)
+
+    def _participant_receipt(
+        self, c: Connection, participant: int, identity: str
+    ) -> tuple[dict[str, Any], Offer]:
         row = self._row(c, identity)
         body = json.loads(row["body_json"])
         try:
             offer: Offer = (
                 NpcAgreement if row["kind"] == NPC_AGREEMENT else Agreement
             ).model_validate_json(json.dumps(body["agreement"]))
-            if row["kind"] not in (AGREEMENT, NPC_AGREEMENT) or viewer.user_id not in (
+            if row["kind"] not in (AGREEMENT, NPC_AGREEMENT) or participant not in (
                 offer.handler,
                 _recipient(offer),
             ):
@@ -902,13 +907,17 @@ class HandlerCreationService:
         self, c: Connection, viewer: GuildViewer, state: GameState, pilot: ActorRef
     ) -> str | None:
         """Return the active persona's starting wording to the Pilot who accepted it."""
+        if pilot.kind != "pilot" or pilot.entity != str(viewer.user_id):
+            return None
+        self.game.authorize(c, viewer, game=False)
+        return self._accepted_pilot_history(c, state, pilot)
+
+    def _accepted_pilot_history(
+        self, c: Connection, state: GameState, pilot: ActorRef
+    ) -> str | None:
+        """Internal proof only. Callers must separately authorize their audience."""
         persona = state.handler_persona
-        if (
-            persona is None
-            or active_handler(state) is None
-            or pilot.kind != "pilot"
-            or pilot.entity != str(viewer.user_id)
-        ):
+        if persona is None or active_handler(state) is None or pilot.kind != "pilot":
             return None
         starting = next((bond for bond in persona.draft.starting if bond.pilot == pilot), None)
         if starting is None:
@@ -917,7 +926,7 @@ class HandlerCreationService:
             if row["kind"] != AGREEMENT or row["owner_id"] != pilot.entity:
                 continue
             try:
-                receipt, offer = self._agreement(c, viewer, row["id"])
+                receipt, offer = self._participant_receipt(c, int(pilot.entity), row["id"])
             except WorkflowError:
                 continue
             if (
