@@ -845,7 +845,7 @@ class OrdinaryHandlerReplies:
 def start_handler_activity_worker(snapshot, activity_work, *, interval=1):
     from activity_pilot_worker import WorkerStop
 
-    from girlframe.ai.model_transport import ModelUnavailable
+    from girlframe.ai.model_transport import ModelInvalidResponse, ModelUnavailable
 
     stop = WorkerStop()
 
@@ -899,6 +899,11 @@ def start_handler_activity_worker(snapshot, activity_work, *, interval=1):
                 try:
                     try:
                         choice = work.enrollment.choose(packet)
+                    except ModelInvalidResponse:
+                        logging.getLogger(__name__).warning(
+                            "Handler returned an unconfirmed reply. Held for review."
+                        )
+                        continue
                     except ModelUnavailable:
                         # The durable claim holds this turn. Other work remains independent.
                         logging.getLogger(__name__).warning(
