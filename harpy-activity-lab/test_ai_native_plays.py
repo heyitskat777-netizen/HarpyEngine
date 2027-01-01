@@ -66,6 +66,7 @@ from test_items import linked_frame_item_source
 from test_ledger import ADMIN, OTHER, PLAYER
 from test_ledger import ledger as ledger_fixture
 from test_m2_game import Dice, Gateway, answer, pass_tags, setup_game, state, tick
+from test_mission_service import service as mission_service
 from test_off_duty_cycle import activate, prepared
 from test_physical_operations import place
 from test_scene_beneath_followups import adapter, scene_work
@@ -1476,6 +1477,43 @@ def test_enforcement_handler_body_keeps_its_own_choice_and_original_receipt(
     original = fresh.inspect(PLAYER, root)
     assert original["state"] == "complete" and original["receipt"]["faces"] == [4, 5]
     assert game.dice.calls == 1
+
+
+def test_keep_requires_its_high_result_before_offering_or_committing(ledger):
+    _, game = mission_service(ledger, girl="STIM-BLISSED", frame="THE ENFORCER")
+    controls = adapter(game)
+    setup = SimpleNamespace(
+        game=game,
+        handler=ADMIN,
+        play_registry=load_registry(),
+        scene_plays=controls,
+        handler_rooms=lambda: {900: ("relay", "Relay operations")},
+    )
+    projection = ActivityNativePlays(setup, None)
+    initial = state(game)
+    sheet = initial.sheets[str(PLAYER.user_id)]
+    view = controls.view(PLAYER, {"revision": sheet.revision}, False)
+    assert not view["can_start"] and "self-Tag" in view["reason"]
+    with ledger.engine.connect() as c:
+        actor = current_ref(initial, PLAYER.user_id)
+        ids = {row["id"] for row in projection(c, game.scene(c, 900), actor)}
+        assert "keep_your_head" not in ids and "check_sensors" in ids
+    with pytest.raises(WorkflowError, match="self-Tag"):
+        controls.perform(
+            PLAYER,
+            "stale-keep",
+            "keep-start",
+            {
+                "character_revision": sheet.revision,
+                "confirmed": True,
+                "context": "Signal through the noise.",
+                "trigger_reason": "Hold the channel while the mast shakes.",
+                "heat": 0,
+            },
+        )
+    assert state(game) == initial and game.dice.calls == 0
+    with ledger.engine.connect() as c:
+        assert not game.pending_actions(c)
 
 
 def test_projection_matches_owned_native_scene_controls_and_stops_when_a_play_is_pending(

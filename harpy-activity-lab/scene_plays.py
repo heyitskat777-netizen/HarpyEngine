@@ -34,7 +34,7 @@ from girlframe.database import tables
 from girlframe.delivery.m2_worker import GameWorker
 from girlframe.delivery.p1_source_pause_worker import SourcePauseWorker
 from girlframe.discord_adapter.m2_ui import choice_fields
-from girlframe.engine import m3_cast
+from girlframe.engine import m3_cast, m3_malleable
 from girlframe.engine.m2 import ChoiceAnswer, PlayInput, mark_identity
 from girlframe.engine.m3_actor_bonds import current_ref
 from girlframe.engine.m3_actor_state import ActorRef
@@ -45,6 +45,7 @@ from girlframe.services.activity_timing import _snowflake
 from girlframe.services.handler_setup import HandlerService
 from girlframe.services.ledger import CampaignLedger
 from girlframe.services.m2_state import load_state
+from girlframe.services.m3_access import Access
 from girlframe.services.m3_actors import profiles
 from girlframe.services.m3_defeat import start_work as start_defeat_work
 from girlframe.services.m3_defeat import work as defeat_work
@@ -892,6 +893,25 @@ class ScenePlays:
                 )
             return receipts
 
+    def keep_dependency(self, viewer, state):
+        # A high Keep creates a self-Tag. Check the same giver rule as
+        # GameService.event before offering a roll that could strand its owner.
+        sheet = state.sheets.get(str(viewer.user_id))
+        if (
+            self.game.store.policy.m3_approval is not None
+            and sheet is not None
+            and has_rule(sheet, m3_malleable.RULE, "STIM-BLISSED")
+        ):
+            try:
+                registry = Access(self.game.store).registry
+                if registry is not None:
+                    registry.require_available(m3_malleable.RULE)
+                    return None
+            except (ValueError, WorkflowError):
+                pass
+            return "Keep is unavailable because a high roll needs an unsupported self-Tag rule."
+        return None
+
     def view(self, viewer, character, locked, paused=False, *, scene=None, blocked=False):
         recent = self.recent(viewer)
         identity = recent[0] if recent else None
@@ -932,10 +952,14 @@ class ScenePlays:
                     choices.append(self.choice_card(principal, role, item))
         can_start = not locked and not paused and not blocked
         lessons = {}
+        dependency = None
         if can_start:
             with self.game.store.engine.connect() as c:
                 state = load_state(c, self.game.store.campaign_id)
-            lessons = self.scene_lessons(viewer, state, PLAY)
+            dependency = self.keep_dependency(viewer, state)
+            can_start = dependency is None
+            if can_start:
+                lessons = self.scene_lessons(viewer, state, PLAY)
         return {
             "can_start": can_start,
             "reason": (
@@ -945,7 +969,7 @@ class ScenePlays:
                 if locked
                 else "This Play is blocked on your sheet."
                 if blocked
-                else None
+                else dependency
             ),
             "character_revision": character["revision"],
             "current": current,
@@ -1688,7 +1712,22 @@ class ScenePlays:
                 heat=data.get("heat", 0),
                 **{name: data[name] for name in LESSON_FIELDS[PLAY] if name in data},
             )
-            return self.game.begin(viewer, key, self.channel, data["character_revision"], prepared)
+
+            def check_dependency(connection, _action_id):
+                reason = self.keep_dependency(
+                    viewer, load_state(connection, self.game.store.campaign_id)
+                )
+                if reason:
+                    raise WorkflowError(reason)
+
+            return self.game.begin(
+                viewer,
+                key,
+                self.channel,
+                data["character_revision"],
+                prepared,
+                after_begin=check_dependency,
+            )
         if step == "keep-choice" and data.keys() == {
             "id",
             "revision",
