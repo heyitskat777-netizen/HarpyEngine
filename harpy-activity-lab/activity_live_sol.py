@@ -138,9 +138,9 @@ def choose(client: OpenAIResponses, menu: Menu) -> Selection:
     if "SENSORS" in menu.choices:
         instructions += (
             " SENSORS starts Check Sensors using the supplied cue as its trigger. Consider "
-            "asking a person directly if a scan adds nothing. Return only "
-            'the choice for this step, for example {"choice":"SENSORS"}. Leave text, questions, '
-            "values, and heat empty or omitted. Select questions only if ASK is offered later."
+            "asking a person directly if a scan adds nothing. For SENSORS choose heat from "
+            "heat_options. Omit heat only if zero is listed. You may SAY or WAIT instead. "
+            "Leave text, questions and values empty for SENSORS. Choose questions only at ASK."
         )
     if menu.background:
         instructions += STYLE
