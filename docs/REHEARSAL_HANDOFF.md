@@ -23,6 +23,47 @@ and 28 SAY/WAIT. The compact arm saved some input but never played a second time
 3. Compare the next choices in matched scenes. The paid short exchanges used
    direct proposals. They cannot establish the effect of the native review path.
 
+## MOTHDEN lifecycle checklist
+
+Astra's second review found exactly four Pilot opportunities in each of ten
+field sequences reaching a ruling and two calls in each of 18 social windows.
+That pattern limits initiative evidence. It does not identify the host code.
+Use freeform comparison only to diagnose persistent voice problems after owners
+have real opportunities. Leave it inert.
+
+Inspect the local equivalents of `advance.py`, `later.py`, `continuation.py`,
+direct `mission.runjob` and `direction.plan` starts, and `table.floor` including
+`breaks.rest`. These are external inspection targets. Replace rotation and
+exchange counts with the following decisions on one consenting synthetic ledger.
+
+1. Confirm controller grants, sheets, native Bonds and the approved opening.
+   Give each seat its own evidenced agenda. Let conflicting priorities surface
+   through real alternatives. A standing goal alone may lack initiative evidence.
+   A trust change in speech gives no mechanical Bond change.
+2. Follow `tools/run_m5_briefing_rehearsal.py` for the reviewed draft path.
+   Run `mission-briefing-queue`, `-run`, `-review` and `-offer` with Handler-known
+   facts and exact reviewer approval. Read back objective, scope, completion
+   and cast **on every mission, including the second**. Refresh the revision
+   before each owner's `MissionService.respond`. Only `start` when eligible.
+3. Read `session.work` and `session.campaign_work` as owner dashboards. Serve
+   pending native work, addressed replies and reviews before discretionary play.
+   Preserve a WAIT or refusal. Stop on an unknown owner or unsupported step.
+4. Compare the result with original terms. Use `MissionService.end` with actual
+   success and a debrief documenting partial gains, fallback, loss and open work.
+   Resolve mandatory choices, rewards and discipline and call `complete` when
+   eligible. Separately use `session.close_scene` and carry reviewed knowledge
+   with its witnesses. Keep both receipts.
+5. For formal downtime follow `tests/rules/test_p2_mission_cycle.py` for service
+   order only. Use `OffDutyService.begin`, Strain prepare/roll/choose, effect
+   application and dependent work, then `CycleService.activate`, required scenes,
+   observation or Go Off-Duty, recovery, Status and finish with applicable world
+   movement. A social break or declined offer does not create a cycle.
+6. Check the floor again after settlement and downtime. Use the calls below.
+   A fresh Handler decision can lead back to step 2. A linked next mission is
+   optional. On cutoff save the exact pending owner and last receipt. Reopen and
+   compare deliveries and effects before resuming. Run this caller with fixture
+   providers in each lane before any separately authorized quality test.
+
 ## Operator call site
 
 Use the bundled Python `P2Scene` in both lanes. This is an internal method with
@@ -46,6 +87,15 @@ turn = app.rehearsal_step(
 turn = app.rehearsal_step(gm, scene, replies=remaining_ids, plan=approved_plan_id,
                           review=assessment)
 ```
+
+On `campaign_work` consult the owner dashboard. The `campaign` hint routes
+invitations and settlement to the mission desk and `begin_off_duty` to the
+period owner in Strain campaigns. In `field` and `off_duty` use the idle call
+for optional initiative while new planning waits. A reviewed briefing alone
+does not prove the scene binding required for advice. Keep unsupported cuts
+manual. The fixed `tools/run_m5_model_campaign.py OUTPUT --fixture` scenario
+checks two reviewed dispatches and the intervening cycle. Its scripted
+successes, rolls and turn counts are plumbing checks only.
 
 A late reply preempts even a saved draft. After service, reread the same key.
 Unknown attempts stay held. Use the idle path during banter. A deadline, refusal

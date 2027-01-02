@@ -547,6 +547,8 @@ class P2Scene:
         )
         if development is None or turn["disposition"] not in ("defer", "opportunity"):
             return turn
+        if turn.get("campaign"):
+            return turn | {"disposition": "campaign_work", "options": []}
         # The native route proves an outcome or closeout, carried evidence and
         # a sourced Front. It owns reservation, uncertain holds and idempotency.
         assert key
@@ -555,6 +557,8 @@ class P2Scene:
         current = self.session.rehearsal_turn(viewer, scene, owed_replies=replies())
         if current["disposition"] not in ("defer", "opportunity"):
             return current
+        if current.get("campaign"):
+            return current | {"disposition": "campaign_work", "options": []}
         return {"disposition": "plan_review", "plan": draft["id"], "effects_applied": False}
 
     def play_results(self, viewer: GuildViewer, scene: str, action: str) -> dict[str, Any]:
