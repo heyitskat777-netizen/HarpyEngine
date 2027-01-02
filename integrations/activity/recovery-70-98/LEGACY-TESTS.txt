@@ -3,7 +3,7 @@ Old package    735228ac6b9fe0b9e63e688ac0c90faac1dc4897
 Staged package 12df2831fe26f2fc30544102d8dc25b71f366127
 
 Use an isolated interpreter with #70 dependencies. The release parent contains both
-unmodified SHA-named release folders. No gateway, provider or live campaign used.
+unmodified SHA-named release folders. No real gateway, provider or live campaign used.
 Task/PID and listener exclusions are substituted. Windows and deployment untested.
 The old and new activity_maintenance.py and activity_player_posts.py are compared
 byte for byte before the Gate lifecycle test using their shared implementation.
@@ -11,6 +11,13 @@ The synthetic child dies after admission. Its replacement epoch retains that ID.
 The legacy suite exercises verified backup/restore, supplemental synthetic tables,
 late rollback, durable quarantine, unchanged runtime checksums, ordinary startup,
 post quiet period, blocked active work, reservation, recheck and candidate reopen.
+
+The inbox suite uses synthetic installer records. The launch probe exercises both
+verified mission_lab.py CLI paths with a fake gateway and a counting worker using
+the real InboxNotices.claim_cleanup. Each probe starts a fresh synthetic runtime,
+uses loopback port zero and exits by input close. The route names identify which
+build and argument policy were tested. The private installer, real task transitions
+and reboot were not exercised. Never substitute this log for Windows measurements.
 
 python -I -B test_recovery.py <release-parent>
 test_active_process (__main__.TestRecovery.test_active_process) ... ok
@@ -33,7 +40,7 @@ test_unknown_operation_proof (__main__.TestRecovery.test_unknown_operation_proof
 test_wrong_uuid (__main__.TestRecovery.test_wrong_uuid) ... ok
 
 ----------------------------------------------------------------------
-Ran 18 tests in 18.740s
+Ran 18 tests in 18.941s
 
 OK
 
@@ -58,6 +65,30 @@ test_unsettled_post (__main__.Legacy.test_unsettled_post) ... ok
 test_wrong_approval (__main__.Legacy.test_wrong_approval) ... ok
 
 ----------------------------------------------------------------------
-Ran 18 tests in 22.900s
+Ran 18 tests in 24.929s
 
 OK
+
+python -I -B test_inbox_hold.py <release-parent>
+test_controller_changed (__main__.Inbox.test_controller_changed) ... ok
+test_inbox_only (__main__.Inbox.test_inbox_only) ... ok
+test_late_policy_change (__main__.Inbox.test_late_policy_change) ... ok
+test_launcher_changed (__main__.Inbox.test_launcher_changed) ... ok
+test_notice_changes (__main__.Inbox.test_notice_changes) ... ok
+test_qualification (__main__.Inbox.test_qualification) ... ok
+test_rejected_fallback (__main__.Inbox.test_rejected_fallback) ... ok
+test_route_drift (__main__.Inbox.test_route_drift) ... ok
+test_unsafe_argv (__main__.Inbox.test_unsafe_argv) ... ok
+
+----------------------------------------------------------------------
+Ran 9 tests in 35.597s
+
+OK
+
+python -I -B test_notice_routes.py <release-parent>
+735228ac6b9fe0b9e63e688ac0c90faac1dc4897 ordinary gateway 1 scan 0 cleanup claims 0 notice DB unchanged True
+12df2831fe26f2fc30544102d8dc25b71f366127 candidate gateway 1 scan 0 cleanup claims 0 notice DB unchanged True
+12df2831fe26f2fc30544102d8dc25b71f366127 restart gateway 1 scan 0 cleanup claims 0 notice DB unchanged True
+735228ac6b9fe0b9e63e688ac0c90faac1dc4897 rollback gateway 1 scan 0 cleanup claims 0 notice DB unchanged True
+735228ac6b9fe0b9e63e688ac0c90faac1dc4897 default gateway 1 scan 1 cleanup claims 6 notice DB unchanged False
+12df2831fe26f2fc30544102d8dc25b71f366127 default gateway 1 scan 1 cleanup claims 6 notice DB unchanged False

@@ -15,6 +15,19 @@ ACTION = "quarantine-one-unknown-legacy-admission-never-replay"
 PROOFS = ("isolation", "effects", "nonreplay")
 
 
+INBOX = "cc76ae9cad94b996396685574c8ec7fee89afa2756f3030b0bf487a88f23403c"
+
+
+def hold_policy():
+    file = Path(__file__).resolve().with_name("inbox_hold.py")
+    raw = read(file)
+    need(digest(raw) == INBOX, "inbox policy changed")
+    policy = type(sys)("inbox_hold")
+    policy.__file__ = str(file)
+    exec(compile(raw, str(file), "exec"), policy.__dict__)  # noqa: S102 - pinned kit bytes
+    return policy
+
+
 def helper():
     path = Path(__file__).resolve().with_name("recover.py")
     raw = path.read_bytes()
@@ -174,7 +187,24 @@ def screen(db, store, report):
                 "scene_reminder",
             )
             if outcome == "sent" and msg is not None and channel is not None and not persistent:
-                need(cleanup in ("removed", "unavailable"), "notice cleanup can retry")
+                if cleanup is None and "cleanup" in report:
+                    need(
+                        Path(store).match("activity-inbox-notices-*.sqlite3"),
+                        "unexpected notice store",
+                    )
+                    row = db.execute(
+                        "SELECT campaign,kind,record,recipient,created,next_attempt,"
+                        "finished,outcome,dm_channel,dm_message,cleanup_outcome,"
+                        "first_attempt FROM notices WHERE rowid=?",
+                        (rec,),
+                    ).fetchone()
+                    need(all(row[:4]) and channel and msg, "incomplete cleanup identity")
+                    report["cleanup"].append(
+                        [digest(encode([store, *row[:4]])), digest(encode([store, *row]))]
+                    )
+                    hold("inbox-cleanup-unknown", list(row[:4]))
+                else:
+                    need(cleanup in ("removed", "unavailable"), "notice cleanup can retry")
             if outcome in (None, "unconfirmed", "unavailable") or cleanup == "unavailable":
                 hold("notice-finished-uncertain", rec)
             report["finished_notices"] += 1
@@ -255,19 +285,39 @@ def screen(db, store, report):
             hold("owner-review-unchanged", identity)
 
 
-def blank():
-    return {"campaigns": 0, "receipts": 0, "finished_notices": 0, "holds": []}
+def blank(*, inbox=False):
+    return {
+        **({"cleanup": []} if inbox else {}),
+        "campaigns": 0,
+        "receipts": 0,
+        "finished_notices": 0,
+        "holds": [],
+    }
 
 
-def inventory(directory, stores):
-    report = blank()
+def finalize(report):
+    report["holds"].sort()
+    if "cleanup" in report:
+        report["cleanup"].sort()
+        need(
+            len(report["cleanup"]) == len({k for k, _ in report["cleanup"]}) == 6,
+            "expected six distinct unknown cleanups",
+        )
+        need(
+            sum(k == "owner-review-unchanged" for k, _ in report["holds"]) == 1,
+            "owner review item changed or missing",
+        )
+
+
+def inventory(directory, stores, *, inbox=False):
+    report = blank(inbox=inbox)
     for store, entry in sorted(stores.items()):
         if entry["kind"] == "sqlite":
             file = r.direct(directory / "stores" / store)
             with closing(sqlite3.connect(file.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
                 screen(db, store, report)
     need(report["campaigns"], "no campaign stores")
-    report["holds"].sort()
+    finalize(report)
     return report
 
 
@@ -288,9 +338,22 @@ def decision(case, plan, report):
         "residual_effects": "held-no-replay",
         "proofs": {k: digest(v) for k, v in proofs.items()},
     }
+    action = ACTION
+    startup = {}
+    if "cleanup" in report:
+        policy = hold_policy()
+        action = policy.ACTION
+        result = policy.verify(r, Path(plan["control"]), case, plan, report)
+        index["startup_sha256"] = result["installation"]
+        startup["startup"] = result
+        need(
+            not set(index["proofs"].values()).intersection(result["evidence"].values()),
+            "duplicate independent evidence",
+        )
     need(encode(load(read(case / "review.json"))) == encode(index), "review incomplete or changed")
     return {
-        "action": ACTION,
+        **startup,
+        "action": action,
         "plan": plan,
         "inventory": report,
         "review": index,
@@ -300,9 +363,9 @@ def decision(case, plan, report):
     }
 
 
-def authorization(case, op, pin):
+def authorization(case, op, pin, action):
     source = read(case / "owner-authorization.txt")
-    binding = {"decision": pin, "operation": op, "action": ACTION, "source_sha256": digest(source)}
+    binding = {"decision": pin, "operation": op, "action": action, "source_sha256": digest(source)}
     need(
         source.strip() and load(read(case / "owner.json")) == binding,
         "specific quarantine approval required",
@@ -310,7 +373,7 @@ def authorization(case, op, pin):
     return binding
 
 
-def migrate(native, control, case, op, approval=None):
+def migrate(native, control, case, op, approval=None, *, inbox=False):
     """No approved digest means verify only. Recheck all evidence inside the write fence."""
     r.direct(control)
     r.direct(case)
@@ -336,7 +399,7 @@ def migrate(native, control, case, op, approval=None):
             gate = r.gate_snapshot(db, path, case, False, native)
             backup, stores = r.backup_runtime(control, cfg, native, storage, case, False)
             (directory,) = case.glob("backup-*")
-            checked = blank()
+            checked = blank(inbox=inbox)
             expected = {
                 name
                 for name in native.source_checksums(runtime)
@@ -359,7 +422,7 @@ def migrate(native, control, case, op, approval=None):
                     )
                     connection.execute("BEGIN IMMEDIATE")
                     screen(connection, name, checked)
-            checked["holds"].sort()
+            finalize(checked)
 
             def current():
                 need(
@@ -399,7 +462,7 @@ def migrate(native, control, case, op, approval=None):
                     and r.backup_runtime(control, cfg, native, storage, case, False)[0] == backup,
                     "backup drift",
                 )
-                report = inventory(directory, stores)
+                report = inventory(directory, stores, inbox=inbox)
                 need(
                     checked == report and read(case / "inventory.json") == encode(report),
                     "inventory changed",
@@ -410,11 +473,12 @@ def migrate(native, control, case, op, approval=None):
             pin = digest(encode(payload))
             if approval is not None:
                 need(pin == approval, "wrong quarantine decision")
-                consent = authorization(case, op, pin)
+                consent = authorization(case, op, pin, payload["action"])
                 # Preserve the original UUID and unknown disposition in the immutable transaction.
                 r.record(db, dict(payload, approval=pin, owner_receipt=consent))
                 need(
-                    current() == payload and authorization(case, op, pin) == consent,
+                    current() == payload
+                    and authorization(case, op, pin, payload["action"]) == consent,
                     "postcondition drift",
                 )
             r.windows_absence(host["pid"], native)
@@ -432,11 +496,11 @@ def migrate(native, control, case, op, approval=None):
     return pin
 
 
-def prepare(native, control, case, op):
+def prepare(native, control, case, op, *, inbox=False):
     pin = r.run(native, control, case, op, "prepare")
     (directory,) = case.glob("backup-*")
     manifest = native.verified_manifest(directory, load(read(case / "plan.json"))["backup"])
-    report = inventory(directory, manifest["stores"])
+    report = inventory(directory, manifest["stores"], inbox=inbox)
     with (case / "inventory.json").open("xb") as file:
         file.write(encode(report))
         file.flush()
@@ -451,6 +515,7 @@ def main():
     parser.add_argument("case", type=Path)
     parser.add_argument("operation")
     parser.add_argument("--approved-digest")
+    parser.add_argument("--inbox-hold", action="store_true")
     a = parser.parse_args()
     need(
         sys.platform == "win32"
@@ -465,9 +530,9 @@ def main():
     native = r.modules(Path(cfg["releases"]))
     args = (native, a.control, a.case, a.operation)
     if a.mode == "prepare":
-        print("plan, inventory", *prepare(*args))
+        print("plan, inventory", *prepare(*args, inbox=a.inbox_hold))
     else:
-        print(a.mode, migrate(*args, a.approved_digest))
+        print(a.mode, migrate(*args, a.approved_digest, inbox=a.inbox_hold))
 
 
 if __name__ == "__main__":

@@ -1,5 +1,7 @@
 # Attended quarantine of one unidentified #70 admission
 
+For the six-notice hold requiring separate controller qualification see [INBOX-HOLD.md](INBOX-HOLD.md). The default path below still rejects retryable cleanup.
+
 Use only with installed `735228ac6b9fe0b9e63e688ac0c90faac1dc4897` and staged `12df2831fe26f2fc30544102d8dc25b71f366127`. Keep the kit outside both releases, control and runtime. Verify the delivered Git commit, LEGACY-SHA256SUMS and every listed file first. The separate exact-origin procedure in README.md remains unchanged.
 
 **Owner decision.** Authorize a private offline maintenance and backup window separately. After review, decide whether to preserve one named UUID permanently as unknown and non-replayable while moving it out of the active writer count. The prior deployment authorization cannot authorize this migration. No one can infer dispatch, billing or completion from this UUID.
