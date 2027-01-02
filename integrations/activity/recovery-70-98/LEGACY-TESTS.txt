@@ -1,0 +1,63 @@
+Offline synthetic qualification, Linux Python 3.12.14
+Old package    735228ac6b9fe0b9e63e688ac0c90faac1dc4897
+Staged package 12df2831fe26f2fc30544102d8dc25b71f366127
+
+Use an isolated interpreter with #70 dependencies. The release parent contains both
+unmodified SHA-named release folders. No gateway, provider or live campaign used.
+Task/PID and listener exclusions are substituted. Windows and deployment untested.
+The old and new activity_maintenance.py and activity_player_posts.py are compared
+byte for byte before the Gate lifecycle test using their shared implementation.
+The synthetic child dies after admission. Its replacement epoch retains that ID.
+The legacy suite exercises verified backup/restore, supplemental synthetic tables,
+late rollback, durable quarantine, unchanged runtime checksums, ordinary startup,
+post quiet period, blocked active work, reservation, recheck and candidate reopen.
+
+python -I -B test_recovery.py <release-parent>
+test_active_process (__main__.TestRecovery.test_active_process) ... ok
+test_ambiguous_effect (__main__.TestRecovery.test_ambiguous_effect) ... ok
+test_backup_changed (__main__.TestRecovery.test_backup_changed) ... ok
+test_changed_evidence (__main__.TestRecovery.test_changed_evidence) ... ok
+test_changed_owner (__main__.TestRecovery.test_changed_owner) ... ok
+test_changed_runtime (__main__.TestRecovery.test_changed_runtime) ... ok
+test_competing_updater (__main__.TestRecovery.test_competing_updater) ... ok
+test_denied_owner (__main__.TestRecovery.test_denied_owner) ... ok
+test_extra_operation (__main__.TestRecovery.test_extra_operation) ... ok
+test_live_sqlite_writer (__main__.TestRecovery.test_live_sqlite_writer) ... ok
+test_owner_receipt (__main__.TestRecovery.test_owner_receipt) ... ok
+test_post_uncertain (__main__.TestRecovery.test_post_uncertain) ... ok
+test_race_rollback (__main__.TestRecovery.test_race_rollback) ... ok
+test_recover_reopen (__main__.TestRecovery.test_recover_reopen) ... ok
+test_reserved (__main__.TestRecovery.test_reserved) ... ok
+test_unavailable_listener_guard (__main__.TestRecovery.test_unavailable_listener_guard) ... ok
+test_unknown_operation_proof (__main__.TestRecovery.test_unknown_operation_proof) ... ok
+test_wrong_uuid (__main__.TestRecovery.test_wrong_uuid) ... ok
+
+----------------------------------------------------------------------
+Ran 18 tests in 18.740s
+
+OK
+
+python -I -B test_legacy.py <release-parent>
+test_backup (__main__.Legacy.test_backup) ... ok
+test_bond_without_receipt (__main__.Legacy.test_bond_without_receipt) ... ok
+test_busy (__main__.Legacy.test_busy) ... ok
+test_controller_lock (__main__.Legacy.test_controller_lock) ... ok
+test_different_operation (__main__.Legacy.test_different_operation) ... ok
+test_disputed_effect (__main__.Legacy.test_disputed_effect) ... ok
+test_drift (__main__.Legacy.test_drift) ... ok
+test_exact_mode_still_rejects (__main__.Legacy.test_exact_mode_still_rejects) ... ok
+test_extra (__main__.Legacy.test_extra) ... ok
+test_handoff (__main__.Legacy.test_handoff) ... ok
+test_missing_owner (__main__.Legacy.test_missing_owner) ... ok
+test_native_hold (__main__.Legacy.test_native_hold) ... ok
+test_protected_consumers (__main__.Legacy.test_protected_consumers) ... ok
+test_replayable_handler (__main__.Legacy.test_replayable_handler) ... ok
+test_shutdown_unproved (__main__.Legacy.test_shutdown_unproved) ... ok
+test_startup_race (__main__.Legacy.test_startup_race) ... ok
+test_unsettled_post (__main__.Legacy.test_unsettled_post) ... ok
+test_wrong_approval (__main__.Legacy.test_wrong_approval) ... ok
+
+----------------------------------------------------------------------
+Ran 18 tests in 22.900s
+
+OK
