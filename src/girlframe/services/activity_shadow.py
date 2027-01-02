@@ -1479,6 +1479,72 @@ class ActivityShadowReview:
                 NpcRadioCheck(self.conversation.context)._on_review(c, batch)
         return {"run": batch.run_id, "frontier": batch.frontier, "reason": batch.reason}
 
+    def acknowledge_failed_review(
+        self, gm: GuildViewer, scene: str, *, run: str, frontier: int, reviewed: bool
+    ) -> dict[str, Any]:
+        """Record an explicit manual review. Never retry, publish or decide for an owner."""
+        if not self.observer.synthetic or not self.observer.activity_shadow:
+            raise WorkflowError("SYNTHETIC_ONLY: use an isolated Activity rehearsal.")
+        if reviewed is not True or type(frontier) is not int or not isinstance(run, str):
+            raise WorkflowError("MANUAL_REVIEW_REQUIRED: inspect the failed batch first.")
+        with self.store.transaction() as c:
+            self._scope(c, gm, scene)
+            self.observer.game.scene_unpaused(c, scene)
+            row = self.observer._scene(c, scene, gm)
+            state = self.observer._state(c, scene)
+            batch = self.observer._failed_review(c, scene, state)
+            runs = t.director["runs"]
+            if (
+                batch is None
+                or batch.run_id != run
+                or batch.frontier != frontier
+                or batch.binding_event != row["binding_event"]
+                or batch.consent_generation != state.consent_generation
+                or batch.policy_revision != state.policy_revision
+                or c.scalar(
+                    sa.select(runs.c.run_id)
+                    .where(
+                        runs.c.campaign_id == self.store.campaign_id,
+                        runs.c.scene_id == scene,
+                        runs.c.status == "running",
+                    )
+                    .limit(1)
+                )
+            ):
+                raise WorkflowError("STALE_CLAIM: inspect the current failed review.")
+            # Cover only this batch's still-current inputs. Corrections and later
+            # messages retain their own sequence and stay pending.
+            pending = self.observer._pending(scene, state.reviewed_sequence).subquery()
+            sequences = set(
+                c.scalars(sa.select(pending.c.sequence).where(pending.c.sequence <= frontier))
+            )
+            audience = tuple(sorted(str(uid) for uid in row["participants"]))
+            if not sequences or not sequences.issubset(
+                item.sequence for item in batch.inputs if item.audience_ids == audience
+            ):
+                raise WorkflowError("SOURCE_SCOPE_CHANGED: review the current audience.")
+            receipt = {
+                "record_type": "activity_manual_review",
+                "run": run,
+                "frontier": frontier,
+                "reviewer": str(gm.user_id),
+                "sequences": sorted(sequences),
+                "effects_applied": False,
+            }
+            self.conversation._save_handler_record(c, scene, "activity-manual:" + run, receipt)
+            self.observer._save(
+                c,
+                scene,
+                state.model_copy(
+                    update={
+                        "reviewed_sequence": frontier,
+                        "last_review_at": float(self.store.clock()),
+                        "generation": state.generation + 1,
+                    }
+                ),
+            )
+            return receipt
+
     def refer(self, gm: GuildViewer, key: str, scene: str, run_id: str) -> dict[str, Any]:
         """A reviewing human files an already scoped flag to the assigned facilitator."""
         from girlframe.services.p1_facilitator import UNLISTED_ACTION, FacilitatorService
@@ -1564,6 +1630,19 @@ class ActivityShadowReview:
                 batch = ReviewBatch.model_validate_json(row.batch)
                 if batch.consent_generation != current.consent_generation:
                     continue
+                if (
+                    self.observer.synthetic
+                    and record.get("model_outcome", {}).get("status") == "failed"
+                ):
+                    manual = c.scalar(
+                        sa.select(table.c.body_json).where(
+                            table.c.campaign_id == self.store.campaign_id,
+                            table.c.scene_id == scene,
+                            table.c.id == "activity-manual:" + batch.run_id,
+                        )
+                    )
+                    if manual:
+                        record["manual_review"] = json.loads(manual)
                 if record.get("model_outcome", {}).get("status") == "stale":
                     result.append(record)
                     continue

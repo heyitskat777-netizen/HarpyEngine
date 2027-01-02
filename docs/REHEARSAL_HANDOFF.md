@@ -497,3 +497,49 @@ in the runtime. Adapt the local runner before starting the next arc.
    later choice and reopen its receipt for the scorecard above. No mandatory
    dialogue, mechanical action or relationship outcome. Check routing, late
    arrivals and pending owner priority offline before any model run.
+
+## Breakwater follow-ups and failed reviews in 0.1.56b1
+
+Use the package and sidecar at the same merge SHA in a new isolated successor.
+Keep both partial replicas and their STOPs sealed. Retain the operator's
+observer-only configuration where a background model is unnecessary. No
+changes to budgets, owner decisions, dice, scope validation or cue approvals.
+
+Use `rehearsal_questions` on the original accepted, witnessed revision. It
+includes the active confirmed Handler name and a narrow second-person question
+immediately following a named statement. Clear the host's equivalent fallback
+after checking parity. Never union its guesses with a native hold. Fixture
+labels must match the native cast. A E26 reaches Anwen, A E83 and B E4 reach
+LARK. Test conflicting aliases, attributed speech, private, stale, covered and
+unheard versions, then repeat Low Choir E5, E6 and E94. Keep the existing
+per-listener queue and do not treat a missed reply as a decline.
+
+A synthetic background model failure can now return `failed_review` from
+`app.rehearsal_step` or `arc.field_window`. This is a hold, even when new
+messages arrive. Native choices and pending human questions retain priority.
+Do not poll for a retry, rewrite an input, increase a limit, fabricate WAIT or
+advance a scene. Preserve the original cost and the open owner and peer work.
+
+1. The authorized synthetic administrator reads the identified run in
+   `app.shadow.records(ADMIN, scene, run_id=turn["run"])`. Inspect the failure,
+   source revisions and scoped receipts, including any unresolved provider
+   outcome. Stop if uncertain. No inference is needed to inspect the failure.
+2. Only after actual manual review of that exact batch, the administrator can
+   run this internal Python method. Never wire acknowledgment to the poller.
+
+   ```python
+   receipt = app.shadow.acknowledge_failed_review(
+       ADMIN, scene, run=turn["run"], frontier=turn["frontier"], reviewed=True
+   )
+   ```
+
+3. Reopen. The original failed outcome remains. Compare the separate
+   `manual_review` receipt with the returned value and check the reviewed
+   sequence. A second acknowledgment is stale. Reread outstanding IDs and
+   call the rehearsal step again. Only newer eligible input is now available
+   for normal review. The receipt supplies no fictional reply, owner choice,
+   ruling, delivery or budget authority. Never use it as a second model attempt.
+
+This method has no HTTP command or live-trial permission. A leased or unknown
+attempt is outside its scope. Verify the actual external runner offline in
+both lanes before any separate dispatch decision.
