@@ -37,7 +37,7 @@ def _filed_portrayal(seat: PlannedAIPilot) -> bool:
             or any(
                 value.strip()
                 for value in portrayal.model_dump(
-                    exclude={"girl_playbook", "frame_playbook"}
+                    exclude={"girl_playbook", "frame_playbook", "voice_mode"}
                 ).values()
             )
         )

@@ -45,6 +45,7 @@ from pydantic import Field, create_model
 from scene_questions import PUBLIC_CLARIFICATIONS
 
 from girlframe.ai.contracts import RP_OUTPUT_TOKENS, RP_TEXT, Contract
+from girlframe.ai.conversation import HANDLER_CONVERSATION
 from girlframe.ai.model_transport import ModelUnavailable, OpenAIResponses, ProjectModelLimits
 from girlframe.ai.scene_recall import DecisionBudget, earlier_replies
 from girlframe.discord_adapter.m3_observation import LABELS as OBSERVATION_LABELS
@@ -331,6 +332,7 @@ def _choose(client: OpenAIResponses, prompt: HandlerPrompt) -> ActivityDecision 
                     "Do not repeat a resolved clarification. You may offer an item directly "
                     "but never narrate its acceptance or decide an outcome. No recap is required."
                 )
+        instructions += " " + HANDLER_CONVERSATION
         instructions += (
             " Let your established voice shape one personal detail: a familiar turn of "
             "phrase, dry humour, hesitation or brief reassurance where earned. Respect "
@@ -448,7 +450,7 @@ def _choose(client: OpenAIResponses, prompt: HandlerPrompt) -> ActivityDecision 
             packet,
             EscalationChoice,
         )
-    decision = client.generate(INSTRUCTIONS, packet, HandlerDecision)
+    decision = client.generate(HANDLER_CONVERSATION + INSTRUCTIONS, packet, HandlerDecision)
     return HandlerChoice(decision.choice, decision.line)
 
 

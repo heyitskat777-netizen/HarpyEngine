@@ -102,3 +102,5 @@ tests/test_model_usage.py
 
 # Synthetic Director mission comparison and optional actor initiative.
 tests/test_rehearsal_turn.py
+tests/test_decision_context.py
+tests/test_m5_activity_batch.py::test_handler_drafts_only_an_approved_ai_pilot_portrayal

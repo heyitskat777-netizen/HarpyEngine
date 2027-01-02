@@ -12,6 +12,7 @@ from p2_scene import ReviewedActivityObservation, activity_review_viewer
 from pydantic import Field
 
 from girlframe.ai.contracts import RP_OUTPUT_TOKENS, RP_TEXT, Contract
+from girlframe.ai.conversation import PILOT_CONVERSATION
 from girlframe.ai.model_transport import OpenAIResponses, Post, ProjectModelLimits
 from girlframe.ai.observation import AppendSceneInput, ObservationPolicy
 from girlframe.ai.pilot_voice import STYLE
@@ -115,6 +116,8 @@ def choose(client: OpenAIResponses, menu: Menu) -> Selection:
             for key, label, low, high, narrative, options in menu.fields
         ]
     instructions = INSTRUCTIONS + instructions_for_attack
+    if menu.stage == "cue" and "SAY" in menu.choices:
+        instructions += " " + PILOT_CONVERSATION
     if declarations := tuple(choice for choice in menu.choices if choice in DECLARATIONS):
         instructions += (
             f" For {', '.join(declarations)}, put the Pilot's short declaration of its actual "

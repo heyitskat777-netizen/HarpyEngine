@@ -45,6 +45,7 @@ from girlframe.ai.contracts import RP_TEXT, Contract
 from girlframe.ai.director import KnowledgeReference
 from girlframe.ai.observation import Observation, SceneTurn
 from girlframe.ai.pilot_initiative import pilot_lenses
+from girlframe.ai.pilot_voice import sheet_voice
 from girlframe.ai.scene_recall import earlier_replies
 from girlframe.database import tables as t
 from girlframe.engine import m3_oldgen
@@ -489,6 +490,8 @@ class PilotRunner:
                 "speaker": state.sheets[cue.author.entity].callsign,
             }
             if traits:
+                if style := sheet_voice(traits):
+                    portrayal["writing_style"] = style
                 for name in ("archetype", "goal", "initiative", "pressure"):
                     if value := getattr(traits, name):
                         portrayal["archetype_name" if name == "archetype" else name] = value

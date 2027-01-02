@@ -152,6 +152,7 @@ def enrolled(
     extra_callsigns=(),
     activate_extras=(),
     archetype="",
+    voice_mode="",
     girl="MOCKINGBIRD",
     frame="JANUS",
 ):
@@ -171,6 +172,7 @@ def enrolled(
             girl_playbook=girl,
             frame_playbook=frame,
             voice="Short factual reports.",
+            voice_mode=voice_mode,
         ),
     )
     seats = (
@@ -334,6 +336,31 @@ def test_default_off_and_no_qualified_chooser(monkeypatch, native, enabled, conf
         enabled=enabled,
     )
     assert not stored(native)
+
+
+def test_native_voice_uses_filed_setting_without_sharing_review(monkeypatch, ledger):
+    from girlframe.ai.pilot_voice import sheet_voice
+
+    native = enrolled(ledger, voice_mode="sheet-v1")
+    before = state(native.game).sheets
+    native.post("voice-ask", "Can you stay with me?")
+    native.idle()
+    menus = []
+
+    def decide(menu):
+        menus.append(menu)
+        return reply(menu, "WAIT")
+
+    def observe(*_):
+        await_effect(lambda: bool(finished(native, "WAIT")))
+
+    mount(monkeypatch, native, observe, decide)
+    (menu,) = menus
+    expected = sheet_voice(PilotPortrayal(voice="Short factual reports.", voice_mode="sheet-v1"))
+    assert menu.portrayal["writing_style"] == expected
+    assert "synthetic shared watch" not in menu.model_dump_json()
+    assert menu.choices == ("WAIT", "SAY", "SENSORS")
+    assert state(native.game).sheets == before
 
 
 def test_pilot_wait_requires_an_empty_result(native):

@@ -216,7 +216,11 @@ def test_room_choosers_fit_heard_history_without_private_keys_or_mechanical_chan
 
     class Local:
         def generate(self, instructions, packet, contract, **kwargs):
+            from girlframe.ai.conversation import HANDLER_CONVERSATION, PILOT_CONVERSATION
+
             role = "pilot" if "stage" in packet else "handler"
+            assert (PILOT_CONVERSATION in instructions) == (packet.get("stage") == "cue")
+            assert (HANDLER_CONVERSATION in instructions) == (role == "handler")
             budget = DecisionBudget(role, instructions, contract.model_json_schema())
             calls.append((packet, budget.estimate(packet), kwargs))
             return contract(choice="WAIT", **({} if role == "pilot" else {"line": ""}))

@@ -115,6 +115,19 @@ function worksheetPilot(pilot, ai = false) {
   return row;
 }
 
+function sheetVoiceOption(parent, current) {
+  const label = element("label");
+  label.className = "field ai-pilot-lock";
+  const input = element("input");
+  input.type = "checkbox";
+  input.checked = current.voice_mode === "sheet-v1";
+  label.append(input, document.createTextNode("Use individual voice from this portrayal"));
+  parent.append(label, element("p",
+    "Keep the written voice and traits. Use consistent phrasing cues without a generated rewrite. " +
+    "Describe rhythm, everyday words and how this Pilot asks a friend for help."));
+  return input;
+}
+
 function startingKit(generator, girl, frame, variant) {
   const girlKit = generator.girl_kits?.[girl]?.[variant];
   const frameKit = generator.frame_kits?.[frame]?.[variant];
@@ -268,6 +281,7 @@ function editAIPilot(panel, generator, controllers, draft, editing, registered, 
   edits.initiative = inputRow(voicePair, "initiative", "When it steps in", current.initiative, 400);
   edits.voice = inputRow(voicePair, "voice", "Voice", current.voice, 1000, {lockable:true});
   dossier.append(voicePair);
+  const sheetVoice = sheetVoiceOption(dossier, current);
   const reroll = element("button", "Reroll unlocked traits");
   reroll.type = "button";
   const tools = element("div");
@@ -344,6 +358,7 @@ function editAIPilot(panel, generator, controllers, draft, editing, registered, 
     }
     const traits = {
       girl_playbook: girl.value, frame_playbook: frame.value,
+      ...(sheetVoice.checked ? {voice_mode:"sheet-v1"} : {}),
       ...Object.fromEntries(Object.entries(edits).map(([key, {input}]) => [key, input.value.trim()])),
     };
     const record = {callsign:name, concept:concept.value,
@@ -495,6 +510,7 @@ function aiPilotDossierRow(pilot, state, {readSheet, openEnrollment, register, e
   const traits = [
     ["Controller", state.status_names?.[pilot.controller_id] ?? state.member_names?.[pilot.controller_id]],
     ["Archetype", portrayal.archetype], ["Vibe", portrayal.vibe], ["Voice", portrayal.voice],
+    ["Individual voice", portrayal.voice_mode === "sheet-v1" ? "From approved portrayal" : ""],
     ["First move", portrayal.approach], ["When they step in", portrayal.initiative],
     ["Under pressure", portrayal.pressure], ["After a mistake", portrayal.repair],
     ["Values", portrayal.value], ["Fears", portrayal.fear],
@@ -815,14 +831,21 @@ export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
       }
     }
     const extra = details(parent, "Identity and motivations");
+    const sheetVoice = kind === "pilot" || values.voice_mode === "sheet-v1"
+      ? sheetVoiceOption(main, values) : null;
     const featured = new Set(["voice", "approach", "pressure", "repair"]);
     const inputs = traits.map(([key, label, limit]) => [
       key, area(featured.has(key) ? main : extra, label, values[key], limit),
     ]);
     const save = () => ({
       actor:sheet.actor, version:sheet.version,
-      portrayal:Object.fromEntries(
-        [...inputs, ...Object.entries(labels)].map(([key, input]) => [key, input.value.trim()])),
+      portrayal:{
+        ...Object.fromEntries([...inputs, ...Object.entries(labels)]
+          .map(([key, input]) => [key, input.value.trim()])),
+        ...(sheet.actor.kind === "pilot" && values.girl_playbook ? {girl_playbook:values.girl_playbook} : {}),
+        ...(sheet.actor.kind === "pilot" && values.frame_playbook ? {frame_playbook:values.frame_playbook} : {}),
+        ...(sheetVoice?.checked ? {voice_mode:"sheet-v1"} : {}),
+      },
     });
     action(parent, "Save portrayal draft", async key => {
       await request("portrayal-draft", save(), key);
@@ -831,6 +854,7 @@ export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
     }, () => JSON.stringify(save()));
     if (pending) {
       const approve = writeConfirm(parent, sheet, pending.id, "Approve saved portrayal");
+      sheetVoice?.addEventListener("change", () => { approve.disabled = true; });
       for (const [, input] of inputs) input.addEventListener("input", () => { approve.disabled = true; });
       for (const select of Object.values(labels)) select.addEventListener("change", () => { approve.disabled = true; });
     }
@@ -1240,7 +1264,9 @@ export function openSheetPortrayal({activityFetch, scene, kind, actorToken}) {
   async function load(openPreview = false) {
     const view = await request("portrayal-sheets");
     const kinds = kind === "alternate" ? ["npc", "gorgon", "external_pilot"] : ["handler"];
-    const sheets = view.sheets.filter(sheet => kinds.includes(sheet.actor.kind));
+    const sheets = view.sheets.filter(sheet => kind === "pilot"
+      ? sheet.token === actorToken && ["pilot", "npc"].includes(sheet.actor.kind)
+      : kinds.includes(sheet.actor.kind));
     const sheet = sheets.find(sheet => sheet.token === token) ?? sheets.find(x => x.actor.kind === kind) ?? sheets[0];
     body.replaceChildren();
     if (!sheet) {
@@ -3370,13 +3396,17 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
 
   function renderPilotDossiers(options, work) {
     const pending = work.dossiers.filter(item => item.generated_pilot);
-    if (!pending.length && (!options.pilots.length || !options.actors.length)) return;
+    if (!options.attached?.length && !pending.length && (!options.pilots.length || !options.actors.length)) return;
     const row = card(body, "AI Pilot dossiers");
+    for (const owned of options.attached ?? []) {
+      row.append(button("Edit portrayal · " + owned.label, () =>
+        openSheetPortrayal({activityFetch, scene, kind:"pilot", actorToken:owned.token})));
+    }
     if (options.pilots.length && options.actors.length) {
       const form = element("section");
       form.append(element("h5", "Attach a planned Pilot"));
       row.append(form);
-      if (liveTrial) form.append(element("p", "The Handler drafts a portrayal for the controller to review."));
+      if (liveTrial) form.append(element("p", "Individual voice keeps the filed portrayal. Other drafts may use Handler suggestions. The controller reviews each draft."));
       const [pilotLabel, pilot] = choiceField("Approved AI Pilot", []);
       const [actorLabel, actor] = choiceField("Your character in this scene",
         options.actors.map(item => [item.actor.entity, item.label]));
@@ -3419,6 +3449,7 @@ export function mountDirectorDesk(parent, scene, activityFetch, activityShadow =
         const fields = [
           ["Girl / Frame", [traits?.girl_playbook, traits?.frame_playbook].filter(Boolean).join(" / ")],
           ["Background", profile.background], ["Voice", profile.voice],
+          ["Individual voice", traits?.voice_mode === "sheet-v1" ? "Use the written portrayal" : ""],
           ["Behavior", profile.behavior], ["Under pressure", profile.reaction_tendencies.join(" · ")],
           ["Values", profile.values.join(" · ")], ["Fears", profile.fears.join(" · ")],
           ["Contradictions", profile.contradictions.join(" · ")], ["When they step in", traits?.initiative],

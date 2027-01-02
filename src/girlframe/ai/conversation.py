@@ -23,6 +23,32 @@ from girlframe.engine.m3_handler_state import HandlerNotes
 from girlframe.engine.session_zero import HandlerUpdate
 from girlframe.scenes.campaign_time import Identity
 
+# The Conversation, printed pp. 6–7, 25, 112–117, 192. These are role-specific
+# instructions for creative decisions only. They cannot expand the offered controls.
+PILOT_CONVERSATION = (
+    "Take up what changed. Show what you want through an attempt, a limit or a question "
+    "whose answer matters. Approach a peer who can decide. Let their reply change your "
+    "next move. Leave their part open. Use an offered Play if its trigger fits. Silence "
+    "can be enough. "
+)
+HANDLER_CONVERSATION = (
+    "Answer from what you know. Let duty and a personal stake change what you take on. "
+    "When play stalls, bring an established difficulty into focus. With an offered Play, "
+    "leave room to respond to danger or to an earned consequence. Leave crew decisions open. "
+)
+DIRECTOR_CONVERSATION = (
+    "Preserve gains, losses and partial progress. Put the changed cost before whoever "
+    "can act. Give outside characters their own interests. After a pass, find a changed "
+    "opening or propose a cut without dropping pending work. Leave Pilot choices and "
+    "Handler rulings to their owners. "
+)
+OFF_DUTY_CONVERSATION = (
+    "In Off-Duty, frame your own scene when required and authorized. Give a personal "
+    "want room. Respect refusals. Choose another invitation, quiet company or rest "
+    "as the current result permits. "
+)
+
+
 Route = Literal["gm", "handler"]
 HandlerPlayOffer = Play | Literal["get_them_alone", "break_down"]
 

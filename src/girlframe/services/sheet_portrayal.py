@@ -146,6 +146,14 @@ class SheetPortrayalService:
         profile: DossierProfile,
         portrayal: PilotPortrayal,
     ) -> DossierProfile:
+        old = profile.pilot_portrayal
+        if (
+            old
+            and old.voice_mode != portrayal.voice_mode
+            and old.model_copy(update={"voice_mode": portrayal.voice_mode}) == portrayal
+        ):
+            # Toggling craft guidance alone must preserve the entire original profile.
+            return profile.model_copy(update={"pilot_portrayal": portrayal})
         background = profile.background
         if head and (pilot := self._generated_pilot(c, head)):
             if background == self.dossiers._pilot_profile(pilot).background:
