@@ -39,12 +39,19 @@ exchange counts with the following decisions on one consenting synthetic ledger.
 1. Confirm controller grants, sheets, native Bonds and the approved opening.
    Give each seat its own evidenced agenda. Let conflicting priorities surface
    through real alternatives. A standing goal alone may lack initiative evidence.
+   For example, one Pilot wants to protect a Rebel contact while the Handler
+   faces a Foundation audit. Confirm each pressure separately with references
+   that seat knows. Keep the name out of the audit unless disclosed. Rehearsal
+   packets index existing Bond depth by the actor's own focused relationships.
    A trust change in speech gives no mechanical Bond change.
 2. Follow `tools/run_m5_briefing_rehearsal.py` for the reviewed draft path.
    Run `mission-briefing-queue`, `-run`, `-review` and `-offer` with Handler-known
    facts and exact reviewer approval. Read back objective, scope, completion
    and cast **on every mission, including the second**. Refresh the revision
    before each owner's `MissionService.respond`. Only `start` when eligible.
+   On a later untimed reviewed briefing use `start(..., briefing_scene=scene)`
+   to preserve those terms through settlement. Use a fresh open scene with the
+   Handler and accepting crew. Refresh observation consent after a roster change.
 3. Read `session.work` and `session.campaign_work` as owner dashboards. Serve
    pending native work, addressed replies and reviews before discretionary play.
    Preserve a WAIT or refusal. Stop on an unknown owner or unsupported step.
@@ -217,8 +224,11 @@ Use `tools/director_rehearsal_trace.py` with redacted references. For example,
 `scorecard("cut-3", "A", {"S": (2, "T752 N31"), "R": (1, "T865")})` returns
 2 observed dimensions. Omit unobserved axes, keep provisional rows separate and
 never pool partial totals. For R=2 supply `later=` the later DecisionTrace with
-the prior source cited, actual conduct and receipt, and `alternative=` the feasible
-other action. A forced route earns world continuity only. Keep scripted and
+the prior source cited, independent conduct and its reopened receipt. Set
+`prior_reference=` to that scoped source ID, `chosen=` to the actual action
+and `alternative=` to a different action from the same recorded `feasible=`
+menu. Readers must verify that the earlier choice mattered and both options
+were meaningful. A forced route earns world continuity only. Keep scripted and
 independent evidence distinct.
 
 For each window record actor, source, obligation, real options, invitation or

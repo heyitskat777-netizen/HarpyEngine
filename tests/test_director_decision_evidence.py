@@ -499,3 +499,42 @@ def test_masked_scorecard_leaves_unseen_dimensions_blank():
         score("cut", "B", {"R": (2, "T8")})
     with pytest.raises(ValueError, match="evidence"):
         score("cut", "B", {"V": (1, "")})
+
+
+def test_relationship_payoff_needs_a_later_independent_choice_with_a_live_alternative():
+    from dataclasses import replace
+
+    later = trace_tools.DecisionTrace(
+        evidence=("prior",),
+        cited=("prior",),
+        proposed={},
+        proposal="request",
+        review="review",
+        receipt="filed",
+        reopened="filed",
+        actual={"access": "redacted"},
+        evidence_lane="independent",
+    )
+
+    def score(trace, options):
+        return trace_tools.scorecard(
+            "masked",
+            "A",
+            {"R": (2, "E4, E37")},
+            later=trace,
+            prior_reference="prior",
+            feasible=options,
+            chosen="redacted",
+            alternative="named",
+        )
+
+    both = ("redacted", "named")
+    assert score(later, both)["Observed"] == "2/2"
+    for trace, options in (
+        (later, ("redacted",)),
+        (replace(later, cited=()), both),
+        (replace(later, evidence_lane="scripted"), both),
+        (replace(later, reopened=None), both),
+    ):
+        with pytest.raises(ValueError, match="alternative"):
+            score(trace, options)
