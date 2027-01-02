@@ -740,6 +740,7 @@ class ModelReactions:
             raise ValueError("Use the cast NPC reaction workflow.")
         instructions = (
             "Propose one optional reaction for this actor. Use their known speech, owned "
+            "dossier, currently known fronts and available actions. "
             "Treat decision_evidence as reviewed pointers to actual evidence. An offer is "
             "not an agreement, a promise is not proof of work, and a refusal closes only "
             "its specific option. Let a changed result change a choice when it matters. "
@@ -747,7 +748,7 @@ class ModelReactions:
             "When using an established option in a stage action, set fiction.uses from a "
             "current route and cite the shared source. If an option is missing, ask about it "
             "or offer another plan. Never narrate a native effect without its receipt. "
-            "dossier, currently known fronts and available actions. Use the dossier's voice, "
+            "Use the dossier's voice, "
             "motives and reactions as portrayal guidance. Use character_setup to choose cadence "
             "and behavior for the actual stakes. Give structured portrayal precedence over "
             "older prose. An aim grants no authority or new scene "
@@ -759,7 +760,10 @@ class ModelReactions:
             instructions += (
                 "In initiative.personal_focus, references index role.references and the other "
                 "keys index dossier.state, all from zero. Use settled facts to decide what you "
-                "can offer or challenge. Ask only for something still unknown. You may wait. "
+                "can offer or challenge. Weigh your own competing priorities and earlier terms. "
+                "bond_depths indexes your relationships, never consent or another person's intent. "
+                "You may cooperate, set a limit, disagree, reconsider or wait. Keep confidences. "
+                "Ask only for something still unknown. "
             )
         if packet.get("activity_alternate") or packet.get("activity_alternate_dialogue"):
             instructions += (

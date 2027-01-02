@@ -53,10 +53,12 @@ def handler_plan(ledger, request):
     return make_handler_plan(ledger, handler_only=getattr(request, "param", None) == "handler-only")
 
 
-def make_handler_plan(ledger, *, handler_only=False, disclose=None):
+def make_handler_plan(ledger, *, handler_only=False, disclose=None, campaign=None):
     from run_m5_model_campaign import Campaign
 
-    relay = RelayRehearsal(ledger, "Advocate")
+    relay = campaign or RelayRehearsal(ledger, "Advocate")
+    if campaign:
+        relay.configure_world()
     relay.calls = []
     relay.output = WAIT
     zero, approved = relay.setup()
@@ -133,6 +135,25 @@ def make_handler_plan(ledger, *, handler_only=False, disclose=None):
     end_mission(relay.game, mission)
     revision = relay.observer.status(ADMIN, origin).scene_revision
     relay.app.close(ADMIN, "close-thermos", origin, relay.scene_channel, revision, (ref,))
+    if campaign:
+        relay.phase, relay.beat = "off-duty", 0
+        relay.bind(903, "barracks")
+
+        def step():
+            return relay.app.rehearsal_step(
+                ADMIN,
+                relay.scene,
+                replies=tuple,
+                development={"kind": "closeout", "source_scene": origin, "source": "unused"},
+                key="premature",
+            )
+
+        assert step()["campaign"] == "begin_off_duty"
+        cycle, period = relay.prepare_period()
+        assert step()["campaign"] == "off_duty"
+        assert relay.session.campaign_work(ADMIN, relay.scene)["current_period_id"] == period
+        relay.finish_period(cycle, period)
+        relay.close_for_carry(None)
     Campaign.bind(relay, 902, "thermos-follow-up")
     target = relay.scene
     publish_opening(relay.app, target, FACILITATOR)

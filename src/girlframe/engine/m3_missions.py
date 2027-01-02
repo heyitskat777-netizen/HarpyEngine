@@ -29,6 +29,9 @@ class Mission(Model):
     handler: Snowflake
     objective: str = Field(min_length=1, max_length=1200)
     introductory: bool = Field(default=False, exclude_if=lambda value: not value)
+    briefing_scene: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
     intro_scene: str | None = Field(default=None, exclude_if=lambda value: value is None)
     hard_stake: str | None = Field(
         default=None, max_length=300, exclude_if=lambda value: value is None
@@ -61,6 +64,14 @@ class Mission(Model):
             or self.handler in self.offered_to
         ):
             raise ValueError("Offer to a distinct nonempty Pilot set, excluding the Handler")
+        if self.briefing_scene is not None and (
+            self.introductory
+            or self.intro_scene
+            or not self.briefing_handler
+            or not self.briefing_terms
+            or self.phase in ("offered", "cancelled")
+        ):
+            raise ValueError("Only dispatched follow-up briefings can bind a crew scene")
         if not set(self.responses) <= {str(x) for x in self.offered_to}:
             raise ValueError("Only offered players may respond")
         if self.capture_target is not None and self.capture_target.kind != "external_pilot":
