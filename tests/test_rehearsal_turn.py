@@ -98,6 +98,27 @@ def arc_plan(front, evidence, objective, completion, quiet=False):
     )
 
 
+def test_follow_up_requires_one_direct_listener_and_current_speech():
+    from girlframe.ai.addressee import question_targets
+
+    people = [("Lark", "l"), ("Anwen", "h"), ("Moss", "m")]
+    assert question_targets("Anwen, I'll check. Lark, hold here. Can you see it?", people) == ("l",)
+    assert question_targets("Lark, hold here. Can you see it, Moss?", people) == ("m",)
+    for line in (
+        "Lark, hold here.\n\nCan you see it?",
+        "Lark, hold here. The gate closed. Can you see it?",
+        "Lark, hold here. Is the berth clear?",
+        "I told Lark to wait. Can you see it?",
+        "Moss asked: “Lark, hold here. Can you see it?”",
+        "“Lark, hold here. Can you see it?” Moss asked.",
+        "Lark, I heard her ask. “Can you see it?”",
+    ):
+        assert question_targets(line, people) == ()
+    assert question_targets("Lark, Moss, hold here. Can you see it?", people) is None
+    assert question_targets("Lark and Moss, hold here. Can you see it?", people) is None
+    assert question_targets("Anwen, hold here. Can you see it?", people + [("Anwen", "x")]) is None
+
+
 def test_review_compares_the_completion_and_price_with_confirmed_changes():
     change = TransitionReview(change="objective", costs=("lost",), condition="lost")
     assert compare(change) == "handler_review"

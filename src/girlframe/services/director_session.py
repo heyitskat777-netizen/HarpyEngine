@@ -16,6 +16,7 @@ from girlframe.ai.observation import AppendSceneInput, Observation, SceneTurn
 from girlframe.database import tables as t
 from girlframe.engine.m2 import PlayInput
 from girlframe.engine.m3_battle_state import Context
+from girlframe.engine.m3_handler_consequences import active_handler
 from girlframe.services.activity_dialogue import current_turn, floor_claims
 from girlframe.services.director_context import DirectorContextService
 from girlframe.services.director_conversation import DirectorConversationService
@@ -427,6 +428,10 @@ class DirectorSessionService:
         self, c: Connection, viewer: GuildViewer, scene: str, owed_replies: tuple[str, ...] | None
     ) -> dict[str, Any]:
         blocker = self.reactions.initiative.rehearsal_blocker(c, scene)
+        if blocker == "failed_review":
+            batch = self.observer._failed_review(c, scene, self.observer._state(c, scene))
+            assert batch is not None
+            return {"disposition": blocker, "run": batch.run_id, "frontier": batch.frontier}
         if blocker:
             return {"disposition": blocker}
         if (
@@ -495,7 +500,19 @@ class DirectorSessionService:
             if item.source_id in claimed or item.source_id in covered:
                 return ()
             current = {v.ref.token: v.ref for v in views}
-            targets = question_targets(item.text, [(v.label, v.ref.token) for v in views])
+            labels = [(v.label, v.ref.token) for v in views]
+            canon = load_state(c, campaign)
+            handler = active_handler(canon)
+            persona = canon.handler_persona
+            if (
+                handler is not None
+                and current.get(handler.token) == handler
+                and persona is not None
+                and persona.id == handler.incarnation
+            ):
+                # Preserve both identities on a collision so the matcher holds.
+                labels.append((persona.draft.name.strip(), handler.token))
+            targets = question_targets(item.text, labels)
             if targets is None:
                 return None
             return tuple(

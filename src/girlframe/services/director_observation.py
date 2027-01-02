@@ -985,6 +985,43 @@ class DirectorObservationService:
             )
         return query
 
+    def _failed_review(
+        self, c: Connection, scene_id: str, state: SceneObservationState
+    ) -> ReviewBatch | None:
+        """Earliest failed Activity review still covering current synthetic input."""
+        if (
+            not self.synthetic
+            or not self.activity_shadow
+            or state.sequence <= state.reviewed_sequence
+        ):
+            return None
+        pending = self._pending(scene_id, state.reviewed_sequence).subquery()
+        first = sa.select(sa.func.min(pending.c.sequence)).scalar_subquery()
+        records, runs = t.director_context["shadow"], t.director["runs"]
+        frontier = sa.func.json_extract(records.c.body_json, "$.frontier")
+        raw = c.scalar(
+            sa.select(runs.c.body_json)
+            .join_from(
+                runs,
+                records,
+                sa.and_(
+                    records.c.campaign_id == runs.c.campaign_id,
+                    records.c.scene_id == runs.c.scene_id,
+                    records.c.id == "activity-readiness:" + runs.c.run_id,
+                ),
+            )
+            .where(
+                runs.c.campaign_id == self.store.campaign_id,
+                runs.c.scene_id == scene_id,
+                runs.c.status == "failed",
+                sa.func.json_extract(records.c.body_json, "$.model_outcome.status") == "failed",
+                frontier >= first,
+            )
+            .order_by(frontier)
+            .limit(1)
+        )
+        return ReviewBatch.model_validate_json(raw) if raw else None
+
     def _review_inputs(self, scene_id: str, state: SceneObservationState) -> sa.Select[Any]:
         pending = self._pending(scene_id, state.reviewed_sequence)
         if not self.activity_shadow:
@@ -1007,6 +1044,9 @@ class DirectorObservationService:
     def _stats(
         self, c: Connection, scene_id: str, state: SceneObservationState
     ) -> tuple[int, int, float | None]:
+        # Newer inputs must not carry a synthetic cursor past unacknowledged work.
+        if self._failed_review(c, scene_id, state) is not None:
+            return 0, 0, None
         pending = self._review_inputs(scene_id, state).subquery()
         messages, triggers, oldest = c.execute(
             sa.select(

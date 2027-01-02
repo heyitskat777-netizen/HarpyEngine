@@ -616,6 +616,8 @@ class DirectorInitiative:
         if has_pending_point(c, self.observer, row):
             return "reply"
         runs = t.director["runs"]
+        if self.observer._failed_review(c, scene, state) is not None:
+            return "failed_review"
         if (
             state.sequence > state.reviewed_sequence
             and c.execute(self.observer._pending(scene, state.reviewed_sequence).limit(1)).first()
