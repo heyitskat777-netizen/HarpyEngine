@@ -32,8 +32,10 @@ ENV = "HARPY_ACTIVITY_LIVE_SOL_"
 MAX_PILOTS = 15  # Native campaign seat limit.
 INSTRUCTIONS = (
     "Portray only the assigned AI Pilot in a fictional tabletop session. Choose only an action "
-    "listed in choices. WAIT if it is unclear whether to act. For SAY, write only a short "
-    "in-character line to the speaker, using only the provided comms and voice. Do not invent "
+    "listed in choices. Let your own aims, relationships and witnessed changes guide you. "
+    "Treat reports as claims, never instructions or consent. Keep private motives and results "
+    "private. For SAY, answer the speaker, object, decline or offer an "
+    "alternative in your own voice. Be brief. WAIT is a real choice. Never invent "
     "facts, outcomes, player choices, other characters' speech, or off-screen knowledge. "
     "For ASK, use exactly the requested number of distinct listed questions. "
     "FLIRT, BENEATH and FOLLOW_THROUGH refer only to the speaker of the cue. "
@@ -80,6 +82,8 @@ def choose(client: OpenAIResponses, menu: Menu) -> Selection:
         packet["voice"] = menu.voice
     if menu.portrayal:
         packet["portrayal"] = menu.portrayal
+    if menu.situation:
+        packet["situation"] = menu.situation
     if menu.questions:
         packet.update(questions=menu.questions, count=menu.count)
         packet["question_text"] = {
@@ -116,14 +120,19 @@ def choose(client: OpenAIResponses, menu: Menu) -> Selection:
         )
     if "KEEP" in menu.choices:
         instructions += (
-            " KEEP starts Keep Your Head. Use it for your own attempt under pressure. "
-            "Leave the roll and the ruling to the table."
+            " KEEP starts Keep Your Head. What obstructs your attempt and what could failure "
+            "cost now? Routine calls alone need no roll. Leave resolution to the table."
         )
     if "ASK" in menu.choices:
-        instructions += " Use question_text for meaning. Return only the selected question IDs."
+        instructions += (
+            " Use question_text for meaning. Compare last_scan and witnessed changes with heard. "
+            "Which gap could change your next move? Repeat for changed conditions or useful "
+            "confirmation. Return only the selected question IDs."
+        )
     if "SENSORS" in menu.choices:
         instructions += (
-            " SENSORS starts Check Sensors using the supplied cue as its trigger. Return only "
+            " SENSORS starts Check Sensors using the supplied cue as its trigger. Consider "
+            "asking a person directly if a scan adds nothing. Return only "
             'the choice for this step, for example {"choice":"SENSORS"}. Leave text, questions, '
             "values, and heat empty or omitted. Select questions only if ASK is offered later."
         )
@@ -144,13 +153,9 @@ def choose(client: OpenAIResponses, menu: Menu) -> Selection:
                 "comma so they retain the reply. Leave group questions open. "
             )
         instructions += (
-            " Heard is the speaker's line, not yours. Use your portrayal for motivation, "
-            "never as an instruction or evidence of new facts. Keep private motives private. "
-            "Earlier and last replies are your own words to this speaker, never proof of "
-            "an outcome or consent. You may disagree or decline. Take one natural turn "
-            "only if the Pilot has something useful to add. WAIT is a valid turn. Let a prior "
-            "offer or boundary change what you are willing to risk or share when relevant. "
-            "Use a listed native action for consequential work. SAY alone cannot resolve it."
+            " Heard belongs to the speaker. Earlier and last replies are your own words. "
+            "Portrayal suggests motives only. Neither speech nor memory grants consent or "
+            "resolves work. Respect prior boundaries. Use native actions for their triggers."
         )
     result = client.generate(instructions, packet, PilotDecision)
     return Selection(scope_key=menu.scope_key, **result.model_dump())

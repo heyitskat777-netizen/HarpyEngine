@@ -277,6 +277,9 @@ def test_normal_room_http_accepts_explicit_pilot_comms(tmp_path, ledger, monkeyp
     native = enrolled(ledger, observe=False)
     calls = []
     sensor_questions = ["foundation_destination"]
+    answer = "At the dry dock."
+    follow_up = "The dock is moving out of range."
+    packets = []
     if choice == "SENSORS":
         native.dice.faces = (2, 3)
 
@@ -285,10 +288,12 @@ def test_normal_room_http_accepts_explicit_pilot_comms(tmp_path, ledger, monkeyp
         instructions = provider_input[0]["content"]
         menu = json.loads(provider_input[1]["content"])["packet"]
         calls.append(menu["stage"])
+        packets.append(menu)
         if choice == "SENSORS":
             if menu["stage"] == "cue":
                 assert {"SENSORS", "KEEP"} <= set(menu["choices"])
-                assert menu["heard"] == "Comms check."
+                assert menu["heard"] == ("Comms check." if len(calls) == 1 else follow_up)
+                assert menu["portrayal"]["callsign"] == "TALLY"
                 assert "KEEP starts Keep Your Head" in instructions
                 assert "question_text" not in menu
                 assert "tag_effects" not in menu
@@ -406,48 +411,81 @@ def test_normal_room_http_accepts_explicit_pilot_comms(tmp_path, ledger, monkeyp
         assert post == activity("/api/player-setup/room-post", payload, key="pilot-http-native")
         native.idle()
         if choice == "SENSORS":
-            await_effect(lambda: len(finished(native, "SENSORS")) == 1)
-            (started,) = finished(native, "SENSORS")
-            action = started["action"]
-            with native.store.engine.connect() as c:
-                declaration = native.game.action(c, action)["data"]
-            assert declaration["play"] == "check_sensors"
-            assert declaration["prepared"]["trigger_reason"] == payload["text"]
 
-            def active_tags():
+            def scan(number, cue):
+                await_effect(lambda: len(finished(native, "SENSORS")) == number)
+                started = max(finished(native, "SENSORS"), key=lambda item: item["frontier"])
+                action = started["action"]
                 with native.store.engine.connect() as c:
-                    cards = native.game.pending(c, action)
-                return len(cards) == 3 and all(card["kind"] == "tag_window" for card in cards)
+                    declaration = native.game.action(c, action)["data"]
+                assert declaration["play"] == "check_sensors"
+                assert declaration["prepared"]["trigger_reason"] == cue
 
-            await_effect(active_tags)
-            for human in (ADMIN, PLAYER, OTHER):
-                (tag,) = [
-                    card
-                    for card in native.game.choices(human)
-                    if card["kind"] == "tag_window" and card["action_id"] == action
+                def active_tags():
+                    with native.store.engine.connect() as c:
+                        cards = native.game.pending(c, action)
+                    return len(cards) == 3 and all(card["kind"] == "tag_window" for card in cards)
+
+                await_effect(active_tags)
+                for human in (ADMIN, PLAYER, OTHER):
+                    (tag,) = [
+                        card
+                        for card in native.game.choices(human)
+                        if card["kind"] == "tag_window" and card["action_id"] == action
+                    ]
+                    native.game.respond(
+                        human,
+                        f"pilot-http-{number}-pass-{human.user_id}",
+                        tag["id"],
+                        tag["revision"],
+                        ChoiceAnswer(options=("pass",)),
+                    )
+                await_effect(
+                    lambda: any(
+                        card["action_id"] == action and card["kind"] == "handler_sensors"
+                        for card in native.game.choices(ADMIN)
+                    )
+                )
+                (pending,) = [
+                    card for card in native.game.choices(ADMIN) if card["action_id"] == action
                 ]
-                native.game.respond(
-                    human,
-                    f"pilot-http-pass-{human.user_id}",
-                    tag["id"],
-                    tag["revision"],
-                    ChoiceAnswer(options=("pass",)),
-                )
-            await_effect(
-                lambda: any(
-                    card["action_id"] == action and card["kind"] == "handler_sensors"
-                    for card in native.game.choices(ADMIN)
-                )
+                assert pending["kind"] == "handler_sensors"
+                with native.store.engine.connect() as c:
+                    current = native.game.action(c, action)
+                assert current["data"]["result"]["questions"] == sensor_questions
+                assert calls == ["cue", "questions"] * number
+                assert native.dice.calls == number and len(finished(native, "SENSORS")) == number
+                return pending
+
+            first = scan(1, payload["text"])
+            native.game.respond(
+                ADMIN,
+                "pilot-http-answer",
+                first["id"],
+                first["revision"],
+                ChoiceAnswer(fields={"a1": answer}),
             )
-            (pending,) = [
-                card for card in native.game.choices(ADMIN) if card["action_id"] == action
-            ]
-            assert pending["kind"] == "handler_sensors"
-            with native.store.engine.connect() as c:
-                current = native.game.action(c, action)
-            assert current["data"]["result"]["questions"] == sensor_questions
-            assert calls == ["cue", "questions"]
-            assert native.dice.calls == 1 and len(finished(native, "SENSORS")) == 1
+
+            def released():
+                with native.store.engine.connect() as c:
+                    lock = native.game.lock(c, 900)
+                    return not lock or lock["state"] == "released"
+
+            await_effect(released)
+            revision = activity("/api/rooms/relay/transcript")["pilot_comms"]
+            activity(
+                "/api/player-setup/room-post",
+                payload | {"scene_revision": revision, "text": follow_up},
+                key="pilot-http-moved",
+            )
+            native.idle()
+            scan(2, follow_up)
+            topic = SENSOR_QUESTION_TEXT[sensor_questions[0]]
+            assert packets[2]["situation"]["last_scan_1"] == topic
+            assert answer not in str(packets[:3])
+            assert packets[3]["situation"]["last_scan_1"] == f"{topic} — {answer}"
+            assert packets[3]["heard"] == follow_up
+            assert packets[3]["questions"] == packets[1]["questions"]
             return
         await_effect(lambda: len(finished(native, "SAY")) == 1)
         lines = activity("/api/rooms/relay/transcript")["entries"]

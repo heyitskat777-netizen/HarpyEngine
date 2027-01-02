@@ -1,6 +1,7 @@
 """Activity P2 server adapter. Call only after resolving a verified viewer and native scene."""
 
 import json
+from collections.abc import Callable
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, cast
@@ -25,7 +26,7 @@ from girlframe.ai.director_dossiers import (
     HandlerExperienceSelection,
     PilotDossierOrigin,
 )
-from girlframe.ai.director_planning import DirectorPlanningProvider
+from girlframe.ai.director_planning import DirectorPlanningProvider, TransitionReview
 from girlframe.ai.director_reactions import ReactionProposal
 from girlframe.ai.gm_outcomes import OutcomeProposal
 from girlframe.ai.gm_protocol import TaskFrame
@@ -526,6 +527,39 @@ class P2Scene:
                     }
                 )
         return {"scenes": available}
+
+    def rehearsal_step(
+        self,
+        viewer: GuildViewer,
+        scene: str,
+        *,
+        replies: Callable[[], tuple[str, ...]],
+        development: dict[str, str] | None = None,
+        key: str | None = None,
+        plan: str | None = None,
+        review: TransitionReview | None = None,
+    ) -> dict[str, Any]:
+        """Private synthetic operator entry. No provider on idle or approved-plan reads."""
+        if development is not None and (not key or plan is not None or review is not None):
+            raise ValueError("Separate a keyed planning request from review of an existing plan.")
+        turn = self.session.rehearsal_turn(
+            viewer, scene, owed_replies=replies(), plan=plan, review=review
+        )
+        if development is None or turn["disposition"] not in ("defer", "opportunity"):
+            return turn
+        if turn.get("campaign"):
+            return turn | {"disposition": "campaign_work", "options": []}
+        # The native route proves an outcome or closeout, carried evidence and
+        # a sourced Front. It owns reservation, uncertain holds and idempotency.
+        assert key
+        draft = self.write(viewer, key, scene, "plan-generate", development)
+        # A late reply takes precedence even when the private draft was saved.
+        current = self.session.rehearsal_turn(viewer, scene, owed_replies=replies())
+        if current["disposition"] not in ("defer", "opportunity"):
+            return current
+        if current.get("campaign"):
+            return current | {"disposition": "campaign_work", "options": []}
+        return {"disposition": "plan_review", "plan": draft["id"], "effects_applied": False}
 
     def play_results(self, viewer: GuildViewer, scene: str, action: str) -> dict[str, Any]:
         with self.session.store.engine.connect() as c:

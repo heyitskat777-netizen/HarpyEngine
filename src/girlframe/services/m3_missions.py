@@ -718,7 +718,15 @@ class MissionService:
                 raise WorkflowError("A participant already has an unfinished mission.")
         return updated
 
-    def start(self, viewer: GuildViewer, key: str, identity: str, expected: int) -> dict[str, Any]:
+    def start(
+        self,
+        viewer: GuildViewer,
+        key: str,
+        identity: str,
+        expected: int,
+        *,
+        briefing_scene: str | None = None,
+    ) -> dict[str, Any]:
         def operation(c: Connection) -> dict[str, Any]:
             updated = self._dispatch_ready(c, viewer, self._mission(c, identity), expected)
             state = load_state(c, self.store.campaign_id)
@@ -727,6 +735,44 @@ class MissionService:
             from girlframe.engine.m3_rebel_ambush import bind as bind_ambush
             from girlframe.engine.m3_repairs import dispatch as bind_shortages
             from girlframe.services.m3_budget_conversion import bind as bind_capture
+
+            # Later, untimed briefings need a durable scene after the clock closes.
+            # Never infer a binding from the latest channel or from dialogue.
+            if briefing_scene is not None:
+                scenes, missions = t.m2["m2_scenes"], t.m3["m3_missions"]
+                channel = c.scalar(
+                    sa.select(scenes.c.channel_id).where(
+                        scenes.c.campaign_id == self.store.campaign_id,
+                        scenes.c.id == briefing_scene,
+                        scenes.c.open.is_(True),
+                    )
+                )
+                room = self.game.scene(c, channel) if channel else None
+                if (
+                    updated.introductory
+                    or not updated.briefing_terms
+                    or not room
+                    or room["id"] != briefing_scene
+                    or set(room["participants"]) != {viewer.user_id, *updated.participants}
+                    or c.scalar(
+                        sa.select(missions.c.id)
+                        .where(
+                            missions.c.campaign_id == self.store.campaign_id,
+                            sa.or_(
+                                *(
+                                    sa.func.json_extract(missions.c.body_json, path)
+                                    == briefing_scene
+                                    for path in ("$.intro_scene", "$.briefing_scene")
+                                )
+                            ),
+                        )
+                        .limit(1)
+                    )
+                ):
+                    raise WorkflowError(
+                        "BRIEFING_SCENE: use a fresh room with the crew and reviewed terms."
+                    )
+                updated.briefing_scene = briefing_scene
 
             dispatch_event = str(uuid4())
             bound = bind_shortages(state, identity, dispatch_event)
@@ -744,7 +790,7 @@ class MissionService:
                 mission_id=identity,
                 revision=updated.revision,
             )
-            binding: dict[str, int | str] = {}
+            binding: dict[str, int | str] = {"scene": briefing_scene} if briefing_scene else {}
             if updated.introductory:
                 from girlframe.services.session_zero_opening import dispatch_scene
 
@@ -757,7 +803,8 @@ class MissionService:
             viewer,
             key,
             "m3.mission_started",
-            {"id": identity, "expected": expected},
+            {"id": identity, "expected": expected}
+            | ({"briefing_scene": briefing_scene} if briefing_scene is not None else {}),
             operation,
             lambda c: HandlerService(self.store).authorize(c, viewer),
         )

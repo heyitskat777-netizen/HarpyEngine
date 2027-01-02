@@ -5,8 +5,10 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
+from uuid import uuid4
 
 import pytest
+from run_m5_briefing_rehearsal import MissionBrief
 from run_m5_model_missions import (
     ADMIN,
     OTHER,
@@ -18,7 +20,6 @@ from run_m5_model_missions import (
 from test_activity_shadow_readiness import publish_opening
 from test_m2_game import pass_tags, state
 from test_off_duty_cycle import call, movement
-from test_p2_mission_cycle import launch
 from test_punishment_service import submit
 from test_session_zero import FACILITATOR
 from test_strain import facts
@@ -520,14 +521,14 @@ class Campaign(ModelMission):
         )
         self.join(row["id"], label)
 
-    def end(self, mission, label):
+    def end(self, mission, label, *, success, debrief):
         result = self.missions.end(
             ADMIN,
             label + ":end",
             mission["id"],
             mission["revision"],
-            True,
-            debrief="The fixture facilitator verified the stated objective at the marked location.",
+            success,
+            debrief=debrief,
         )
         if result["phase"] == "awaiting_consequences":
             discipline = PunishmentService(self.store, self.missions.access.registry)
@@ -544,7 +545,7 @@ class Campaign(ModelMission):
                 ADMIN, label + ":complete", mission["id"], result["revision"]
             )
         assert result["phase"] == "complete"
-        self.archive.append({"phase": label, "result": result["phase"]})
+        self.archive.append({"phase": label, "id": mission["id"], "result": result["phase"]})
         self.add("Engine", "mission_complete", result["phase"])
 
     def prepare_period(self):
@@ -667,7 +668,7 @@ class Campaign(ModelMission):
         )
         done = call(cycle, self.game, ADMIN, period, "finish", movement(self.game))
         assert done["phase"] == "complete"
-        self.archive.append({"phase": "off-duty", "result": done["phase"]})
+        self.archive.append({"phase": "off-duty", "id": period, "result": done["phase"]})
         self.add("Engine", "off_duty_complete", done["phase"])
 
     def carry(self, origin):
@@ -725,7 +726,70 @@ class Campaign(ModelMission):
             {"synthetic": True, "initiative_probe": True, "decisions": self.serial},
         )
 
-    def run_campaign(self):
+    def next_dispatch(self):
+        """Exercise the normal second briefing in this fixed offline scenario."""
+        turn = self.app.rehearsal_step(ADMIN, self.scene, replies=tuple)
+        if turn["disposition"] != "defer" or turn.get("campaign"):
+            raise WorkflowError("REHEARSAL_WORK_PENDING")
+        desk = self.session.campaign_work(ADMIN, self.scene)
+        assert not desk["period"] and not desk["required_work"]
+        assert desk["missions"]["desk"]["can_offer"]
+        brief = MissionBrief(
+            fact="",
+            objective="Read the south relay gauge from the marked platform.",
+            scope="Stay on the marked platform.",
+            completion="Report the reading from the south relay gauge.",
+        )
+        offer = self.reviewed_offer(brief)
+        turn = self.app.rehearsal_step(ADMIN, self.scene, replies=tuple)
+        assert turn.get("campaign") == "invitations", turn
+        for name, pilot in PILOTS.items():
+            current = self.missions.get(pilot, offer["id"])["mission"]
+            assert current["objective"] == brief.objective
+            assert current["briefing_terms"] == {
+                "scope": brief.scope,
+                "completion": brief.completion,
+            }
+            self.missions.respond(
+                pilot, f"south:{name}", offer["id"], current["revision"], "accept"
+            )
+        latest = self.missions.get(ADMIN, offer["id"])["mission"]
+        mission = self.missions.start(
+            ADMIN, "south-dispatch", offer["id"], latest["revision"], briefing_scene=self.scene
+        )
+        assert brief.completion in [
+            ref.text
+            for ref in self.context.build(ADMIN, self.scene).references
+            if ref.topic == "completion"
+        ]
+        return mission
+
+    def reviewed_offer(self, brief):
+        self.provider.introductory = False
+        self.provider.brief = brief
+        request = self.app.write(
+            ADMIN, str(uuid4()), self.scene, "mission-briefing-queue", {"facts": []}
+        )
+        result = self.app.write(ADMIN, "south-run", self.scene, "mission-briefing-run", request)
+        approved = self.app.write(
+            FACILITATOR,
+            "south-review",
+            self.scene,
+            "mission-briefing-review",
+            {"id": request["id"], "result": result["result_id"], "approve": True},
+        )
+        return self.app.write(
+            ADMIN,
+            "south-offer",
+            self.scene,
+            "mission-briefing-offer",
+            {
+                "briefing_draft": approved["briefing_draft"],
+                "pilots": [str(p.user_id) for p in PILOTS.values()],
+            },
+        )
+
+    def configure_world(self):
         with self.store.transaction() as c:
             baseline = state(self.game)
             baseline.world = initial().model_copy(update={"npcs": baseline.world.npcs})
@@ -736,6 +800,9 @@ class Campaign(ModelMission):
         self.strain.configure(
             ADMIN, "strain-scenario", state(self.game).revision, "business_as_usual", frozenset()
         )
+
+    def run_campaign(self):
+        self.configure_world()
         zero, approved = self.setup()
         opening = zero.view(ADMIN)["opening"]
         first = self.dispatch(zero, approved)
@@ -745,22 +812,34 @@ class Campaign(ModelMission):
         _, private = self.line("pilot-private-probe", PLAYER, PILOT_PROBE, channel="private")
         self.save_report(private["source_id"], (self.actors()["Lark"],), "general")
         last = self.scene_turns("north-relay")
-        self.end(first, "north-relay")
+        self.end(
+            first,
+            "north-relay",
+            success=True,
+            debrief="The fixture facilitator verified the stated objective at the marked location.",
+        )
         origin = self.close_for_carry(last)
         self.bind(902, "barracks")
+        turn = self.app.rehearsal_step(ADMIN, self.scene, replies=tuple)
+        assert turn.get("campaign") == "begin_off_duty", turn
         cycle, period = self.prepare_period()
+        turn = self.app.rehearsal_step(ADMIN, self.scene, replies=tuple)
+        assert turn.get("campaign") == "off_duty", turn
         self.carry(origin)
         last = self.scene_turns("off-duty")
         self.finish_period(cycle, period)
         origin = self.close_for_carry(last)
         self.bind(903, "south-relay")
         self.carry(origin)
-        second = launch(
-            self.missions, "south", "Read the south relay gauge from the marked platform."
-        )
+        second = self.next_dispatch()
         self.dice.faces = (4, 5)
         last = self.scene_turns("south-relay")
-        self.end(second, "south-relay")
+        self.end(
+            second,
+            "south-relay",
+            success=True,
+            debrief="The fixture facilitator verified the stated objective at the marked location.",
+        )
         self.close_for_carry(last)
         assert self.dice.calls == 4
         write_json(

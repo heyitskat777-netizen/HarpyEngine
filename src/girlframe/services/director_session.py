@@ -480,6 +480,10 @@ class DirectorSessionService:
             result: dict[str, Any] = {"options": [], "effects_applied": False}
             if hold := self._rehearsal_floor(c, viewer, scene, owed_replies):
                 return result | hold
+            if campaign := initiative.rehearsal_campaign(c):
+                result["campaign"] = campaign
+                if plan or campaign in initiative.CAMPAIGN_HOLDS:
+                    return result | {"disposition": "campaign_work"}
             if review and review.change == "declined":
                 return result | {"disposition": "defer"}
             if review and not plan:
