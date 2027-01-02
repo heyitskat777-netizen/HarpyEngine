@@ -1,0 +1,29 @@
+Offline Linux qualification with CPython 3.12.14, both exact GitHub release trees.
+#70 maintenance module SHA-256 ea08eac7d4a54b877ed656a70194b48144686ae4e19ce5c3f1272d4f97926da2
+Same hash in #98. Real gate, crash child, restart, synthetic managed campaign,
+WAL fixture, native backup, isolated engine restore, gate transaction and rollback.
+Windows task and exclusive listener adapters were substituted. No live host,
+Discord session, model call or production data. Test receipts are synthetic.
+test_active_process (__main__.TestRecovery.test_active_process) ... ok
+test_ambiguous_effect (__main__.TestRecovery.test_ambiguous_effect) ... ok
+test_backup_changed (__main__.TestRecovery.test_backup_changed) ... ok
+test_changed_evidence (__main__.TestRecovery.test_changed_evidence) ... ok
+test_changed_owner (__main__.TestRecovery.test_changed_owner) ... ok
+test_changed_runtime (__main__.TestRecovery.test_changed_runtime) ... ok
+test_competing_updater (__main__.TestRecovery.test_competing_updater) ... ok
+test_denied_owner (__main__.TestRecovery.test_denied_owner) ... ok
+test_extra_operation (__main__.TestRecovery.test_extra_operation) ... ok
+test_live_sqlite_writer (__main__.TestRecovery.test_live_sqlite_writer) ... ok
+test_owner_receipt (__main__.TestRecovery.test_owner_receipt) ... ok
+test_post_uncertain (__main__.TestRecovery.test_post_uncertain) ... ok
+test_race_rollback (__main__.TestRecovery.test_race_rollback) ... ok
+test_recover_reopen (__main__.TestRecovery.test_recover_reopen) ... ok
+test_reserved (__main__.TestRecovery.test_reserved) ... ok
+test_unavailable_listener_guard (__main__.TestRecovery.test_unavailable_listener_guard) ... ok
+test_unknown_operation_proof (__main__.TestRecovery.test_unknown_operation_proof) ... ok
+test_wrong_uuid (__main__.TestRecovery.test_wrong_uuid) ... ok
+
+----------------------------------------------------------------------
+Ran 18 tests in 17.205s
+
+OK
