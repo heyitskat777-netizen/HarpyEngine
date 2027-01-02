@@ -166,6 +166,12 @@ def test_typed_model_ruling_waits_for_the_actual_owner_and_preserves_the_roll(ro
     proposal = app.write(ADMIN, "generate", scene, "ruling-generate", payload)
     assert app.write(ADMIN, "generate", scene, "ruling-generate", payload) == proposal
     assert len(recorder.requests) == 1 and app.timeline(PLAYER, scene) == timeline
+    from girlframe.ai.conversation import ruling_guidance
+
+    instructions = recorder.requests[0]["input"][0]["content"]
+    assert (
+        ruling_guidance("keep") in instructions and ruling_guidance("sensors") not in instructions
+    )
     assert "gm_private_context" not in recorder.packets[0]
     assert "SYNTHETIC_GM_SECRET_CANARY" not in json.dumps(recorder.packets[0])
     assert state(game) == before

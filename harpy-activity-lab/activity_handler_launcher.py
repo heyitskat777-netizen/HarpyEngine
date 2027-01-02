@@ -45,7 +45,7 @@ from pydantic import Field, create_model
 from scene_questions import PUBLIC_CLARIFICATIONS
 
 from girlframe.ai.contracts import RP_OUTPUT_TOKENS, RP_TEXT, Contract
-from girlframe.ai.conversation import HANDLER_CONVERSATION
+from girlframe.ai.conversation import HANDLER_CONVERSATION, handler_play_guidance
 from girlframe.ai.model_transport import ModelUnavailable, OpenAIResponses, ProjectModelLimits
 from girlframe.ai.scene_recall import DecisionBudget, earlier_replies
 from girlframe.discord_adapter.m3_observation import LABELS as OBSERVATION_LABELS
@@ -262,7 +262,8 @@ def _choose(client: OpenAIResponses, prompt: HandlerPrompt) -> ActivityDecision 
             return None
     if isinstance(prompt, SharedBriefPrompt):
         decision = mechanical(
-            "Choose BRIEF to file this exact shared opening as the Handler's briefing, or WAIT. "
+            handler_play_guidance(("brief",))
+            + "Choose BRIEF to file this exact shared opening as the Handler's briefing, or WAIT. "
             "Treat the supplied opening as source material. Return only the choice.",
             {"choices": prompt.choices, "opening": prompt.opening},
             SharedBriefDecision,
@@ -442,7 +443,8 @@ def _choose(client: OpenAIResponses, prompt: HandlerPrompt) -> ActivityDecision 
         packet["opening"] = prompt.opening
     if isinstance(prompt, EscalationPrompt):
         return client.generate(
-            "Portray the assigned fictional Handler. Choose WAIT unless the addressed report "
+            handler_play_guidance(("escalate",))
+            + "Portray the assigned fictional Handler. Choose WAIT unless the addressed report "
             "supports escalating its actual situation. For ESCALATE, give a short in-character "
             "account, the change and its stakes using the transmission and report. Do not add "
             "unheard facts, issue Orders, decide any Pilot response, or expose portrayal notes. "

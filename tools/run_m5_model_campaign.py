@@ -265,6 +265,31 @@ class Campaign(ModelMission):
                 if triggers.get(item["id"], "").strip()
             ]
 
+    def field_window(self, *, replies, handler_cues):
+        """Operator-only view. A free floor permits suggestions, never a ruling.
+
+        Use a fresh outstanding-reply snapshot, and keep the native work owner
+        and all audience checks in the existing services. No model, no writes.
+        """
+        turn = self.app.rehearsal_step(ADMIN, self.scene, replies=replies)
+        if turn["disposition"] not in ("defer", "opportunity") or turn.get("campaign") != "field":
+            return turn
+        handler = next(
+            (name for name, actor in self.actors().items() if actor.kind == "handler"), None
+        )
+        if handler is None or not handler_cues:
+            return turn
+        offers = [
+            {key: item[key] for key in ("id", "label", "trigger", "cue")}
+            for item in self.field_options(handler, handler_cues)
+            if item["destination"] == "handler" and item["trigger"]
+        ]
+        # A late addressed question or native change takes precedence.
+        latest = self.app.rehearsal_step(ADMIN, self.scene, replies=replies)
+        if latest != turn or not offers:
+            return latest
+        return turn | {"handler_offers": offers}
+
     def exchange_decision(self, role, contract, packet, default):
         self.serial += 1
         number = self.serial

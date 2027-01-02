@@ -182,3 +182,30 @@ def test_personal_digest_status_is_not_a_read_receipt(tmp_path):
     assert delivery_state(1200, 900, 930, 0, None) == "unconfirmed"
     assert delivery_state(1200, 900, 930, 1, "skipped") == "skipped"
     assert delivery_state(1200, 900, 930, 1, "unavailable") == "unavailable"
+
+
+def test_ask_inside_longer_message_keeps_the_question_listener():
+    from girlframe.ai.addressee import question_targets, turn_address
+
+    people = [("Opal", "a"), ("Lark", "b"), ("Handler", "h")]
+    for text in (
+        "Handler, wait. “Right. Opal, will you stay? I could use company.”",
+        "I'm coming. Handler, wait.\n\nOpal, can you take this? I'll hold on.",
+        "Handler, I can wait. I fold the map, then look at Opal. “Would you stay? It helps.”",
+        "Handler, hold. Can you stay, Opal? I have a spare seat.",
+    ):
+        assert question_targets(text, people) == ("a",)
+        assert turn_address(text, people) == "a"
+    split = "Opal, can you read it? Lark, what do you hear? Opal, are you sure?"
+    assert question_targets(split, people) == ("a", "b")
+    assert turn_address(split, people) == ""
+    assert turn_address("Opal, can you see, Lark?", people) == ""
+    assert turn_address("All set. Opal, will you stay?", people + [("Opal", "other")]) == ""
+    assert turn_address("@Missing, wait. Lark, can you see?", people) == ""
+    assert question_targets("She asked: “Opal, can you stay?”", people) == ()
+    assert question_targets("I remember Opal. Is she coming?", people) == ()
+    assert question_targets("I see you look at Lark. “Are you sure?”", people) == ()
+    assert question_targets("Opal would you wait?", people) == ("a",)
+    state = NS(handler_persona=None, sheets={"1": NS(callsign="Opal"), "2": NS(callsign="Lark")})
+    assert not reply_matches("Lark, wait. Opal, do you see?", state, 1)
+    assert not reply_matches("Lark, wait. Opal, do you see?", state, 2)
