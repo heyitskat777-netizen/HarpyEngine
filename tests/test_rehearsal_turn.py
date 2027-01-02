@@ -420,6 +420,7 @@ def test_rebel_contact_remains_a_free_private_choice(rehearsal, kept):
     audit = source(
         "audit", "The Foundation wants a source for the count.", (pilot, handler, NPC), 1
     )
+    promise = source("promise", "I can file the count without naming anyone.", (pilot, NPC), 2)
     clock.now += 120
     review(app, scene)
 
@@ -431,7 +432,11 @@ def test_rebel_contact_remains_a_free_private_choice(rehearsal, kept):
             key,
             scene,
             "portrayal-memory",
-            {"actor": role, "version": version, "memory": data | {"knowledge_refs": [ref]}},
+            {
+                "actor": role,
+                "version": version,
+                "memory": data | ({"knowledge_refs": [ref]} if ref else {}),
+            },
         )
         app.write(
             owner, "confirm-" + key, scene, "portrayal-confirm", {"actor": role, "id": draft["id"]}
@@ -445,6 +450,21 @@ def test_rebel_contact_remains_a_free_private_choice(rehearsal, kept):
         kind="relationships",
         subject=pilot.model_dump(mode="json"),
         text="She kept my confidence." if kept else "She broke my confidence.",
+    )
+    memory(
+        OTHER,
+        NPC,
+        "redaction",
+        None,
+        kind="decision_evidence",
+        text="Offer to redact.",
+        decision=dict(
+            kind="commitment",
+            key="redact",
+            status="offered",
+            reference=promise,
+            subject=pilot.model_dump(mode="json"),
+        ),
     )
     for owner, actor, key, ref, stake, step in (
         (OTHER, NPC, "protect", earlier, "Keep the Rebel contact safe.", "Ask about redaction."),
@@ -477,6 +497,10 @@ def test_rebel_contact_remains_a_free_private_choice(rehearsal, kept):
     assert "Keep the Rebel contact safe" in str(own) and "sanction" not in str(own)
     assert "sanction" in str(boss) and "Rebel contact" not in str(boss) and earlier not in str(boss)
     assert own["initiative"]["bond_depths"] == {"0": 1}
+    (index,) = own["initiative"]["personal_focus"]["decision_evidence"]
+    decision = own["dossier"]["state"]["decision_evidence"][index]
+    assert decision["reference"] == promise and decision["status"] == "offered"
+    assert promise not in str(boss)
     assert own["initiative"]["competing_priorities"][0]["evidence"] == [audit]
     assert own["available_actions"] == boss["available_actions"] == ["WAIT", "SCENE_OFFER"]
     assert state(game) == before
@@ -788,3 +812,49 @@ def test_sprite_rescue_requires_a_native_release(ledger, tmp_path, monkeypatch, 
     relay.end(result, "rescue", success=True, debrief="Guard freed.")
     assert missions.get(ADMIN, identity)["mission"]["success"]
     assert next(x for x in state(game).world.npcs if x.id == guard.id).captive_of is None
+
+
+def test_field_offer(ledger, tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent / "rules"))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    from run_m5_model_campaign import Campaign
+
+    relay = Campaign(ledger, tmp_path, True)
+    relay.configure_world()
+    relay.dispatch(*relay.setup())
+    relay.phase, relay.beat = "field", 0
+    relay.save_dossiers()
+    triggers = {"keep_your_head": "The rail bends under load.", "not_legal": "Missing."}
+    assert relay.field_options("Anwen", triggers) == []
+    (brief,) = relay.field_options("Anwen", {"handler_brief": "The route changed."})
+    assert brief["destination"] == "handler"
+    (keep,) = relay.field_options("Lark", triggers)
+    assert keep["id"] == "keep_your_head" and keep["trigger"]
+    before = state(relay.game)
+    proposal = dict(kind="SCENE_OFFER", text="Brace the rail.", source_refs=[], play_id=keep["id"])
+    reviews = []
+
+    def decide(name, contract, packet, default):
+        assert packet["native_plays"] == [
+            {key: keep[key] for key in ("id", "label", "trigger", "cue")}
+        ]
+        return proposal
+
+    monkeypatch.setattr(relay, "exchange_decision", decide)
+
+    def turn():
+        return relay.pilot_turn(
+            "Lark",
+            "Risk a fall or wait for a rope.",
+            triggers=triggers,
+            review_offer=lambda owner, choice: reviews.append((owner, choice.play_id)),
+        )
+
+    assert turn() is None
+    assert reviews == [(relay.pilots["Lark"], keep["id"])]
+    proposal["play_id"] = "check_sensors"
+    with pytest.raises(WorkflowError, match="offered Play"):
+        turn()
+    proposal = dict(kind="WAIT", reason="no_grounded_need")
+    assert turn() is None and len(reviews) == 1
+    assert state(relay.game) == before

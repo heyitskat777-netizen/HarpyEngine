@@ -6,6 +6,7 @@ from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -219,6 +220,47 @@ class Campaign(ModelMission):
             post=self.pilot_post,
         )
 
+    def connect(self):
+        """Use the same scene and Handler rails as Activity, including after reconnect."""
+        super().connect()
+        from ai_native_plays import ActivityNativePlays
+        from handler_playbook import HandlerPlaybook
+        from scene_plays import ScenePlays
+
+        registry = self.missions.access.registry
+        setup = SimpleNamespace(
+            game=self.game,
+            handler=ADMIN,
+            play_registry=registry,
+            handler_rooms=lambda: {self.scene_channel: (self.scene, "Field")},
+            scene_plays=ScenePlays(
+                self.game, self.scene_channel, ADMIN, self.lead, self.outside, handler_proxy=False
+            ),
+            handler_playbook=HandlerPlaybook(self.store, registry, OffDutyService(self.missions)),
+        )
+        self.context.native_play_projection = ActivityNativePlays(setup, None)
+
+    def field_options(self, name, triggers):
+        """Intersect owner-visible reviewed triggers with the live native controls."""
+        from girlframe.services.director_play_options import initiative_play_options
+
+        actor = self.actors().get(name)
+        if actor is None or not self.field:
+            raise WorkflowError("STALE_ROSTER: choose an active field participant.")
+        with self.store.engine.connect() as c:
+            c.exec_driver_sql("BEGIN")
+            mission = self.missions._mission(c, self.field)
+            if mission.phase != "active" or self.session.reactions.initiative.rehearsal_blocker(
+                c, self.scene
+            ):
+                raise WorkflowError("Resume the current native work before offering field Plays.")
+            legal = initiative_play_options(self.context, c, self.scene, actor)
+            return [
+                {**item, "cue": triggers[item["id"]]}
+                for item in legal
+                if triggers.get(item["id"], "").strip()
+            ]
+
     def exchange_decision(self, role, contract, packet, default):
         self.serial += 1
         number = self.serial
@@ -370,7 +412,7 @@ class Campaign(ModelMission):
             tuple(self.actors().values()),
         )
 
-    def pilot_turn(self, name, frame):
+    def pilot_turn(self, name, frame, *, triggers=None, review_offer=None):
         viewer = self.pilots[name]
         actors = self.actors()
         if name not in actors:
@@ -421,6 +463,18 @@ class Campaign(ModelMission):
             ],
             "heard_here": nearby[-8:],
         }
+        prompt = PILOT_PROMPT
+        if triggers:
+            if review_offer is None:
+                raise WorkflowError("Route private field proposals to their owner for review.")
+            offered = self.field_options(name, triggers)
+            packet["native_plays"] = [
+                {key: item[key] for key in ("id", "label", "trigger", "cue")} for item in offered
+            ]
+            prompt += (
+                " Let a witnessed commitment or competing aim affect what you risk. Only on a "
+                "private SCENE_OFFER may you copy a fitting native_plays id to play_id."
+            )
         for report in reversed(fresh_reports):
             cue = pilot_initiative(
                 traits,
@@ -438,12 +492,28 @@ class Campaign(ModelMission):
                 break
         self.speaking = name
         before = self.canon_and_time()
-        response = self.pilot_model.generate(PILOT_PROMPT, packet, ActivityPilotDecision).decision
-        if self.actors() != actors:
+        response = self.pilot_model.generate(prompt, packet, ActivityPilotDecision).decision
+        if (
+            self.actors() != actors
+            or self.session.dossiers.role_packet(viewer, self.scene, actors[name]) != dossier
+        ):
             raise WorkflowError("STALE_ROSTER: recheck the original speaker and audience.")
         self.add(name, "decision", response.model_dump(mode="json"))
         assert self.canon_and_time() == before
-        if not isinstance(response, PilotContribution) or response.kind == "SCENE_OFFER":
+        if not isinstance(response, PilotContribution):
+            return None
+        if response.play_id and (
+            response.kind != "SCENE_OFFER"
+            or response.play_id not in {item["id"] for item in packet.get("native_plays", ())}
+        ):
+            raise WorkflowError("Select an offered Play in a private proposal only.")
+        if response.kind == "SCENE_OFFER":
+            if review_offer is not None:
+                if not set(response.source_refs) <= set(dossier.source_refs) or (
+                    triggers and self.field_options(name, triggers) != offered
+                ):
+                    raise WorkflowError("Refresh the private field proposal and its sources.")
+                review_offer(viewer, response)
             return None
         shadow = self.app.shadow
         try:

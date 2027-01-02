@@ -49,6 +49,40 @@ field floor check each relevant owner's actual legal offers before resolving
 contested action. Allow cooperation, speech and WAIT. One resolved Play and
 five narrow menus do not establish a dispatch failure or justify a roll quota.
 
+## Field decisions for the next local successor
+
+In the successor to `arc.py::floor`, consult `arc.app.rehearsal_step` with
+the real queue before an optional opening. Finish pending native choices,
+replies and reviews first. Use the returned actor, including a quiet Pilot
+whose own pressure now matters. Do not use the scripted `scene_turns` loop.
+The campaign helper now connects the Activity Pilot and Handler projections.
+
+* Before adjudicating disputed cooperation or risk, identify what the actor
+  can observe, what is at stake and a viable alternative. Use a small
+  `triggers` mapping of exact native IDs to short, owner-visible reasons each
+  could apply. Use `arc.field_options(name, triggers)` for a fresh intersection
+  with legal controls. Check Anwen separately. Keep the full control records
+  with the operator. No trigger means ordinary play. A legal button alone
+  gives no reason to roll.
+* With the source file exchange, call
+  `arc.pilot_turn(name, frame, triggers=triggers, review_offer=review)`.
+  Put stakes and alternatives in the witnessed frame. The callback receives
+  `(viewer, PilotContribution)` privately. Hold for owner review. A proposed
+  `play_id` has no effect until revalidated and submitted through its existing
+  native control with the actual target, Heat and owner. With a local typed
+  chooser use the same intersection against its executable menu and keep
+  SAY and WAIT. Do not map unsupported choices to Keep. Retain the original
+  pending menus, source IDs and recipient-scoped results.
+* For two or three missions use the existing cards and Bonds. Give two
+  characters competing uses for one limited resource and leave both choices
+  viable. File witnessed offers and replies separately via portrayal memory.
+  Initiative can now focus an earlier commitment with the same counterpart
+  even when the active relationship cites a different event. Keep the
+  offered/accepted distinction and actor-specific knowledge. Run full
+  downtime between missions. Revisit a decision after a cost changes, then
+  score only observed uptake with both receipts and the alternative still
+  available. No choice or emotional reaction is prescribed.
+
 ## Four-Pilot operator handoff for 0.1.51
 
 The rehearsal helpers live in the matching **source checkout**. Activity release
