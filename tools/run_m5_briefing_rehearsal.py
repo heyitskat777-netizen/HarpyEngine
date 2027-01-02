@@ -71,12 +71,15 @@ class BriefingFixture(FakeGateway):
     def __init__(self, brief=RELAY_BRIEF):
         super().__init__()
         self.brief = brief
+        self.introductory = True
 
     def generate(self, model, context, request_id):
         generated = super().generate(model, context, request_id)
-        assert context.introductory and context.difficulty == "narrative"
+        assert context.introductory == self.introductory and context.difficulty == "narrative"
         assert context.goals == self.brief.goals
-        assert [fact.statement for fact in context.facts] == [self.brief.fact]
+        assert [fact.statement for fact in context.facts] == (
+            [self.brief.fact] if self.brief.fact else []
+        )
         proposal = DraftText(
             objective=self.brief.objective,
             hard_stake=None,
