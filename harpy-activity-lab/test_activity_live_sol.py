@@ -177,11 +177,21 @@ def test_scoped_pilot_comms_uses_native_worker_and_survives_restart(tmp_path, le
     native = enrolled(ledger, observe=False)
     calls = []
 
-    line = "I will keep watch." if stop_action == "off" else "The watch is quiet. " * 330 + "Over."
+    line = (
+        "Yes. Can you check the berth from your side?"
+        if stop_action == "off"
+        else "The watch is quiet. " * 330 + "Over."
+    )
 
     def fake_post(req, _timeout):
-        calls.append(json.loads(req.data))
-        return reply(decision={"choice": "SAY", "text": line})
+        packet = json.loads(req.data)
+        calls.append(packet)
+        assert 'recipient to "speaker"' in packet["input"][0]["content"]
+        assert native.actor.token not in str(packet) and once.source_id not in str(packet)
+        decision = {"choice": "SAY", "text": line}
+        if stop_action == "off":
+            decision["recipient"] = "speaker"
+        return reply(decision=decision)
 
     live = settings(native.store.campaign_id, native.actor.entity, fake_post)
     native_setup = PlayerSetup(native.store, ADMIN, PLAYER, OTHER, bound_roster=True)
@@ -240,6 +250,9 @@ def test_scoped_pilot_comms_uses_native_worker_and_survives_restart(tmp_path, le
         assert [
             e["body"] for e in runtime.pilot_comms.transcript(OTHER, "relay", shape)["entries"]
         ] == expected
+        for seat in live(runtime):
+            PilotRunner(setup, seat, lambda: True, WorkerStop()).tick()
+        assert len(calls) == 1 and len(finished(cold, "SAY")) == 1
         observer = runtime.pilot_comms.observer
         assert observer._activity_event() != cold.context.observations._activity_event()
         if stop_action == "off":
@@ -266,6 +279,15 @@ def test_scoped_pilot_comms_uses_native_worker_and_survives_restart(tmp_path, le
                 c, cold.scene, committed["delivery"]
             )
             assert delivery and delivery["text"] == line
+            if stop_action == "off":
+                source = observer._latest_source(c, once.source_id)
+                assert committed["reply_to"] == {
+                    "turn": committed["turn"],
+                    "speaker_id": source.actor.token,
+                    "listener_id": cold.actor.token,
+                }
+            else:
+                assert "reply_to" not in committed
         assert len(calls) == 1
     finally:
         cold.store.engine.dispose()
