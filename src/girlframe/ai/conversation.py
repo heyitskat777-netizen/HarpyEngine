@@ -5,7 +5,7 @@ from typing import Literal, Protocol
 
 from pydantic import ConfigDict, Field, JsonValue, model_validator
 
-from girlframe.ai.contracts import Contract
+from girlframe.ai.contracts import RP_TEXT, Contract
 from girlframe.ai.director import DirectorContext, KnowledgeReference, SceneTime
 from girlframe.ai.director_dossiers import (
     DossierProfile,
@@ -74,12 +74,12 @@ class HandlerConcern(Contract):
 
 class HeardLine(Contract):
     speaker: ActorRef
-    text: str = Field(min_length=1, max_length=500)
+    text: str = Field(min_length=1, max_length=RP_TEXT)
 
 
 class HandlerRequest(Contract):
     schema_version: Literal[1] = 1
-    question: str = Field(min_length=1, max_length=1000)
+    question: str = Field(min_length=1, max_length=RP_TEXT)
     context: DirectorContext
     addressed_update_refs: tuple[str, ...] = Field(default=(), exclude_if=lambda x: not x)
     persona: HandlerPersona | None = Field(default=None, exclude_if=lambda x: x is None)
@@ -188,7 +188,7 @@ class ConversationReply(Contract):
         description="Use clarification for unknown information, even when saying 'I do not know'. "
         "Factual answers require scoped source_refs or the current clock_receipt for clock facts."
     )
-    text: str = Field(min_length=1, max_length=6000)
+    text: str = Field(min_length=1, max_length=RP_TEXT)
     source_refs: tuple[str, ...] = Field(default=(), max_length=3)
     clock_receipt: Identity | None = Field(default=None, exclude_if=lambda x: x is None)
     play_id: str | None = None
@@ -210,6 +210,8 @@ class ConversationReply(Contract):
 
     @model_validator(mode="after")
     def separate_gm_decision(self) -> "ConversationReply":
+        if self.route != "handler" and len(self.text) > 6000:
+            raise ValueError("Keep GM responses within 6000 characters.")
         if self.route == "handler" and (self.gm_decision is not None or self.gm_rule is not None):
             raise ValueError("GM intervention decisions are not Handler output")
         if any(
@@ -248,7 +250,7 @@ class HandlerNeedPacket(Contract):
 class PeerResponse(Contract):
     source_id: str
     source_revision: int = Field(ge=1)
-    quote: str = Field(min_length=1, max_length=1000)
+    quote: str = Field(min_length=1, max_length=RP_TEXT)
 
 
 class HandlerNeedProposal(Contract):

@@ -10,6 +10,12 @@ from typing import Annotated, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+# Generation is token-bounded. The text envelope also accommodates dialogue
+# in the ledger, with extra space for attribution and an approved gesture.
+RP_OUTPUT_TOKENS = 2_000
+RP_TEXT = 10_000
+REPORTED_TEXT = RP_TEXT + 1_024
+
 Audience = Literal["gm", "handler", "player"]
 WireSnowflake = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,19}$")]
 

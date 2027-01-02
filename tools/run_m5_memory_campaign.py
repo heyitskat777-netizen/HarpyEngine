@@ -17,6 +17,7 @@ from test_m5_activity_pilots import NPC, PLOVER, attach, fixture, pilot_review, 
 from test_p2_mission_cycle import launch
 from test_strain_service import D6
 
+from girlframe.ai.contracts import RP_OUTPUT_TOKENS
 from girlframe.ai.director_dossiers import PressurePlan, RelationshipPerspective
 from girlframe.delivery.m2_worker import GameWorker
 from girlframe.engine.m3_actor_state import ActorRef
@@ -168,7 +169,7 @@ class MemoryCampaign:
         )
         for provider in (self.handler, self.pilot):
             provider.client.limits = provider.client.limits.__class__(
-                attempts=240, output_tokens=500
+                attempts=240, output_tokens=RP_OUTPUT_TOKENS
             )
         self.context = self.app.session.context
         self.channel = 900

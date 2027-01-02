@@ -736,10 +736,12 @@ def test_chooser_accepts_native_character_limits_with_escaped_unicode(
     question = "\U0001f7e1" * 1200
     notes = "\U0001f7e3" * 400
     sizes = []
+    long_line = "I hear the watch. " * 380 + "Take care."
 
     def post(req, _timeout):
         sizes.append(len(req.data))
         payload = json.loads(req.data)
+        assert payload["max_output_tokens"] == 2000
         packet = json.loads(payload["input"][1]["content"])["packet"]
         assert packet == {
             "choices": ["SAY", "WAIT"],
@@ -748,7 +750,11 @@ def test_chooser_accepts_native_character_limits_with_escaped_unicode(
             "voice": notes,
             "foundation_priority": notes,
         }
-        return reply(decision={"choice": "WAIT", "line": ""})
+        return reply(
+            decision={"choice": "WAIT", "line": ""}
+            if len(sizes) == 1
+            else {"choice": "SAY", "line": long_line}
+        )
 
     monkeypatch.setattr(
         activity_handler_launcher,
@@ -769,6 +775,7 @@ def test_chooser_accepts_native_character_limits_with_escaped_unicode(
     assert enrollment.choose(prompt) == HandlerChoice("WAIT")
     [size] = sizes
     assert 8192 < size <= 49_152
+    assert enrollment.choose(prompt) == HandlerChoice("SAY", long_line)
 
 
 @pytest.mark.parametrize(

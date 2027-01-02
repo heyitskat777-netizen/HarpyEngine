@@ -5,7 +5,7 @@ from typing import Annotated, Literal, Protocol, runtime_checkable
 
 from pydantic import Field, StringConstraints, model_validator
 
-from girlframe.ai.contracts import Contract
+from girlframe.ai.contracts import RP_TEXT, Contract
 from girlframe.ai.conversation import HandlerDecision, HandlerPersona
 from girlframe.ai.director import KnowledgeReference
 from girlframe.ai.director_dossiers import CharacterSetup, DecisionKey, DossierPacket
@@ -24,7 +24,7 @@ class HeardReport(Contract):
     source_id: str
     revision: int
     speaker: ActorRef
-    text: str = Field(min_length=1, max_length=1000)
+    text: str = Field(min_length=1, max_length=RP_TEXT)
     classification: Literal["reported_claim"] = "reported_claim"
 
 
@@ -174,7 +174,7 @@ _LISTENER_STAGE_ACTION = re.compile(
 class NpcSpeech(Contract):
     kind: Literal["NPC_DIALOGUE"]
     reason: Literal["response_need", "shared_report", "character_cue", "follow_through"]
-    text: str = Field(min_length=1, max_length=1100)
+    text: str = Field(min_length=1, max_length=RP_TEXT)
     source_refs: tuple[str, ...] = Field(max_length=3)
     report_ids: tuple[str, ...] = Field(max_length=2)
     intended_recipients: tuple[ActorRef, ...] = Field(min_length=1, max_length=2)
@@ -299,7 +299,7 @@ class ActivityPilotPacket(Contract):
 
 class PilotContribution(Contract):
     kind: Literal["DIALOGUE", "SCENE_OFFER"]
-    text: str = Field(min_length=1, max_length=1000)
+    text: str = Field(min_length=1, max_length=RP_TEXT)
     source_refs: tuple[str, ...] = Field(max_length=3)
     play_id: str | None = Field(
         default=None, min_length=1, max_length=160, exclude_if=lambda value: value is None
@@ -309,6 +309,12 @@ class PilotContribution(Contract):
     intended_recipients: tuple[ActorRef, ...] = Field(
         default=(), max_length=6, exclude_if=lambda value: not value
     )
+
+    @model_validator(mode="after")
+    def offer_length(self) -> "PilotContribution":
+        if self.kind == "SCENE_OFFER" and len(self.text) > 1000:
+            raise ValueError("Keep a private Play offer within 1000 characters.")
+        return self
 
 
 class ActivityPilotDecision(Contract):

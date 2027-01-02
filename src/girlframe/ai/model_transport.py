@@ -236,13 +236,19 @@ class OpenAIResponses:
         *,
         usage_role: str = "unassigned",
         response_schema: dict[str, object] | None = None,
+        output_ceiling: int | None = None,
     ) -> Result:
+        tokens = self.limits.output_tokens
+        if output_ceiling is not None:
+            if type(output_ceiling) is not int or output_ceiling < 128:
+                raise ValueError("Invalid output ceiling.")
+            tokens = min(tokens, output_ceiling)
         data = json.dumps(
             {
                 "model": self.model,
                 "store": False,
                 **({"service_tier": self._service_tier} if self._service_tier else {}),
-                "max_output_tokens": self.limits.output_tokens,
+                "max_output_tokens": tokens,
                 "text": {"format": {"type": "json_object"}},
                 "input": [
                     {
