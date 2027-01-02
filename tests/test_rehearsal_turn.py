@@ -512,3 +512,52 @@ def test_rebel_contact_remains_a_free_private_choice(rehearsal, kept):
         reactions.review(OTHER, "own", scene, proposal["id"], "approve", "My decision.") == receipt
     )
     assert state(game) == before
+
+
+@pytest.mark.parametrize("reserved", [False, True])
+def test_invitation_preempts_a_previously_available_initiative(planning_scene, reserved):
+    from girlframe.scenes.campaign_time import Anchor, Position, ScenePlan
+    from girlframe.services.campaign_time import CampaignTimeService
+    from girlframe.services.m3_missions import MissionService
+
+    app, origin, scene, game, *_ = planning_scene
+    calendar = CampaignTimeService(game.store)
+    position = Position(day=4, slot="morning")
+    calendar.initialize(ADMIN, "begin-shift", Anchor(chapter="Shift", position=position))
+    with game.store.engine.connect() as c:
+        revision = game.scene(c, 902, check_slot=False)["revision"]
+    calendar.schedule(
+        ADMIN,
+        "book-shift",
+        902,
+        scene,
+        revision,
+        calendar.projection(ADMIN)["anchor_receipt"],
+        ScenePlan(start=position, end=position, participants=(1, 2, 3), location="Bay"),
+    )
+    plan = approved(app, origin, scene)
+    turn = app.rehearsal_step(ADMIN, scene, replies=tuple, plan=plan)
+    option = turn["options"][0]["id"]
+    reactions = app.session.reactions
+
+    def reserve():
+        return reactions.open_initiative(
+            ADMIN, "late", scene, option, rehearsal=True, owed_replies=()
+        )
+
+    request = reserve() if reserved else None
+    MissionService(game.store).offer(ADMIN, "dispatch", "Take a count.", (PLAYER.user_id,))
+    assert app.rehearsal_step(ADMIN, scene, replies=tuple)["campaign"] == "invitations"
+    with pytest.raises(WorkflowError, match="REHEARSAL_BUSY"):
+        if request:
+            reactions.propose(
+                ADMIN,
+                "after-invitation",
+                scene,
+                request["id"],
+                ReactionProposal(
+                    request_id=request["id"], kind="WAIT", rationale="Let them decide."
+                ),
+            )
+        else:
+            reserve()

@@ -461,44 +461,6 @@ class DirectorSessionService:
                 return {"disposition": "resume", "request": record["id"]}
         return {}
 
-    def _rehearsal_campaign(self, c: Connection) -> str | None:
-        """Return only a route. Details and decisions stay on each owner's dashboard."""
-        campaign = self.store.campaign_id
-        missions = t.m3["m3_missions"]
-        phases = set(
-            c.scalars(
-                sa.select(missions.c.phase).where(
-                    missions.c.campaign_id == campaign,
-                    missions.c.phase.not_in(("complete", "cancelled")),
-                )
-            )
-        )
-        if phases & {"ending", "awaiting_consequences"}:
-            return "settlement"
-        if phases:
-            return "field" if "active" in phases else "invitations"
-        periods = t.m3["m3_off_duty"]
-        if c.scalar(
-            sa.select(periods.c.id)
-            .where(periods.c.campaign_id == campaign, periods.c.phase != "complete")
-            .limit(1)
-        ):
-            return "off_duty"
-        # In a full rehearsal, check the space between settlement and begin().
-        # Rewards can complete a mission directly. A refusal cannot start a cycle.
-        approval = self.store.policy.m3_approval
-        if approval and "strain" in approval.subsystems:
-            kinds = ("m3.mission_rewards_committed", "m3.mission_completed", "m3.off_duty_end")
-            latest = c.scalar(
-                sa.select(t.events.c.kind)
-                .where(t.events.c.campaign_id == campaign, t.events.c.kind.in_(kinds))
-                .order_by(t.events.c.seq.desc())
-                .limit(1)
-            )
-            if latest in kinds[:2]:
-                return "begin_off_duty"
-        return None
-
     def rehearsal_turn(
         self,
         viewer: GuildViewer,
@@ -518,9 +480,9 @@ class DirectorSessionService:
             result: dict[str, Any] = {"options": [], "effects_applied": False}
             if hold := self._rehearsal_floor(c, viewer, scene, owed_replies):
                 return result | hold
-            if campaign := self._rehearsal_campaign(c):
+            if campaign := initiative.rehearsal_campaign(c):
                 result["campaign"] = campaign
-                if plan or campaign in ("invitations", "settlement", "begin_off_duty"):
+                if plan or campaign in initiative.CAMPAIGN_HOLDS:
                     return result | {"disposition": "campaign_work"}
             if review and review.change == "declined":
                 return result | {"disposition": "defer"}
