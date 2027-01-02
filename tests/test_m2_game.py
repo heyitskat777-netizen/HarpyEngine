@@ -37,7 +37,8 @@ class Dice:
 
 
 class Gateway:
-    def __init__(self):
+    def __init__(self, participants=(ADMIN, PLAYER, OTHER)):
+        self.owners = {v.user_id: v for v in participants}
         self.values = {
             ("role", "200"): {"allow": 1024, "deny": 0},
             ("role", "42"): {"allow": 2048, "deny": 0},
@@ -77,7 +78,7 @@ class Gateway:
         return 1000 if nonce in self.messages else None
 
     async def actor(self, identity):
-        return {1: ADMIN, 2: PLAYER, 3: OTHER}[identity]
+        return self.owners[identity]
 
 
 def setup_game(store, girl="MOCKINGBIRD", frame="JANUS", faces=(4, 5), *, incoming_bond=False):
@@ -159,8 +160,8 @@ def answer(game, viewer, kind, **kwargs):
     return game.respond(viewer, str(uuid4()), row["id"], row["revision"], ChoiceAnswer(**kwargs))
 
 
-def pass_tags(game):
-    for viewer in (PLAYER, OTHER, ADMIN):
+def pass_tags(game, participants=(PLAYER, OTHER, ADMIN)):
+    for viewer in participants:
         answer(game, viewer, "tag_window", options=("pass",))
 
 

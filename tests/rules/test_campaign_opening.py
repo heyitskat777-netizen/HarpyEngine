@@ -60,9 +60,9 @@ def ready_plan(store, mode, *, approve_plan=True):
     return session
 
 
-def agree(session):
-    state = session.view(PLAYER)
-    for viewer in (ADMIN, PLAYER, OTHER):
+def agree(session, participants=(ADMIN, PLAYER, OTHER)):
+    state = session.view(ADMIN)
+    for viewer in participants:
         if state["facilitator"] in (None, viewer.user_id):
             session.decide_plan(
                 viewer, f"plan-{viewer.user_id}", state["plan_proposal"], approve=True

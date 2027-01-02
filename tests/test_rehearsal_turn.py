@@ -355,9 +355,7 @@ def second_mission(relay, candidate, plan):
     with pytest.raises(WorkflowError, match="OBSERVATION_DISABLED"):
         position()
     configure(app, scene, actors=(ADMIN, PLAYER), revision=1)
-    mission = missions.start(
-        ADMIN, "dispatch-second", identity, last["revision"], briefing_scene=scene
-    )
+    mission = relay.start_followup(identity, "dispatch-second")
     assert position() == "field"
     assert (
         app.rehearsal_step(ADMIN, scene, replies=tuple, plan=plan)["disposition"] == "campaign_work"
@@ -566,3 +564,103 @@ def test_invitation_preempts_a_previously_available_initiative(planning_scene, r
             )
         else:
             reserve()
+
+
+def test_four_native_pilots_keep_their_own_cards_through_downtime(ledger, tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent / "rules"))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    from run_m5_model_campaign import Campaign, MissionBrief
+    from test_activity_shadow_readiness import configure
+    from test_session_mix_distinct_roster import activate_roster
+
+    from girlframe.ai.director_dossiers import DossierProfile
+    from girlframe.services.read_only_bot import GuildViewer
+
+    names = {5: "SABLE", 6: "FINCH", 9: "QUARTZ", 4: "CLOVER"}
+    owners = tuple(GuildViewer(uid, 200, True, False) for uid in names)
+    game = activate_roster(ledger, owners, ["MOCKINGBIRD"] * 4, ["JANUS"] * 4, callsigns=names)
+    grants = {s.owner: s.character_id for s in state(game).sheets.values()}
+    relay = Campaign(
+        ledger,
+        tmp_path,
+        True,
+        game=game,
+        owners=owners,
+        opening_brief=MissionBrief(completion="Report the case on the outside shelf."),
+        grant=lambda viewer, character: grants.get(viewer.user_id) == character,
+    )
+    assert {relay.reviewer.user_id, relay.outside.user_id}.isdisjoint(names)
+    relay.configure_world()
+    zero, approved = relay.setup()
+    mission = relay.dispatch(zero, approved)
+    relay.phase, relay.beat = "field", 0
+    assert set(relay.missions.get(ADMIN, mission["id"])["mission"]["participants"]) == set(names)
+    actors = relay.actors()
+    assert set(actors) == {*names.values(), "Anwen"}
+    cards = {
+        name: DossierProfile(
+            presence="recurring", voice=f"PRIVATE_{name}_VOICE", behavior="Check the room."
+        )
+        for name in names.values()
+    }
+    relay.save_dossiers(cards)
+    for name, viewer in relay.pilots.items():
+        packet = relay.session.dossiers.role_packet(viewer, relay.scene, actors[name])
+        assert packet.profile == cards[name]
+        assert all(
+            card.voice not in packet.model_dump_json()
+            for peer, card in cards.items()
+            if peer != name
+        )
+    with pytest.raises(WorkflowError, match="DOSSIER_NOT_OWNED"):
+        relay.session.dossiers.role_packet(owners[1], relay.scene, actors["SABLE"])
+    relay.end(mission, "field", success=True, debrief="Fixture crew delivered the case.")
+    relay.close_for_carry(None)
+    relay.bind(902, "barracks")
+
+    def turn():
+        return relay.app.rehearsal_step(ADMIN, relay.scene, replies=tuple)
+
+    assert turn()["campaign"] == "begin_off_duty"
+    cycle, period = relay.prepare_period()
+    assert turn()["campaign"] == "off_duty"
+    relay.finish_period(cycle, period)
+    relay.phase = "off-duty"
+    relay.close_for_carry(None)
+    relay.bind(903, "next")
+    relay.store.engine.dispose()
+    assert relay.actors() == actors
+    brief = MissionBrief(
+        fact="",
+        objective="Check the tide gauge.",
+        scope="Stay ashore.",
+        completion="Report the reading.",
+    )
+    saved = grants.pop(9)
+    with pytest.raises(WorkflowError, match="REHEARSAL_GRANT"):
+        relay.reviewed_offer(brief)
+    grants[9] = saved
+    offer = relay.reviewed_offer(brief)
+    assert turn()["campaign"] == "invitations"
+    for viewer in owners:
+        current = relay.missions.get(viewer, offer["id"])["mission"]
+        relay.missions.respond(
+            viewer,
+            f"reply:{viewer.user_id}",
+            offer["id"],
+            current["revision"],
+            "decline" if viewer.user_id == 9 else "accept",
+        )
+    with pytest.raises(WorkflowError, match="BRIEFING_SCENE"):
+        relay.start_followup(offer["id"], "wrong-crew")
+    game.leave_scene(relay.pilots["QUARTZ"], "declined", relay.scene_channel)
+    with pytest.raises(WorkflowError, match="OBSERVATION_DISABLED"):
+        relay.start_followup(offer["id"], "no-consent")
+    configure(
+        relay.app, relay.scene, actors=(ADMIN, *(v for v in owners if v.user_id != 9)), revision=1
+    )
+    followup = relay.start_followup(offer["id"], "accepted")
+    assert set(relay.actors()) == set(actors) - {"QUARTZ"}
+    assert set(relay.missions.get(ADMIN, followup["id"])["mission"]["participants"]) == {4, 5, 6}
+    with pytest.raises(WorkflowError, match="STALE_ROSTER"):
+        relay.pilot_turn("QUARTZ", "The crew arrives.")
