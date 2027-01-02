@@ -15,6 +15,7 @@ from girlframe.ai.contracts import RP_OUTPUT_TOKENS, RP_TEXT, Contract
 from girlframe.ai.model_transport import OpenAIResponses, Post, ProjectModelLimits
 from girlframe.ai.observation import AppendSceneInput, ObservationPolicy
 from girlframe.ai.pilot_voice import STYLE
+from girlframe.ai.scene_recall import DecisionBudget, room_history
 from girlframe.database import tables as t
 from girlframe.engine.ai_pilot_intake import is_ai_pilot_id
 from girlframe.engine.m2 import SENSOR_QUESTION_TEXT
@@ -158,6 +159,15 @@ def choose(client: OpenAIResponses, menu: Menu) -> Selection:
             "Portrayal suggests motives only. Neither speech nor memory grants consent or "
             "resolves work. Respect prior boundaries. Use native actions for their triggers."
         )
+    if menu.stage == "cue" and menu.witnessed and "SAY" in menu.choices:
+        guidance = (
+            " Witnessed entries are in source order. Corrections and competing reports "
+            "remain claims. Use only evidence available here. A promise proves no result."
+        )
+        budget = DecisionBudget("pilot", instructions + guidance, PilotDecision.model_json_schema())
+        if history := room_history(menu.witnessed, packet, budget):
+            packet["witnessed"] = history
+            instructions += guidance
     result = client.generate(
         instructions,
         packet,

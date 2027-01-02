@@ -201,3 +201,66 @@ def test_immediate_company_is_not_a_future_debt(tmp_path):
     with closing(sqlite3.connect(db_path)) as db:
         assert db.execute("SELECT reply, status FROM handler_promises").fetchall() == [(2, "open")]
         assert db.execute("SELECT reply FROM handler_auto_terms").fetchall() == [(2,)]
+
+
+def test_room_choosers_fit_heard_history_without_private_keys_or_mechanical_changes():
+    from activity_handler_launcher import _choose
+    from activity_live_sol import choose
+    from activity_pilot_worker import Menu
+    from ordinary_handler_reply import SceneReplyPrompt
+    from test_decision_context import REPORT, TERN, history
+
+    from girlframe.ai.scene_recall import DecisionBudget
+
+    calls = []
+
+    class Local:
+        def generate(self, instructions, packet, contract, **kwargs):
+            role = "pilot" if "stage" in packet else "handler"
+            budget = DecisionBudget(role, instructions, contract.model_json_schema())
+            calls.append((packet, budget.estimate(packet), kwargs))
+            return contract(choice="WAIT", **({} if role == "pilot" else {"line": ""}))
+
+    menu = Menu(
+        scope_key="stay-local",
+        stage="cue",
+        heard=REPORT.text,
+        choices=("WAIT", "SAY", "KEEP", "SENSORS"),
+        witnessed=history(),
+    )
+    choose(Local(), menu)
+    packet, size, kw = calls[-1]
+    assert packet["choices"] == menu.choices and kw["output_ceiling"] == 2000
+    assert size <= 5000
+    assert packet["witnessed"][1]["relations"] == [{"corrects": 1}]
+    assert len(packet["witnessed"]) > 8
+    assert not any(
+        k in json.dumps(packet) for k in ("stay-local", "source_id", "known_by", "lilacs")
+    )
+    choose(Local(), menu.model_copy(update={"stage": "tag", "choices": ("WAIT", "PASS")}))
+    packet, _, kw = calls[-1]
+    assert "witnessed" not in packet and kw["output_ceiling"] == 320
+
+    lines = tuple(f"Relay {i}. " + "The lower deck is wet. " * 34 for i in range(12))
+    for count, target in ((1, 3500), (2, 5000)):
+        prompt = SceneReplyPrompt(
+            actor=TERN,
+            source="turn",
+            opening=REPORT.text,
+            voice="",
+            foundation_priority="",
+            listeners=("Rook",),
+            source_listener="Rook",
+            earlier_replies=(*lines, "I will wait."),
+            promises=tuple(("open", f"Bring crate {i}.") for i in range(count)),
+            automatic=True,
+            memory_scope="stay-local",
+        )
+        _choose(Local(), prompt)
+        packet, size, _ = calls[-1]
+        assert size <= target and len(packet["promises"]) == count
+        assert packet["earlier_replies"][-1] == "I will wait."
+        assert len(packet["earlier_replies"]) > 3
+        assert set(packet["earlier_replies"]) <= set(prompt.earlier_replies)
+        assert "stay-local" not in json.dumps(packet)
+    assert len(calls) == 4
