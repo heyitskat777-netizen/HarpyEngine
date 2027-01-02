@@ -488,3 +488,14 @@ def test_current_custody_does_not_treat_a_superseded_world_fact_as_live(routed):
     assert packet.state.decision_evidence == (revised,)
     assert next(ref for ref in packet.context.references if ref.id == updated).text.endswith(text)
     assert updated not in context.build(ADMIN, scene, actor=handler).model_dump_json()
+
+
+def test_masked_scorecard_leaves_unseen_dimensions_blank():
+    score = trace_tools.scorecard
+    row = score("cut", "A", {"I": (0, "T8"), "S": (2, "T10, N3")})
+    assert row["Observed"] == "2/4" and row["R"] == ""
+    assert score("cut", "B", {})["Observed"] == ""
+    with pytest.raises(ValueError, match="alternative"):
+        score("cut", "B", {"R": (2, "T8")})
+    with pytest.raises(ValueError, match="evidence"):
+        score("cut", "B", {"V": (1, "")})
