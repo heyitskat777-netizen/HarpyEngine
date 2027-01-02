@@ -15,6 +15,7 @@ from test_ledger import ledger as ledger
 from test_m2_game import answer, pass_tags, state
 from test_session_zero import FACILITATOR, OUTSIDE
 
+from girlframe.ai.contracts import RP_OUTPUT_TOKENS
 from girlframe.ai.conversation import HandlerNeedProposal
 from girlframe.ai.model_adapters import ModelActivityBatch
 from girlframe.ai.model_transport import ModelLimits, OpenAIResponses
@@ -49,7 +50,7 @@ class RelayRehearsal(Rehearsal):
         model = OpenAIResponses(
             model="offline-batch",
             api_key="offline-fixture",
-            limits=ModelLimits(attempts=20, output_tokens=600),
+            limits=ModelLimits(attempts=20, output_tokens=RP_OUTPUT_TOKENS),
             post=self.post,
         )
         self.app = P2Scene.model_fixture(
@@ -1608,3 +1609,24 @@ def test_mistress_signature_reviews_actual_order_and_keeps_the_original_rewards(
     ]
     assert len(tags) == 1 and set(tags[0].observers) == {ADMIN.user_id, OTHER.user_id}
     assert relay.game.inspect(OTHER, opened["action_id"])["state"] == "complete"
+
+
+def test_long_roleplay_reaches_only_reviewed_listeners(relay):
+    pilot = "I marked the brackets along the walkway. " * 170 + "The last mark is blue."
+    handler = "I hear your account of the walkway. " * 180 + "Leave the last mark as it is."
+    before = relay.canon_and_time()
+    relay.line("long-report", PLAYER, pilot)
+    relay.line("second-report", OTHER, "Both clips are shut.")
+    relay.output = lambda packet: relay.readback(packet) | {"text": handler}
+    draft = relay.run_batch()
+    assert relay.calls[-1]["reports"][0]["text"] == pilot
+    assert draft["status"] == "draft"
+    assert not relay.session.conversation.delivery.contributions(PLAYER, relay.scene)
+    relay.approve(draft["draft_id"])
+    relay.app.write(
+        ADMIN, "long-delivery", relay.scene, "handler-deliver", {"draft": draft["draft_id"]}
+    )
+    relay.store.engine.dispose()
+    (received,) = relay.session.conversation.delivery.contributions(PLAYER, relay.scene)
+    assert received["text"] == handler
+    assert relay.canon_and_time() == before

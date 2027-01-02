@@ -34,7 +34,7 @@ from scene_plays import BENEATH, DIVE, FOLLOW_THROUGH, OFF_DUTY_PLAYS, REJECT_TA
 from scene_questions import reply_matches
 from snoop_play import SNOOP
 
-from girlframe.ai.contracts import Contract
+from girlframe.ai.contracts import RP_TEXT, Contract
 from girlframe.ai.observation import Observation, SceneTurn
 from girlframe.ai.pilot_initiative import pilot_lenses
 from girlframe.ai.scene_recall import earlier_replies
@@ -122,7 +122,7 @@ class Menu(Contract):
 class Selection(Contract):
     scope_key: str
     choice: Choice
-    text: str = Field(default="", max_length=240)
+    text: str = Field(default="", max_length=RP_TEXT)
     questions: tuple[str, ...] = ()
     values: dict[str, FormValue] = Field(default_factory=dict, max_length=12)
     heat: int | None = None
@@ -175,6 +175,7 @@ def select(binding: PilotBinding, menu: Menu) -> Selection:
     )
     if (
         answer.scope_key != menu.scope_key
+        or (answer.choice != "SAY" and len(answer.text) > 240)
         or answer.choice not in menu.choices
         or (answer.choice in ("SAY", "ATTACK", *DECLARATIONS)) != bool(answer.text.strip())
         or (answer.choice not in ("ANSWER", "ATTACK") and bool(answer.values))

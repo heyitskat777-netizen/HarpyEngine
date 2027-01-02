@@ -5,6 +5,108 @@ services for the existing operator. Nothing installs a scheduler, calls a provid
 migrates data, publishes dialogue or applies a Play. Keep the default lane for other
 games. The local MOTHDEN extension is outside this repository.
 
+## Sprite rescue in 0.1.52
+
+Use a new synthetic successor. Keep Cold Watch sealed. The Void rule
+`strain.void.low.5.1` establishes captivity. The release is an explicit
+Handler adjudication of a reviewed outcome. It grants no movement, consent,
+arrival, reward or automatic success.
+
+1. In the local successor to `Harpy-Sol-51-Triage/steps.py::effects` and
+   `arc.py::apply_duty`, keep the resolved `EffectService.apply` receipt's
+   `capture_event`, choice.victim and choice.gorgon.id private to the Handler.
+   The assigned Handler can recover the reference via `EffectService.get`.
+2. When release is required for success, pass that event as `rescue_capture`
+   to `arc.reviewed_offer(brief, rescue_capture=event)` or the existing
+   `mission-briefing-offer` payload. Hold the offer if the reference is missing.
+   Use normal invitations and `start_followup` with the accepting crew.
+   Ordinary offers stay unbound. The engine never interprets objective prose.
+3. In `arc.py::close/settle`, before closing the field scene, route pending
+   work and disputed outcomes to their owners. After the controlling Handler
+   confirms actual release, use fresh revisions and a stable private key.
+
+   ```python
+   world = WorldService(arc.missions)  # girlframe.services.m3_world
+   receipt = world.release_sprite_captive(
+       handler, key, game_revision, mission_id=mission["id"],
+       mission_revision=mission["revision"], channel=arc.scene_channel,
+       scene=arc.scene, scene_revision=room["revision"], capture_event=event,
+       victim=choice.victim, captor=choice.gorgon.id, account=reviewed_ruling,
+   )
+   after = world.get(handler, private=True)
+   ```
+
+4. Check `release_event`, matching game revision and the same living NPC with
+   cleared `captive_of` in `after["world"]["npcs"]`. Keep private IDs out of
+   model packets. Pass the returned mission `revision` to `missions.end` when
+   all completion terms hold. Keep `consequence` and completion unchanged.
+   A different NPC controller requires owner review and blocks this command.
+   For refusal, withdrawal or partial progress, record `success=False` and
+   the actual debrief. Never use a narrative development to change custody.
+
+Run `pytest -q tests/test_rehearsal_turn.py -k sprite_rescue` offline. At the
+field floor check each relevant owner's actual legal offers before resolving
+contested action. Allow cooperation, speech and WAIT. One resolved Play and
+five narrow menus do not establish a dispatch failure or justify a roll quota.
+
+## Field decisions for the next local successor
+
+In the successor to `arc.py::floor`, consult `arc.app.rehearsal_step` with
+the real queue before an optional opening. Finish pending native choices,
+replies and reviews first. Use the returned actor, including a quiet Pilot
+whose own pressure now matters. Do not use the scripted `scene_turns` loop.
+The campaign helper now connects the Activity Pilot and Handler projections.
+
+* Before adjudicating disputed cooperation or risk, identify what the actor
+  can observe, what is at stake and a viable alternative. Use a small
+  `triggers` mapping of exact native IDs to short, owner-visible reasons each
+  could apply. Use `arc.field_options(name, triggers)` for a fresh intersection
+  with legal controls. Check Anwen separately. Keep the full control records
+  with the operator. No trigger means ordinary play. A legal button alone
+  gives no reason to roll.
+* With the source file exchange, call
+  `arc.pilot_turn(name, frame, triggers=triggers, review_offer=review)`.
+  Put stakes and alternatives in the witnessed frame. The callback receives
+  `(viewer, PilotContribution)` privately. Hold for owner review. A proposed
+  `play_id` has no effect until revalidated and submitted through its existing
+  native control with the actual target, Heat and owner. With a local typed
+  chooser use the same intersection against its executable menu and keep
+  SAY and WAIT. Do not map unsupported choices to Keep. Retain the original
+  pending menus, source IDs and recipient-scoped results.
+* For two or three missions use the existing cards and Bonds. Give two
+  characters competing uses for one limited resource and leave both choices
+  viable. File witnessed offers and replies separately via portrayal memory.
+  Initiative can now focus an earlier commitment with the same counterpart
+  even when the active relationship cites a different event. Keep the
+  offered/accepted distinction and actor-specific knowledge. Run full
+  downtime between missions. Revisit a decision after a cost changes, then
+  score only observed uptake with both receipts and the alternative still
+  available. No choice or emotional reaction is prescribed.
+
+## Response length in 0.1.52
+
+The Pilot and Handler roleplay ceiling is 2,000 output tokens for the whole
+structured reply. Let the character answer briefly, take time over something
+important or WAIT. The ceiling includes JSON and any provider reasoning.
+Speech has a separate 10,000-character storage limit, with extra room for
+attribution in reported claims. Keep action declarations, citations and
+mechanical fields within their existing bounds.
+
+In the MOTHDEN successor, import `RP_OUTPUT_TOKENS` and `RP_TEXT` from
+`girlframe.ai.contracts`. Check the actual file-exchange provider request
+for both roles, including private initiative and Handler replies. Set
+`max_output_tokens` to the role ceiling within the authorized budget and
+remove local short-line slicing. A local model call bypasses the source
+fixture's transport. Keep the Director, mechanical calls, saved project
+limits and independent call approvals separate. Do not publish incomplete
+JSON or retry a paid request on an unknown result.
+
+Activity stores one full scoped contribution. A Discord relay must retain
+the authorized audience and existing mention restrictions on every page,
+respect the 2,000-character message limit including labels, and keep one
+turn and one delivery receipt. Do not split the roleplay into multiple
+model turns. This change does not enable a Discord relay.
+
 ## Four-Pilot operator handoff for 0.1.51
 
 The rehearsal helpers live in the matching **source checkout**. Activity release

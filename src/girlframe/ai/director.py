@@ -4,7 +4,7 @@ from typing import Literal, Protocol
 
 from pydantic import Field, model_validator
 
-from girlframe.ai.contracts import Contract
+from girlframe.ai.contracts import REPORTED_TEXT, Contract
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.scenes.campaign_time import Identity, Position
 from girlframe.scenes.mission_timing import Boundary, DeadlineStatus, Minute
@@ -48,10 +48,12 @@ class KnowledgeReference(Contract):
     classification: Literal[
         "reported_claim", "committed_play", "approved_outcome", "established_world"
     ]
-    text: str = Field(max_length=1200)
+    text: str = Field(max_length=REPORTED_TEXT)
 
     @model_validator(mode="after")
     def complete_origin(self) -> "KnowledgeReference":
+        if self.classification != "reported_claim" and len(self.text) > 1200:
+            raise ValueError("Keep non-dialogue references within 1200 characters.")
         if (self.origin_scene is None) != (self.origin_reference is None):
             raise ValueError("Continuity requires both original scene and reference")
         return self

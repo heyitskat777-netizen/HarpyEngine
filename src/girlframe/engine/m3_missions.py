@@ -54,6 +54,8 @@ class Mission(Model):
     offered_characters: dict[str, str] = Field(default_factory=dict)
     character_ids: dict[str, str] = Field(default_factory=dict)
     ended_participants: dict[str, str] = Field(default_factory=dict)
+    rescue_capture: str | None = Field(default=None, min_length=1, exclude_if=lambda x: x is None)
+    rescue_release: str | None = Field(default=None, min_length=1, exclude_if=lambda x: x is None)
     capture_target: ActorRef | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
@@ -74,6 +76,10 @@ class Mission(Model):
             raise ValueError("Only dispatched follow-up briefings can bind a crew scene")
         if not set(self.responses) <= {str(x) for x in self.offered_to}:
             raise ValueError("Only offered players may respond")
+        if self.rescue_release and not (self.rescue_capture and self.briefing_scene):
+            raise ValueError("A release requires a bound rescue mission.")
+        if self.rescue_capture and self.success and not self.rescue_release:
+            raise ValueError("A rescue success requires a verified release.")
         if self.capture_target is not None and self.capture_target.kind != "external_pilot":
             raise ValueError("Capture and conversion must target an actual external Pilot")
         if (

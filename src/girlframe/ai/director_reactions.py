@@ -2,10 +2,10 @@
 
 from typing import Any, Literal, Protocol
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from girlframe.ai.activity_batch import FictionBeat
-from girlframe.ai.contracts import Contract
+from girlframe.ai.contracts import RP_TEXT, Contract
 from girlframe.engine.m3_actor_state import ActorRef
 
 
@@ -21,7 +21,7 @@ class ReactionProposal(Contract):
         "SCENE_OFFER",
         "REQUEST_ACTION",
     ]
-    text: str = Field(default="", max_length=1600)
+    text: str = Field(default="", max_length=RP_TEXT)
     cited_references: tuple[str, ...] = Field(default=(), max_length=20)
     rationale: str = Field(min_length=1, max_length=1200)
     route: Literal[
@@ -36,6 +36,12 @@ class ReactionProposal(Contract):
     play_id: str | None = Field(
         default=None, max_length=120, exclude_if=lambda value: value is None
     )
+
+    @model_validator(mode="after")
+    def native_length(self) -> "ReactionProposal":
+        if self.kind != "DIALOGUE" and len(self.text) > 1600:
+            raise ValueError("Keep non-dialogue proposals within 1600 characters.")
+        return self
 
 
 class ReactionProvider(Protocol):
