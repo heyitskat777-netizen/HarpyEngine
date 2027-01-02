@@ -19,7 +19,7 @@ from girlframe.ai.contracts import RP_OUTPUT_TOKENS
 from girlframe.ai.conversation import HandlerNeedProposal
 from girlframe.ai.model_adapters import ModelActivityBatch
 from girlframe.ai.model_transport import ModelLimits, OpenAIResponses
-from girlframe.ai.observation import SceneTurn
+from girlframe.ai.observation import SceneTurn, SpeakerAnchor
 from girlframe.ai.worldbuilding import WorldbuildingProposal
 from girlframe.engine.campaign_opening import CampaignSeats, PlannedAIPilot
 from girlframe.engine.m2 import PlayInput
@@ -186,6 +186,54 @@ def test_rehearsal_question_uses_confirmed_identity_and_adjacent_listener(relay)
     assert targets(second) == ()
     with pytest.raises(WorkflowError):
         app.session.rehearsal_questions(OTHER, scene, alias)
+    assert not relay.calls
+
+
+def test_personal_return_is_a_scoped_nomination_only(relay):
+    scene = relay.scene
+    handler, first = roles(relay.observer, scene)
+    with relay.store.engine.connect() as c:
+        second = relay.observer._authorize_input(c, OTHER, scene, "pilot")[2]
+
+    def post(key, actor, text, **extra):
+        _, entry = relay.line(key, actor, text, **extra)
+        return SceneTurn(source_id=entry["source_id"], revision=entry["source_revision"])
+
+    source = post("original", PLAYER, "Can you check the lamp?")
+    anchor = SpeakerAnchor(turn=source, speaker_id=first.token, listener_id=second.token)
+    line = "Yes. Can you check the berth from your side?"
+    question = post("reply", OTHER, line)
+
+    def targets(turn, pointer=anchor):
+        return relay.session.rehearsal_questions(ADMIN, scene, turn, reply_to=pointer)
+
+    assert not targets(question, None)
+    assert targets(question) == (first.token,)
+    relay.store.engine.dispose()
+    relay.connect()
+    assert targets(question, SpeakerAnchor.model_validate_json(anchor.model_dump_json())) == (
+        first.token,
+    )
+    assert targets(post("named", OTHER, "Yes. Anwen, can you check?")) == (handler.token,)
+    assert targets(post("conflict", OTHER, "Synth and Anwen, can you check?")) is None
+    assert not targets(post("group", OTHER, "Can you all check the berth?"))
+    assert not targets(post("pair", OTHER, "Can you and Anwen check the berth?"))
+    pair = post("peer", OTHER, line)
+    post("covered-peer", PLAYER, "I'll check.", covers_turn=pair)
+    assert not targets(pair)
+    edited = post("new", OTHER, line)
+    changed = post(
+        "replace", OTHER, "Did you see?", source_id=edited.source_id, expected_source_revision=1
+    )
+    assert not targets(edited) and not targets(changed)
+    assert not targets(post("quote", OTHER, 'She asked, "Can you check?"'))
+    assert not targets(post("aside", OTHER, line, channel="private"))
+    assert not targets(post("own", PLAYER, line))
+    assert not targets(question, anchor.model_copy(update={"speaker_id": handler.token}))
+    private = post("secret", PLAYER, "Private cue", channel="private")
+    assert not targets(post("later", OTHER, line), anchor.model_copy(update={"turn": private}))
+    post("edit", PLAYER, "A different cue.", source_id=source.source_id, expected_source_revision=1)
+    assert not targets(question)
     assert not relay.calls
 
 

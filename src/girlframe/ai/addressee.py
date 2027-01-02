@@ -138,6 +138,25 @@ def question_targets(text: str, people: list[tuple[str, str]]) -> tuple[str, ...
     return tuple(targets) if collect(text[start:]) else None
 
 
+def personal_follow_up(text: str) -> bool:
+    """Conservative fallback for a selected, unquoted second-person question."""
+    if text.count("?") != 1 or any(mark in text for mark in ('"', "“", "”", "@")):
+        return False
+    question = _SENTENCE.split(text.strip())[-1].strip()
+    # A vocative, quotation or collective appeal is never an implicit one-to-one link.
+    return (
+        question.endswith("?")
+        and re.search(r"\b(?:you|your|yours|yourself)\b", question, re.I) is not None
+        and not re.search(
+            r"\b(?:everyone|everybody|anyone|anybody|yourselves|(?:all|both|any|each) of you|"
+            r"you (?:all|both|two|three|four|and|guys|folks|pilots)|said|asked|asks|says)\b",
+            question,
+            re.I,
+        )
+        and not re.match(r"^[^,?:]{1,60}[,:]", question)
+    )
+
+
 def turn_address(text: str, people: list[tuple[str, str]]) -> str | None:
     """Incoming single-listener floor. Never silently choose between separate asks."""
     targets = question_targets(text, people)

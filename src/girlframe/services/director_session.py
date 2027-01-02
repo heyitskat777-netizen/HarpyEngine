@@ -6,13 +6,13 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy import Connection
 
-from girlframe.ai.addressee import question_targets
+from girlframe.ai.addressee import personal_follow_up, question_targets, resolve_address
 from girlframe.ai.conversation import RULES_IN_PROSE, HandlerNeedProvider
 from girlframe.ai.director import PilotHandoff
 from girlframe.ai.director_dossiers import HandlerExperienceSelection
 from girlframe.ai.director_planning import TransitionReview
 from girlframe.ai.knowledge import KnowledgeProvider
-from girlframe.ai.observation import AppendSceneInput, Observation, SceneTurn
+from girlframe.ai.observation import AppendSceneInput, Observation, SceneTurn, SpeakerAnchor
 from girlframe.database import tables as t
 from girlframe.engine.m2 import PlayInput
 from girlframe.engine.m3_battle_state import Context
@@ -469,11 +469,16 @@ class DirectorSessionService:
         return {}
 
     def rehearsal_questions(
-        self, viewer: GuildViewer, scene: str, turn: SceneTurn
+        self,
+        viewer: GuildViewer,
+        scene: str,
+        turn: SceneTurn,
+        *,
+        reply_to: SpeakerAnchor | None = None,
     ) -> tuple[str, ...] | None:
         """Nominate listeners for the host's existing queue. No scheduling or grant.
 
-        None means hold an ambiguous address. Empty means no named question
+        None means hold an ambiguous address. Empty means no directed question
         available from this revision. Never copy dialogue into a routing receipt.
         """
         if not self.observer.synthetic or not self.observer.activity_shadow:
@@ -515,6 +520,37 @@ class DirectorSessionService:
             targets = question_targets(item.text, labels)
             if targets is None:
                 return None
+            # A named listener takes precedence. An optional return only attaches
+            # to the original unedited SAY, never a cover, private aside or recap.
+            if not targets and reply_to and personal_follow_up(item.text):
+                source = current_turn(c, campaign, scene, reply_to.turn)
+                audience = tuple(sorted(str(uid) for uid in row["participants"]))
+                if (
+                    item.actor.kind != "pilot"
+                    or item.source_revision != 1
+                    or item.actor.token != reply_to.listener_id
+                    or source is None
+                    or source.kind != "message"
+                    or not source.text
+                    or source.fictional_channel != "comms"
+                    or source.gm_addressed
+                    or source.actor.token != reply_to.speaker_id
+                    or source.actor == item.actor
+                    or source.sequence <= self.observer._state(c, scene).capture_floor
+                    or source.sequence >= item.sequence
+                    or source.cast_controllers != cast
+                    or cast.get(source.actor.token) != int(source.author_id)
+                    or source.audience_ids != audience
+                    or item.audience_ids != audience
+                    or resolve_address(item.text, labels) not in (None, reply_to.speaker_id)
+                    or source.text
+                    not in self.knowledge.heard(c, scene, source.source_id, item.actor)
+                ):
+                    return ()
+                owned, answered = floor_claims(c, campaign, scene, (source,), cast)
+                if source.source_id in owned or source.source_id in answered:
+                    return ()
+                targets = (reply_to.speaker_id,)
             return tuple(
                 token
                 for token in targets
