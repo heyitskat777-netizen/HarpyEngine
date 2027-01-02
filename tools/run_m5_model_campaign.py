@@ -588,7 +588,7 @@ class Campaign(ModelMission):
         self.archive.append({"phase": label, "id": mission["id"], "result": result["phase"]})
         self.add("Engine", "mission_complete", result["phase"])
 
-    def prepare_period(self):
+    def prepare_period(self, *, void_effect=None):
         owners = duty_owners(self)
         period = self.strain.periods.begin(ADMIN, "begin-off-duty")
         self.strain.prepare(
@@ -600,7 +600,8 @@ class Campaign(ModelMission):
             facts(no_girl_void=True, last_mission_success_no_frame_death_infrastructure_loss=True),
         )
         choices = {
-            "void": (
+            "void": void_effect
+            or (
                 1,
                 1,
                 Choice(
@@ -644,7 +645,7 @@ class Campaign(ModelMission):
             self.strain.choose(
                 ADMIN, f"column:{item.track}", item.id, 2, state(self.game).revision, column
             )
-            effects.apply(
+            receipt = effects.apply(
                 ADMIN,
                 f"apply:{item.track}",
                 item.id + ":effect",
@@ -652,6 +653,8 @@ class Campaign(ModelMission):
                 state(self.game).revision,
                 choice,
             )
+            if "capture_event" in receipt:
+                self.sprite_effect = receipt
         assert self.strain.dice.calls == 3
         cycle = CycleService(self.strain.periods)
         call(cycle, self.game, ADMIN, period["id"], "activate")
@@ -828,7 +831,7 @@ class Campaign(ModelMission):
         self.field = identity
         return mission
 
-    def reviewed_offer(self, brief):
+    def reviewed_offer(self, brief, *, rescue_capture=None):
         self.actors()
         invitees = self.invitees()
         self.provider.introductory = False
@@ -852,6 +855,7 @@ class Campaign(ModelMission):
             {
                 "briefing_draft": approved["briefing_draft"],
                 "pilots": invitees,
+                **({"rescue_capture": rescue_capture} if rescue_capture is not None else {}),
             },
         )
 

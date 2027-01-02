@@ -5,6 +5,50 @@ services for the existing operator. Nothing installs a scheduler, calls a provid
 migrates data, publishes dialogue or applies a Play. Keep the default lane for other
 games. The local MOTHDEN extension is outside this repository.
 
+## Sprite rescue in 0.1.52
+
+Use a new synthetic successor. Keep Cold Watch sealed. The Void rule
+`strain.void.low.5.1` establishes captivity. The release is an explicit
+Handler adjudication of a reviewed outcome. It grants no movement, consent,
+arrival, reward or automatic success.
+
+1. In the local successor to `Harpy-Sol-51-Triage/steps.py::effects` and
+   `arc.py::apply_duty`, keep the resolved `EffectService.apply` receipt's
+   `capture_event`, choice.victim and choice.gorgon.id private to the Handler.
+   The assigned Handler can recover the reference via `EffectService.get`.
+2. When release is required for success, pass that event as `rescue_capture`
+   to `arc.reviewed_offer(brief, rescue_capture=event)` or the existing
+   `mission-briefing-offer` payload. Hold the offer if the reference is missing.
+   Use normal invitations and `start_followup` with the accepting crew.
+   Ordinary offers stay unbound. The engine never interprets objective prose.
+3. In `arc.py::close/settle`, before closing the field scene, route pending
+   work and disputed outcomes to their owners. After the controlling Handler
+   confirms actual release, use fresh revisions and a stable private key.
+
+   ```python
+   world = WorldService(arc.missions)  # girlframe.services.m3_world
+   receipt = world.release_sprite_captive(
+       handler, key, game_revision, mission_id=mission["id"],
+       mission_revision=mission["revision"], channel=arc.scene_channel,
+       scene=arc.scene, scene_revision=room["revision"], capture_event=event,
+       victim=choice.victim, captor=choice.gorgon.id, account=reviewed_ruling,
+   )
+   after = world.get(handler, private=True)
+   ```
+
+4. Check `release_event`, matching game revision and the same living NPC with
+   cleared `captive_of` in `after["world"]["npcs"]`. Keep private IDs out of
+   model packets. Pass the returned mission `revision` to `missions.end` when
+   all completion terms hold. Keep `consequence` and completion unchanged.
+   A different NPC controller requires owner review and blocks this command.
+   For refusal, withdrawal or partial progress, record `success=False` and
+   the actual debrief. Never use a narrative development to change custody.
+
+Run `pytest -q tests/test_rehearsal_turn.py -k sprite_rescue` offline. At the
+field floor check each relevant owner's actual legal offers before resolving
+contested action. Allow cooperation, speech and WAIT. One resolved Play and
+five narrow menus do not establish a dispatch failure or justify a roll quota.
+
 ## Four-Pilot operator handoff for 0.1.51
 
 The rehearsal helpers live in the matching **source checkout**. Activity release

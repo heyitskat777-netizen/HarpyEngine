@@ -1095,11 +1095,22 @@ class P2Scene:
             return self.mission_briefing.review(
                 viewer, key, data["id"], data["result"], approve=data["approve"]
             )
-        if route == "mission-briefing-offer" and data.keys() == {"briefing_draft", "pilots"}:
+        if route == "mission-briefing-offer" and data.keys() in (
+            {"briefing_draft", "pilots"},
+            {"briefing_draft", "pilots", "rescue_capture"},
+        ):
+            if "rescue_capture" in data and (
+                not isinstance(data["rescue_capture"], str) or not data["rescue_capture"].strip()
+            ):
+                raise ValueError("Choose the exact rescue source.")
             if not isinstance(data["briefing_draft"], str) or not isinstance(data["pilots"], list):
                 raise ValueError("Choose an approved draft and its invited Pilots.")
             return self.mission_briefing.offer(
-                viewer, key, data["briefing_draft"], tuple(map(_snowflake, data["pilots"]))
+                viewer,
+                key,
+                data["briefing_draft"],
+                tuple(map(_snowflake, data["pilots"])),
+                rescue_capture=data.get("rescue_capture"),
             )
         if route == "mission-continuation" and scene:
             pilots = data.get("pilots", [])

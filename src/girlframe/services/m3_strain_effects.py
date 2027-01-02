@@ -119,6 +119,11 @@ class EffectService:
             return {
                 **{k: row[k] for k in ("id", "revision", "state", "off_duty_id")},
                 "rule_id": body["rule_id"],
+                **(
+                    {"capture_event": row["event_id"]}
+                    if row["state"] == "resolved" and body["rule_id"] == rules.SPRITE_CAPTURE
+                    else {}
+                ),
                 "supported": (body["rule_id"] in rules.SUPPORTED or body["rule_id"] == VOID_SPREAD)
                 and not unported_foundation,
                 "game_revision": state.revision,
@@ -660,7 +665,7 @@ class EffectService:
                 and choice.gorgon.gorgon_class == "aggressive"
             )
             if (
-                aggressive_arrival or choice.rule_id == "strain.void.low.5.1"
+                aggressive_arrival or choice.rule_id == rules.SPRITE_CAPTURE
             ) and choice.victim is not None:
                 from girlframe.services.m3_world import require_onstage
 
@@ -1137,6 +1142,11 @@ class EffectService:
             return {
                 "id": identity,
                 "state": "pending" if pending else "resolved",
+                **(
+                    {"capture_event": event}
+                    if not pending and choice.rule_id == rules.SPRITE_CAPTURE
+                    else {}
+                ),
                 "game_revision": updated.revision,
             }
 
