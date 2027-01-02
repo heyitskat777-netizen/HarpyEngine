@@ -8,6 +8,7 @@ import sqlalchemy as sa
 from sqlalchemy import Connection
 
 from girlframe.ai.activity_batch import FictionBeat
+from girlframe.ai.contracts import REPORTED_TEXT
 from girlframe.ai.conversation import (
     ConversationReply,
     HandlerConcern,
@@ -137,7 +138,7 @@ class HandlerDeliveryService:
         text = "Reported claim: " + reply.text
         if reply.handler_action:
             text += "\nHandler action: " + reply.handler_action
-        if len(text) > 1200:
+        if len(text) > REPORTED_TEXT:
             raise WorkflowError("HANDLER_DELIVERY_TEXT: shorten the reviewed scene contribution.")
         controllers = self._audience(c, scene, (actor, *recipients))
         if fiction is not None:

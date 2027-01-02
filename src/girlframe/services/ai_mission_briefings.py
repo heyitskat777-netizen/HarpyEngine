@@ -483,6 +483,8 @@ class DraftMissionBriefingService:
         key: str,
         briefing_draft: str,
         players: tuple[int, ...],
+        *,
+        rescue_capture: str | None = None,
     ) -> dict[str, Any]:
         with self.store.engine.connect() as c:
             c.exec_driver_sql("BEGIN")
@@ -496,4 +498,5 @@ class DraftMissionBriefingService:
             players,
             hard_stake=draft.approval.hard_stake,
             briefing_draft=briefing_draft,
+            rescue_capture=rescue_capture,
         )

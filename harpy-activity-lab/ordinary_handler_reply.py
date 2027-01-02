@@ -21,7 +21,7 @@ from campaign_registry import CampaignBinding
 from handler_control import HandlerControl
 from pydantic import Field, ValidationError
 
-from girlframe.ai.contracts import Contract
+from girlframe.ai.contracts import RP_TEXT, Contract
 from girlframe.ai.conversation import RULES_IN_PROSE
 from girlframe.database import tables as t
 from girlframe.engine.m3_actor_state import ActorRef
@@ -685,7 +685,7 @@ class OrdinaryHandlerReplies:
             text = choice.line.strip()
             if (choice.choice == "WAIT" and text) or (
                 choice.choice == "SAY"
-                and (not text or len(text) > 360 or RULES_IN_PROSE.search(text))
+                and (not text or len(text) > RP_TEXT or RULES_IN_PROSE.search(text))
             ):
                 self._finish(db, identity, "invalid")
                 return

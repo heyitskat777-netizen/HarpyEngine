@@ -712,6 +712,22 @@ class DirectorInitiative:
                     indices.append(i)
             if indices:
                 focus[name] = indices[-3:]
+        # A later pressure can cite a different event from the promise or
+        # boundary with this counterpart. Keep direct evidence first.
+        related = ("relationships", "terms", "decision_evidence", "continuity")
+        peers = [
+            state[name][i]["subject"]
+            for name in related
+            for i in focus.get(name, ())
+            if state[name][i].get("subject")
+        ]
+        for name in related:
+            indices = focus.get(name, [])
+            for i, item in reversed(list(enumerate(state.get(name, ())))):
+                if len(indices) < 3 and i not in indices and item.get("subject") in peers:
+                    indices.append(i)
+            if indices:
+                focus[name] = indices
         return focus
 
     def packet(

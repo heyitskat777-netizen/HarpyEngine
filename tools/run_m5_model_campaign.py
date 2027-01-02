@@ -6,6 +6,7 @@ from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -27,6 +28,7 @@ from test_strain_service import D6
 from test_world import gorgon, initial
 
 from girlframe.ai.activity_batch import ActivityPilotDecision, PilotContribution, scene_details
+from girlframe.ai.contracts import RP_OUTPUT_TOKENS
 from girlframe.ai.conversation import RULES_IN_PROSE
 from girlframe.ai.director_dossiers import DossierProfile, DossierState
 from girlframe.ai.model_transport import ModelLimits, OpenAIResponses
@@ -160,7 +162,8 @@ PILOT_PROMPT = (
     "Play the situation in character. Offer help, disagree, take a first-person small action, "
     "or let the other person speak. Treat reports as reports. No other character's choices "
     "or feelings are yours to narrate. Give permission, refuse or set a boundary for yourself. "
-    "Use DIALOGUE for a single short line with optional own_action. Use SCENE_OFFER for a "
+    "Use DIALOGUE with optional own_action. Be brief or elaborate when it matters. "
+    "Use SCENE_OFFER for a "
     "private proposed intent with real stakes and WAIT if the others have the floor. "
     "Cite only reference IDs from your dossier context. Cite only shared evidence in speech. "
     "Use any approved carryover as context for yourself. Keep any non-shared facts and "
@@ -215,9 +218,50 @@ class Campaign(ModelMission):
         self.pilot_model = OpenAIResponses(
             model="offline-pilot",
             api_key="offline-fixture",
-            limits=ModelLimits(attempts=50, output_tokens=500),
+            limits=ModelLimits(attempts=50, output_tokens=RP_OUTPUT_TOKENS),
             post=self.pilot_post,
         )
+
+    def connect(self):
+        """Use the same scene and Handler rails as Activity, including after reconnect."""
+        super().connect()
+        from ai_native_plays import ActivityNativePlays
+        from handler_playbook import HandlerPlaybook
+        from scene_plays import ScenePlays
+
+        registry = self.missions.access.registry
+        setup = SimpleNamespace(
+            game=self.game,
+            handler=ADMIN,
+            play_registry=registry,
+            handler_rooms=lambda: {self.scene_channel: (self.scene, "Field")},
+            scene_plays=ScenePlays(
+                self.game, self.scene_channel, ADMIN, self.lead, self.outside, handler_proxy=False
+            ),
+            handler_playbook=HandlerPlaybook(self.store, registry, OffDutyService(self.missions)),
+        )
+        self.context.native_play_projection = ActivityNativePlays(setup, None)
+
+    def field_options(self, name, triggers):
+        """Intersect owner-visible reviewed triggers with the live native controls."""
+        from girlframe.services.director_play_options import initiative_play_options
+
+        actor = self.actors().get(name)
+        if actor is None or not self.field:
+            raise WorkflowError("STALE_ROSTER: choose an active field participant.")
+        with self.store.engine.connect() as c:
+            c.exec_driver_sql("BEGIN")
+            mission = self.missions._mission(c, self.field)
+            if mission.phase != "active" or self.session.reactions.initiative.rehearsal_blocker(
+                c, self.scene
+            ):
+                raise WorkflowError("Resume the current native work before offering field Plays.")
+            legal = initiative_play_options(self.context, c, self.scene, actor)
+            return [
+                {**item, "cue": triggers[item["id"]]}
+                for item in legal
+                if triggers.get(item["id"], "").strip()
+            ]
 
     def exchange_decision(self, role, contract, packet, default):
         self.serial += 1
@@ -370,7 +414,7 @@ class Campaign(ModelMission):
             tuple(self.actors().values()),
         )
 
-    def pilot_turn(self, name, frame):
+    def pilot_turn(self, name, frame, *, triggers=None, review_offer=None):
         viewer = self.pilots[name]
         actors = self.actors()
         if name not in actors:
@@ -421,6 +465,18 @@ class Campaign(ModelMission):
             ],
             "heard_here": nearby[-8:],
         }
+        prompt = PILOT_PROMPT
+        if triggers:
+            if review_offer is None:
+                raise WorkflowError("Route private field proposals to their owner for review.")
+            offered = self.field_options(name, triggers)
+            packet["native_plays"] = [
+                {key: item[key] for key in ("id", "label", "trigger", "cue")} for item in offered
+            ]
+            prompt += (
+                " Let a witnessed commitment or competing aim affect what you risk. Only on a "
+                "private SCENE_OFFER may you copy a fitting native_plays id to play_id."
+            )
         for report in reversed(fresh_reports):
             cue = pilot_initiative(
                 traits,
@@ -438,12 +494,28 @@ class Campaign(ModelMission):
                 break
         self.speaking = name
         before = self.canon_and_time()
-        response = self.pilot_model.generate(PILOT_PROMPT, packet, ActivityPilotDecision).decision
-        if self.actors() != actors:
+        response = self.pilot_model.generate(prompt, packet, ActivityPilotDecision).decision
+        if (
+            self.actors() != actors
+            or self.session.dossiers.role_packet(viewer, self.scene, actors[name]) != dossier
+        ):
             raise WorkflowError("STALE_ROSTER: recheck the original speaker and audience.")
         self.add(name, "decision", response.model_dump(mode="json"))
         assert self.canon_and_time() == before
-        if not isinstance(response, PilotContribution) or response.kind == "SCENE_OFFER":
+        if not isinstance(response, PilotContribution):
+            return None
+        if response.play_id and (
+            response.kind != "SCENE_OFFER"
+            or response.play_id not in {item["id"] for item in packet.get("native_plays", ())}
+        ):
+            raise WorkflowError("Select an offered Play in a private proposal only.")
+        if response.kind == "SCENE_OFFER":
+            if review_offer is not None:
+                if not set(response.source_refs) <= set(dossier.source_refs) or (
+                    triggers and self.field_options(name, triggers) != offered
+                ):
+                    raise WorkflowError("Refresh the private field proposal and its sources.")
+                review_offer(viewer, response)
             return None
         shadow = self.app.shadow
         try:
@@ -588,7 +660,7 @@ class Campaign(ModelMission):
         self.archive.append({"phase": label, "id": mission["id"], "result": result["phase"]})
         self.add("Engine", "mission_complete", result["phase"])
 
-    def prepare_period(self):
+    def prepare_period(self, *, void_effect=None):
         owners = duty_owners(self)
         period = self.strain.periods.begin(ADMIN, "begin-off-duty")
         self.strain.prepare(
@@ -600,7 +672,8 @@ class Campaign(ModelMission):
             facts(no_girl_void=True, last_mission_success_no_frame_death_infrastructure_loss=True),
         )
         choices = {
-            "void": (
+            "void": void_effect
+            or (
                 1,
                 1,
                 Choice(
@@ -644,7 +717,7 @@ class Campaign(ModelMission):
             self.strain.choose(
                 ADMIN, f"column:{item.track}", item.id, 2, state(self.game).revision, column
             )
-            effects.apply(
+            receipt = effects.apply(
                 ADMIN,
                 f"apply:{item.track}",
                 item.id + ":effect",
@@ -652,6 +725,8 @@ class Campaign(ModelMission):
                 state(self.game).revision,
                 choice,
             )
+            if "capture_event" in receipt:
+                self.sprite_effect = receipt
         assert self.strain.dice.calls == 3
         cycle = CycleService(self.strain.periods)
         call(cycle, self.game, ADMIN, period["id"], "activate")
@@ -828,7 +903,7 @@ class Campaign(ModelMission):
         self.field = identity
         return mission
 
-    def reviewed_offer(self, brief):
+    def reviewed_offer(self, brief, *, rescue_capture=None):
         self.actors()
         invitees = self.invitees()
         self.provider.introductory = False
@@ -852,6 +927,7 @@ class Campaign(ModelMission):
             {
                 "briefing_draft": approved["briefing_draft"],
                 "pilots": invitees,
+                **({"rescue_capture": rescue_capture} if rescue_capture is not None else {}),
             },
         )
 

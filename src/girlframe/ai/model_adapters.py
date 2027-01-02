@@ -11,7 +11,7 @@ from girlframe.ai.activity_batch import (
     ActivityPilotPacket,
     PilotAudienceDecision,
 )
-from girlframe.ai.contracts import Contract
+from girlframe.ai.contracts import RP_TEXT, Contract
 from girlframe.ai.conversation import (
     ConversationReply,
     HandlerNeedPacket,
@@ -38,7 +38,7 @@ from girlframe.scenes.campaign_time import Identity
 
 class HandlerDraft(Contract):
     disposition: Literal["answer", "clarification", "requires_engine_workflow"]
-    text: str = Field(min_length=1, max_length=1200)
+    text: str = Field(min_length=1, max_length=RP_TEXT)
     source_refs: tuple[str, ...] = Field(default=(), max_length=3)
     clock_receipt: Identity | None = None
     handler_action: str | None = Field(default=None, max_length=600)
@@ -304,7 +304,7 @@ class ModelActivityBatch:
             "comparison optional. Wait if that exact work is already covered, if it would "
             "interrupt an urgent choice, or if the Girls ask for space. Flag a material "
             "mistake once if the Pilots are about to act on it. "
-            "Keep rules in the native controls and portray the situation in ordinary words. "
+            "Give a fuller reply when warranted. Keep rules in native controls. "
             "Use personality_prompt, character_setup and the Handler's own notes to make "
             "this specific to them. Choose their routine, pressured or reparative cadence "
             "and let their current drive and limits guide what they are willing to offer. "
@@ -407,6 +407,7 @@ class ModelActivityBatch:
 
 
 PILOT_DIALOGUE_VOICE = (
+    "Use a fuller response when the moment warrants it. "
     "Write the words she'd say to this listener in this moment. Pick up one specific thing "
     "they just said or left unsaid. The latest_heard_report_id locates the newest turn she "
     "heard. The selected report is the reviewed anchor. Use the surrounding turns for timing "
@@ -710,7 +711,7 @@ class SceneInitiativeDraft(Contract):
 
 class SceneReplyDraft(Contract):
     kind: Literal["WAIT", "DIALOGUE"]
-    text: str = Field(default="", max_length=1600)
+    text: str = Field(default="", max_length=RP_TEXT)
     cited_references: tuple[str, ...] = Field(default=(), max_length=20)
     rationale: str = Field(min_length=1, max_length=1200)
 

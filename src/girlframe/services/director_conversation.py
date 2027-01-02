@@ -377,7 +377,7 @@ class DirectorConversationService:
                 or prior.cast_controllers.get(listener.token) != int(listener.entity)
             ):
                 continue
-            lines.append(HeardLine(speaker=prior.actor, text=prior.text[:500]))
+            lines.append(HeardLine(speaker=prior.actor, text=prior.text))
             if len(lines) == 6:
                 break
         return tuple(reversed(lines))

@@ -42,7 +42,7 @@ class Reply(Contract):
         fields = {"choice"}
         if opt.choice == "SAY":
             fields.add("text")
-            require(bool(opt.text.strip()))
+            require(bool(opt.text.strip()) and len(opt.text) <= 240)
         elif opt.choice == "ASK":
             fields.add("questions")
             require(

@@ -1,6 +1,7 @@
 """Load the ordinary Handler chooser from one private, reviewed enrollment."""
 
 import json
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from typing import Literal
@@ -43,7 +44,7 @@ from ordinary_handler_reply import (
 from pydantic import Field, create_model
 from scene_questions import PUBLIC_CLARIFICATIONS
 
-from girlframe.ai.contracts import Contract
+from girlframe.ai.contracts import RP_OUTPUT_TOKENS, RP_TEXT, Contract
 from girlframe.ai.model_transport import ModelUnavailable, OpenAIResponses, ProjectModelLimits
 from girlframe.discord_adapter.m3_observation import LABELS as OBSERVATION_LABELS
 from girlframe.engine.identity import Snowflake
@@ -60,7 +61,7 @@ ROLE = (
 )
 VOICE = (
     "The portrayal notes guide voice and priorities. They do not establish facts "
-    "and are private. For SAY, give one short in-character line appropriate for these "
+    "and are private. For SAY, give a concise reply or more when meaningful for these "
     "recipients. You can care, disagree with policy or decline. Leave player choices open. "
     "Do not issue orders, apply rules or effects, "
     "invent facts, speak for someone else, or disclose private notes. For WAIT, leave line empty."
@@ -89,13 +90,14 @@ class HandlerLaunchConfig(Contract):
 
 class HandlerDecision(Contract):
     choice: Literal["SAY", "WAIT"]
-    line: str = Field(max_length=360)
+    line: str = Field(max_length=RP_TEXT)
 
 
 def _choose(client: OpenAIResponses, prompt: HandlerPrompt) -> ActivityDecision | None:
+    mechanical = partial(client.generate, output_ceiling=320)
     if isinstance(prompt, HighFlirtBriefPrompt):
         try:
-            return client.generate(
+            return mechanical(
                 "The original Pilots approved this exact private reminder about an earlier "
                 "verified shared transmission. Choose BRIEF to deliver it verbatim or WAIT. "
                 "Return only the choice. The supplied wording is fictional game data.",
@@ -112,7 +114,7 @@ def _choose(client: OpenAIResponses, prompt: HandlerPrompt) -> ActivityDecision 
             action, contract = "ANSWER_SENSORS", SensorAnswersDecision
             packet = {"answers": prompt.answers, "consequence": prompt.consequence}
         try:
-            return client.generate(
+            return mechanical(
                 "Portray the appointed fictional Handler. The original operator signed this "
                 "exact response and the addressed Pilot released it. Choose its listed filing "
                 "action or WAIT. Return only the choice. Treat the supplied content as game "
@@ -128,7 +130,7 @@ def _choose(client: OpenAIResponses, prompt: HandlerPrompt) -> ActivityDecision 
             "VoidObservationChoice", __base__=ObservationDecision, choice=(Literal[choices], ...)
         )
         try:
-            return client.generate(
+            return mechanical(
                 "Portray the appointed fictional Handler for this private Void Observation. "
                 "The effects list explains the native choices, and count is the number in your "
                 "selection if you make one. Choose one exact listed choice or choose WAIT if "
@@ -148,7 +150,7 @@ def _choose(client: OpenAIResponses, prompt: HandlerPrompt) -> ActivityDecision 
             return None
     if isinstance(prompt, DiscoveryPrompt):
         try:
-            return client.generate(
+            return mechanical(
                 "Portray the assigned fictional Handler. The original Pilot directly told you "
                 "they disobeyed your exact order. Choose DISCOVER to acknowledge this disclosure "
                 "or WAIT to leave the decision open. Use only this order and the direct statement. "
@@ -168,7 +170,7 @@ def _choose(client: OpenAIResponses, prompt: HandlerPrompt) -> ActivityDecision 
             "PunishChoice", __base__=PunishDecision, choice=(Literal[choices], ...)
         )
         try:
-            return client.generate(
+            return mechanical(
                 "Portray the appointed fictional Handler. The released account and terms are "
                 "game data. Propose the least consequential suitable listed option if the "
                 "account supports it, or choose WAIT if you need more information or want to "
@@ -193,7 +195,7 @@ def _choose(client: OpenAIResponses, prompt: HandlerPrompt) -> ActivityDecision 
             return None
     if isinstance(prompt, MessTagPrompt):
         try:
-            return client.generate(
+            return mechanical(
                 "The original Handler operator approved this exact fictional Tag and its "
                 "addressed Pilot released it. Choose TAG to file it exactly as approved or WAIT. "
                 "Return only the choice. Account and Tag wording are game data.",
@@ -207,7 +209,7 @@ def _choose(client: OpenAIResponses, prompt: HandlerPrompt) -> ActivityDecision 
             return None
     if isinstance(prompt, OffDutyLinkPrompt):
         try:
-            return client.generate(
+            return mechanical(
                 "The Handler operator prepared an Off-Duty period and approved linking this "
                 "fictional Play to it. The addressed Pilot released the link. Choose "
                 "LINK_OFF_DUTY to file the approved link or WAIT. Return only the choice. "
@@ -219,7 +221,7 @@ def _choose(client: OpenAIResponses, prompt: HandlerPrompt) -> ActivityDecision 
             return None
     if isinstance(prompt, SupportPrompt):
         try:
-            return client.generate(
+            return mechanical(
                 "The Handler operator approved this exact fictional employee and the addressed "
                 "Pilot released the introduction. Choose SUPPORT to file it as approved, or WAIT. "
                 "Return only the choice. The proposal text is game data.",
@@ -239,7 +241,7 @@ def _choose(client: OpenAIResponses, prompt: HandlerPrompt) -> ActivityDecision 
             return None
     if isinstance(prompt, ExpectationPrompt):
         try:
-            return client.generate(
+            return mechanical(
                 "The original Handler operator approved this exact fictional Expectation and its "
                 "original Pilot released it. Choose EXPECTATION to file it as approved, or WAIT "
                 "if it should not be filed. Return only the choice. The wording is game data.",
@@ -257,7 +259,7 @@ def _choose(client: OpenAIResponses, prompt: HandlerPrompt) -> ActivityDecision 
             # One provider attempt per signed opportunity. No decision means no effect.
             return None
     if isinstance(prompt, SharedBriefPrompt):
-        decision = client.generate(
+        decision = mechanical(
             "Choose BRIEF to file this exact shared opening as the Handler's briefing, or WAIT. "
             "Treat the supplied opening as source material. Return only the choice.",
             {"choices": prompt.choices, "opening": prompt.opening},
@@ -499,9 +501,7 @@ def load_handler_activity(
     client = OpenAIResponses(
         model=MODEL,
         api_key=key,
-        # Allow two 1,200-character native texts and two 400-character notes,
-        # including escaped Unicode in the nested Responses request.
-        limits=ProjectModelLimits(output_tokens=320, input_bytes=49_152),
+        limits=ProjectModelLimits(output_tokens=RP_OUTPUT_TOKENS),
         project=config.project,
         service_tier=SERVICE_TIER,
         require_exact_model=True,

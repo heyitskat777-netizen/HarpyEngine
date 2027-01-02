@@ -43,6 +43,27 @@ def update(world: World, **values: object) -> World:
     return World.model_validate_json(world.model_copy(update=values).model_dump_json())
 
 
+def release_sprite_captive(world: World, victim: str, captor: str, controller: int) -> World:
+    """Apply a reviewed release only. Rescue grants no movement or new custody."""
+    npc = next((x for x in world.npcs if x.id == victim), None)
+    if (
+        npc is None
+        or not npc.alive
+        or npc.controller != controller
+        or npc.captive_of != captor
+        or npc.custody_event
+        or "prisoner" in npc.jobs
+        or not any(x.id == captor and x.gorgon_class == "sprite" for x in world.gorgons)
+    ):
+        raise ValueError("Review the current NPC controller and Sprite custody.")
+    return update(
+        world,
+        npcs=tuple(
+            x.model_copy(update={"captive_of": None}) if x.id == victim else x for x in world.npcs
+        ),
+    )
+
+
 def create(board: Board, locations: tuple[Location, ...], secret: Gorgon) -> World:
     if (
         sum(x.kind == "base" for x in locations) != 3
