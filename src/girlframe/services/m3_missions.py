@@ -364,6 +364,7 @@ class MissionService:
         *,
         assassination: str | None = None,
         capture_target: str | None = None,
+        rescue_capture: str | None = None,
         hard_stake: str | None = None,
         briefing_draft: str | None = None,
         reviewed_first_briefing: str | None = None,
@@ -401,6 +402,13 @@ class MissionService:
             state = load_state(c, self.store.campaign_id)
             from girlframe.services import m3_budget_conversion as capture
 
+            if rescue_capture is not None:
+                if not briefing_draft or assassination is not None or capture_target is not None:
+                    raise WorkflowError("Bind a rescue to its own reviewed follow-up briefing.")
+                from girlframe.services.m3_world import prove_sprite_custody
+
+                self.access.authorize(c, viewer, "world")
+                prove_sprite_custody(c, self.store.campaign_id, state, rescue_capture)
             capture_actor = None
             written_objective = objective.strip()
             if capture_target is not None:
@@ -451,6 +459,7 @@ class MissionService:
                 handler=handler,
                 objective=written_objective,
                 capture_target=capture_actor,
+                rescue_capture=rescue_capture,
                 introductory=introductory,
                 hard_stake=extra,
                 briefing_facts=tuple(fact.fact_id for fact in facts),
@@ -498,6 +507,7 @@ class MissionService:
             "m3.mission_offered",
             {"objective": objective, "players": list(players)}
             | ({"assassination": assassination} if assassination is not None else {})
+            | ({"rescue_capture": rescue_capture} if rescue_capture is not None else {})
             | ({"capture_target": capture_target} if capture_target is not None else {})
             | ({"hard_stake": hard_stake} if hard_stake is not None else {})
             | ({"briefing_draft": briefing_draft} if briefing_draft is not None else {})
@@ -571,7 +581,13 @@ class MissionService:
                 }
             return {
                 "mission": mission.model_dump(
-                    mode="json", exclude={"briefing_facts", "briefing_handler"}
+                    mode="json",
+                    exclude={
+                        "briefing_facts",
+                        "briefing_handler",
+                        "rescue_capture",
+                        "rescue_release",
+                    },
                 ),
                 "pending_count": len(pending),
                 "work": [
@@ -733,6 +749,10 @@ class MissionService:
         self._handler(c, viewer)
         self._require_current_briefing(c, mission)
         state = load_state(c, self.store.campaign_id)
+        if mission.rescue_capture:
+            from girlframe.services.m3_world import prove_sprite_custody
+
+            prove_sprite_custody(c, self.store.campaign_id, state, mission.rescue_capture)
         setup = HandlerService(self.store)
         active = frozenset(
             int(uid)
@@ -791,6 +811,8 @@ class MissionService:
 
             # Later, untimed briefings need a durable scene after the clock closes.
             # Never infer a binding from the latest channel or from dialogue.
+            if updated.rescue_capture and not briefing_scene:
+                raise WorkflowError("Dispatch the rescue in its reviewed crew scene.")
             if briefing_scene is not None:
                 scenes, missions = t.m2["m2_scenes"], t.m3["m3_missions"]
                 channel = c.scalar(
@@ -876,6 +898,22 @@ class MissionService:
 
         require_closed(c, self.store.campaign_id, mission=mission.id)
 
+    def _require_rescue(self, c: Connection, mission: rules.Mission, success: bool) -> None:
+        if success and mission.rescue_capture:
+            from girlframe.services.m3_world import prove_sprite_custody
+
+            if not mission.rescue_release:
+                raise WorkflowError(
+                    "Rescue success needs a verified release. Review with the Handler."
+                )
+            prove_sprite_custody(
+                c,
+                self.store.campaign_id,
+                load_state(c, self.store.campaign_id),
+                mission.rescue_capture,
+                released=mission,
+            )
+
     def end(
         self,
         viewer: GuildViewer,
@@ -901,6 +939,7 @@ class MissionService:
             from girlframe.services.m3_budget_conversion import outcome as capture_outcome
             from girlframe.services.m3_rebel_ambush import require_completed as require_ambush
 
+            self._require_rescue(c, mission, success)
             before_rewards(c, self.store, state, mission, success)
             require_ambush(c, self.game, state, mission)
             if success and mission.capture_target is not None:
@@ -967,6 +1006,7 @@ class MissionService:
         state = load_state(c, self.store.campaign_id)
         from girlframe.services.m3_supply_drop import require_expired
 
+        self._require_rescue(c, mission, success)
         require_expired(state, mission.id)
         from girlframe.services.m3_budget_assassination import before_rewards
 
@@ -1121,6 +1161,7 @@ class MissionService:
             raise WorkflowError(
                 "Required mission work is still pending; it cannot be waived or expired."
             )
+        self._require_rescue(c, mission, mission.success is True)
         if mission.phase == "ending":
             if mission.success is None:
                 raise WorkflowError("The recorded mission outcome is missing.")

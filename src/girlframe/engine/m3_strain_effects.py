@@ -62,6 +62,7 @@ from girlframe.engine.m3_world_state import (
 )
 
 VOID_EXAMINATION = "strain.void.low.6.2"
+SPRITE_CAPTURE = "strain.void.low.5.1"
 SPRITE_ESCORT = "strain.void.low.2.2"
 
 SUPPORTED = frozenset(
@@ -72,7 +73,7 @@ SUPPORTED = frozenset(
         PUBLIC_APPEARANCE,
         "strain.void.low.4.1",
         BENEVOLENT_CONTACT,
-        "strain.void.low.5.1",
+        SPRITE_CAPTURE,
         NPC_INTEREST,
         ORBITAL_THREAT,
         VOID_EXAMINATION,
@@ -756,13 +757,11 @@ def apply(
         "strain.void.low.1.1",
         "strain.void.low.2.1",
         "strain.void.low.4.1",
-        "strain.void.low.5.1",
+        SPRITE_CAPTURE,
     }:
         fields(
             choice,
-            {"gorgon", "victim"}
-            if rule in {"strain.void.low.4.1", "strain.void.low.5.1"}
-            else {"gorgon"},
+            {"gorgon", "victim"} if rule in {"strain.void.low.4.1", SPRITE_CAPTURE} else {"gorgon"},
         )
         incoming = choice.gorgon
         if incoming is None or incoming.cell is None:
@@ -824,7 +823,7 @@ def apply(
                     for x in world.gorgons
                 ),
             )
-        if rule in {"strain.void.low.4.1", "strain.void.low.5.1"}:
+        if rule in {"strain.void.low.4.1", SPRITE_CAPTURE}:
             victim = next(
                 (
                     x

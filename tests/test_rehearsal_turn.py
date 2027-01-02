@@ -664,3 +664,127 @@ def test_four_native_pilots_keep_their_own_cards_through_downtime(ledger, tmp_pa
     assert set(relay.missions.get(ADMIN, followup["id"])["mission"]["participants"]) == {4, 5, 6}
     with pytest.raises(WorkflowError, match="STALE_ROSTER"):
         relay.pilot_turn("QUARTZ", "The crew arrives.")
+
+
+@pytest.mark.parametrize("outcome", ["refused", "recaptured", "free"])
+def test_sprite_rescue_requires_a_native_release(ledger, tmp_path, monkeypatch, outcome):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent / "rules"))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    import sqlalchemy as sa
+    from run_m5_model_campaign import Campaign, Choice, EffectService, MissionBrief, gorgon
+
+    from girlframe.database import tables as t
+    from girlframe.services.m3_world import RELEASE, WorldService
+    from girlframe.services.scene_safety import SceneSafety
+
+    relay = Campaign(ledger, tmp_path, True)
+    relay.configure_world()
+    first = relay.dispatch(*relay.setup())
+    relay.phase, relay.beat = "field", 0
+    relay.end(first, "field", success=True, debrief="Case delivered.")
+    relay.close_for_carry(None)
+    relay.bind(902, "barracks")
+    choice = Choice(
+        rule_id="strain.void.low.5.1",
+        victim="actual-npc",
+        gorgon=gorgon("sprite", "drift", (0, 0)),
+        account="A Sprite takes a guard.",
+    )
+    cycle, period = relay.prepare_period(void_effect=(5, 1, choice))
+    game, missions = relay.game, relay.missions
+    work = relay.sprite_effect["id"]
+    capture = EffectService(relay.strain).get(ADMIN, work)["capture_event"]
+    assert capture == relay.sprite_effect["capture_event"]
+    relay.finish_period(cycle, period)
+    relay.phase = "off-duty"
+    relay.close_for_carry(None)
+    relay.bind(903, "next")
+    brief = MissionBrief(
+        fact="",
+        objective="Free the guard.",
+        scope="Stay ashore.",
+        completion="Verify the guard is free.",
+    )
+    identity = relay.reviewed_offer(brief, rescue_capture=capture)["id"]
+    for viewer in relay.pilots.values():
+        invited = missions.get(viewer, identity)["mission"]
+        assert capture not in str(invited)
+        missions.respond(
+            viewer, f"join-rescue:{viewer.user_id}", identity, invited["revision"], "accept"
+        )
+    active = relay.start_followup(identity, "dispatch-rescue")
+    before = state(game)
+    guard = next(x for x in before.world.npcs if x.id == choice.victim)
+    assert guard.captive_of == "drift" and guard.custody_event is None
+    with pytest.raises(WorkflowError, match="verified release"):
+        missions.end(ADMIN, "prose", identity, active["revision"], True, debrief="Guard freed.")
+    if outcome == "refused":
+        relay.end(active, "withdraw", success=False, debrief="The guard refused extraction.")
+        assert state(game).world.npcs == before.world.npcs
+        return
+
+    with ledger.engine.connect() as c:
+        room = game.scene(c, relay.scene_channel)
+    review = dict(
+        mission_id=identity,
+        mission_revision=active["revision"],
+        channel=relay.scene_channel,
+        scene=relay.scene,
+        scene_revision=room["revision"],
+        capture_event=capture,
+        victim=guard.id,
+        captor="drift",
+        account="Reviewed voluntary release.",
+    )
+    world = WorldService(missions)
+
+    def confirm(actor=ADMIN, key="release", **changes):
+        return world.release_sprite_captive(actor, key, before.revision, **(review | changes))
+
+    with pytest.raises(WorkflowError):
+        confirm(PLAYER)
+    for changes in (
+        dict(victim="other"),
+        dict(captor="other"),
+        dict(capture_event="other"),
+        dict(scene_revision=0),
+        dict(mission_revision=1),
+        dict(account=""),
+    ):
+        with pytest.raises(WorkflowError):
+            confirm(**changes)
+    safety = SceneSafety(ledger)
+    safety.change(PLAYER, "stop", relay.scene_channel, relay.scene, pause=True)
+    with pytest.raises(WorkflowError, match="SAFETY_PAUSED"):
+        confirm()
+    safety.change(PLAYER, "resume", relay.scene_channel, relay.scene, pause=False)
+    assert state(game) == before
+    result = confirm()
+    assert result == confirm()
+    with ledger.engine.connect() as c:
+        assert c.scalars(sa.select(t.events.c.id).where(t.events.c.kind == RELEASE)).all() == [
+            result["release_event"]
+        ]
+    with pytest.raises(WorkflowError, match="STALE_STATE"):
+        confirm(key="repeat")
+    assert result["game_revision"] == before.revision + 1
+    assert result["release_event"] not in str(missions.get(PLAYER, identity))
+    assert state(game).world.npcs == tuple(
+        x.model_copy(update={"captive_of": None}) if x == guard else x for x in before.world.npcs
+    )
+    assert game.rebuild() == result["game_revision"]
+    missions.rebuild()
+    ledger.engine.dispose()
+    private = world.get(ADMIN, private=True)
+    assert next(x for x in private["world"]["npcs"] if x["id"] == guard.id)["captive_of"] is None
+    if outcome == "recaptured":
+        with ledger.transaction() as c:
+            current = state(game)
+            current.world = before.world
+            game.event(c, 1, "recaptured", "synthetic.recaptured", current)
+        with pytest.raises(WorkflowError, match="current custody"):
+            missions.end(ADMIN, "old-release", identity, result["revision"], True)
+        return
+    relay.end(result, "rescue", success=True, debrief="Guard freed.")
+    assert missions.get(ADMIN, identity)["mission"]["success"]
+    assert next(x for x in state(game).world.npcs if x.id == guard.id).captive_of is None

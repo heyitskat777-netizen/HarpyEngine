@@ -1,12 +1,16 @@
 """Transactional canonical world setup, explicit introductions and safe projections."""
 
+import json
 from collections.abc import Callable
 from typing import Any
 from uuid import uuid4
 
+import sqlalchemy as sa
 from pydantic import ValidationError
 from sqlalchemy import Connection
 
+from girlframe.database import tables as t
+from girlframe.engine import m3_missions as missions
 from girlframe.engine import m3_world as rules
 from girlframe.engine.m2 import GameState
 from girlframe.engine.m3_actor_state import ActorRef
@@ -105,6 +109,115 @@ def _world_projection(state: GameState) -> dict[str, Any]:
     return projected
 
 
+RELEASE = "m3.sprite_captive_released"
+
+
+def prove_sprite_custody(
+    c: Connection,
+    campaign: str,
+    state: GameState,
+    capture: str,
+    *,
+    released: missions.Mission | None = None,
+) -> tuple[str, str]:
+    """A Sprite leaves no custody_event. Prove one uninterrupted episode from its effect."""
+    from girlframe.engine.m3_strain_effects import SPRITE_CAPTURE
+
+    error = WorkflowError("Review the original Sprite effect and current custody with the Handler.")
+    if not isinstance(capture, str) or not capture or not state.world:
+        raise error
+    events = t.events
+    work = t.m3["m3_required_work"]
+    source = c.execute(
+        sa.select(work.c.id, work.c.body_json, events.c.payload_json)
+        .join(events, events.c.id == work.c.event_id)
+        .where(
+            work.c.campaign_id == campaign,
+            events.c.campaign_id == campaign,
+            events.c.id == capture,
+            events.c.kind == "m3.strain_effect_applied",
+            events.c.actor_id == work.c.owner_id,
+            work.c.kind == "strain_event",
+            work.c.state == "resolved",
+        )
+    ).one_or_none()
+    if not source:
+        raise error
+    body, audit = json.loads(source.body_json), json.loads(source.payload_json)
+    choice = body.get("choice", {})
+    first = audit.get("game_revision")
+    if not (
+        audit.get("work_id") == source.id
+        and type(first) is int
+        and audit.get("rule_id") == body.get("rule_id") == choice.get("rule_id") == SPRITE_CAPTURE
+        and choice.get("victim")
+        and (choice.get("gorgon") or {}).get("gorgon_class") == "sprite"
+    ):
+        raise error
+    victim, captor = choice["victim"], choice["gorgon"]["id"]
+    history = t.m2["m2_state_history"]
+    rows = c.execute(
+        sa.select(
+            history.c.revision,
+            history.c.event_id,
+            sa.func.json_extract(history.c.body_json, "$.world.npcs").label("npcs"),
+        )
+        .where(history.c.campaign_id == campaign, history.c.revision >= first - 1)
+        .order_by(history.c.revision)
+    )
+    expected, held = first - 1, None
+    for revision, event, npcs in rows:
+        if revision != expected:
+            raise error
+        if revision == first:
+            if event != capture:
+                raise error
+            held = captor
+        if released and event == released.rescue_release:
+            receipt = c.scalar(
+                sa.select(events.c.payload_json).where(
+                    events.c.campaign_id == campaign,
+                    events.c.id == event,
+                    events.c.kind == RELEASE,
+                    events.c.actor_id == str(released.handler),
+                )
+            )
+            proof = json.loads(receipt or "{}")
+            if (
+                held != captor
+                or proof.get("capture_event") != capture
+                or proof.get("mission_id") != released.id
+                or proof.get("scene_id") != released.briefing_scene
+                or proof.get("game_revision") != revision
+                or not proof.get("account")
+            ):
+                raise error
+            held = None
+        npc = next((x for x in json.loads(npcs or "[]") if x["id"] == victim), None)
+        if (
+            not npc
+            or "prisoner" in npc.get("jobs", ())
+            or not npc["alive"]
+            or npc.get("captive_of") != held
+            or npc.get("custody_event")
+        ):
+            raise error
+        expected += 1
+    current = next((x for x in state.world.npcs if x.id == victim), None)
+    if (
+        expected != state.revision + 1
+        or state.revision < first
+        or held != (None if released else captor)
+        or not current
+        or not current.alive
+        or current.captive_of != held
+        or current.custody_event
+        or "prisoner" in current.jobs
+    ):
+        raise error
+    return victim, captor
+
+
 class WorldService:
     def __init__(self, missions: MissionService):
         self.missions, self.store, self.game = missions, missions.store, missions.game
@@ -139,6 +252,114 @@ class WorldService:
             raise WorkflowError("Invalid world setup; refresh the source-backed choices.") from None
         except ValueError as error:
             raise WorkflowError(str(error)) from None
+
+    def release_sprite_captive(
+        self,
+        viewer: GuildViewer,
+        key: str,
+        expected: int,
+        *,
+        mission_id: str,
+        mission_revision: int,
+        channel: int,
+        scene: str,
+        scene_revision: int,
+        capture_event: str,
+        victim: str,
+        captor: str,
+        account: str,
+    ) -> dict[str, Any]:
+        """The controlling Handler explicitly confirms the reviewed field outcome."""
+        from girlframe.engine.m3_handler_consequences import active_handler
+
+        def operation(c: Connection) -> dict[str, Any]:
+            self.missions._authorize(c, viewer)
+            self.missions._boundary(c)
+            self.missions._not_off_duty(c)
+            state = self._state(c, expected)
+            mission = self.missions._mission(c, mission_id)
+            missions.revision(mission, mission_revision)
+            room = self.game.scene(c, channel)
+            crew = {viewer.user_id, *mission.participants}
+            if (
+                mission.phase != "active"
+                or mission.handler != viewer.user_id
+                or mission.briefing_handler != active_handler(state)
+                or mission.rescue_release
+                or not capture_event
+                or mission.rescue_capture != capture_event
+                or mission.briefing_scene != scene
+                or room["id"] != scene
+                or room["revision"] != scene_revision
+                or set(room["participants"]) != crew
+                or any(
+                    self.game.character_binding(c, state, uid, require_current_profile=False)
+                    != mission.character_ids.get(str(uid))
+                    for uid in mission.participants
+                )
+            ):
+                raise WorkflowError("Refresh the active rescue mission, crew and scene.")
+            if self.missions._pending(c, mission.id) or any(
+                self.game.immediate_work(c, uid, scene_id=scene) for uid in crew
+            ):
+                raise WorkflowError("Resolve outstanding decisions with their owners first.")
+            if not isinstance(account, str) or not account.strip() or len(account) > 1200:
+                raise WorkflowError("Confirm the reviewed release in 1–1200 characters.")
+            if prove_sprite_custody(c, self.store.campaign_id, state, capture_event) != (
+                victim,
+                captor,
+            ):
+                raise WorkflowError("Review the exact captive and Sprite with the Handler.")
+            from girlframe.engine.m3_actors import resolve
+
+            target = ActorRef(kind="npc", entity=victim)
+            require_onstage(state, target)
+            body = resolve(state, target, ())
+            if body.custody != "gorgon_captive" or body.controller != viewer.user_id:
+                raise WorkflowError("Hold for the current captive’s controller.")
+            require_onstage(state, ActorRef(kind="gorgon", entity=captor))
+            assert state.world is not None
+            state.world = rules.release_sprite_captive(state.world, victim, captor, viewer.user_id)
+            event = self.game.event(
+                c,
+                viewer.user_id,
+                key,
+                RELEASE,
+                state,
+                mission_id=mission_id,
+                scene_id=scene,
+                capture_event=capture_event,
+                account=account.strip(),
+                mission_revision=mission_revision,
+                scene_revision=scene_revision,
+            )
+            updated = missions.changed(mission, rescue_release=event)
+            self.missions._save(c, updated, event)
+            return dict(
+                id=mission.id,
+                revision=updated.revision,
+                game_revision=state.revision,
+                release_event=event,
+            )
+
+        return self._write(
+            viewer,
+            key,
+            RELEASE,
+            dict(
+                expected=expected,
+                mission_id=mission_id,
+                mission_revision=mission_revision,
+                channel=channel,
+                scene=scene,
+                scene_revision=scene_revision,
+                capture_event=capture_event,
+                victim=victim,
+                captor=captor,
+                account=account,
+            ),
+            operation,
+        )
 
     def initialize(
         self,
