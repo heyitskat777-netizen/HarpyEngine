@@ -114,11 +114,34 @@ def test_review_compares_the_completion_and_price_with_confirmed_changes():
 
 
 def approved(app, origin, scene):
-    plan = app.write(ADMIN, "plan", scene, "plan-generate", planning_source(app, origin, scene))
-    app.write(
-        ADMIN, "approve", scene, "plan-review", {"proposal": plan["id"], "decision": "approve"}
-    )
-    return plan["id"]
+    source = planning_source(app, origin, scene)
+    result = app.rehearsal_step(ADMIN, scene, replies=tuple, key="plan", development=source)
+    assert result["disposition"] == "plan_review", result
+    plan = result["plan"]
+    app.write(ADMIN, "approve", scene, "plan-review", {"proposal": plan, "decision": "approve"})
+    return plan
+
+
+def test_operator_idle_and_interrupted_closeout_do_not_spend_another_call(planning_scene):
+    app, origin, scene, _, _, _, provider, _ = planning_scene
+    source = planning_source(app, origin, scene)
+    app.rehearsal_step(ADMIN, scene, replies=tuple)
+    assert not provider.calls
+    queue = iter([("owed",), (), ("late",)])
+
+    def step():
+        return app.rehearsal_step(
+            ADMIN, scene, replies=lambda: next(queue, ()), key="cut", development=source
+        )
+
+    assert step()["disposition"] == "reply"
+    assert not provider.calls
+    assert step() == {"disposition": "reply", "options": [], "effects_applied": False}
+    assert len(provider.calls) == 1
+    app.session.store.engine.dispose()
+    saved = step()
+    assert saved["disposition"] == "plan_review" and saved == step()
+    assert len(provider.calls) == 1 and GM_REASON not in str(saved)
 
 
 def test_scoped_front_can_initiate_without_speech_and_wait_once(planning_scene):
@@ -270,7 +293,7 @@ def test_carried_world_change_compares_a_closed_native_mission_without_dispatch(
     assert first["disposition"] == "continue", first
     assert first["terms"]["completion"] == relay.brief.completion
     assert first["candidate"] is None
-    turn = relay.session.rehearsal_turn(ADMIN, scene, owed_replies=(), plan=plan, review=review)
+    turn = relay.app.rehearsal_step(ADMIN, scene, replies=tuple, plan=plan, review=review)
     assert turn["transition"] == "handler_review", turn
     assert loss in turn["evidence"][evidence]
     assert turn["candidate"]["completion"] == "Account for each worker"

@@ -61,7 +61,8 @@ ROLE = (
 VOICE = (
     "The portrayal notes guide voice and priorities. They do not establish facts "
     "and are private. For SAY, give one short in-character line appropriate for these "
-    "recipients. Leave player choices open. Do not issue orders, apply rules or effects, "
+    "recipients. You can care, disagree with policy or decline. Leave player choices open. "
+    "Do not issue orders, apply rules or effects, "
     "invent facts, speak for someone else, or disclose private notes. For WAIT, leave line empty."
 )
 INSTRUCTIONS = (
