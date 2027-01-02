@@ -64,8 +64,8 @@ def group(service):
     return service.view(PLAYER)["proposal"]
 
 
-def approve(service, proposal):
-    for viewer in (ADMIN, PLAYER, OTHER):
+def approve(service, proposal, participants=(ADMIN, PLAYER, OTHER)):
+    for viewer in participants:
         service.decide(viewer, f"approve-{viewer.user_id}", proposal, approve=True)
 
 

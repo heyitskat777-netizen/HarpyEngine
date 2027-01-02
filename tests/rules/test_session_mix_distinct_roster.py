@@ -65,27 +65,18 @@ def test_ten_play_newgirl_wyvern_mix_and_strain(ledger, tmp_path, monkeypatch):
     _session_mix(ledger, tmp_path, monkeypatch, specialized=True, advanced=True, newgirl=True)
 
 
-def _session_mix(ledger, tmp_path, monkeypatch, *, specialized, advanced=False, newgirl=False):
-    TRACE.clear()
-    # Deliberately distinct roster, not a claim of random or exhaustive coverage.
-    girls = ["PRINCESS", "STIM-BLISSED", "MOCKINGBIRD", "ALPHA"]
-    frames = ["THE PRINCE", "CHANGELING", "PROJECT ANKOU", "THE ENFORCER"]
-    if newgirl:
-        girls[3], frames[3] = "NEWGIRL", "WYVERN 0.4"
-    viewers = [GuildViewer(i, 200, True, False) for i in range(2, 6)]
-    record(
-        "deliberate_distinct_selection",
-        scenario_id=SEED,
-        characters=list(zip(range(2, 6), girls, frames, strict=False)),
-    )
+def activate_roster(
+    ledger, viewers, girls, frames, *, callsigns=None, newgirl=False, record=lambda *a, **kw: None
+):
+    """Use native creation, mutual Bonds, Rank, owner review and activation."""
     ledger.policy = ledger.policy.model_copy(
         update={"owner_initial_conditions": InitialConditions()}
     )
-    for viewer, girl, frame in zip(viewers, girls, frames, strict=False):
+    for viewer, girl, frame in zip(viewers, girls, frames, strict=True):
         seed(
             ledger,
             viewer,
-            callsign=f"TEST_{viewer.user_id}",
+            callsign=callsigns[viewer.user_id] if callsigns else f"TEST_{viewer.user_id}",
             notes=f"PRIVATE_{viewer.user_id}",
             girl=girl,
             frame=frame,
@@ -102,9 +93,8 @@ def _session_mix(ledger, tmp_path, monkeypatch, *, specialized, advanced=False, 
             PilotRef(user_id=2, character_revision=1),
         )
     bonds = BondService(ledger)
-    bond_rows = {}
     for i, viewer in enumerate(viewers):
-        target = viewers[(i + 1) % 4]
+        target = viewers[(i + 1) % len(viewers)]
         row = bonds.propose(
             viewer,
             str(uuid4()),
@@ -117,7 +107,6 @@ def _session_mix(ledger, tmp_path, monkeypatch, *, specialized, advanced=False, 
             ),
         )
         bonds.decide(target, str(uuid4()), row["id"], 1, "accept")
-        bond_rows[viewer.user_id] = row
     if newgirl:
         from girlframe.engine.shared_setup import CallsignChoice
 
@@ -141,7 +130,7 @@ def _session_mix(ledger, tmp_path, monkeypatch, *, specialized, advanced=False, 
             authority="Handler assignment, Mentor proposal, Newgirl acceptance",
         )
     creation = CreationService(ledger)
-    for viewer, girl, frame in zip(viewers, girls, frames, strict=False):
+    for viewer, girl, frame in zip(viewers, girls, frames, strict=True):
         cur = creation.get(viewer)
         data = selected(girl, frame)
         upd = {
@@ -231,6 +220,23 @@ def _session_mix(ledger, tmp_path, monkeypatch, *, specialized, advanced=False, 
         sheets={uid: (s.girl, s.frame) for uid, s in state(game).sheets.items()},
     )
 
+    return game
+
+
+def _session_mix(ledger, tmp_path, monkeypatch, *, specialized, advanced=False, newgirl=False):
+    TRACE.clear()
+    # Deliberately distinct roster, not a claim of random or exhaustive coverage.
+    girls = ["PRINCESS", "STIM-BLISSED", "MOCKINGBIRD", "ALPHA"]
+    frames = ["THE PRINCE", "CHANGELING", "PROJECT ANKOU", "THE ENFORCER"]
+    if newgirl:
+        girls[3], frames[3] = "NEWGIRL", "WYVERN 0.4"
+    viewers = [GuildViewer(i, 200, True, False) for i in range(2, 6)]
+    record(
+        "deliberate_distinct_selection",
+        scenario_id=SEED,
+        characters=list(zip(range(2, 6), girls, frames, strict=False)),
+    )
+    game = activate_roster(ledger, viewers, girls, frames, newgirl=newgirl, record=record)
     from m3_policy_scenario import configure_m3_fixture
     from test_enforcer_requisitions import approved
     from test_world import initial
@@ -325,11 +331,7 @@ def _session_mix(ledger, tmp_path, monkeypatch, *, specialized, advanced=False, 
     for viewer in [*viewers, ADMIN]:
         game.join_scene(viewer, str(uuid4()), 900)
 
-    class FourGateway(Gateway):
-        async def actor(self, identity):
-            return {v.user_id: v for v in [*viewers, ADMIN]}[identity]
-
-    gateway = FourGateway()
+    gateway = Gateway((*viewers, ADMIN))
     worker = GameWorker(game)
 
     def pass_all():
