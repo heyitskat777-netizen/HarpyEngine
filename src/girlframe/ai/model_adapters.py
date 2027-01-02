@@ -21,6 +21,8 @@ from girlframe.ai.conversation import (
     HandlerNeedPacket,
     HandlerNeedProposal,
     HandlerRequest,
+    handler_play_guidance,
+    ruling_guidance,
 )
 from girlframe.ai.director_dossiers import AIPilotPortrayalDraft
 from girlframe.ai.director_planning import DirectorPlanningDecision, DirectorPlanningPacket
@@ -196,6 +198,7 @@ class ModelHandler:
             raise ValueError("Use the engine-approved response need.")
         draft = self.client.generate(
             HANDLER_CONVERSATION
+            + handler_play_guidance(request.play_options)
             + "Speak as the Handler, a person in this story with your own job and relationships. "
             "Use the sheet and the recent comms you actually heard. Talk to the person in front "
             "of you rather than reciting a policy or summarizing the whole scene. Where the "
@@ -329,6 +332,7 @@ class ModelActivityBatch:
                     "toward the approved opportunity. An offer leaves the move pending. "
                 )
         if packet.play_opportunities:
+            instructions += handler_play_guidance(item.play for item in packet.play_opportunities)
             instructions += (
                 "Privately suggest at most one eligible play_offer. Portray a breakdown "
                 "for Break Down or ask a genuine question for Get Them Alone. "
@@ -587,7 +591,8 @@ class ModelOutcomes:
         if "fictional_time" in packet.gm_private_context:
             data["fictional_time"] = packet.gm_private_context["fictional_time"]
         candidate = self.client.generate(
-            "Propose a rules outcome for the exact native action, its owned choices and its "
+            ruling_guidance(packet.operation)
+            + "Propose a rules outcome for the exact native action, its owned choices and its "
             "recorded roll. Assess the declared task and committed traits. Cite actual evidence. "
             "Use a held Keep when intent, prerequisites or target response are unresolved. "
             "Follow the native answer contract. Keep private reasoning out of result prose. "
@@ -733,7 +738,9 @@ class ModelReactions:
                 if traits and (style := sheet_voice(traits)):
                     role = role | {"writing_style": style}
             elif kind == "handler":
-                instructions += HANDLER_CONVERSATION
+                instructions += HANDLER_CONVERSATION + handler_play_guidance(
+                    offer["id"] for offer in role.get("native_plays", ())
+                )
             if kind in ("pilot", "handler") and role["initiative"].get("trigger", {}).get(
                 "off_duty"
             ):

@@ -305,7 +305,7 @@ def test_ordinary_dialogue_reserves_one_current_pilot_turn(ledger, monkeypatch):
 
         intended = min(actors)
         other = max(actors)
-        first = f"{labels[intended]}, can you take watch?"
+        first = f"{labels[other]}, stay here. {labels[intended]}, can you take watch? I can wait."
         assert post(request, first, "same-ordinary-post") == post(
             request, first, "same-ordinary-post"
         )

@@ -25,6 +25,7 @@ from specialist_scene import (
 from girlframe.engine import m3_disposable_psyche, m3_show_dog, m3_tracker_implants
 from girlframe.engine.ai_pilot_intake import is_ai_pilot_id
 from girlframe.engine.m3_actors import resolve
+from girlframe.engine.m3_handler_character import SHARED_PLAY_TRIGGERS
 from girlframe.engine.m3_handler_consequences import same_handler_body
 from girlframe.services.director_play_catalog import PlayCatalog
 from girlframe.services.m2_state import load_state
@@ -590,6 +591,7 @@ class ActivityNativePlays:
                 "handler_" + identity,
                 row["label"],
                 "handler",
+                trigger=SHARED_PLAY_TRIGGERS.get(identity, ""),
                 control=identity,
                 room=room[0] if room else "",
             )

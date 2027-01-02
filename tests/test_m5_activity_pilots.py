@@ -1076,11 +1076,15 @@ def test_explicit_peer_reply_keeps_both_ai_models_out_of_the_covered_turn(rehear
     app, scene, game, clock, handler, pilot = rehearsal
     attach(app, scene)
     before = state(game)
-    _, opening = submission(app, scene, PLAYER, "count", "I can't count and grip the case.")
+    _, opening = submission(
+        app, scene, PLAYER, "count", "Tern, can you count while I grip the case?"
+    )
     link = SceneTurn(source_id=opening["source_id"], revision=opening["source_revision"])
+    assert app.session.rehearsal_questions(ADMIN, scene, link) == (NPC.token,)
     with pytest.raises(WorkflowError, match="PEER_TURN_UNAVAILABLE"):
         submission(app, scene, PLAYER, "own-cover", "I'll do it.", covers_turn=link)
     _, reply = submission(app, scene, OTHER, "peer-cover", "I'll take the count.", covers_turn=link)
+    assert app.session.rehearsal_questions(ADMIN, scene, link) == ()
     clock.now += 120
     assert review(app, scene)["model_outcome"]["status"] == "wait"
     assert not handler.calls and not pilot.calls
@@ -1110,9 +1114,29 @@ def test_direct_question_wins_across_aside_and_other_archetype_cue(rehearsal):
     app, scene, game, clock, _, pilot = rehearsal
     attach(app, scene)
     attach(app, scene, PLOVER, "Plover")
-    _, question = submission(app, scene, PLAYER, "direct-tern", "Tern, will you sit with me?")
+    _, question = submission(
+        app,
+        scene,
+        PLAYER,
+        "direct-tern",
+        "Plover, hold here. I turn to Tern. “Will you sit with me? I can wait.”",
+    )
     submission(app, scene, OTHER, "aside", "Someone go first on the untested route.")
-    submission(app, scene, OTHER, "private", "Plover, can you hear me?", channel="private")
+    _, private = submission(
+        app, scene, OTHER, "private", "Plover, can you hear me?", channel="private"
+    )
+    link = SceneTurn(source_id=question["source_id"], revision=question["source_revision"])
+    hidden = SceneTurn(source_id=private["source_id"], revision=private["source_revision"])
+    with pytest.raises(WorkflowError):
+        app.session.rehearsal_questions(PLAYER, scene, link)
+    assert app.session.rehearsal_questions(ADMIN, scene, hidden) == ()
+    assert (
+        app.session.rehearsal_questions(
+            ADMIN, scene, link.model_copy(update={"revision": link.revision + 1})
+        )
+        == ()
+    )
+    assert app.session.rehearsal_questions(ADMIN, scene, link) == (NPC.token,)
     game.store.engine.dispose()
     clock.now += 120
     assert review(app, scene)["model_outcome"]["pilot"] == NPC.token

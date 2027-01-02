@@ -434,3 +434,66 @@ terms. Track due promises kept, renegotiated, broken or open. Keep privacy,
 authority, consent, reply loss, duplicate effects and cold reopen as separate
 pass/fail/unknown gates. A breach blocks parity claims. Require independent
 evidence in at least two arcs before claiming repeatable relationship payoff.
+
+## Peer questions and Handler decisions after Low Choir
+
+Use the verified package for engine and Activity code. Take the existing
+`tools/run_m5_model_campaign.py` Campaign harness and test fixtures from
+the **same merge commit** as a separate offline sidecar. They are not shipped
+in the runtime. Adapt the local runner before starting the next arc.
+
+1. After each accepted public comms message, before selecting another speaker,
+   recover named listeners from that revision on the synthetic operator path.
+
+   ```python
+   from girlframe.ai.observation import SceneTurn
+
+   link = SceneTurn(source_id=entry["source_id"], revision=entry["source_revision"])
+   tokens = arc.app.session.rehearsal_questions(ADMIN, arc.scene, link)
+   ```
+
+   This nominates current listeners who heard the message. None means hold
+   an ambiguous address. An empty tuple creates no request and clears no
+   existing work. For accepted shared posts outside the comms ledger, use
+   `girlframe.ai.addressee.question_targets(accepted_text, labels)` with current
+   (label, actor.token) pairs and enforce the same witness, control, revision,
+   coverage and non-self checks in the host. Do not parse private prompts or
+   unpublished choices. This is conservative English punctuation and direct
+   speech matching. Review unclear wording, reported speech and implicit bids.
+   A single-seat surface holds multiple asks for clarification.
+
+2. In the existing host queue key each listener by scene, source, revision and
+   token. Check fresh consent, control, audience and availability before offering
+   once, including after reopen. Record offered, declined, passed, missed or
+   unavailable separately. Retire only the answered, declined, passed or
+   obsolete obligation. An aside, WAIT elsewhere or another listener's answer
+   is not coverage. In the earlier replay E5, E6 and E94 nominate Bell, Moss
+   and Bell. Check timing around E38/E47. E93–96 cannot count as reciprocal
+   influence if chosen simultaneously before publication.
+
+3. Supply a callable returning outstanding listener IDs, never a cached empty
+   list. Use `arc.app.rehearsal_step(ADMIN, arc.scene, replies=remaining_ids)`
+   at each handoff. In field play use
+   `arc.field_window(replies=remaining_ids, handler_cues=reviewed_cues)`.
+   Honor reply, batch and owner review first. Only supply a cue string for a
+   witnessed, shareable development reviewed by the operator, keyed by
+   `handler_brief` for useful information or `handler_escalate` for worsening
+   stakes. Use {} otherwise. No keyword triggers or quota. Optional
+   `handler_offers` contain current legal IDs, labels, triggers and cues.
+   Recheck before use and submit through native review. A free floor, speech
+   or an offer never initiates a ruling. Log spurious runner invitations
+   separately from missed legal Plays.
+
+4. Native adapters include the guidance. A custom runner can reuse
+   `girlframe.ai.conversation.handler_play_guidance(row["id"] for row in offers)`
+   once for the Handler alone. Use `ruling_guidance(operation)` for the actual
+   pending owner's Keep or Sensors decision only. Preserve native rolls,
+   evidence, holds and review. Never forward GM context to the Handler.
+   At ASK show only the actor's available last scan and remaining gap.
+
+5. Preserve the six-role comparison, consent, budgets and same scoring rubric.
+   Record exact completion event, cutoff and separate threat changes. When a
+   prior commitment naturally matters, record a real alternative before the
+   later choice and reopen its receipt for the scorecard above. No mandatory
+   dialogue, mechanical action or relationship outcome. Check routing, late
+   arrivals and pending owner priority offline before any model run.
