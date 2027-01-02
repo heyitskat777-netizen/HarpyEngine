@@ -83,6 +83,30 @@ The campaign helper now connects the Activity Pilot and Handler projections.
   score only observed uptake with both receipts and the alternative still
   available. No choice or emotional reaction is prescribed.
 
+## Response length in 0.1.52
+
+The Pilot and Handler roleplay ceiling is 2,000 output tokens for the whole
+structured reply. Let the character answer briefly, take time over something
+important or WAIT. The ceiling includes JSON and any provider reasoning.
+Speech has a separate 10,000-character storage limit, with extra room for
+attribution in reported claims. Keep action declarations, citations and
+mechanical fields within their existing bounds.
+
+In the MOTHDEN successor, import `RP_OUTPUT_TOKENS` and `RP_TEXT` from
+`girlframe.ai.contracts`. Check the actual file-exchange provider request
+for both roles, including private initiative and Handler replies. Set
+`max_output_tokens` to the role ceiling within the authorized budget and
+remove local short-line slicing. A local model call bypasses the source
+fixture's transport. Keep the Director, mechanical calls, saved project
+limits and independent call approvals separate. Do not publish incomplete
+JSON or retry a paid request on an unknown result.
+
+Activity stores one full scoped contribution. A Discord relay must retain
+the authorized audience and existing mention restrictions on every page,
+respect the 2,000-character message limit including labels, and keep one
+turn and one delivery receipt. Do not split the roleplay into multiple
+model turns. This change does not enable a Discord relay.
+
 ## Four-Pilot operator handoff for 0.1.51
 
 The rehearsal helpers live in the matching **source checkout**. Activity release

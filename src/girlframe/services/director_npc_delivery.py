@@ -8,6 +8,7 @@ import sqlalchemy as sa
 from sqlalchemy import Connection
 
 from girlframe.ai.activity_batch import FictionBeat
+from girlframe.ai.contracts import REPORTED_TEXT
 from girlframe.ai.conversation import RULES_IN_PROSE
 from girlframe.ai.director import KnowledgeReference
 from girlframe.ai.observation import SceneTurn
@@ -185,7 +186,7 @@ class NpcDeliveryService:
                 )
             if fiction is not None:
                 assert origin.actor is not None
-                if len(_reported_claim(proposal["text"], fiction)) > 1200:
+                if len(_reported_claim(proposal["text"], fiction)) > REPORTED_TEXT:
                     raise WorkflowError("FICTION_LENGTH: shorten the reviewed contribution.")
                 ActivityFiction(self.context).check(
                     c,

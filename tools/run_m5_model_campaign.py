@@ -28,6 +28,7 @@ from test_strain_service import D6
 from test_world import gorgon, initial
 
 from girlframe.ai.activity_batch import ActivityPilotDecision, PilotContribution, scene_details
+from girlframe.ai.contracts import RP_OUTPUT_TOKENS
 from girlframe.ai.conversation import RULES_IN_PROSE
 from girlframe.ai.director_dossiers import DossierProfile, DossierState
 from girlframe.ai.model_transport import ModelLimits, OpenAIResponses
@@ -161,7 +162,8 @@ PILOT_PROMPT = (
     "Play the situation in character. Offer help, disagree, take a first-person small action, "
     "or let the other person speak. Treat reports as reports. No other character's choices "
     "or feelings are yours to narrate. Give permission, refuse or set a boundary for yourself. "
-    "Use DIALOGUE for a single short line with optional own_action. Use SCENE_OFFER for a "
+    "Use DIALOGUE with optional own_action. Be brief or elaborate when it matters. "
+    "Use SCENE_OFFER for a "
     "private proposed intent with real stakes and WAIT if the others have the floor. "
     "Cite only reference IDs from your dossier context. Cite only shared evidence in speech. "
     "Use any approved carryover as context for yourself. Keep any non-shared facts and "
@@ -216,7 +218,7 @@ class Campaign(ModelMission):
         self.pilot_model = OpenAIResponses(
             model="offline-pilot",
             api_key="offline-fixture",
-            limits=ModelLimits(attempts=50, output_tokens=500),
+            limits=ModelLimits(attempts=50, output_tokens=RP_OUTPUT_TOKENS),
             post=self.pilot_post,
         )
 

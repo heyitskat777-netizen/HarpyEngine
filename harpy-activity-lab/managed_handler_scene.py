@@ -18,6 +18,7 @@ from ordinary_handler_reply import (
     binding_scope,
 )
 
+from girlframe.ai.contracts import RP_TEXT
 from girlframe.ai.conversation import RULES_IN_PROSE
 from girlframe.database import tables as t
 from girlframe.engine.m3_actor_state import ActorRef
@@ -446,7 +447,9 @@ class ManagedHandlerScenes:
             if choice.choice == "WAIT" and not line:
                 self._finish(db, room, "waiting")
             elif (
-                choice.choice == "SAY" and 1 <= len(line) <= 360 and not RULES_IN_PROSE.search(line)
+                choice.choice == "SAY"
+                and 1 <= len(line) <= RP_TEXT
+                and not RULES_IN_PROSE.search(line)
             ):
                 self._finish(db, room, "committed", line, label)
             else:

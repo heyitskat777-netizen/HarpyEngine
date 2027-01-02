@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from girlframe.ai.activity import CommandKey
-from girlframe.ai.contracts import Contract, WireSnowflake
+from girlframe.ai.contracts import RP_TEXT, Contract, WireSnowflake
 from girlframe.engine.m3_actor_state import ActorRef
 
 
@@ -40,7 +40,7 @@ class AppendSceneInput(Contract):
     command_key: CommandKey
     expected_scene_revision: int = Field(ge=1)
     speaker: Literal["pilot", "handler"]
-    text: str = Field(min_length=1, max_length=1000)
+    text: str = Field(min_length=1, max_length=RP_TEXT)
     classification: Literal["ic", "ooc"] = "ic"
     fictional_channel: Literal["scene", "private", "comms", "mixed", "unclassified"] = Field(
         default="scene", exclude_if=lambda x: x == "scene"
@@ -93,7 +93,7 @@ class Observation(Contract):
     cast_controllers: dict[str, int] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    text: str | None = Field(default=None, max_length=1000)
+    text: str | None = Field(default=None, max_length=RP_TEXT)
     fictional_channel: Literal["scene", "private", "comms", "mixed", "unclassified"] = Field(
         default="scene", exclude_if=lambda x: x == "scene"
     )

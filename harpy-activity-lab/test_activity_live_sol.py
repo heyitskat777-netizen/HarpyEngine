@@ -76,11 +76,17 @@ def test_standard_model_boundary_is_private_and_project_limited():
         assert req.full_url == "https://api.openai.com/v1/responses"
         assert req.get_header("Openai-project") == "proj_offline_fixture"
         assert timeout == 20 and packet["store"] is False
+        assert packet["max_output_tokens"] == 2000
         assert packet["service_tier"] == "default" and packet["model"] == MODEL
         assert campaign not in str(packet) and "local-id" not in str(packet)
         requests.append(json.loads(packet["input"][1]["content"])["packet"])
-        return reply(service_tier="priority") if len(requests) == 1 else reply()
+        return (
+            reply(service_tier="priority")
+            if len(requests) == 1
+            else reply(decision={"choice": "SAY", "text": long_line})
+        )
 
+    long_line = "I kept watch. " * 480 + "Your turn."
     menu = Menu(
         scope_key="local-id", stage="cue", heard="Our watch starts.", choices=("WAIT", "SAY")
     )
@@ -90,6 +96,7 @@ def test_standard_model_boundary_is_private_and_project_limited():
         chooser.select(menu)
     answer = chooser.select(menu)
     assert answer.choice == "SAY" and answer.scope_key == menu.scope_key
+    assert answer.text == long_line
     assert (
         requests == [{"stage": "cue", "heard": "Our watch starts.", "choices": ["WAIT", "SAY"]}] * 2
     )
@@ -169,9 +176,11 @@ def test_scoped_pilot_comms_uses_native_worker_and_survives_restart(tmp_path, le
     native = enrolled(ledger, observe=False)
     calls = []
 
+    line = "I will keep watch." if stop_action == "off" else "The watch is quiet. " * 330 + "Over."
+
     def fake_post(req, _timeout):
         calls.append(json.loads(req.data))
-        return reply()
+        return reply(decision={"choice": "SAY", "text": line})
 
     live = settings(native.store.campaign_id, native.actor.entity, fake_post)
     native_setup = PlayerSetup(native.store, ADMIN, PLAYER, OTHER, bound_roster=True)
@@ -215,7 +224,7 @@ def test_scoped_pilot_comms_uses_native_worker_and_survives_restart(tmp_path, le
             thread.join(timeout=5)
 
     run_until(lambda: len(finished(native, "SAY")) == 1)
-    expected = ["Previous ordinary line.", "Our watch starts.", "I will keep watch."]
+    expected = ["Previous ordinary line.", "Our watch starts.", line]
     assert [e["body"] for e in comms.transcript(OTHER, "relay", shape)["entries"]] == expected
     assert [e["body"] for e in comms.transcript(PLAYER, "relay", shape)["entries"]] == expected[:-1]
     assert len(calls) == 1
@@ -255,7 +264,7 @@ def test_scoped_pilot_comms_uses_native_worker_and_survives_restart(tmp_path, le
             delivery = NpcDeliveryService(runtime.pilot_comms.context)._record(
                 c, cold.scene, committed["delivery"]
             )
-            assert delivery and delivery["text"] == "I will keep watch."
+            assert delivery and delivery["text"] == line
         assert len(calls) == 1
     finally:
         cold.store.engine.dispose()
@@ -290,6 +299,9 @@ def test_normal_room_http_accepts_explicit_pilot_comms(tmp_path, ledger, monkeyp
         calls.append(menu["stage"])
         packets.append(menu)
         if choice == "SENSORS":
+            assert json.loads(request.data)["max_output_tokens"] == (
+                2000 if "SAY" in menu["choices"] else 320
+            )
             if menu["stage"] == "cue":
                 assert {"SENSORS", "KEEP"} <= set(menu["choices"])
                 assert menu["heard"] == ("Comms check." if len(calls) == 1 else follow_up)

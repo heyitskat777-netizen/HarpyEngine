@@ -24,6 +24,7 @@ from scene_questions import (
     addressed_person,
 )
 
+from girlframe.ai.contracts import RP_TEXT
 from girlframe.ai.conversation import RULES_IN_PROSE
 from girlframe.ai.observation import SceneObservationState
 from girlframe.ai.scene_recall import earlier_replies
@@ -70,7 +71,7 @@ def radio_outcome(prompt, choice, state, author):
         return "waiting" if line == "" else "unconfirmed"
     if choice.choice == "CLARIFY_PUBLIC":
         return "clarified" if line in PUBLIC_CLARIFICATIONS else "held"
-    if not line.strip() or len(line) > 360 or RULES_IN_PROSE.search(line):
+    if not line.strip() or len(line) > RP_TEXT or RULES_IN_PROSE.search(line):
         return "unconfirmed"
     if line.strip().casefold() in {item.casefold() for item in PUBLIC_CLARIFICATIONS}:
         return "held"
