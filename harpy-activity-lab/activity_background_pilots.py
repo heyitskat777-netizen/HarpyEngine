@@ -11,8 +11,9 @@ import sqlalchemy as sa
 from activity_live_sol import PilotComms, PilotObservation
 from activity_pilot_worker import PilotBinding
 from pydantic import ValidationError
-from scene_questions import Listener, addressed_person, resolve_address
+from scene_questions import Listener, addressed_person
 
+from girlframe.ai.addressee import turn_address
 from girlframe.ai.observation import Observation, ObservationPolicy
 from girlframe.ai.pilot_initiative import pilot_initiative
 from girlframe.database import tables as t
@@ -30,7 +31,7 @@ LOG = logging.getLogger(__name__)
 
 def addressed_actor(text, views):
     """An ambiguous address must not fall through to another Pilot."""
-    return resolve_address(text, [(v.label, v.ref.token) for v in views])
+    return turn_address(text, [(v.label, v.ref.token) for v in views])
 
 
 class BackgroundObservation(PilotObservation):

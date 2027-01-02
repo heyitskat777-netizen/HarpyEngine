@@ -1,6 +1,7 @@
 """Separate zero-cost GM/Handler request types and deterministic response policy."""
 
 import re
+from collections.abc import Iterable
 from typing import Literal, Protocol
 
 from pydantic import ConfigDict, Field, JsonValue, model_validator
@@ -32,21 +33,58 @@ PILOT_CONVERSATION = (
     "can be enough. "
 )
 HANDLER_CONVERSATION = (
-    "Answer from what you know. Let duty and a personal stake change what you take on. "
-    "When play stalls, bring an established difficulty into focus. With an offered Play, "
-    "leave room to respond to danger or to an earned consequence. Leave crew decisions open. "
+    "Answer what changed. Show duty or attachment through what you take on. Mention a "
+    "personal stake only if it changes this decision. When play stalls, bring a known "
+    "difficulty into focus. Leave crew choices open. Speech alone needs no ruling. "
 )
 DIRECTOR_CONVERSATION = (
     "Preserve gains, losses and partial progress. Put the changed cost before whoever "
     "can act. Give outside characters their own interests. After a pass, find a changed "
     "opening or propose a cut without dropping pending work. Leave Pilot choices and "
-    "Handler rulings to their owners. "
+    "Handler rulings to their owners. Give the actual question to its listener. "
+    "For a deadline, keep the exact event, cutoff and evidence of completion distinct. "
+    "Only request a ruling for existing native work. "
 )
 OFF_DUTY_CONVERSATION = (
     "In Off-Duty, frame your own scene when required and authorized. Give a personal "
     "want room. Respect refusals. Choose another invitation, quiet company or rest "
     "as the current result permits. "
 )
+
+
+def handler_play_guidance(plays: Iterable[str]) -> str:
+    """Trusted advice only for current ordinary options, never grants or free text."""
+    available = set(plays)
+    text = ""
+    if available.intersection(("brief", "handler_brief")):
+        text += (
+            "Consider Brief if a missing or changed fact could alter the crew's next decision. "
+            "Use only information you can share. Distinguish the objective from its cutoff. "
+        )
+    if available.intersection(("escalate", "handler_escalate")):
+        text += (
+            "Consider Escalate when evidence of a new or worsening threat changes what is at risk. "
+            "Identify that change and leave a response open. "
+        )
+    return text + "Leave the Play unused if the trigger does not fit. " if text else ""
+
+
+def ruling_guidance(operation: str) -> str:
+    """Select by verified native operation. This grants no power to adjudicate."""
+    if operation == "keep":
+        return (
+            "Judge the committed traits against this attempt's specific obstacle. "
+            "The roll alone cannot settle sufficiency. Say which part of the attempt holds "
+            "and what remains exposed. Preserve prior gains and the actual deadline. "
+            "Keep unrelated personal history out of the ruling. "
+        )
+    if operation == "sensors":
+        return (
+            "Answer each selected question from what this position can reveal. "
+            "If repeating a scan, distinguish what changed from what is still unknown. "
+            "Missing evidence cannot establish safety or loss. "
+        )
+    return ""
 
 
 Route = Literal["gm", "handler"]

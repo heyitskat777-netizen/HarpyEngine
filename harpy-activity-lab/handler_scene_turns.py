@@ -83,7 +83,9 @@ def radio_outcome(prompt, choice, state, author):
         # A conflicting agreement must not reach the ledger even if untagged.
         return "held"
     request = REQUEST.search(line)
-    recipient = addressed_person(line, state, explicit=not request)
+    recipient = addressed_person(line, state, explicit=not request, incoming=False)
+    if request and addressed_person(line, state) not in (None, str(author)):
+        return "held"
     if recipient not in (None, str(author)):
         return "held"
     if (

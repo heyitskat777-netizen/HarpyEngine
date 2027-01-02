@@ -847,6 +847,25 @@ def test_field_offer(ledger, tmp_path, monkeypatch):
     assert relay.field_options("Anwen", triggers) == []
     (brief,) = relay.field_options("Anwen", {"handler_brief": "The route changed."})
     assert brief["destination"] == "handler"
+    assert brief["trigger"]
+    from girlframe.ai.addressee import question_targets
+
+    actors = relay.actors()
+    pilot_name = next(name for name, actor in actors.items() if actor.kind == "pilot")
+    labels = [(name, actor.token) for name, actor in actors.items()]
+    pending = question_targets(f"Anwen, wait. {pilot_name}, will you stay? I can wait.", labels)
+    assert pending == (actors[pilot_name].token,)
+    cues = {"handler_brief": "The route changed.", "handler_escalate": "The fire spread."}
+    before_window = state(relay.game)
+    assert relay.field_window(replies=lambda: pending, handler_cues=cues)["disposition"] == "reply"
+    assert "handler_offers" not in relay.field_window(replies=tuple, handler_cues=triggers)
+    free = relay.field_window(replies=tuple, handler_cues=cues)
+    assert {row["id"] for row in free["handler_offers"]} == set(cues)
+    assert all(row["trigger"] and row["cue"] == cues[row["id"]] for row in free["handler_offers"])
+    interrupted = iter([(), pending])
+    late = relay.field_window(replies=lambda: next(interrupted), handler_cues=cues)
+    assert late["disposition"] == "reply" and "handler_offers" not in late
+    assert state(relay.game) == before_window
     (keep,) = relay.field_options("Lark", triggers)
     assert keep["id"] == "keep_your_head" and keep["trigger"]
     before = state(relay.game)
