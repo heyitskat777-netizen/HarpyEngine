@@ -41,9 +41,10 @@ from scene_plays import BENEATH, DIVE, FOLLOW_THROUGH, OFF_DUTY_PLAYS, REJECT_TA
 from scene_questions import reply_matches
 from snoop_play import SNOOP
 
+from girlframe.ai.addressee import personal_follow_up
 from girlframe.ai.contracts import RP_TEXT, Contract
 from girlframe.ai.director import KnowledgeReference
-from girlframe.ai.observation import Observation, SceneTurn
+from girlframe.ai.observation import Observation, SceneTurn, SpeakerAnchor
 from girlframe.ai.pilot_initiative import pilot_lenses
 from girlframe.ai.pilot_voice import sheet_voice
 from girlframe.ai.scene_recall import earlier_replies
@@ -126,6 +127,7 @@ class Menu(Contract):
     portrayal: dict[str, str] = Field(default_factory=dict)
     observed_speech: ObservedSpeech | None = None
     # Transient cast projection for local selection and freshness checks only.
+    reply_to: SpeakerAnchor | None = Field(default=None, exclude=True)
     witnessed: tuple[KnowledgeReference, ...] = Field(default=(), exclude=True)
     situation: dict[str, str] = Field(default_factory=dict, exclude_if=lambda value: not value)
     choices: tuple[str, ...]
@@ -142,6 +144,7 @@ class Menu(Contract):
 class Selection(Contract):
     scope_key: str
     choice: Choice
+    recipient: Literal["speaker"] | None = None
     text: str = Field(default="", max_length=RP_TEXT)
     questions: tuple[str, ...] = ()
     values: dict[str, FormValue] = Field(default_factory=dict, max_length=12)
@@ -198,6 +201,15 @@ def select(binding: PilotBinding, menu: Menu) -> Selection:
         answer.scope_key != menu.scope_key
         or (answer.choice != "SAY" and len(answer.text) > 240)
         or answer.choice not in menu.choices
+        or answer.recipient is not None
+        and (
+            answer.choice != "SAY"
+            or menu.stage != "cue"
+            or menu.reply_to is None
+            or menu.reply_to.listener_id != binding.actor.token
+            or menu.reply_to.speaker_id == binding.actor.token
+            or "?" not in answer.text
+        )
         or (answer.choice in ("SAY", "ATTACK", *DECLARATIONS)) != bool(answer.text.strip())
         or (answer.choice not in ("ANSWER", "ATTACK") and bool(answer.values))
         or (answer.heat is not None and not can_spend)
@@ -480,10 +492,21 @@ class PilotRunner:
         # The separate BETA owner exchange is approved only for attributed speech.
         # Preserve its original projection and decision key.
         situation, portrayal, witnessed = {}, {}, ()
+        reply_to = None
         if self.binding.authorize is None:
             source = current_turn(c, self.store.campaign_id, self.binding.scene, cue.turn)
             if source is None:
                 raise WorkflowError("PILOT_STALE: the original cue changed.")
+            if (
+                source.actor == cue.author
+                and source.text == cue.heard
+                and source.audience_ids == tuple(sorted(str(uid) for uid in row["participants"]))
+            ):
+                reply_to = SpeakerAnchor(
+                    turn=cue.turn,
+                    speaker_id=source.actor.token,
+                    listener_id=self.binding.actor.token,
+                )
             situation, witnessed = self._situation(c, row, cue.epoch, source)
             portrayal = {
                 "callsign": sheet.callsign,
@@ -540,6 +563,7 @@ class PilotRunner:
                         situation=situation,
                         witnessed=witnessed,
                         background=True,
+                        reply_to=reply_to,
                     ),
                     channel,
                     sheet.revision,
@@ -633,6 +657,7 @@ class PilotRunner:
                 else None,
                 voice=cue.voice,
                 background=self.binding.background is not None,
+                reply_to=reply_to,
                 portrayal=portrayal,
                 situation=situation,
                 witnessed=witnessed,
@@ -850,7 +875,7 @@ class PilotRunner:
             if answer.choice == "WAIT":
                 self.q.finish(c, ident, cue, receipt, "WAIT")
             elif answer.choice == "SAY":
-                if self.binding.background and not reply_matches(
+                if (self.binding.background or answer.recipient) and not reply_matches(
                     answer.text, load_state(c, self.store.campaign_id), cue.author.entity
                 ):
                     # Keep the single native claim. Do not publish or try another actor.
@@ -865,7 +890,11 @@ class PilotRunner:
                     answer.text.strip(),
                     cue.author,
                 )
-                self.q.finish(c, ident, cue, receipt, "SAY", delivery=delivery)
+                # Keep the already-scoped delivery private. No new input or wake.
+                details = {}
+                if answer.recipient and menu.reply_to and personal_follow_up(answer.text):
+                    details["reply_to"] = menu.reply_to.model_dump(mode="json")
+                self.q.finish(c, ident, cue, receipt, "SAY", delivery=delivery, **details)
             elif answer.choice == "OPEN":
                 records_path(self.setup)
                 result = self.setup.perform(
