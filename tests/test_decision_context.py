@@ -10,6 +10,12 @@ from girlframe.ai.activity_batch import (
     HeardReport,
     PilotSpeech,
 )
+from girlframe.ai.conversation import (
+    DIRECTOR_CONVERSATION,
+    HANDLER_CONVERSATION,
+    OFF_DUTY_CONVERSATION,
+    PILOT_CONVERSATION,
+)
 from girlframe.ai.director import DirectorContext, KnowledgeReference, KnowledgeRelation
 from girlframe.ai.director_dossiers import DossierPacket
 from girlframe.ai.director_planning import DirectorPlanningPacket, PlanningSource
@@ -159,6 +165,8 @@ def test_handler_one_budget_across_shared_and_private(dispute, limit):
         response_need=None,
     )
     ModelActivityBatch(capture).decide(packet)
+    assert HANDLER_CONVERSATION in capture.budget.instructions
+    assert PILOT_CONVERSATION not in capture.budget.instructions
     assert limit - 180 < capture.size <= 5000
     assert len(capture.packet["references"]) > 8
     assert "Private debrief" not in json.dumps(capture.packet["references"])
@@ -181,6 +189,8 @@ def test_director_arc_uses_dynamic_schema_and_source_order(kind, limit):
         revision="1",
     )
     ModelDirectorPlanning(capture).propose(packet)
+    assert DIRECTOR_CONVERSATION in capture.budget.instructions
+    assert PILOT_CONVERSATION not in capture.budget.instructions
     assert len(selected(capture.packet["references"])) > 8
     assert capture.budget.schema["properties"]["moves"]["maxItems"] == 0
     assert limit - 180 < capture.size <= limit
@@ -211,3 +221,61 @@ def test_rehearsal_limits_citations_to_projected_sources_without_rewriting_histo
     assert view.source_refs == tuple(r.id for r in view.context.references)
     assert view.source_refs[:2] == ("r0", "r1")
     assert budget.estimate(packet | {"dossier": view.model_dump(mode="json")}) <= 5000
+
+
+def test_individual_voice_uses_approved_anchors_without_replaying_private_text():
+    from girlframe.ai.director_dossiers import DossierPerspective, DossierProfile, DossierState
+    from girlframe.ai.pilot_initiative import pilot_lenses
+    from girlframe.ai.pilot_voice import sheet_voice, writing_guide
+    from girlframe.engine.campaign_opening import PlannedAIPilot
+    from girlframe.engine.pilot_portrayal import PilotPortrayal
+    from girlframe.services.confirmed_ai_pilots import _filed_portrayal
+
+    empty = PilotPortrayal(voice_mode="sheet-v1")
+    assert not _filed_portrayal(PlannedAIPilot(callsign="Empty", portrayal=empty))
+    assert sheet_voice(empty) is None
+    old = PilotPortrayal(archetype="Watchkeeper", voice="Count minutes in short phrases.")
+    assert "voice_mode" not in old.model_dump_json()
+    opted = old.model_copy(update={"voice_mode": "sheet-v1"})
+    assert opted.model_copy(update={"voice_mode": ""}).model_dump_json() == old.model_dump_json()
+    assert pilot_lenses(old).writing_style == writing_guide(old.archetype)
+    second = opted.model_copy(update={"voice": "Turn a request into a joke about dinner."})
+    style = pilot_lenses(opted).writing_style
+    assert style and style != pilot_lenses(second).writing_style
+    assert "Let the shortest phrase carry the most weight." in style
+    assert "Pick a familiar word the listener would understand." in style
+    assert opted.voice not in style and second.voice not in style
+    again = PilotPortrayal.model_validate_json(opted.model_dump_json())
+    assert sheet_voice(again.model_copy(update={"goal": "Rest.", "pressure": "Ask."})) == style
+    assert sheet_voice(again.model_copy(update={"archetype": "Custom"})) == style
+
+    opted = opted.model_copy(update={"contradiction": "PRIVATE_WANTS_COMPANY_BUT_SHUNS_HELP"})
+    packet = pilot(history(), 1)
+    packet = packet.model_copy(
+        update={
+            "dossier": packet.dossier.model_copy(
+                update={
+                    "profile": DossierProfile(pilot_portrayal=opted),
+                    "state": DossierState(beliefs=(DossierPerspective(text="Relay is fragile."),)),
+                }
+            ),
+            "portrayal_lenses": pilot_lenses(opted),
+            "opening": OPENING.model_copy(update={"off_duty": True}),
+        }
+    )
+    capture = Capture()
+    model = ModelActivityPilot(capture)
+    model.select_audience(packet)
+    assert capture.packet["personal_focus"]["beliefs"] == [0]
+    assert capture.packet["portrayal_lenses"]["writing_style"] == style
+    assert PILOT_CONVERSATION in capture.budget.instructions
+    assert HANDLER_CONVERSATION not in capture.budget.instructions
+    assert OFF_DUTY_CONVERSATION in capture.budget.instructions
+    assert "contradiction" in capture.budget.instructions
+    assert opted.contradiction not in capture.budget.instructions
+    assert opted.contradiction not in style
+    assert second.voice not in json.dumps(capture.packet)
+    model.decide(packet.model_copy(update={"speech": PilotSpeech(recipients=(ROOK,))}))
+    assert "personal_focus" not in capture.packet
+    assert capture.packet["portrayal_lenses"]["writing_style"] == style
+    assert capture.packet["native_plays"] == list(packet.native_plays)

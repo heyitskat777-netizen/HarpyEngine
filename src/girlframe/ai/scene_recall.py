@@ -532,6 +532,13 @@ def _brief(view: ActivityPilotPacket) -> dict[str, object]:
     ):
         if entries:
             focus[name] = [max(enumerate(entries), key=relevance)[0]]
+    profile = view.dossier.profile
+    if profile and profile.pilot_portrayal and profile.pilot_portrayal.voice_mode:
+        # One relevant belief from this private view. Never send this pointer on speech.
+        if state.beliefs:
+            belief = max(enumerate(state.beliefs), key=relevance)
+            if relevance(belief)[0]:
+                focus["beliefs"] = [belief[0]]
     if any(focus.values()):
         data["personal_focus"] = {key: indices for key, indices in focus.items() if indices}
     return data
