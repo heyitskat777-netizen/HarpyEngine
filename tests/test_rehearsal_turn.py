@@ -1,5 +1,7 @@
 """No provider. Exercise native ownership and the operator's read-only comparison."""
 
+from pathlib import Path
+
 import pytest
 from test_activity_shadow_readiness import submission
 from test_ledger import ADMIN, OTHER, PLAYER
@@ -234,7 +236,10 @@ def test_new_message_preempts_the_rehearsal_offer(planning_scene):
         )
 
 
-def test_reviewed_loss_crosses_downtime_before_independent_second_dispatch(ledger, tmp_path):
+def test_reviewed_loss_crosses_downtime_before_independent_second_dispatch(
+    ledger, tmp_path, monkeypatch
+):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
     from run_m5_model_campaign import Campaign
     from test_m5_handler_planning import make_handler_plan
 
