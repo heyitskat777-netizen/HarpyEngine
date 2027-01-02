@@ -534,7 +534,10 @@ def test_native_pilot_seat_requires_matching_sheet_and_owner_confirmation(routed
     assert (
         dossiers.role_packet(PLAYER, scene, pilot).profile.character_setup.drive == "Keep the watch"
     )
-    assert not app.read(PLAYER, scene, "pilot-dossiers")["actors"]
+    options = app.read(PLAYER, scene, "pilot-dossiers")
+    assert not options["actors"]
+    assert options["attached"] == [{"token": pilot.token, "label": actual.label, "kind": "pilot"}]
+    assert "attached" not in app.read(ADMIN, scene, "pilot-dossiers")
     with pytest.raises(WorkflowError, match="PILOT_DOSSIER_USED"):
         app.write(PLAYER, "native-duplicate", scene, "pilot-dossier-propose", body | {"version": 2})
     superseded = record.model_copy(update={"plan": "revised-plan"})
@@ -543,7 +546,9 @@ def test_native_pilot_seat_requires_matching_sheet_and_owner_confirmation(routed
             c, ADMIN.user_id, "revised-plan", EVENT, superseded.model_dump(mode="json")
         )
         assert pilot not in dossiers.activity_pilots(c, scene)
-    assert app.read(PLAYER, scene, "pilot-dossiers")["actors"][0]["version"] == 2
+    options = app.read(PLAYER, scene, "pilot-dossiers")
+    assert options["actors"][0]["version"] == 2
+    assert "attached" not in options
 
 
 def test_sheet_experiences_follow_the_owned_scoped_source(routed):

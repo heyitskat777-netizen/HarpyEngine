@@ -29,10 +29,11 @@ from test_world import gorgon, initial
 
 from girlframe.ai.activity_batch import ActivityPilotDecision, PilotContribution, scene_details
 from girlframe.ai.contracts import RP_OUTPUT_TOKENS
-from girlframe.ai.conversation import RULES_IN_PROSE
+from girlframe.ai.conversation import OFF_DUTY_CONVERSATION, PILOT_CONVERSATION, RULES_IN_PROSE
 from girlframe.ai.director_dossiers import DossierProfile, DossierState
 from girlframe.ai.model_transport import ModelLimits, OpenAIResponses
 from girlframe.ai.pilot_initiative import pilot_initiative, pilot_lenses
+from girlframe.ai.pilot_voice import voice_direction
 from girlframe.ai.scene_recall import DecisionBudget, rehearsal_dossier
 from girlframe.ai.worldbuilding import DevelopmentAction, WorldbuildingProposal
 from girlframe.engine.m2 import PlayInput
@@ -466,7 +467,9 @@ class Campaign(ModelMission):
             ],
             "heard_here": nearby[-8:],
         }
-        prompt = PILOT_PROMPT
+        prompt = PILOT_CONVERSATION + voice_direction(traits) + PILOT_PROMPT
+        if (packet["opening"] or {}).get("off_duty"):
+            prompt += " " + OFF_DUTY_CONVERSATION
         if triggers:
             if review_offer is None:
                 raise WorkflowError("Route private field proposals to their owner for review.")

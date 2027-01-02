@@ -496,7 +496,7 @@ def test_named_handler_request_keeps_its_source_and_audience_in_a_batch(relay):
 
 
 @pytest.mark.parametrize("relay", ["reviewed"], indirect=True)
-@pytest.mark.parametrize("result", ["generated", "invalid", "interrupted", "revoked"])
+@pytest.mark.parametrize("result", ["generated", "invalid", "interrupted", "revoked", "sheet"])
 def test_handler_drafts_only_an_approved_ai_pilot_portrayal(relay, result):
     scene = relay.scene
     _, pilot = roles(relay.app.session.observer, scene)
@@ -507,6 +507,8 @@ def test_handler_drafts_only_an_approved_ai_pilot_portrayal(relay, result):
         seed = PILOT_PORTRAYALS[0].model_copy(
             update={"girl_playbook": actual.girl, "frame_playbook": actual.frame}
         )
+        if result == "sheet":
+            seed = seed.model_copy(update={"voice_mode": "sheet-v1"})
         planned = PlannedAIPilot(
             callsign="LANTERN", concept="Checks the winter relay.", portrayal=seed
         )
@@ -600,6 +602,42 @@ def test_handler_drafts_only_an_approved_ai_pilot_portrayal(relay, result):
         app.write(ADMIN, "not-owner", scene, route, body)
     assert model.status()["attempts"] == 0
     baseline = state(relay.game)
+    if result == "sheet":
+        receipt = app.write(PLAYER, "file-ai-dossier", scene, route, body)
+        relay.store.engine.dispose()
+        app = connect()
+        assert app.write(PLAYER, "file-ai-dossier", scene, route, body) == receipt
+        draft = app.read(PLAYER, scene, "dossier-review", receipt["id"])
+        assert draft["portrayal_source"] == "approved_plan"
+        assert draft["profile"]["pilot_portrayal"] == seed.model_dump(mode="json")
+        assert state(relay.game) == baseline
+        app.write(PLAYER, "approve-sheet", scene, "dossier-confirm", {"id": receipt["id"]})
+        with relay.store.engine.connect() as c:
+            assert app.session.dossiers.activity_pilots(c, scene)[pilot] == (actual.label, seed)
+        previous = app.session.dossiers.role_packet(PLAYER, scene, pilot)
+        change = {
+            "actor": body["actor"],
+            "version": previous.dossier_version,
+            "portrayal": seed.model_dump(mode="json", exclude={"voice_mode"}),
+        }
+        off = app.write(PLAYER, "clear-mode", scene, "portrayal-draft", change)
+        assert app.session.dossiers.role_packet(PLAYER, scene, pilot).profile == previous.profile
+        app.write(
+            PLAYER,
+            "approve-clear",
+            scene,
+            "portrayal-confirm",
+            {"actor": body["actor"], "id": off["id"]},
+        )
+        relay.store.engine.dispose()
+        latest = connect().session.dossiers.role_packet(PLAYER, scene, pilot)
+        assert latest.profile.model_dump() == previous.profile.model_dump(
+            exclude={"pilot_portrayal": {"voice_mode"}}
+        )
+        assert latest.state == previous.state
+        assert model.status()["attempts"] == 0
+        assert state(relay.game).sheets == baseline.sheets
+        return
     if result == "revoked":
         with pytest.raises(WorkflowError, match="OBSERVATION_DISABLED"):
             app.write(PLAYER, "file-ai-dossier", scene, route, body)

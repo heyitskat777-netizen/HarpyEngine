@@ -578,8 +578,15 @@ class DirectorDossierService:
                 if PilotDossierOrigin(plan=record.plan, callsign=p.callsign) not in used
             ]
             actors = []
+            attached = []
+            bound = self.activity_pilots(c, scene)
             for actual in self.knowledge._actor_views(c, self.observer._scene(c, scene)):
                 if actual.controller != viewer.user_id:
+                    continue
+                if actual.ref in bound:
+                    attached.append(
+                        {"token": actual.ref.token, "label": actual.label, "kind": actual.ref.kind}
+                    )
                     continue
                 eligible = [pilot.callsign for pilot in seats if self._matches_pilot(actual, pilot)]
                 if not eligible:
@@ -596,7 +603,12 @@ class DirectorDossierService:
                         "eligible_pilots": eligible,
                     }
                 )
-            return {"plan": record.plan, "pilots": [p.callsign for p in seats], "actors": actors}
+            return {
+                "plan": record.plan,
+                "pilots": [p.callsign for p in seats],
+                "actors": actors,
+                **({"attached": attached} if attached else {}),
+            }
 
     def _approved_pilot(
         self, c: Connection, viewer: GuildViewer, actual: ActorView, origin: PilotDossierOrigin
@@ -804,10 +816,21 @@ class DirectorDossierService:
             identity = "dossier-proposal:" + str(uuid4())
             record_id = identity
             draft: dict[str, Any] = {"record_type": "dossier_proposal"}
+            sheet_voice = False
             if pilot_origin is not None:
                 approved = self._approved_pilot(c, viewer, actual, pilot_origin)
                 seed = approved.portrayal
-                if portrayal_claim and seed and seed.girl_playbook and seed.frame_playbook:
+                prior = previous.profile.pilot_portrayal if previous else None
+                active = prior or seed
+                sheet_voice = bool(active and active.voice_mode)
+                # A sheet voice uses the approved words directly, even with a draft provider.
+                if (
+                    portrayal_claim
+                    and seed
+                    and seed.girl_playbook
+                    and seed.frame_playbook
+                    and not sheet_voice
+                ):
                     self.game.scene_unpaused(c, scene)
                     identity = "dossier-proposal:" + _digest(
                         (scene, binding, pilot_origin.model_dump(mode="json"))
@@ -856,6 +879,7 @@ class DirectorDossierService:
                 personnel=projected_personnel,
                 binding=binding,
                 pilot_origin=pilot_origin,
+                portrayal_source="approved_plan" if sheet_voice else None,
             )
             c.execute(
                 t.director_context["shadow"]
