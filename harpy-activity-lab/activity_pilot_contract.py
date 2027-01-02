@@ -6,7 +6,7 @@ from typing import Literal
 
 from activity_pilot_worker import Menu, Selection
 
-from girlframe.ai.contracts import RP_TEXT, Contract
+from girlframe.ai.contracts import Contract
 from girlframe.ai.model_transport import ModelInvalidResponse
 
 
@@ -42,7 +42,7 @@ class Reply(Contract):
         fields = {"choice"}
         if opt.choice == "SAY":
             fields.add("text")
-            require(bool(opt.text.strip()))
+            require(bool(opt.text.strip()) and len(opt.text) <= 240)
         elif opt.choice == "ASK":
             fields.add("questions")
             require(
@@ -67,7 +67,7 @@ def schema(menu):
     for choice in menu.choices:
         fields = {"choice": {"type": "string", "enum": [choice]}}
         if choice == "SAY":
-            fields["text"] = {"type": "string", "minLength": 1, "maxLength": RP_TEXT}
+            fields["text"] = {"type": "string", "minLength": 1, "maxLength": 240}
         if choice == "ASK":
             fields["questions"] = {
                 "type": "array",
