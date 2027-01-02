@@ -13,6 +13,10 @@ from girlframe.ai.activity_batch import (
 )
 from girlframe.ai.contracts import RP_TEXT, Contract
 from girlframe.ai.conversation import (
+    DIRECTOR_CONVERSATION,
+    HANDLER_CONVERSATION,
+    OFF_DUTY_CONVERSATION,
+    PILOT_CONVERSATION,
     ConversationReply,
     HandlerNeedPacket,
     HandlerNeedProposal,
@@ -25,7 +29,7 @@ from girlframe.ai.gm_outcomes import OutcomePacket, OutcomeProposal
 from girlframe.ai.mission_direction import REVISION
 from girlframe.ai.model_transport import ModelInvalidResponse, OpenAIResponses
 from girlframe.ai.pilot_initiative import pilot_lenses
-from girlframe.ai.pilot_voice import STYLE
+from girlframe.ai.pilot_voice import STYLE, sheet_voice, voice_direction
 from girlframe.ai.scene_recall import (
     DecisionBudget,
     handler_context,
@@ -39,6 +43,7 @@ from girlframe.engine.campaign_opening import PlannedAIPilot
 from girlframe.engine.m3_handler_character import PlaybookProfile
 from girlframe.engine.m3_handler_play_state import Play
 from girlframe.engine.m3_handler_state import PERSONALITIES, HandlerNotes, Playbook
+from girlframe.engine.pilot_portrayal import PilotPortrayal
 from girlframe.engine.session_zero import HandlerUpdate
 from girlframe.scenes.campaign_time import Identity
 
@@ -190,7 +195,8 @@ class ModelHandler:
         if request.response_need is None or request.response_need.action != "RESPOND":
             raise ValueError("Use the engine-approved response need.")
         draft = self.client.generate(
-            "Speak as the Handler, a person in this story with your own job and relationships. "
+            HANDLER_CONVERSATION
+            + "Speak as the Handler, a person in this story with your own job and relationships. "
             "Use the sheet and the recent comms you actually heard. Talk to the person in front "
             "of you rather than reciting a policy or summarizing the whole scene. Where the "
             "approved need calls for it, volunteer one thing you can do, show a small reaction, "
@@ -270,6 +276,8 @@ class ModelActivityBatch:
         # procedures only when the corresponding opportunity exists.
         instructions = (
             EVIDENCE_GUIDE
+            + HANDLER_CONVERSATION
+            + (OFF_DUTY_CONVERSATION if packet.opening.off_duty else "")
             + "Play the Handler for one beat. The opening is the starting point. Follow "
             "heard changes. WAIT when the Girls have the floor, ask for space or already "
             "have it covered. A Play trigger alone calls for no intervention. Flag a "
@@ -370,6 +378,15 @@ PILOT_DIALOGUE_VOICE = (
 )
 
 
+def _pilot_conversation(packet: ActivityPilotPacket) -> str:
+    profile = packet.dossier.profile
+    return (
+        PILOT_CONVERSATION
+        + (OFF_DUTY_CONVERSATION if packet.opening.off_duty else "")
+        + voice_direction(profile.pilot_portrayal if profile else None)
+    )
+
+
 class ModelActivityPilot:
     def __init__(self, client: OpenAIResponses):
         self.client = client
@@ -377,6 +394,7 @@ class ModelActivityPilot:
     def select_audience(self, packet: ActivityPilotPacket) -> PilotAudienceDecision:
         instructions = (
             EVIDENCE_GUIDE
+            + _pilot_conversation(packet)
             + "personal_focus indexes dossier.state lists from zero. These are private cues, "
             "never new facts or duties. Weigh an open aim against the latest terms with this "
             "speaker. If trust changed, consider changing what you risk, share or ask. "
@@ -426,6 +444,7 @@ class ModelActivityPilot:
     def decide(self, packet: ActivityPilotPacket) -> ActivityPilotDecision:
         instructions = (
             EVIDENCE_GUIDE
+            + _pilot_conversation(packet)
             + "Portray this one AI Girl with the priorities, approach and voice on her dossier. "
             "Use character_setup for her cadence at ease, under pressure, or when repairing trust. "
             "Her playbook suggests what matters, her Frame gives a way to think about "
@@ -597,7 +616,8 @@ class ModelDirectorPlanning:
             schema["properties"]["moves"]["maxItems"] = 0
             schema["properties"]["arc_revision"] = {"type": "null"}
         instructions = (
-            "Privately weigh how this one confirmed outcome or closeout changes the current "
+            DIRECTOR_CONVERSATION
+            + "Privately weigh how this one confirmed outcome or closeout changes the current "
             "cast's plans. Look across competing obligations and eligible Fronts. Use up to "
             "three related options. A move should reflect what the eligible actor wants now "
             "and suggest one conditional next step. For a Handler, pursue their own Front "
@@ -704,6 +724,20 @@ class ModelReactions:
             "Waiting or declining may fit. Write only this actor's contribution. "
             "The actual controller reviews the proposal and owns its decisions. "
         )
+        if initiative:
+            kind = role["actor"]["kind"]
+            raw = (role["dossier"].get("profile") or {}).get("pilot_portrayal")
+            if kind == "pilot" or (kind == "npc" and raw and raw.get("voice_mode")):
+                traits = PilotPortrayal.model_validate(raw) if raw else None
+                instructions += PILOT_CONVERSATION + voice_direction(traits)
+                if traits and (style := sheet_voice(traits)):
+                    role = role | {"writing_style": style}
+            elif kind == "handler":
+                instructions += HANDLER_CONVERSATION
+            if kind in ("pilot", "handler") and role["initiative"].get("trigger", {}).get(
+                "off_duty"
+            ):
+                instructions += OFF_DUTY_CONVERSATION
         if packet.get("rehearsal"):
             instructions += (
                 "In initiative.personal_focus, references index role.references and the other "

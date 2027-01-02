@@ -1,5 +1,7 @@
 """Offline Pilot portrayal prompts for Session Zero."""
 
+from typing import Literal
+
 from pydantic import Field, field_validator
 
 from girlframe.engine.m2 import Model
@@ -20,6 +22,9 @@ class PilotPortrayal(Model):
     contradiction: str = Field(default="", max_length=500)
     goal: str = Field(default="", max_length=400)
     initiative: str = Field(default="", max_length=400, exclude_if=lambda value: not value)
+
+    # Filed with the AI portrayal, never with a human character sheet or Bond.
+    voice_mode: Literal["", "sheet-v1"] = Field(default="", exclude_if=lambda value: not value)
 
     @field_validator("*")
     @classmethod

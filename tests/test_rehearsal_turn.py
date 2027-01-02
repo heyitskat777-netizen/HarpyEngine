@@ -598,6 +598,8 @@ def test_four_native_pilots_keep_their_own_cards_through_downtime(ledger, tmp_pa
     from test_session_mix_distinct_roster import activate_roster
 
     from girlframe.ai.director_dossiers import DossierProfile
+    from girlframe.ai.pilot_initiative import pilot_lenses
+    from girlframe.engine.pilot_portrayal import PilotPortrayal
     from girlframe.services.read_only_bot import GuildViewer
 
     names = {5: "SABLE", 6: "FINCH", 9: "QUARTZ", 4: "CLOVER"}
@@ -623,11 +625,24 @@ def test_four_native_pilots_keep_their_own_cards_through_downtime(ledger, tmp_pa
     assert set(actors) == {*names.values(), "Anwen"}
     cards = {
         name: DossierProfile(
-            presence="recurring", voice=f"PRIVATE_{name}_VOICE", behavior="Check the room."
+            presence="recurring",
+            voice=f"PRIVATE_{name}_VOICE",
+            behavior="Check the room.",
+            pilot_portrayal=PilotPortrayal(
+                archetype="Watchkeeper",
+                voice=f"PRIVATE_{name}_VOICE",
+                voice_mode="sheet-v1",
+            ),
         )
         for name in names.values()
     }
+    original_sheets = state(game).sheets
     relay.save_dossiers(cards)
+    assert state(game).sheets == original_sheets
+    styles = {
+        name: pilot_lenses(card.pilot_portrayal).writing_style for name, card in cards.items()
+    }
+    assert len(set(styles.values())) == 4
     for name, viewer in relay.pilots.items():
         packet = relay.session.dossiers.role_packet(viewer, relay.scene, actors[name])
         assert packet.profile == cards[name]
@@ -654,6 +669,10 @@ def test_four_native_pilots_keep_their_own_cards_through_downtime(ledger, tmp_pa
     relay.bind(903, "next")
     relay.store.engine.dispose()
     assert relay.actors() == actors
+    for name, viewer in relay.pilots.items():
+        own = relay.session.dossiers.role_packet(viewer, relay.scene, actors[name])
+        assert own.profile == cards[name]
+        assert pilot_lenses(own.profile.pilot_portrayal).writing_style == styles[name]
     brief = MissionBrief(
         fact="",
         objective="Check the tide gauge.",

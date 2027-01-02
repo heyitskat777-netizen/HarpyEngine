@@ -36,3 +36,22 @@ Suppose the Watchkeeper once handed over a shift and nobody came back. A later r
 ## Reading a rehearsal
 
 Hide callsigns and compare two scenes per Pilot. Can a reader identify a concern, a distinctive phrasing choice and a feasible alternative? Trace a later change of conduct to a witnessed event after reopening. Record what the engine actually confirmed separately from the reader’s interpretation. Leave absent opportunities unscored.
+
+## Individual voice in Session Zero
+
+In an AI Pilot draft, select **Use individual voice from this portrayal**. Name what this person notices, how she asks for help, and what she risks by asking. Two Watchkeepers can agree that the watch needs cover. One may offer a precise return time to earn trust. The other might leave the spare chair out and refuse to promise a minute she cannot keep. Use an existing personal reason for that difference. Leave missing history open.
+
+The approved AI portrayal carries `voice_mode="sheet-v1"`. This skips a generated rewrite when attaching the approved portrayal. Registration still uses the filed plan. For an attached scene dossier, the controller can choose **Edit portrayal**, save a draft and approve it. Clearing the box takes effect on approval. That edit governs the attached dossier only. It cannot change an independently registered AI seat. Human sheets, Bonds and existing records require no migration. An absent setting keeps the previous voice path.
+
+The approved voice, vibe and approach select two optional phrasing cues. Identical inputs can produce the same cues. A revision to these anchors can change the selection. A different goal, listener, reviewed belief or event should change what the Pilot does without rerolling her delivery. Session Zero direction, established history, witnessed terms and actual permissions take precedence. No generated lines or new facts are saved.
+
+## Rehearsing the Conversation
+
+GIRLFRAME's Conversation and role guidance (printed pp. 6–7, 25, 112–117, 192) inform the prompts. The separate Director seat, packet limits and optional craft cues are engine choices. Native triggers, costs, required decisions and consent still govern every response.
+
+For a **new synthetic** rehearsal, prepare one approved `DossierProfile` per callsign with its own `pilot_portrayal=PilotPortrayal(..., voice_mode="sheet-v1")`. Retain the authored voice, approach, value, desire, fear, contradiction, pressure, repair and confirmed playbooks where available. Use `Campaign.save_dossiers(cards)` once at initial creation. It proposes version zero and must never seed over existing play. Reopen with `session.dossiers.role_packet(viewer, scene, actor)` for each eligible decision.
+
+- `Campaign.pilot_turn` and the native adapters already include their respective guidance. Avoid duplicating it.
+- For a separate authorized chooser, import the matching `PILOT_CONVERSATION`, `HANDLER_CONVERSATION` or `DIRECTOR_CONVERSATION` from `girlframe.ai.conversation`. Include `OFF_DUTY_CONVERSATION` only when the current opening warrants it. For a Pilot only, append `girlframe.ai.pilot_voice.voice_direction(traits)` to instructions. Place `girlframe.ai.pilot_initiative.pilot_lenses(traits, girl=own.girl, frame=own.frame).model_dump(mode="json", exclude_none=True)` in that Pilot's private data using her own approved portrayal and native playbooks. Keep authored text in data. Preserve the existing packet budget, legal menu and output cap.
+- Before any paid comparison, inspect a synthetic request per role. Verify the intended build, four separate approved cards, no foreign notes, and distinct Handler and Director instructions. Return an addressed offer to its actual eligible recipient before unrelated optional prompts. A refusal, silence or a native pending choice may end that exchange.
+- Compare the same scene and a later one blind. Swap anonymized replies and ask which personal choice stops making sense. Record an offer, its witnessed response, any changed action and the next consequence. Separate missed routing opportunities from chosen silence. Report calls, input, output, cost, repeated phrasing and competing interpretations. Do not reward word count or invented conflict.

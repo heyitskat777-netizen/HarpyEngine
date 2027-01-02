@@ -27,7 +27,11 @@ def test_native_ai_girl_play_suggestion_survives_reopen_and_requires_its_owner(f
     _, pilot = roles(trial.session.observer, scene)
     sheet = state(game).sheets[str(PLAYER.user_id)]
     portrayal = PILOT_PORTRAYALS[0].model_copy(
-        update={"girl_playbook": sheet.girl, "frame_playbook": sheet.frame}
+        update={
+            "girl_playbook": sheet.girl,
+            "frame_playbook": sheet.frame,
+            "voice_mode": "sheet-v1",
+        }
     )
     plan = Opening(
         scene="native-introduction",
@@ -142,6 +146,9 @@ def test_native_ai_girl_play_suggestion_survives_reopen_and_requires_its_owner(f
     saved = app.write(
         ADMIN, "native-proposal", scene, "reaction-generate", {"request": request["id"]}
     )
+    from girlframe.ai.pilot_voice import sheet_voice
+
+    assert requests[0]["role"]["writing_style"] == sheet_voice(portrayal)
     assert requests[0]["role"]["native_plays"] == [play]
     assert (
         requests[0]["role"]["initiative"]["agenda"]["plan"]["stake"] == "Hold the pump on pressure."
