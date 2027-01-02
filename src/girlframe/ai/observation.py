@@ -35,6 +35,14 @@ class SceneTurn(Contract):
     revision: int = Field(ge=1)
 
 
+class SpeakerAnchor(Contract):
+    """Local attribution of a heard cue, never a grant or a model-selected ID."""
+
+    turn: SceneTurn
+    speaker_id: str
+    listener_id: str
+
+
 class AppendSceneInput(Contract):
     schema_version: Literal[1] = 1
     command_key: CommandKey

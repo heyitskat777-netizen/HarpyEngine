@@ -369,6 +369,10 @@ def test_pilot_wait_requires_an_empty_result(native):
     )
     with pytest.raises(WorkflowError, match="PILOT_WAIT_TEXT"):
         select(binding, menu)
+    for choice, text in (("WAIT", ""), ("SAY", "Can you hear?")):
+        invalid = reply(menu, choice, text=text, recipient="speaker")
+        with pytest.raises(WorkflowError, match="PILOT_CHOICE"):
+            select(replace(binding, choose=lambda _, answer=invalid: answer), menu)
 
 
 def test_soft_turn_fifo_and_restart(monkeypatch, native):
@@ -779,7 +783,7 @@ def test_changed_authority_after_chooser(monkeypatch, native, change):
         else:
             native.post("pilot-test-fresh-floor", "Wait, I am still speaking.")
         changed.set()
-        return reply(menu, "SAY", text="This stale choice may not be delivered.")
+        return reply(menu, "SAY", text="Can you hear this stale question?", recipient="speaker")
 
     def after_change(ticks, _):
         assert_event(changed)

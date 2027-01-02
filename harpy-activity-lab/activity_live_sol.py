@@ -3,6 +3,7 @@
 import re
 from collections.abc import Mapping
 from dataclasses import asdict
+from typing import Literal
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -56,6 +57,7 @@ INSTRUCTIONS = (
 
 class PilotDecision(Contract):
     choice: Choice
+    recipient: Literal["speaker"] | None = None
     text: str = Field(default="", max_length=RP_TEXT)
     questions: tuple[str, ...] = ()
     values: dict[str, FormValue] = Field(default_factory=dict, max_length=12)
@@ -118,6 +120,12 @@ def choose(client: OpenAIResponses, menu: Menu) -> Selection:
     instructions = INSTRUCTIONS + instructions_for_attack
     if menu.stage == "cue" and "SAY" in menu.choices:
         instructions += " " + PILOT_CONVERSATION
+        if menu.reply_to:
+            instructions += (
+                " For a personal follow-up question to the speaker you heard, SAY may set "
+                'recipient to "speaker" without repeating their name. Omit recipient for '
+                "group questions, named third parties and all other choices."
+            )
     if declarations := tuple(choice for choice in menu.choices if choice in DECLARATIONS):
         instructions += (
             f" For {', '.join(declarations)}, put the Pilot's short declaration of its actual "
@@ -155,8 +163,7 @@ def choose(client: OpenAIResponses, menu: Menu) -> Selection:
                 " The exchange identifies whose words you heard. It does not mean every "
                 "invitation was made to you. When question_in_cue is true, check whom the "
                 "question concerns. Leave another person's answer to them. "
-                "For a personal question to this speaker, start with their callsign and a "
-                "comma so they retain the reply. Leave group questions open. "
+                "Leave group questions open. "
             )
         instructions += (
             " Heard belongs to the speaker. Earlier and last replies are your own words. "
