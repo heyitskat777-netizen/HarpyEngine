@@ -26,7 +26,14 @@ from girlframe.ai.mission_direction import REVISION
 from girlframe.ai.model_transport import ModelInvalidResponse, OpenAIResponses
 from girlframe.ai.pilot_initiative import pilot_lenses
 from girlframe.ai.pilot_voice import STYLE
-from girlframe.ai.scene_recall import handler_context, pilot_brief, pilot_context, planning_context
+from girlframe.ai.scene_recall import (
+    DecisionBudget,
+    handler_context,
+    pilot_brief,
+    pilot_context,
+    planning_context,
+    planning_data,
+)
 from girlframe.ai.worldbuilding import WorldbuildingPacket, WorldbuildingProposal
 from girlframe.engine.campaign_opening import PlannedAIPilot
 from girlframe.engine.m3_handler_character import PlaybookProfile
@@ -174,28 +181,6 @@ FICTION_CHOICE = (
     "offered, or what responsibility they take. Leave other actors' decisions to them. "
 )
 
-HANDLER_FOLLOW_THROUGH = (
-    "When you have an eligible opening, let the playbook's priorities change the decision "
-    "you make, including what you protect, what you leave with the Pilot, and when you wait. "
-    "Use the recovery habit if your first offer was refused. Respect the refusal. If there "
-    "is still work to do, handle a different part within your own authority. If another "
-    "Pilot already handled it, leave them the floor. Use earlier_reports to understand a "
-    "callback and preserve the exact point that is disputed. Earlier reports are context "
-    "only; use report_ids from reports in the current batch. State the uncertain point "
-    "or ask for one missing detail instead of requesting the whole report again. "
-    "When the same Pilot brings up a confirmed promise or boundary, act on the permission it "
-    "requires now. A past offer or draft alone establishes no agreement or completed action. "
-    + FICTION_CHOICE
-    + "Let the Handler's stake determine which cost they are willing to carry themselves. "
-    "If duty conflicts with a personal commitment, show what it costs you to choose. "
-    "Distinguish your own decision from one requiring someone else’s authority. "
-    "During downtime follow the Pilot’s chosen subject and leave her next move open. "
-    "For NPC_DIALOGUE on a material tradeoff, "
-    "fill tradeoff.accepted_cost and tradeoff.next_move with the proposed loss and next step. "
-    "Use the step in the line itself. These fields are private planning; fill them only "
-    "when an actual cost informs the decision. "
-)
-
 
 class ModelHandler:
     def __init__(self, client: OpenAIResponses):
@@ -281,128 +266,84 @@ class ModelActivityBatch:
         )
 
     def decide(self, packet: ActivityBatchPacket) -> ActivityBatchDecision:
-        packet = handler_context(packet)
-        return self.client.generate(
+        # Give the current decision room for evidence. Explain conditional
+        # procedures only when the corresponding opportunity exists.
+        instructions = (
             EVIDENCE_GUIDE
-            + "Review one beat in the story. The approved opening frames the place, the starting "
-            "moment, and what was apparent then. Follow heard developments since it opened. "
-            "An opening by itself does not call for a line. "
-            "Reports are what the Handler heard, not confirmed "
-            "world facts. A Play trigger is an invitation to review and may warrant silence. "
-            "Read the latest relevant turns to see who has the floor, what is being decided, "
-            "and what would happen if you waited. The sheet and initiative say what this "
-            "Handler notices. Use character_cue and copy its cue and report_id only when your "
-            "contribution helps with the current choice, a consequential ambiguity, or a "
-            "personal opening the Girls leave you. For a reviewed_character_cue, copy the cue "
-            "from response_need and the response_report_id even when initiative is absent. "
-            "A side question can wait. A useful action "
-            "can run alongside their work if it preserves something that could be lost or "
-            "offers one concrete next step without stopping them. For conditional_reading, "
-            "when a gauge changes as something starts, a Scientist can privately mark that "
-            "timing or offer one before-and-after comparison to the reporter while another "
-            "Pilot writes her own account. Keep the observation attributed and leave the "
-            "comparison optional. Wait if that exact work is already covered, if it would "
-            "interrupt an urgent choice, or if the Girls ask for space. Flag a material "
-            "mistake once if the Pilots are about to act on it. "
-            "Give a fuller reply when warranted. Keep rules in native controls. "
-            "Use personality_prompt, character_setup and the Handler's own notes to make "
-            "this specific to them. Choose their routine, pressured or reparative cadence "
-            "and let their current drive and limits guide what they are willing to offer. "
-            "An Advocate makes room for the affected Pilot. If an eligible cue shows a Pilot "
-            "being cut off, address that Pilot and ask what she still wants to say. If a report "
-            "form hides a distinction she is trying to make, offer one way to preserve it in "
-            "her own words. Speak to the eligible listeners only. If the Pilots already made "
-            "room for each other, wait and let them finish. "
-            "An off_duty_personal cue can bring out a habit, an obligation, or your side of "
-            "a relationship. Use notes as private perspective. Let a small gesture, a "
-            "voluntary admission, or a favor you ask make you part of the room. Leave other "
-            "characters to decide how they feel and whether to answer. "
-            "An opportunity is a possible move you may offer when an existing need or cue "
-            "makes it timely. Leave the Pilots space to accept, refuse, or propose other terms. "
-            "Let the Pilots keep the floor when they are handling it or helping each other. "
-            "If asked for quiet, stay silent without an acknowledgment. "
-            "Copy heard reports' source_id values into report_ids. Copy approved evidence IDs "
-            "from references into source_refs. Keep report IDs out of source_refs. "
-            "For shared_report, put both Pilot report IDs in report_ids and the approved "
-            "completion criterion's reference ID in source_refs. "
-            "Give a readback when it would help the Girls proceed. Say what you heard and "
-            "what remains unknown. Ask for a further check only if it affects the current "
-            "decision. The completion criterion alone does not require a checklist recital. "
-            "With response_need, put response_report_id in report_ids and the required "
-            "reference IDs in source_refs. "
-            "For NPC_DIALOGUE copy the actual intended_recipients ActorRefs from "
-            "eligible_listeners. Include the addressed report's speaker. Every listener must "
-            "have heard every cited report. Address only the selected listeners in the "
-            "line and its action. A shared_report goes to both original speakers. "
-            "For character_cue or follow_through, put only the addressed Pilot's turn ID "
-            "in report_ids and name that Pilot as the sole listener. "
-            "Later chat in the batch need not supersede that request. If two heard turns ask "
-            "for the same answer, cite both for a shared reply. "
-            "Check recent_contributions before repeating an answer, an offer, or a joke. Mark "
-            "offers_help for a real offer. Use own_action for a small first-person action "
-            "the Handler takes here. Use follow_through with "
-            "follows_offer for one useful acknowledgment of an acceptance, refusal, or "
-            "handoff you heard after making the offer. When help was accepted, a small "
-            "physical next step within that permission can answer better than a second offer. "
-            "Keep the gesture on your side of the permission. After permission to take the "
-            "form, 'I pick up your form by one corner' plays your own action. Leave any new "
-            "offer, hand movement, or other response by the Pilot for her to author. An "
-            "intention to file it belongs in speech until it happens. Use follow_through for "
-            "progress on an open offer when the original Girl brings you something new. Let a "
-            "repeated account stand. "
-            "Use a supplied scene_detail for one concrete gesture or task when it fits. "
-            "Cite the detail if you use it. Don't assume access to nearby people or objects. "
-            "Use the current Pilot's approved persona.experiences to remember what they "
-            "previously declined or took on, or what you promised. Treat it as private "
-            "background. accepted_help and its offer_text record authorized intent. "
-            "Treat decision_evidence as reviewed pointers to actual evidence. An offer is "
-            "not an agreement, a promise is not proof of work, and a refusal closes only "
-            "its specific option. Let a changed result change a choice when it matters. "
-            "Let private priorities shape what you offer, not what other people know. "
-            "When using an established option in a stage action, set fiction.uses from a "
-            "current route and cite the shared source. If an option is missing, ask about it "
-            "or offer another plan. Never narrate a native effect without its receipt. "
-            "Use persona.state.continuity as private character memory: let an earlier choice "
-            "change an offer, hesitation, favor or ordinary conversation naturally. Keep the "
-            "entries private and use only current shared references to make a factual claim. "
-            "They do not establish an attempt or outcome. When an experience records "
-            "declined_help, let that decision stand until the Girl opens the offer again. "
-            "When response_need.reason is commitment_result, use response_need with its "
-            "required source_refs. Address only the original Pilot, give the concrete "
-            "facilitator-confirmed result from references, and leave the next choice free. "
-            "When the result permits an extra line and leaves the original form valid, "
-            "name both options plainly: write and initial the extra line, or leave it blank. "
-            "When response_need.reason is planned_handler_move, the opportunity is one "
-            "approved possible step toward your own goal. You can WAIT if the floor is taken. "
-            "If you act, use response_need, copy the required source_refs and response_report_id, "
-            "address only that speaker, and describe one small actual own_action in the present "
-            "tense. A promise, offer, or claim about someone else's action leaves it pending. "
-            "Use carried evidence to pick up from what actually happened. "
-            "Let the Pilot's present choice lead. Leave out mechanics, private "
-            "notes, other characters' choices, and unearned results. "
-            "You may suggest one eligible play from play_opportunities using play_offer. "
-            "For a native_signatures entry, REVIEW_HANDLER_SIGNATURE can flag the named Play "
-            "privately without opening work, speaking, or taking the controller's decision. "
-            "Keep its report, required references and original speaker as the sole listener. "
-            "The suggestion is private. Leave the Play name, costs and resolution out of the line. "
-            "Only suggest Break Down if you are actually portraying a breakdown. For Get Them "
-            "Alone, ask the Girl one genuine question. A useful beat can stay fiction. "
-            "Propose a development only as an unresolved possibility for facilitator review. "
-            "Escalate an unsupported outcome rather than making up a rule. "
-            + HANDLER_VOICE
-            + HANDLER_AGENDA
-            + HANDLER_ADVANCEMENT
-            + HANDLER_FOLLOW_THROUGH
-            + PILOT_DIRECTION,
-            _handler_portrayal(
-                packet.model_dump(
+            + "Play the Handler for one beat. The opening is the starting point. Follow "
+            "heard changes. WAIT when the Girls have the floor, ask for space or already "
+            "have it covered. A Play trigger alone calls for no intervention. Flag a "
+            "material error once. Answer a consequential uncertainty or preserve something "
+            "at risk. Allow a fuller reply when warranted. Keep mechanics in native controls. "
+            "Use personality_prompt, character_setup, notes and speech_habits for voice "
+            "under pressure or in repair. Let Foundation stakes and personal loyalties "
+            "affect who bears a cost. Pursue a fitting ambition without claiming an award. "
+            "Off duty, follow the Pilot's subject and let a habit or favor show your stake. "
+            "Respect refusals until reopened. Choose another task within your authority "
+            "or WAIT. Keep private_memories, persona, continuity and motives private. "
+            "Use decision_evidence to distinguish offer, permission, attempt and result. "
+            "A promise establishes no outcome. Let changed evidence change the next step. "
+            "For a real tradeoff, fill private tradeoff.accepted_cost and next_move and "
+            "play that step in the line. Leave others' decisions, feelings and actions open. "
+            "For NPC_DIALOGUE cite only current reports' source_id in report_ids and "
+            "shared references' IDs in source_refs. Earlier reports supply context only. "
+            "Use exact quotes or attributed paraphrases preserving uncertainty. Copy "
+            "intended_recipients from eligible_listeners including the addressed speaker. "
+            "All must have heard every cited report. For shared_report include both report "
+            "IDs, both speakers and the completion reference. Read back only what matters. "
+            "For character_cue copy the cue and report ID from initiative or reviewed "
+            "response_need. Address and cite that speaker alone, also for follow_through. "
+            "Advocates can restore a cut-off Pilot's turn or preserve her exact distinction. "
+            "Scientists can offer one optional comparison for conditional_reading. "
+            "Check recent_contributions. Set offers_help for a real offer and follows_offer "
+            "for follow_through on a new reply. Take only a permitted first-person present "
+            "own_action. Cite scene details used and set fiction.uses for a sourced route. "
+            "Keep plans in speech. If interests conflict, weigh both feasible approaches "
+            "and what each costs the Handler. In downtime respect the Pilot's chosen subject. "
+            "Leave developments unresolved for facilitator review. "
+            "Escalate unsupported outcomes. Never narrate a native effect without a receipt. "
+        )
+        if packet.pilot_update:
+            instructions += PILOT_DIRECTION
+        if need := packet.response_need:
+            instructions += (
+                "For response_need include response_report_id and required source_refs "
+                "even if later chat intervened. "
+            )
+            if need.reason == "commitment_result":
+                instructions += (
+                    "Give only the original Pilot the confirmed result. Preserve any choice "
+                    "to write and initial an extra line or leave it blank. "
+                )
+            if need.reason == "planned_handler_move":
+                instructions += (
+                    "WAIT or address only the original speaker with one actual own_action "
+                    "toward the approved opportunity. An offer leaves the move pending. "
+                )
+        if packet.play_opportunities:
+            instructions += (
+                "Privately suggest at most one eligible play_offer. Portray a breakdown "
+                "for Break Down or ask a genuine question for Get Them Alone. "
+            )
+        if packet.native_signatures:
+            instructions += (
+                "REVIEW_HANDLER_SIGNATURE privately flags a listed Play for its controller "
+                "without action or speech. Keep its report, required references and sole speaker. "
+            )
+
+        def render(view: ActivityBatchPacket) -> dict[str, Any]:
+            return _handler_portrayal(
+                view.model_dump(
                     mode="json", exclude={"initiative": {"inspired_by", "issue", "possible_play"}}
                 ),
-                packet.character_notes,
-                packet.playbook_profile,
-                packet.pilot_update,
-            ),
-            ActivityBatchDecision,
+                view.character_notes,
+                view.playbook_profile,
+                view.pilot_update,
+            )
+
+        budget = DecisionBudget("handler", instructions, ActivityBatchDecision.model_json_schema())
+        return self.client.generate(
+            instructions, render(handler_context(packet, budget, render)), ActivityBatchDecision
         )
 
 
@@ -434,7 +375,7 @@ class ModelActivityPilot:
         self.client = client
 
     def select_audience(self, packet: ActivityPilotPacket) -> PilotAudienceDecision:
-        return self.client.generate(
+        instructions = (
             EVIDENCE_GUIDE
             + "personal_focus indexes dossier.state lists from zero. These are private cues, "
             "never new facts or duties. Weigh an open aim against the latest terms with this "
@@ -473,13 +414,17 @@ class ModelActivityPilot:
             "Return WAIT when silence fits, PRIVATE_INTENT for deliberate consequential action "
             "in private review (including a fitting native_plays entry), or NEEDS_REVIEW "
             "when authority is unclear. Return the mode and applicable intent. "
-            "The next step drafts the line.",
-            pilot_brief(packet),
+            "The next step drafts the line."
+        )
+        budget = DecisionBudget("pilot", instructions, PilotAudienceDecision.model_json_schema())
+        return self.client.generate(
+            instructions,
+            pilot_brief(packet, budget),
             PilotAudienceDecision,
         )
 
     def decide(self, packet: ActivityPilotPacket) -> ActivityPilotDecision:
-        return self.client.generate(
+        instructions = (
             EVIDENCE_GUIDE
             + "Portray this one AI Girl with the priorities, approach and voice on her dossier. "
             "Use character_setup for her cadence at ease, under pressure, or when repairing trust. "
@@ -572,8 +517,12 @@ class ModelActivityPilot:
             "acknowledgment or offer that asserts no separate evidence. Leave out "
             "details that need a separate approved disclosure to this company. "
             + PILOT_DIALOGUE_VOICE
-            + STYLE,
-            pilot_context(packet).model_dump(mode="json"),
+            + STYLE
+        )
+        budget = DecisionBudget("pilot", instructions, ActivityPilotDecision.model_json_schema())
+        return self.client.generate(
+            instructions,
+            pilot_context(packet, budget).model_dump(mode="json"),
             ActivityPilotDecision,
         )
 
@@ -638,7 +587,6 @@ class ModelDirectorPlanning:
         self.client = client
 
     def propose(self, packet: DirectorPlanningPacket) -> DirectorPlanningDecision:
-        packet = planning_context(packet)
         # A fresh prompt schema per packet. The service still checks all citations.
         schema = DirectorPlanningDecision.model_json_schema()
         ids = [entry.front.id for entry in packet.fronts]
@@ -648,7 +596,7 @@ class ModelDirectorPlanning:
         else:
             schema["properties"]["moves"]["maxItems"] = 0
             schema["properties"]["arc_revision"] = {"type": "null"}
-        decision = self.client.generate(
+        instructions = (
             "Privately weigh how this one confirmed outcome or closeout changes the current "
             "cast's plans. Look across competing obligations and eligible Fronts. Use up to "
             "three related options. A move should reflect what the eligible actor wants now "
@@ -661,13 +609,12 @@ class ModelDirectorPlanning:
             "or consequence. Leave unrelated actors alone. The move text may reach this actor "
             "after review. Keep secrets, private motives of other actors and reasoning in why "
             "or reasoning. Suggest possibilities. Do not write dialogue, assign player feelings, "
-            "declare a completed action, change time, or apply a rule. "
-            + EVIDENCE_GUIDE
-            + REVISION,
-            packet.model_dump(
-                mode="json",
-                exclude={"fronts": {"__all__": {"front": {"subject_controllers", "confirmed_by"}}}},
-            ),
+            "declare a completed action, change time, or apply a rule. " + EVIDENCE_GUIDE + REVISION
+        )
+        packet = planning_context(packet, DecisionBudget("director", instructions, schema))
+        decision = self.client.generate(
+            instructions,
+            planning_data(packet),
             DirectorPlanningDecision,
             response_schema=schema,
         )

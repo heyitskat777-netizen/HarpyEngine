@@ -499,6 +499,12 @@ class HandlerSceneTurns:
                 )
             )
         if cue:
+            if any(card["status"] == "open" for card in cards):
+                return (
+                    scope,
+                    earlier_replies(cue, lines, latest=latest, limit=12, max_bytes=16384),
+                    cards,
+                )
             return scope, earlier_replies(cue, lines, latest=latest), cards
         return scope, tuple(lines), cards
 
@@ -1287,7 +1293,7 @@ class HandlerSceneTurns:
         if scope:
             last = self._last_opening(db, room, entry, scope, cards, state, scene["id"])
             if last:
-                earlier = (*earlier[-3:], last)
+                earlier = (*earlier, last)
         packet = SceneReplyPrompt(
             actor,
             str(entry),

@@ -33,6 +33,7 @@ from girlframe.ai.conversation import RULES_IN_PROSE
 from girlframe.ai.director_dossiers import DossierProfile, DossierState
 from girlframe.ai.model_transport import ModelLimits, OpenAIResponses
 from girlframe.ai.pilot_initiative import pilot_initiative, pilot_lenses
+from girlframe.ai.scene_recall import DecisionBudget, rehearsal_dossier
 from girlframe.ai.worldbuilding import DevelopmentAction, WorldbuildingProposal
 from girlframe.engine.m2 import PlayInput
 from girlframe.engine.m3_frame_rewards import Claim
@@ -492,6 +493,12 @@ class Campaign(ModelMission):
             if cue is not None:
                 packet["initiative"] = cue.model_dump(mode="json")
                 break
+        view = rehearsal_dossier(
+            dossier,
+            packet,
+            DecisionBudget("pilot", prompt, ActivityPilotDecision.model_json_schema()),
+        )
+        packet["dossier"] = view.model_dump(mode="json")
         self.speaking = name
         before = self.canon_and_time()
         response = self.pilot_model.generate(prompt, packet, ActivityPilotDecision).decision
@@ -511,7 +518,7 @@ class Campaign(ModelMission):
             raise WorkflowError("Select an offered Play in a private proposal only.")
         if response.kind == "SCENE_OFFER":
             if review_offer is not None:
-                if not set(response.source_refs) <= set(dossier.source_refs) or (
+                if not set(response.source_refs) <= set(view.source_refs) or (
                     triggers and self.field_options(name, triggers) != offered
                 ):
                     raise WorkflowError("Refresh the private field proposal and its sources.")
@@ -523,7 +530,7 @@ class Campaign(ModelMission):
             shadow._check_action(response.fiction)
             if RULES_IN_PROSE.search(response.text):
                 raise WorkflowError("RULES_IN_ROLEPLAY")
-            if not set(response.source_refs) <= set(dossier.source_refs):
+            if not set(response.source_refs) <= set(view.source_refs):
                 raise WorkflowError("PILOT_CITATION")
             if response.fiction.follows_offer:
                 raise WorkflowError("PILOT_OFFER_NOT_TRACKED_IN_NATIVE_SEAT")
