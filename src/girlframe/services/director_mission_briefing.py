@@ -25,7 +25,10 @@ def mission_references(
     campaign = context.store.campaign_id
     table = t.m3["m3_missions"]
     clock = active(c, campaign)
-    binding = sa.func.json_extract(table.c.body_json, "$.intro_scene") == scene
+    binding = sa.or_(
+        sa.func.json_extract(table.c.body_json, "$.intro_scene") == scene,
+        sa.func.json_extract(table.c.body_json, "$.briefing_scene") == scene,
+    )
     if clock is not None and clock.scene == scene:
         binding = sa.or_(binding, table.c.id == clock.mission)
     raw = c.scalars(

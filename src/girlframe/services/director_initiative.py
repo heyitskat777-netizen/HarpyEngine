@@ -482,6 +482,15 @@ class DirectorInitiative:
                                 if other != agenda
                                 and (kind == "opening" or source_id in other["evidence"])
                             ][:2],
+                            # A competing personal obligation may come from a different
+                            # incident. Never look at another controller's dossier.
+                            "other_pressures": [
+                                other
+                                for label, other in agendas
+                                if label == "Unfinished agenda"
+                                and other != agenda
+                                and other["evidence"]
+                            ][:2],
                             "trigger": trigger,
                             "native_guard": native_guard,
                         }
@@ -551,6 +560,46 @@ class DirectorInitiative:
                 )
             )
         return active
+
+    CAMPAIGN_HOLDS = ("invitations", "settlement", "begin_off_duty")
+
+    def rehearsal_campaign(self, c: Connection) -> str | None:
+        """Return only a route. Details and decisions stay on each owner's dashboard."""
+        campaign = self.store.campaign_id
+        missions = t.m3["m3_missions"]
+        phases = set(
+            c.scalars(
+                sa.select(missions.c.phase).where(
+                    missions.c.campaign_id == campaign,
+                    missions.c.phase.not_in(("complete", "cancelled")),
+                )
+            )
+        )
+        if phases & {"ending", "awaiting_consequences"}:
+            return "settlement"
+        if phases:
+            return "field" if "active" in phases else "invitations"
+        periods = t.m3["m3_off_duty"]
+        if c.scalar(
+            sa.select(periods.c.id)
+            .where(periods.c.campaign_id == campaign, periods.c.phase != "complete")
+            .limit(1)
+        ):
+            return "off_duty"
+        # In a full rehearsal, check the space between settlement and begin().
+        # Rewards can complete a mission directly. A refusal cannot start a cycle.
+        approval = self.store.policy.m3_approval
+        if approval and "strain" in approval.subsystems:
+            kinds = ("m3.mission_rewards_committed", "m3.mission_completed", "m3.off_duty_end")
+            latest = c.scalar(
+                sa.select(t.events.c.kind)
+                .where(t.events.c.campaign_id == campaign, t.events.c.kind.in_(kinds))
+                .order_by(t.events.c.seq.desc())
+                .limit(1)
+            )
+            if latest in kinds[:2]:
+                return "begin_off_duty"
+        return None
 
     def rehearsal_blocker(self, c: Connection, scene: str) -> str | None:
         """Reserve the floor for real choices, replies and the ordinary batch first."""
@@ -628,6 +677,17 @@ class DirectorInitiative:
         refs = role["references"]
         state = role["dossier"].get("state") or {}
         evidence = set(role["initiative"]["agenda"]["evidence"])
+        for other in role["initiative"].get("competing_priorities", ()):
+            evidence.update(other["evidence"])
+        # Dossiers keep source IDs while the same knowledge receives a fresh
+        # local ID on carry. Use only aliases in this actor's current packet.
+        evidence.update(
+            {
+                ref["origin_reference"]
+                for ref in refs
+                if ref["id"] in evidence and ref.get("origin_reference")
+            }
+        )
         known = [
             i
             for i, ref in enumerate(refs)
@@ -645,8 +705,9 @@ class DirectorInitiative:
         ):
             indices = []
             for i, item in enumerate(state.get(name, ())):
-                if item.get("reference") in evidence or evidence.intersection(
-                    item.get("knowledge_refs", ())
+                if evidence.intersection(item.get("knowledge_refs", ())) or any(
+                    item.get(field) in evidence
+                    for field in ("reference", "acknowledgement", "acceptance_reference")
                 ):
                     indices.append(i)
             if indices:
@@ -662,7 +723,11 @@ class DirectorInitiative:
         rehearsal: bool = False,
         claimed: str | None = None,
     ) -> dict[str, Any]:
-        if rehearsal and self.rehearsal_blocker(c, scene):
+        # An owner task can arrive after the operator reads a turn. This check
+        # also runs when revalidating a request before proposal and review.
+        if rehearsal and (
+            self.rehearsal_blocker(c, scene) or self.rehearsal_campaign(c) in self.CAMPAIGN_HOLDS
+        ):
             raise WorkflowError("REHEARSAL_BUSY: finish the current turn first.")
         candidate = next(
             (
@@ -705,7 +770,26 @@ class DirectorInitiative:
                 move = self.fronts.tracked_portrayal(c, scene, actor, claimed=claimed)
                 if move and move.id == candidate["agenda"]["id"]:
                     tracked = move.id
-            role["initiative"]["personal_focus"] = self._focus(role)
+            priorities = list(candidate.get("competing", ()))
+            for pressure in candidate.get("other_pressures", ()):
+                if pressure not in priorities:
+                    priorities.append(pressure)
+            if priorities:
+                role["initiative"]["competing_priorities"] = priorities[:2]
+            focus = self._focus(role)
+            role["initiative"]["personal_focus"] = focus
+            if focus.get("relationships"):
+                from girlframe.engine.m3_actor_bonds import depth
+
+                canon = load_state(c, self.store.campaign_id)
+                relationships = role["dossier"]["state"]["relationships"]
+                bonds = {}
+                for index in focus["relationships"]:
+                    counterpart = ActorRef.model_validate(relationships[index]["subject"])
+                    if strength := depth(canon, actor, counterpart):
+                        bonds[str(index)] = strength
+                if bonds:
+                    role["initiative"]["bond_depths"] = bonds
         if dialogue:
             role["question"] = selected["quote"]
         # A pause and resume can leave the cast, source and native work unchanged.

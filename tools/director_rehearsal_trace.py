@@ -60,3 +60,52 @@ def blind_excerpt(
             flags=re.IGNORECASE,
         )
     return result
+
+
+def scorecard(
+    arc: str,
+    reader: str,
+    observations: dict[str, tuple[int, str]],
+    *,
+    later: DecisionTrace | None = None,
+    alternative: str = "",
+    prior_reference: str = "",
+    feasible: tuple[str, ...] = (),
+    chosen: str = "",
+) -> dict[str, str]:
+    """One masked reader row. Cite public events even for zero. Omit unseen axes."""
+    axes = "VISTR"
+    if observations.keys() - set(axes):
+        raise ValueError("Use only the five review dimensions.")
+    row = {"Arc": arc, "Reader": reader, **dict.fromkeys(axes, "")}
+    for axis, (score, citation) in observations.items():
+        if type(score) is not int or score not in range(3) or not citation.strip():
+            raise ValueError("Each observed dimension needs a 0–2 score and public evidence.")
+        row[axis] = str(score)
+    if row["R"] == "2" and not (
+        later
+        and later.evidence_lane == "independent"
+        and later.receipt
+        and later.reopened == later.receipt
+        and prior_reference.strip()
+        and prior_reference in later.cited
+        and prior_reference != later.receipt
+        and chosen.strip()
+        and chosen in later.actual.values()
+        and chosen in feasible
+        and alternative.strip()
+        and alternative in feasible
+        and alternative.strip() != chosen.strip()
+    ):
+        raise ValueError("Relationship payoff needs a witnessed choice and viable alternative.")
+    points = sum(score for score, _ in observations.values())
+    row["Observed"] = f"{points}/{2 * len(observations)}" if observations else ""
+    row["Evidence"] = " | ".join(
+        f"{axis} {observations[axis][1]}" for axis in axes if axis in observations
+    )
+    row["Prior reference"] = prior_reference
+    row["Chosen"] = chosen
+    row["Alternative"] = alternative
+    row["Later receipt"] = (later.receipt or "") if later else ""
+    row["Reopened"] = (later.reopened or "") if later else ""
+    return row

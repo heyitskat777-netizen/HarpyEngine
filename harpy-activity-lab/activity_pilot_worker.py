@@ -47,12 +47,13 @@ from girlframe.ai.pilot_initiative import pilot_lenses
 from girlframe.ai.scene_recall import earlier_replies
 from girlframe.database import tables as t
 from girlframe.engine import m3_oldgen
-from girlframe.engine.m2 import QUESTIONS, ChoiceAnswer, PlayInput
+from girlframe.engine.m2 import QUESTIONS, ChoiceAnswer, PlayInput, sensor_question_text
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.services.activity_dialogue import current_turn
 from girlframe.services.activity_human_floor import has_pending_point
-from girlframe.services.activity_pilot_queue import Cue, PilotQueue, T
+from girlframe.services.activity_pilot_queue import BACKGROUND_SOURCE, Cue, PilotQueue, T
 from girlframe.services.director_context import DirectorContextService
+from girlframe.services.director_initiative import DirectorInitiative
 from girlframe.services.director_npc_delivery import NpcDeliveryService
 from girlframe.services.director_observation import _digest
 from girlframe.services.m2_state import load_state
@@ -122,6 +123,7 @@ class Menu(Contract):
     voice: str = ""
     portrayal: dict[str, str] = Field(default_factory=dict)
     observed_speech: ObservedSpeech | None = None
+    situation: dict[str, str] = Field(default_factory=dict, exclude_if=lambda value: not value)
     choices: tuple[str, ...]
     room_name: str | None = None
     background: bool = False
@@ -309,6 +311,96 @@ class PilotRunner:
                     return action["id"], card["id"], card["revision"], form
         return None
 
+    def _situation(self, c, row, epoch, source, *, asking=False):
+        """Rebuild for the authorized seat on each menu AND its commit check."""
+        actor, scene = self.binding.actor, self.binding.scene
+        initiative = DirectorInitiative(self.binding.context)
+        dossier = initiative.dossiers._role_packet(c, scene, actor, activity_pilot=True)
+        # ASK can only return IDs. A free-text turn must be safe for the cast.
+        audience = {actor.token} if asking else set(dict(epoch.cast))
+        refs = [
+            ref for ref in self.binding.context._current(c, scene) if audience <= set(ref.known_by)
+        ]
+        shared = {key for ref in refs for key in (ref.id, ref.origin_reference) if key}
+        view = {}
+        for ref in reversed(refs):
+            if ref.topic in ("objective", "completion") and ref.source_id.startswith("mission:"):
+                view.setdefault(ref.topic, ref.text)
+            elif ref.classification in ("approved_outcome", "established_world"):
+                view.setdefault(ref.classification, ref.text)
+            elif ref.classification == "reported_claim" and ref.reported_by:
+                view.setdefault("reported_claim", ref.text)
+        if memory := dossier.state:
+            for name in (
+                "terms",
+                "relationships",
+                "continuity",
+                "pressures",
+                "promises",
+                "obligations",
+            ):
+                for entry in reversed(getattr(memory, name)):
+                    if getattr(entry, "subject", None) not in (None, source.actor):
+                        continue
+                    if not set(entry.knowledge_refs) <= shared:
+                        continue
+                    if (plan := getattr(entry, "pressure", None)) and plan.status != "open":
+                        continue
+                    label = f"{entry.term}: " if name == "terms" else ""
+                    view[name] = label + entry.text
+                    break
+        actors = self.q.knowledge._actor_views(c, row)
+        names = {a.ref: a.label for a in actors}
+        for line in initiative._recent_comms(c, row, actors):
+            if (
+                line.sequence < source.sequence
+                and line.text
+                and line.actor in names
+                and line.source_id.startswith(BACKGROUND_SOURCE)
+                == source.source_id.startswith(BACKGROUND_SOURCE)
+            ):
+                view["previous_comms"] = f"{names[line.actor]}: {line.text}"
+                break
+
+        # Retain complete excerpts. Leave room for the actual owned decision.
+        remaining = 1800
+        for name, text in list(view.items()):
+            if len(text) > remaining:
+                del view[name]
+            else:
+                remaining -= len(text)
+
+        # Only the original Pilot may inspect a scan. Free-text turns see
+        # topics alone. Even a second Pilot in the same room needs disclosure.
+        body = T.c.body_json
+        previous = c.scalar(
+            sa.select(sa.func.json_extract(body, "$.action"))
+            .where(
+                *self.q.records(epoch.binding),
+                sa.func.json_extract(body, "$.epoch") == _digest(asdict(epoch)),
+                sa.func.json_extract(body, "$.actor.entity") == actor.entity,
+                sa.func.json_extract(body, "$.decision") == "SENSORS",
+                sa.func.json_extract(body, "$.frontier") < source.sequence,
+            )
+            .order_by(sa.func.json_extract(body, "$.frontier").desc())
+            .limit(1)
+        )
+        if previous:
+            try:
+                _, _, action, _, _, owner = self.q.observer._prove_committed_play(
+                    c, scene, previous
+                )
+            except WorkflowError:
+                return view
+            if owner == actor and action["data"]["play"] == SENSORS:
+                result = action["data"]["result"]
+                for i, question in enumerate(result["questions"], 1):
+                    text = sensor_question_text(question)
+                    if asking:
+                        text += " — " + result["answers"][f"a{i}"]
+                    view[f"last_scan_{i}"] = text
+        return view
+
     def menu(self, c, key: str, cue: Cue, viewer):
         row, _, enrolled = self.q.scope(c)
         state = load_state(c, self.store.campaign_id)
@@ -350,7 +442,23 @@ class PilotRunner:
                 order,
                 {},
             )
-        portrayal = {}
+        traits = enrolled.profile.pilot_portrayal
+        # The separate BETA owner exchange is approved only for attributed speech.
+        # Preserve its original projection and decision key.
+        situation, portrayal = {}, {}
+        if self.binding.authorize is None:
+            source = current_turn(c, self.store.campaign_id, self.binding.scene, cue.turn)
+            if source is None:
+                raise WorkflowError("PILOT_STALE: the original cue changed.")
+            situation = self._situation(c, row, cue.epoch, source)
+            portrayal = {
+                "callsign": sheet.callsign,
+                "speaker": state.sheets[cue.author.entity].callsign,
+            }
+            if traits:
+                for name in ("archetype", "goal", "initiative", "pressure"):
+                    if value := getattr(traits, name):
+                        portrayal["archetype_name" if name == "archetype" else name] = value
         inferred = False
         if self.binding.background:
             # Native registration is authoritative for this worker. Use only its
@@ -358,13 +466,9 @@ class PilotRunner:
             speaker = state.sheets[cue.author.entity]
             if speaker.character_id != cue.author.incarnation:
                 raise WorkflowError("PILOT_STALE: the original speaker changed.")
-            portrayal = {"callsign": sheet.callsign, "speaker": speaker.callsign}
-            traits = enrolled.profile.pilot_portrayal
-            if traits and traits.goal:
-                portrayal["goal"] = traits.goal
             lenses = pilot_lenses(traits, girl=sheet.girl, frame=sheet.frame)
             for label, value in lenses.model_dump(exclude_none=True).items():
-                if value and value != cue.voice:
+                if value and value != cue.voice and value not in portrayal.values():
                     portrayal[label] = value
             actor = self.binding.actor
             shared = [
@@ -397,6 +501,7 @@ class PilotRunner:
                         voice=cue.voice,
                         choices=tuple(choices),
                         portrayal=portrayal,
+                        situation=situation,
                         background=True,
                     ),
                     channel,
@@ -491,6 +596,7 @@ class PilotRunner:
                 voice=cue.voice,
                 background=self.binding.background is not None,
                 portrayal=portrayal,
+                situation=situation,
                 choices=tuple(choices),
                 room_name=name,
                 heat_options=heat if any(choice in HEAT_STARTS for choice in choices) else (),
@@ -903,6 +1009,7 @@ class PilotRunner:
                 m = Menu(
                     scope_key=key,
                     stage="questions",
+                    situation=self._situation(c, row, epoch, source, asking=True),
                     heard=source.text or "",
                     choices=("WAIT", "ASK"),
                     questions=tuple(QUESTIONS),

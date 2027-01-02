@@ -1,5 +1,7 @@
 """No provider. Exercise native ownership and the operator's read-only comparison."""
 
+from pathlib import Path
+
 import pytest
 from test_activity_shadow_readiness import submission
 from test_ledger import ADMIN, OTHER, PLAYER
@@ -114,11 +116,34 @@ def test_review_compares_the_completion_and_price_with_confirmed_changes():
 
 
 def approved(app, origin, scene):
-    plan = app.write(ADMIN, "plan", scene, "plan-generate", planning_source(app, origin, scene))
-    app.write(
-        ADMIN, "approve", scene, "plan-review", {"proposal": plan["id"], "decision": "approve"}
-    )
-    return plan["id"]
+    source = planning_source(app, origin, scene)
+    result = app.rehearsal_step(ADMIN, scene, replies=tuple, key="plan", development=source)
+    assert result["disposition"] == "plan_review", result
+    plan = result["plan"]
+    app.write(ADMIN, "approve", scene, "plan-review", {"proposal": plan, "decision": "approve"})
+    return plan
+
+
+def test_operator_idle_and_interrupted_closeout_do_not_spend_another_call(planning_scene):
+    app, origin, scene, _, _, _, provider, _ = planning_scene
+    source = planning_source(app, origin, scene)
+    app.rehearsal_step(ADMIN, scene, replies=tuple)
+    assert not provider.calls
+    queue = iter([("owed",), (), ("late",)])
+
+    def step():
+        return app.rehearsal_step(
+            ADMIN, scene, replies=lambda: next(queue, ()), key="cut", development=source
+        )
+
+    assert step()["disposition"] == "reply"
+    assert not provider.calls
+    assert step() == {"disposition": "reply", "options": [], "effects_applied": False}
+    assert len(provider.calls) == 1
+    app.session.store.engine.dispose()
+    saved = step()
+    assert saved["disposition"] == "plan_review" and saved == step()
+    assert len(provider.calls) == 1 and GM_REASON not in str(saved)
 
 
 def test_scoped_front_can_initiate_without_speech_and_wait_once(planning_scene):
@@ -211,7 +236,11 @@ def test_new_message_preempts_the_rehearsal_offer(planning_scene):
         )
 
 
-def test_carried_world_change_compares_a_closed_native_mission_without_dispatch(ledger):
+def test_reviewed_loss_crosses_downtime_before_independent_second_dispatch(
+    ledger, tmp_path, monkeypatch
+):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    from run_m5_model_campaign import Campaign
     from test_m5_handler_planning import make_handler_plan
 
     from girlframe.ai.worldbuilding import DevelopmentAction, WorldbuildingProposal
@@ -249,7 +278,9 @@ def test_carried_world_change_compares_a_closed_native_mission_without_dispatch(
             "reference_ids"
         ][0]
 
-    relay, origin, evidence = make_handler_plan(ledger, disclose=disclose)
+    relay, origin, evidence = make_handler_plan(
+        ledger, disclose=disclose, campaign=Campaign(ledger, tmp_path, True)
+    )
 
     class Planner:
         def propose(self, packet):
@@ -270,7 +301,7 @@ def test_carried_world_change_compares_a_closed_native_mission_without_dispatch(
     assert first["disposition"] == "continue", first
     assert first["terms"]["completion"] == relay.brief.completion
     assert first["candidate"] is None
-    turn = relay.session.rehearsal_turn(ADMIN, scene, owed_replies=(), plan=plan, review=review)
+    turn = relay.app.rehearsal_step(ADMIN, scene, replies=tuple, plan=plan, review=review)
     assert turn["transition"] == "handler_review", turn
     assert loss in turn["evidence"][evidence]
     assert turn["candidate"]["completion"] == "Account for each worker"
@@ -279,3 +310,259 @@ def test_carried_world_change_compares_a_closed_native_mission_without_dispatch(
         relay.app.planning.transition(
             ADMIN, scene, plan, review.model_copy(update={"condition": "unrelated"})
         )
+
+    assert "campaign" not in turn
+    assert relay.strain.dice.calls == 3
+    assert relay.session.campaign_work(ADMIN, scene)["period"] is None
+    ledger.engine.dispose()
+    assert relay.app.rehearsal_step(ADMIN, scene, replies=tuple, plan=plan, review=review) == turn
+    assert (
+        relay.app.rehearsal_step(
+            ADMIN, scene, replies=tuple, plan=plan, review=TransitionReview(change="declined")
+        )["disposition"]
+        == "defer"
+    )
+    assert len(relay.missions.list(ADMIN)) == 1
+    second_mission(relay, turn["candidate"], plan)
+
+
+def second_mission(relay, candidate, plan):
+    """A fixture Handler separately adopts the advice. One Pilot declines."""
+    from run_m5_briefing_rehearsal import MissionBrief
+    from test_activity_shadow_readiness import configure
+
+    app, scene, missions = relay.app, relay.scene, relay.missions
+    offer = relay.reviewed_offer(
+        MissionBrief(
+            fact="",
+            objective=candidate["objective"],
+            scope="Use the open apron only.",
+            completion=candidate["completion"],
+        )
+    )
+    identity = offer["id"]
+
+    def position():
+        return app.rehearsal_step(ADMIN, scene, replies=tuple)["campaign"]
+
+    assert position() == "invitations"
+    first = missions.respond(OTHER, "decline-second", identity, offer["revision"], "decline")
+    last = missions.respond(PLAYER, "accept-second", identity, first["revision"], "accept")
+    with pytest.raises(WorkflowError, match="BRIEFING_SCENE"):
+        missions.start(ADMIN, "wrong-room", identity, last["revision"], briefing_scene=scene)
+    relay.game.leave_scene(OTHER, "declined", relay.scene_channel)
+
+    with pytest.raises(WorkflowError, match="OBSERVATION_DISABLED"):
+        position()
+    configure(app, scene, actors=(ADMIN, PLAYER), revision=1)
+    mission = missions.start(
+        ADMIN, "dispatch-second", identity, last["revision"], briefing_scene=scene
+    )
+    assert position() == "field"
+    assert (
+        app.rehearsal_step(ADMIN, scene, replies=tuple, plan=plan)["disposition"] == "campaign_work"
+    )
+    assert (
+        missions.get(PLAYER, identity)["mission"]["briefing_terms"]["completion"]
+        == candidate["completion"]
+    )
+    assert candidate["completion"] in [
+        ref.text
+        for ref in relay.context.build(ADMIN, scene).references
+        if ref.topic == "completion"
+    ]
+    relay.end(
+        mission,
+        "second",
+        success=False,
+        debrief="The worker behind the barrier remained unaccounted for.",
+    )
+    assert missions.get(PLAYER, identity)["mission"]["success"] is False
+    assert position() == "begin_off_duty"
+    relay.store.engine.dispose()
+    assert candidate["completion"] in [
+        ref.text
+        for ref in relay.context.build(ADMIN, scene).references
+        if ref.topic == "completion"
+    ]
+
+
+@pytest.mark.parametrize("kept", [True, False])
+def test_rebel_contact_remains_a_free_private_choice(rehearsal, kept):
+    from test_activity_shadow_readiness import review
+    from test_m5_activity_pilots import attach
+
+    from girlframe.engine.m3_actor_bonds import set_depth
+
+    app, scene, game, clock, *_ = rehearsal
+    attach(app, scene)
+    session = app.session
+    with game.store.engine.connect() as c:
+        handler = session.observer._authorize_input(c, ADMIN, scene, "handler")[2]
+        pilot = session.observer._authorize_input(c, PLAYER, scene, "pilot")[2]
+    # An existing Personal Bond, never created by the conversation.
+    with game.store.transaction() as c:
+        baseline = set_depth(state(game), NPC, pilot, 1, "starting-tie")
+        game.event(c, ADMIN.user_id, "starting-tie", "synthetic.baseline", baseline)
+
+    def source(key, text, audience, n):
+        _, line = submission(app, scene, PLAYER, key, text)
+        return session.context.record(
+            ADMIN, "record-" + key, scene, line["source_id"], n, known_by=audience
+        )["id"]
+
+    earlier = source(
+        "earlier",
+        "I kept the courier off the public list."
+        if kept
+        else "I added the courier to the public list.",
+        (pilot, NPC),
+        0,
+    )
+    audit = source(
+        "audit", "The Foundation wants a source for the count.", (pilot, handler, NPC), 1
+    )
+    clock.now += 120
+    review(app, scene)
+
+    def memory(owner, actor, key, ref, **data):
+        role = actor.model_dump(mode="json")
+        version = app.read(owner, scene, "portrayal-preview", actor.token)["dossier_version"]
+        draft = app.write(
+            owner,
+            key,
+            scene,
+            "portrayal-memory",
+            {"actor": role, "version": version, "memory": data | {"knowledge_refs": [ref]}},
+        )
+        app.write(
+            owner, "confirm-" + key, scene, "portrayal-confirm", {"actor": role, "id": draft["id"]}
+        )
+
+    memory(
+        OTHER,
+        NPC,
+        "trust",
+        earlier,
+        kind="relationships",
+        subject=pilot.model_dump(mode="json"),
+        text="She kept my confidence." if kept else "She broke my confidence.",
+    )
+    for owner, actor, key, ref, stake, step in (
+        (OTHER, NPC, "protect", earlier, "Keep the Rebel contact safe.", "Ask about redaction."),
+        (OTHER, NPC, "evacuate", audit, "Retain access to transport.", "Verify the numbers."),
+        (ADMIN, handler, "expose", audit, "Avoid a Foundation sanction.", "Seek a named source."),
+    ):
+        memory(
+            owner,
+            actor,
+            key,
+            ref,
+            kind="pressures",
+            text=stake,
+            pressure=dict(stake=stake, next_step=step),
+        )
+
+    before = state(game)
+    game.store.engine.dispose()
+    turn = app.rehearsal_step(ADMIN, scene, replies=tuple)
+    assert turn["disposition"] == "opportunity", turn
+
+    def packet(actor):
+        option = next(x for x in turn["options"] if x["actor"] == actor.model_dump(mode="json"))
+        with game.store.engine.connect() as c:
+            return session.reactions.initiative.packet(c, scene, option["id"], rehearsal=True)[
+                "role"
+            ]
+
+    own, boss = packet(NPC), packet(handler)
+    assert "Keep the Rebel contact safe" in str(own) and "sanction" not in str(own)
+    assert "sanction" in str(boss) and "Rebel contact" not in str(boss) and earlier not in str(boss)
+    assert own["initiative"]["bond_depths"] == {"0": 1}
+    assert own["initiative"]["competing_priorities"][0]["evidence"] == [audit]
+    assert own["available_actions"] == boss["available_actions"] == ["WAIT", "SCENE_OFFER"]
+    assert state(game) == before
+
+    # Two scripted controllers exercise the same legal menu. This is a transport
+    # check only, never an independent relationship score or a published line.
+    reactions = session.reactions
+    option = next(x for x in turn["options"] if x["actor"] == NPC.model_dump(mode="json"))
+    opened = reactions.open_initiative(
+        ADMIN, "private-choice", scene, option["id"], rehearsal=True, owed_replies=()
+    )
+    role = reactions.packet(ADMIN, scene, opened["id"])["role"]
+    (index,) = role["initiative"]["personal_focus"]["relationships"]
+    trust = role["dossier"]["state"]["relationships"][index]["text"]
+    offer = trust == "She kept my confidence."
+    proposal = reactions.propose(
+        ADMIN,
+        "reply",
+        scene,
+        opened["id"],
+        ReactionProposal(
+            request_id=opened["id"],
+            kind="SCENE_OFFER" if offer else "WAIT",
+            text="Will you help me file a redacted count?" if offer else "",
+            rationale=trust,
+            cited_references=(earlier, audit),
+        ),
+    )
+    with pytest.raises(WorkflowError):
+        reactions.review(ADMIN, "force", scene, proposal["id"], "approve", "Order.")
+    receipt = reactions.review(OTHER, "own", scene, proposal["id"], "approve", "My decision.")
+    assert receipt["next_step"] == ("native_service_or_scene_invitation" if kept else "silent")
+    assert not receipt["effects_applied"] and not receipt["text"]
+    game.store.engine.dispose()
+    assert (
+        reactions.review(OTHER, "own", scene, proposal["id"], "approve", "My decision.") == receipt
+    )
+    assert state(game) == before
+
+
+@pytest.mark.parametrize("reserved", [False, True])
+def test_invitation_preempts_a_previously_available_initiative(planning_scene, reserved):
+    from girlframe.scenes.campaign_time import Anchor, Position, ScenePlan
+    from girlframe.services.campaign_time import CampaignTimeService
+    from girlframe.services.m3_missions import MissionService
+
+    app, origin, scene, game, *_ = planning_scene
+    calendar = CampaignTimeService(game.store)
+    position = Position(day=4, slot="morning")
+    calendar.initialize(ADMIN, "begin-shift", Anchor(chapter="Shift", position=position))
+    with game.store.engine.connect() as c:
+        revision = game.scene(c, 902, check_slot=False)["revision"]
+    calendar.schedule(
+        ADMIN,
+        "book-shift",
+        902,
+        scene,
+        revision,
+        calendar.projection(ADMIN)["anchor_receipt"],
+        ScenePlan(start=position, end=position, participants=(1, 2, 3), location="Bay"),
+    )
+    plan = approved(app, origin, scene)
+    turn = app.rehearsal_step(ADMIN, scene, replies=tuple, plan=plan)
+    option = turn["options"][0]["id"]
+    reactions = app.session.reactions
+
+    def reserve():
+        return reactions.open_initiative(
+            ADMIN, "late", scene, option, rehearsal=True, owed_replies=()
+        )
+
+    request = reserve() if reserved else None
+    MissionService(game.store).offer(ADMIN, "dispatch", "Take a count.", (PLAYER.user_id,))
+    assert app.rehearsal_step(ADMIN, scene, replies=tuple)["campaign"] == "invitations"
+    with pytest.raises(WorkflowError, match="REHEARSAL_BUSY"):
+        if request:
+            reactions.propose(
+                ADMIN,
+                "after-invitation",
+                scene,
+                request["id"],
+                ReactionProposal(
+                    request_id=request["id"], kind="WAIT", rationale="Let them decide."
+                ),
+            )
+        else:
+            reserve()

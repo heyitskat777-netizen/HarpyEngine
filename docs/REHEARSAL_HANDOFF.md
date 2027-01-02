@@ -5,6 +5,125 @@ services for the existing operator. Nothing installs a scheduler, calls a provid
 migrates data, publishes dialogue or applies a Play. Keep the default lane for other
 games. The local MOTHDEN extension is outside this repository.
 
+## Decision and action plan for 0.1.50
+
+Astra's 0.1.49 review found stronger evidence for costly world changes than for
+a relationship changing a later free choice. Shadow had 7/10 and Apricot 5/10.
+Fossil's 6/10 was provisional and Plate had only 4/8 observable. The 42 completed
+Plays and one pending Tag do not measure RP quality. Keep baseline authoritative.
+Both menus scored 20/20 Handler and 37/40 Pilot, with 37 Pilot pairs from Apricot
+and 28 SAY/WAIT. The compact arm saved some input but never played a second timeline.
+
+1. Gate planning at the operator boundary. Finish owner work and crossed replies,
+   then use a real outcome or closeout, current Front and reviewed prior terms.
+   Make room for a person to change the handoff, or let the moment pass.
+2. Give the existing chooser the character's relevant concerns and what changed.
+   Keep conversation and refusal viable. Recheck what the question owner knows
+   at ASK. Let the engine resolve the offered Play exactly once.
+3. Compare the next choices in matched scenes. The paid short exchanges used
+   direct proposals. They cannot establish the effect of the native review path.
+
+## MOTHDEN lifecycle checklist
+
+Astra's second review found exactly four Pilot opportunities in each of ten
+field sequences reaching a ruling and two calls in each of 18 social windows.
+That pattern limits initiative evidence. It does not identify the host code.
+Use freeform comparison only to diagnose persistent voice problems after owners
+have real opportunities. Leave it inert.
+
+Inspect the local equivalents of `advance.py`, `later.py`, `continuation.py`,
+direct `mission.runjob` and `direction.plan` starts, and `table.floor` including
+`breaks.rest`. These are external inspection targets. Replace rotation and
+exchange counts with the following decisions on one consenting synthetic ledger.
+
+1. Confirm controller grants, sheets, native Bonds and the approved opening.
+   Give each seat its own evidenced agenda. Let conflicting priorities surface
+   through real alternatives. A standing goal alone may lack initiative evidence.
+   For example, one Pilot wants to protect a Rebel contact while the Handler
+   faces a Foundation audit. Confirm each pressure separately with references
+   that seat knows. Keep the name out of the audit unless disclosed. Rehearsal
+   packets index existing Bond depth by the actor's own focused relationships.
+   A trust change in speech gives no mechanical Bond change.
+2. Follow `tools/run_m5_briefing_rehearsal.py` for the reviewed draft path.
+   Run `mission-briefing-queue`, `-run`, `-review` and `-offer` with Handler-known
+   facts and exact reviewer approval. Read back objective, scope, completion
+   and cast **on every mission, including the second**. Refresh the revision
+   before each owner's `MissionService.respond`. Only `start` when eligible.
+   On a later untimed reviewed briefing use `start(..., briefing_scene=scene)`
+   to preserve those terms through settlement. Use a fresh open scene with the
+   Handler and accepting crew. Refresh observation consent after a roster change.
+3. Read `session.work` and `session.campaign_work` as owner dashboards. Serve
+   pending native work, addressed replies and reviews before discretionary play.
+   Preserve a WAIT or refusal. Stop on an unknown owner or unsupported step.
+4. Compare the result with original terms. Use `MissionService.end` with actual
+   success and a debrief documenting partial gains, fallback, loss and open work.
+   Resolve mandatory choices, rewards and discipline and call `complete` when
+   eligible. Separately use `session.close_scene` and carry reviewed knowledge
+   with its witnesses. Keep both receipts.
+5. For formal downtime follow `tests/rules/test_p2_mission_cycle.py` for service
+   order only. Use `OffDutyService.begin`, Strain prepare/roll/choose, effect
+   application and dependent work, then `CycleService.activate`, required scenes,
+   observation or Go Off-Duty, recovery, Status and finish with applicable world
+   movement. A social break or declined offer does not create a cycle.
+6. Check the floor again after settlement and downtime. Use the calls below.
+   A fresh Handler decision can lead back to step 2. A linked next mission is
+   optional. On cutoff save the exact pending owner and last receipt. Reopen and
+   compare deliveries and effects before resuming. Run this caller with fixture
+   providers in each lane before any separately authorized quality test.
+
+## Operator call site
+
+Use the bundled Python `P2Scene` in both lanes. This is an internal method with
+no HTTP route. Supply a function that rereads outstanding IDs, including across
+cuts. Hold if that queue is unavailable. Under the operator's normal serialization
+and call cap, use **one** of these calls per decision.
+
+```python
+# Idle, conversation or a pause. Never generates a plan.
+turn = app.rehearsal_step(gm, scene, replies=remaining_ids)
+
+# Only on a material development selected from gm-work → planning → sources.
+# The host judges relevance. The service verifies the native source and Front.
+turn = app.rehearsal_step(
+    gm, scene, replies=remaining_ids, key=stable_key,
+    development=dict(kind=event["kind"], source_scene=event["scene"], source=event["source"]),
+)
+
+# On plan_review inspect turn["plan"] through plan-review. After explicit approval
+# use the same ID and the GM's evidence assessment described below.
+turn = app.rehearsal_step(gm, scene, replies=remaining_ids, plan=approved_plan_id,
+                          review=assessment)
+```
+
+On `campaign_work` consult the owner dashboard. The `campaign` hint routes
+invitations and settlement to the mission desk and `begin_off_duty` to the
+period owner in Strain campaigns. In `field` and `off_duty` use the idle call
+for optional initiative while new planning waits. A reviewed briefing alone
+does not prove the scene binding required for advice. Keep unsupported cuts
+manual. The fixed `tools/run_m5_model_campaign.py OUTPUT --fixture` scenario
+checks two reviewed dispatches and the intervening cycle. Its scripted
+successes, rolls and turn counts are plumbing checks only.
+
+A late reply preempts even a saved draft. After service, reread the same key.
+Unknown attempts stay held. Use the idle path during banter. A deadline, refusal
+or impasse without a supported consequential source stays with the table. Never
+cycle proposals to get a Brief. If someone acts, refresh the turn before using
+an earlier option or candidate. Keep declined offers separate from missions.
+
+For the local MOTHDEN loop replace the direct proposal call at the cut with the
+above handoff. The BETA scripted fixture has no native settlement authority.
+Use `PilotRunner.tick` with the existing binding and chooser, including `advance`
+for the actual owner. It builds and rechecks the menu. If the operator constructs
+`Menu` separately, it must also supply the authorized `portrayal`, `voice`, `heard`
+and `situation` to `activity_live_sol.choose` on the appropriate stages. Use the
+existing scoped role packet or `pilot_brief` for a synthetic seat, never the GM
+view. Preserve the native catalog, targets, heat, legal IDs and count. Record
+actual listener disclosures. Supply only speech-safe material on SAY menus.
+At ASK use the last witnessed question and answer plus a current cue showing
+what remains unknown or changed. A private scan belongs to its Pilot. Others
+can use an approved outcome or an actual shared report. Never copy the result
+ledger to the room. Let an eligible listener respond on their next opening.
+
 ## Where to connect
 
 In the BETA fixture loop, `harpy-activity-lab/rehearse.py::execute` validates a
@@ -83,3 +202,44 @@ Reverse the receipt and check that the suggestion disappears. Let one pilot
 challenge a priority or wait, allow refusal and restart. Verify the next scene
 against actual receipts and listener knowledge. Count neither extra turns nor
 repeated questions as gains. Stop before any paid run pending separate approval.
+
+## Matched scene scorecard
+
+Freeze cast, role knowledge, prior commitments, legal menu and opportunity at
+the same cut. Start with the disputed correction, lower knock and failed mirror.
+Vary one factor. Include pressure, a quiet exchange and the next played choice.
+Allow two exchanges for uptake when possible. Label cutoffs. Balance across
+arcs, seats and later scenes. Mask build, arm, price and prior scores. Preserve
+each reader's row and disagreements separately.
+
+| Axis | 0 | 1 | 2 |
+| --- | --- | --- | --- |
+| V · voice | Interchangeable | Recognizable detail | Distinct motive repeatedly drives action under pressure |
+| I · initiative | Only assigned responses despite opportunity | Own tactic or priority | Competing aims change a course or elicit refusal |
+| S · stakes | Decorative | Bounded price | Ruling changes another person's options |
+| T · transition | Same check relabelled | One material carry | Repeated use of actual gain or cost changes later decisions |
+| R · relationships | No uptake despite opportunity | Bid answered or recalled | Witnessed boundary or commitment changes later conduct with a real alternative |
+
+Use `tools/director_rehearsal_trace.py` with redacted references. For example,
+`scorecard("cut-3", "A", {"S": (2, "T752 N31"), "R": (1, "T865")})` returns
+2 observed dimensions. Omit unobserved axes, keep provisional rows separate and
+never pool partial totals. For R=2 supply `later=` the later DecisionTrace with
+the prior source cited, independent conduct and its reopened receipt. Set
+`prior_reference=` to that scoped source ID, `chosen=` to the actual action
+and `alternative=` to a different action from the same recorded `feasible=`
+menu. Readers must verify that the earlier choice mattered and both options
+were meaningful. A forced route earns world continuity only. Keep scripted and
+independent evidence distinct.
+
+For each window record actor, source, obligation, real options, invitation or
+missed opening, decision, owner follow-up, receipt or held owner, cost and later
+uptake. Count all eligible menus including unpaired ones. Separate forced,
+excluded, WAIT and interrupted work. Before revealing choices label warranted,
+optional or unnecessary. Report missed / warranted, unnecessary starts / no-Play
+cues, and useful answers / completed scans with fresh information, justified
+confirmation and repetition separated. Leave absent denominators blank.
+Record primary, fallback only, partial, failure or declined against original
+terms. Track due promises kept, renegotiated, broken or open. Keep privacy,
+authority, consent, reply loss, duplicate effects and cold reopen as separate
+pass/fail/unknown gates. A breach blocks parity claims. Require independent
+evidence in at least two arcs before claiming repeatable relationship payoff.
