@@ -57,12 +57,9 @@ class RelayRehearsal(Rehearsal):
         )
         self.session = self.app.session
 
-    def join(self, scene, label):
-        self.scene = scene
-        for actor in (ADMIN, PLAYER, OTHER):
-            self.game.join_scene(actor, f"join:{label}:{actor.user_id}", self.scene_channel)
+    def consent_scene(self, scene, label):
         self.app.write(ADMIN, f"review-policy:{label}", scene, "configure", {"revision": 0})
-        for actor in (ADMIN, PLAYER, OTHER):
+        for actor in self.participants:
             consent(self.app, scene, actor)
 
     def post(self, request, timeout):

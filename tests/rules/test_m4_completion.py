@@ -46,10 +46,10 @@ from girlframe.services.read_only_bot import ReadOnlyBotService
 from girlframe.services.scene_safety import SceneSafety
 
 
-def with_canon(ledger):
-    for viewer in (FACILITATOR, OUTSIDE):
+def with_canon(ledger, facilitator=FACILITATOR, outside=OUTSIDE):
+    for viewer in (facilitator, outside):
         ledger.join(viewer, f"join-{viewer.user_id}")
-    ledger.policy = ledger.policy.model_copy(update={"canon_facilitator_id": FACILITATOR.user_id})
+    ledger.policy = ledger.policy.model_copy(update={"canon_facilitator_id": facilitator.user_id})
     return CanonService(ledger)
 
 
@@ -69,11 +69,11 @@ def book(timeline, key, channel, anchor, plan):
     ]
 
 
-def learn_in_opening(canon, statement, key, refs=()):
-    window = canon.window(FACILITATOR, 901, facilitator=True)
-    fact = canon.establish(FACILITATOR, f"{key}-fact", window, statement, depends_on=refs)
-    canon.witness(FACILITATOR, f"{key}-witness", window, fact, PLAYER.user_id)
-    canon.report(PLAYER, f"{key}-report", window, fact)
+def learn_in_opening(canon, statement, key, refs=(), *, witness=PLAYER, reviewer=FACILITATOR):
+    window = canon.window(reviewer, 901, facilitator=True)
+    fact = canon.establish(reviewer, f"{key}-fact", window, statement, depends_on=refs)
+    canon.witness(reviewer, f"{key}-witness", window, fact, witness.user_id)
+    canon.report(witness, f"{key}-report", window, fact)
     return fact
 
 

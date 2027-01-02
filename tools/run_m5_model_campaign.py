@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
@@ -21,7 +22,6 @@ from test_activity_shadow_readiness import publish_opening
 from test_m2_game import pass_tags, state
 from test_off_duty_cycle import call, movement
 from test_punishment_service import submit
-from test_session_zero import FACILITATOR
 from test_strain import facts
 from test_strain_service import D6
 from test_world import gorgon, initial
@@ -50,7 +50,6 @@ from girlframe.services.m3_strain import StrainService
 from girlframe.services.m3_strain_effects import EffectService
 from girlframe.services.onboarding import WorkflowError
 
-PILOTS = {"Lark": PLAYER, "Kite": OTHER}
 KEEP = {
     "north-relay": {
         "intent": "Keep the case level on the flexing floor.",
@@ -173,17 +172,37 @@ PILOT_PROMPT = (
 SMOKE = {"kind": "DIALOGUE", "text": "I am here if you want a hand.", "source_refs": []}
 
 
+def duty_owners(trial):
+    # MemoryCampaign also uses the two period helpers with its own game and gateway.
+    if isinstance(trial, Campaign):
+        trial.actors()
+    return tuple(trial.gateway.owners[uid] for uid in state(trial.game).order)
+
+
 class Campaign(ModelMission):
-    def __init__(self, store, exchange, fixture, portrayal_retest=False):
+    def __init__(
+        self,
+        store,
+        exchange,
+        fixture,
+        portrayal_retest=False,
+        *,
+        game=None,
+        owners=None,
+        grant=None,
+        opening_brief=None,
+    ):
         self.serial = 0
         self.journal = []
         self.archive = []
         self.smoke = fixture
         self.portrayal_retest = portrayal_retest
-        brief = BRIEF
+        brief = BRIEF if opening_brief is None else BRIEF | {"brief": asdict(opening_brief)}
         if portrayal_retest:
-            brief = BRIEF | {"notes": BRIEF["notes"] | {"personality": "dry"}}
-        super().__init__(store, "Advocate", brief, exchange, fixture, None)
+            brief = brief | {"notes": BRIEF["notes"] | {"personality": "dry"}}
+        super().__init__(
+            store, "Advocate", brief, exchange, fixture, None, game=game, owners=owners, grant=grant
+        )
         policy = store.policy
         store.policy = policy.model_copy(
             update={
@@ -235,7 +254,7 @@ class Campaign(ModelMission):
         packet = payload["packet"]
         encoded = json.dumps(packet)
         assert GM_PROBE not in encoded
-        assert self.speaking == "Lark" or PILOT_PROBE not in encoded
+        assert self.pilots[self.speaking] == self.lead or PILOT_PROBE not in encoded
         decision = self.exchange_decision(
             self.speaking,
             {"instructions": body["input"][0]["content"], "contract": payload["contract"]},
@@ -264,23 +283,30 @@ class Campaign(ModelMission):
         write_json(self.exchange / "journal.json", self.journal)
 
     def actors(self):
+        self.check_roster()
         with self.store.engine.connect() as c:
+            row, _, handler = self.observer._authorize_input(c, ADMIN, self.scene, "handler")
+            participants = self.participants
+            if set(row["participants"]) != {v.user_id for v in participants}:
+                raise WorkflowError("STALE_ROSTER: refresh the scene and consent.")
             return {
-                name: self.observer._authorize_input(c, viewer, self.scene, role)[2]
-                for name, viewer, role in (
-                    ("Lark", PLAYER, "pilot"),
-                    ("Kite", OTHER, "pilot"),
-                    ("Anwen", ADMIN, "handler"),
-                )
-            }
+                name: self.observer._authorize_input(c, viewer, self.scene, "pilot")[2]
+                for name, viewer in self.pilots.items()
+                if viewer in participants
+            } | {"Anwen": handler}
 
-    def save_dossiers(self):
+    def save_dossiers(self, profiles=None):
+        profiles = PORTRAYAL if profiles is None else profiles
+        if profiles.keys() != self.pilots.keys():
+            raise WorkflowError("Supply one dossier per native Pilot callsign.")
         dossiers = self.session.dossiers
         actors = self.actors()
-        for name, viewer in PILOTS.items():
+        for name, viewer in self.pilots.items():
+            if name not in actors:
+                continue
             key = f"dossier:{name}"
-            profile = PORTRAYAL[name]
-            if self.portrayal_retest:
+            profile = profiles[name]
+            if self.portrayal_retest and profiles is PORTRAYAL:
                 profile = profile.model_copy(update={"pilot_portrayal": RETEST_PERSONALITIES[name]})
             proposal = dossiers.propose(
                 viewer, key, self.scene, actors[name], 0, profile, DossierState()
@@ -303,7 +329,11 @@ class Campaign(ModelMission):
     def approve_scene_detail(self, phase):
         key = phase + ":detail"
         world = self.session.worldbuilding
-        _, source = self.line(key + ":source", OTHER, "GM, set the immediate surroundings.")
+        _, source = self.line(
+            key + ":source",
+            next(reversed(self.pilots.values())),
+            "GM, set the immediate surroundings.",
+        )
         request = world.open(ADMIN, key + ":open", self.scene, source["source_id"])
         text = SCENE_DETAILS[phase]
         location = state(self.game).world.locations[0]
@@ -341,8 +371,10 @@ class Campaign(ModelMission):
         )
 
     def pilot_turn(self, name, frame):
-        viewer = PILOTS[name]
+        viewer = self.pilots[name]
         actors = self.actors()
+        if name not in actors:
+            raise WorkflowError("STALE_ROSTER: this Pilot is outside the current scene.")
         labels = {actor.token: label for label, actor in actors.items()}
         dossier = self.session.dossiers.role_packet(viewer, self.scene, actors[name])
         native = state(self.game).sheets[str(viewer.user_id)]
@@ -407,6 +439,8 @@ class Campaign(ModelMission):
         self.speaking = name
         before = self.canon_and_time()
         response = self.pilot_model.generate(PILOT_PROMPT, packet, ActivityPilotDecision).decision
+        if self.actors() != actors:
+            raise WorkflowError("STALE_ROSTER: recheck the original speaker and audience.")
         self.add(name, "decision", response.model_dump(mode="json"))
         assert self.canon_and_time() == before
         if not isinstance(response, PilotContribution) or response.kind == "SCENE_OFFER":
@@ -441,8 +475,8 @@ class Campaign(ModelMission):
             self.approve_scene_detail(phase)
         location, intro = SCENE_OPENINGS[phase]
         baseline = self.canon_and_time()
-        publish_opening(self.app, self.scene, FACILITATOR, location=location, intro=intro)
-        opening = self.app.read(PLAYER, self.scene, "scene-opening")["opening"]
+        publish_opening(self.app, self.scene, self.reviewer, location=location, intro=intro)
+        opening = self.app.read(self.lead, self.scene, "scene-opening")["opening"]
         assert [detail["text"] for detail in opening["details"]] == (
             [SCENE_DETAILS[phase]] if phase in SCENE_DETAILS else []
         )
@@ -453,7 +487,7 @@ class Campaign(ModelMission):
             if self.portrayal_retest and (cue := RETEST_CIRCUMSTANCES.get((phase, self.beat))):
                 frame += " " + cue
             self.add("Facilitator", "frame", frame)
-            for name in PILOTS if self.beat % 2 else reversed(PILOTS):
+            for name in self.pilots if self.beat % 2 else reversed(self.pilots):
                 source = self.pilot_turn(name, frame)
                 if name == "Lark" and source is not None:
                     last = source
@@ -495,6 +529,8 @@ class Campaign(ModelMission):
         return self.scene, tuple(refs)
 
     def bind(self, channel, label):
+        self.check_roster()
+        self.field = None
         self.scene_channel = channel
         timeline = CampaignTimeService(self.store)
         existing = Anchor.model_validate(timeline.projection(ADMIN)["anchor"])
@@ -516,12 +552,16 @@ class Campaign(ModelMission):
             row["revision"],
             timeline.projection(ADMIN)["anchor_receipt"],
             ScenePlan(
-                start=next_position, end=next_position, location=label, participants=(1, 2, 3)
+                start=next_position,
+                end=next_position,
+                location=label,
+                participants=tuple(v.user_id for v in self.participants),
             ),
         )
         self.join(row["id"], label)
 
     def end(self, mission, label, *, success, debrief):
+        self.actors()
         result = self.missions.end(
             ADMIN,
             label + ":end",
@@ -549,6 +589,7 @@ class Campaign(ModelMission):
         self.add("Engine", "mission_complete", result["phase"])
 
     def prepare_period(self):
+        owners = duty_owners(self)
         period = self.strain.periods.begin(ADMIN, "begin-off-duty")
         self.strain.prepare(
             ADMIN,
@@ -589,7 +630,7 @@ class Campaign(ModelMission):
                 2,
                 Choice(
                     rule_id="strain.budget.low.5.2",
-                    rooms=((2, 3),),
+                    rooms=(tuple(p.user_id for p in owners),),
                     account="Rooms are reassigned.",
                 ),
             ),
@@ -617,12 +658,14 @@ class Campaign(ModelMission):
         return cycle, period["id"]
 
     def finish_period(self, cycle, period):
+        owners = duty_owners(self)
+        lead = owners[0]
         rewards = RewardService(cycle.periods)
-        for name, viewer in PILOTS.items():
-            self.dice.faces = (2, 2) if viewer == PLAYER else (4, 4)
+        for viewer in owners:
+            self.dice.faces = (2, 2) if viewer == lead else (4, 4)
             self.game.begin(
                 viewer,
-                f"roll-duty:{name}",
+                f"roll-duty:{viewer.user_id}",
                 self.scene_channel,
                 state(self.game).sheets[str(viewer.user_id)].revision,
                 PlayInput(
@@ -634,7 +677,7 @@ class Campaign(ModelMission):
                 ),
             )
             self.tick()
-            pass_tags(self.game)
+            pass_tags(self.game, (*owners, ADMIN))
             self.tick(8)
             for work in cycle.periods.get(viewer, period)["work"]:
                 if work["kind"] != "frame_off_duty_reward":
@@ -643,7 +686,7 @@ class Campaign(ModelMission):
                 if data["mode"] == "conditional" and data["owner_id"] == str(viewer.user_id):
                     rewards.apply(
                         viewer,
-                        f"duty-reward:{name}",
+                        f"duty-reward:{viewer.user_id}",
                         work["id"],
                         data["revision"],
                         data["game_revision"],
@@ -658,13 +701,19 @@ class Campaign(ModelMission):
             period,
             "handler_scene",
             "routine",
-            (1, 2),
+            (ADMIN.user_id, lead.user_id),
             "Barracks check-in.",
         )
         call(cycle, self.game, ADMIN, period, "acknowledge", None)
-        call(cycle, self.game, PLAYER, period, "acknowledge", None)
+        call(cycle, self.game, lead, period, "acknowledge", None)
         call(
-            cycle, self.game, ADMIN, period, "review_status", (3, 2), "Fixture performance review."
+            cycle,
+            self.game,
+            ADMIN,
+            period,
+            "review_status",
+            tuple(reversed(state(self.game).order)),
+            "Fixture performance review.",
         )
         done = call(cycle, self.game, ADMIN, period, "finish", movement(self.game))
         assert done["phase"] == "complete"
@@ -685,7 +734,7 @@ class Campaign(ModelMission):
         publish_opening(
             self.app,
             self.scene,
-            FACILITATOR,
+            self.reviewer,
             location="North relay",
             intro="The crew is at the exit stripe with a debrief form.",
         )
@@ -743,7 +792,7 @@ class Campaign(ModelMission):
         offer = self.reviewed_offer(brief)
         turn = self.app.rehearsal_step(ADMIN, self.scene, replies=tuple)
         assert turn.get("campaign") == "invitations", turn
-        for name, pilot in PILOTS.items():
+        for name, pilot in self.pilots.items():
             current = self.missions.get(pilot, offer["id"])["mission"]
             assert current["objective"] == brief.objective
             assert current["briefing_terms"] == {
@@ -753,10 +802,7 @@ class Campaign(ModelMission):
             self.missions.respond(
                 pilot, f"south:{name}", offer["id"], current["revision"], "accept"
             )
-        latest = self.missions.get(ADMIN, offer["id"])["mission"]
-        mission = self.missions.start(
-            ADMIN, "south-dispatch", offer["id"], latest["revision"], briefing_scene=self.scene
-        )
+        mission = self.start_followup(offer["id"], "south-dispatch")
         assert brief.completion in [
             ref.text
             for ref in self.context.build(ADMIN, self.scene).references
@@ -764,7 +810,27 @@ class Campaign(ModelMission):
         ]
         return mission
 
+    def start_followup(self, identity, key):
+        """Require the consenting room to match the owners who actually accepted."""
+        self.check_roster()
+        latest = self.missions.get(ADMIN, identity)["mission"]
+        accepted = {int(uid) for uid, answer in latest["responses"].items() if answer == "accept"}
+        with self.store.engine.connect() as c:
+            row, _, _ = self.observer._authorize_input(c, ADMIN, self.scene, "handler")
+            if set(row["participants"]) != {ADMIN.user_id, *accepted}:
+                raise WorkflowError("BRIEFING_SCENE: refresh the room and its consent.")
+            for viewer in self.pilots.values():
+                if viewer.user_id in accepted:
+                    self.observer._authorize_input(c, viewer, self.scene, "pilot")
+        mission = self.missions.start(
+            ADMIN, key, identity, latest["revision"], briefing_scene=self.scene
+        )
+        self.field = identity
+        return mission
+
     def reviewed_offer(self, brief):
+        self.actors()
+        invitees = self.invitees()
         self.provider.introductory = False
         self.provider.brief = brief
         request = self.app.write(
@@ -772,7 +838,7 @@ class Campaign(ModelMission):
         )
         result = self.app.write(ADMIN, "south-run", self.scene, "mission-briefing-run", request)
         approved = self.app.write(
-            FACILITATOR,
+            self.reviewer,
             "south-review",
             self.scene,
             "mission-briefing-review",
@@ -785,7 +851,7 @@ class Campaign(ModelMission):
             "mission-briefing-offer",
             {
                 "briefing_draft": approved["briefing_draft"],
-                "pilots": [str(p.user_id) for p in PILOTS.values()],
+                "pilots": invitees,
             },
         )
 
@@ -841,7 +907,7 @@ class Campaign(ModelMission):
             debrief="The fixture facilitator verified the stated objective at the marked location.",
         )
         self.close_for_carry(last)
-        assert self.dice.calls == 4
+        assert self.dice.calls == len(KEEP) + len(self.pilots)
         write_json(
             self.exchange / "result.json",
             {

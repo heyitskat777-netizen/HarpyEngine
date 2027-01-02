@@ -20,8 +20,16 @@ from girlframe.services.m3_handler_creation import HandlerCreationService
 from girlframe.services.onboarding import WorkflowError
 
 
-def ready(store):
-    _, game = service(store)
+def ready(store, *, game=None):
+    if game is None:
+        _, game = service(store)
+    else:
+        from m3_policy_scenario import configure_m3_fixture
+
+        if game.store is not store:
+            raise WorkflowError("Use the same synthetic ledger for every seat.")
+        if store.policy.m3_approval is None:
+            configure_m3_fixture(store)
     approval = store.policy.m3_approval
     store.policy = store.policy.model_copy(
         update={
@@ -92,13 +100,13 @@ def save(svc, draft, key=None):
     return svc.save(ADMIN, key or str(uuid4()), preview["revision"], preview["appointment"], draft)
 
 
-def agree(svc, *, generation=None):
+def agree(svc, *, generation=None, pilots=(PLAYER, OTHER)):
     result = svc.propose(
         ADMIN, "actual-handler-proposals", svc.view(ADMIN)["revision"], generation=generation
     )
     for identity in result["ids"]:
         owner = int(svc.get_agreement(ADMIN, identity)["proposal"]["bond"]["pilot"]["entity"])
-        viewer = PLAYER if owner == 2 else OTHER
+        viewer = next(pilot for pilot in pilots if pilot.user_id == owner)
         data = svc.get_agreement(viewer, identity)
         svc.answer(viewer, "actual-response-" + identity, identity, data["revision"], True)
     return result["ids"]

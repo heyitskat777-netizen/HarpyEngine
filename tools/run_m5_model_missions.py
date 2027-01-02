@@ -77,7 +77,19 @@ def replay_decision(directory, number, packet):
 
 
 class ModelMission(RelayRehearsal):
-    def __init__(self, store, playbook, scenario, exchange, fixture, replay):
+    def __init__(
+        self,
+        store,
+        playbook,
+        scenario,
+        exchange,
+        fixture,
+        replay,
+        *,
+        game=None,
+        owners=None,
+        grant=None,
+    ):
         self.calls = []
         self.exchange = exchange
         self.fixture = fixture
@@ -86,6 +98,9 @@ class ModelMission(RelayRehearsal):
         super().__init__(
             store,
             playbook,
+            game=game,
+            owners=owners,
+            grant=grant,
             brief=MissionBrief(**scenario["brief"]),
             notes=HandlerNotes(**scenario["notes"]),
         )
@@ -121,12 +136,15 @@ class ModelMission(RelayRehearsal):
         return self.decision["decision"]
 
     def hear_draft(self, draft, number):
+        self.check_roster()
+        participants = self.participants
+        crew = {name: v for name, v in self.pilots.items() if v in participants}
         preview = self.app.read(ADMIN, self.scene, "handler-draft", draft)
         listeners = [preview["source_actor"]]
         listeners.extend(listener["actor"] for listener in preview.get("additional_listeners", []))
         if "intended_listeners" in preview:
             listeners = [listener["actor"] for listener in preview["intended_listeners"]]
-        lengths = {name: len(delivered_to(self, viewer)) for name, viewer in PILOTS.items()}
+        lengths = {name: len(delivered_to(self, viewer)) for name, viewer in crew.items()}
         try:
             approve(self, draft, f"review:{number}", *listeners)
         except WorkflowError as error:
@@ -139,13 +157,13 @@ class ModelMission(RelayRehearsal):
             )
             return {}, str(error).partition(":")[0]
         assert all(
-            len(delivered_to(self, viewer)) == lengths[name] for name, viewer in PILOTS.items()
+            len(delivered_to(self, viewer)) == lengths[name] for name, viewer in crew.items()
         )
         receipt = deliver_handler(self, draft, f"deliver:{number}")
         assert not receipt["effects_applied"]
         assert deliver_handler(self, draft, f"retry:{number}") == receipt
         heard = {}
-        for name, viewer in PILOTS.items():
+        for name, viewer in crew.items():
             new = delivered_to(self, viewer)[lengths[name] :]
             assert len(new) <= 1
             if new:
@@ -156,22 +174,26 @@ class ModelMission(RelayRehearsal):
     def play_keep(self, native, *, key="staged-keep"):
         self.dice.faces = (4, 5)
         started = self.game.begin(
-            PLAYER,
+            self.lead,
             key,
             self.scene_channel,
-            state(self.game).sheets["2"].revision,
+            state(self.game).sheets[str(self.lead.user_id)].revision,
             PlayInput(
                 play="keep_your_head", context=native["intent"], trigger_confirmed=True, heat=0
             ),
         )
         self.tick()
-        pass_tags(self.game)
+        pass_tags(self.game, self.participants)
         answer(
-            self.game, PLAYER, "actor_keep", options=("tough", "in_control"), denied=("desperate",)
+            self.game,
+            self.lead,
+            "actor_keep",
+            options=("tough", "in_control"),
+            denied=("desperate",),
         )
         answer(self.game, ADMIN, "handler_keep", flag=True, text=native["ruling"])
         self.tick()
-        action = self.game.inspect(PLAYER, started["action_id"])
+        action = self.game.inspect(self.lead, started["action_id"])
         assert action["state"] == "complete"
         return {**native, "action": action}
 

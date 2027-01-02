@@ -5,6 +5,52 @@ services for the existing operator. Nothing installs a scheduler, calls a provid
 migrates data, publishes dialogue or applies a Play. Keep the default lane for other
 games. The local MOTHDEN extension is outside this repository.
 
+## Four-Pilot operator handoff for 0.1.51
+
+The rehearsal helpers live in the matching **source checkout**. Activity release
+ZIPs carry the runtime. Keep the local successor privacy checks in place. Use a
+fresh isolated synthetic ledger and the existing native activation that gives
+SABLE, FINCH, QUARTZ and CLOVER. In local `Harpy-Sol-50-Next/arc.py` replace
+the two-seat bootstrap with the following call before creating a Handler persona.
+Pass the activated game with no open setup scene. Keep each actual viewer,
+including its grant, separate from the callsign and Rank.
+
+```python
+from run_m5_model_campaign import Campaign
+
+arc = Campaign(store, exchange, fixture=True, game=game, owners=tuple(viewers),
+               grant=still_authorized, opening_brief=brief)
+arc.configure_world()  # only on the fresh fixture
+zero, approved = arc.setup()
+offer = arc.first_offer(zero, approved)
+```
+
+* `viewers` supplies each Pilot controller once. `still_authorized(viewer, character_id)`
+  must reread the host grant and return true only for the same account and
+  incarnation. Check Handler and Director grants separately. Use `arc.reviewer`
+  for fixture facilitator work. Keep GM and Handler packets separate.
+* Collect the owners' real `arc.missions.respond` decisions with fresh revisions.
+  When eligible, recheck `arc.check_roster()`, call `arc.missions.start` and
+  `arc.join(started["scene"], "mission", mission=started["id"])`. Use
+  `arc.save_dossiers(cards)` with one approved DossierProfile per callsign.
+  Rebuild `actors = arc.actors()` at each cut. For a present Pilot use only
+  `arc.session.dossiers.role_packet(arc.pilots[name], arc.scene, actors[name])`.
+  Never send a combined card map or a declined Pilot's private material.
+* In `apply_duty`, `quiet`, Rank and `rest_finish`, resolve actual period owners,
+  current sheets, owed decisions, witnesses and Status order from the native
+  services. Recheck after each response. Use `arc.bind` for the next full-cadre
+  scene. The scripted fixture's rolls, Rank reversal, all-accept `dispatch`,
+  `next_dispatch` and `scene_turns` are only test inputs.
+* Use `arc.app.rehearsal_step` below with the real reply queue. An initiative
+  belongs to the returned actor and their current controller. Refresh grants,
+  casts and consent before opening, proposing and reviewing. For a reviewed
+  follow-up use `arc.reviewed_offer(brief)` with the fixture gateway. After
+  owner decisions match the room to the accepting crew, renew consent and call
+  `arc.start_followup(offer["id"], key)`. Hold on mismatches or missing work.
+
+Run `pytest -q tests/test_rehearsal_turn.py -k four_native` for the source example.
+Then replay the adapted local caller offline before any separately authorized run.
+
 ## Decision and action plan for 0.1.50
 
 Astra's 0.1.49 review found stronger evidence for costly world changes than for

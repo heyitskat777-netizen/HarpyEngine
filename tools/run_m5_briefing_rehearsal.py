@@ -3,7 +3,7 @@
 import argparse
 import json
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -38,9 +38,11 @@ from girlframe.services.director_context import DirectorContextService
 from girlframe.services.director_conversation import DirectorConversationService
 from girlframe.services.director_observation import DirectorObservationService
 from girlframe.services.director_session import DirectorSessionService
+from girlframe.services.handler_setup import HandlerService
 from girlframe.services.m3_handler_plays import HandlerPlayService
 from girlframe.services.m3_missions import MissionService
 from girlframe.services.m3_punishments import PunishmentService
+from girlframe.services.onboarding import WorkflowError
 from girlframe.services.session_zero import SessionZeroService
 
 PILOTS = {"Lark": PLAYER, "Kite": OTHER}
@@ -183,11 +185,42 @@ class AnwenFixture:
 
 
 class Rehearsal:
-    def __init__(self, store, playbook, *, brief=RELAY_BRIEF, notes=None):
+    def __init__(
+        self, store, playbook, *, brief=RELAY_BRIEF, notes=None, game=None, owners=None, grant=None
+    ):
         self.store = store
         self.playbook = playbook
         self.brief = brief
-        creation, self.game = ready_handler(store)
+        if (game is None) != (owners is None):
+            raise ValueError("Supply the activated synthetic game and its owners together.")
+        self.grant = grant
+        self.reviewer, self.outside = FACILITATOR, OUTSIDE
+        if game is None:
+            self.pilots = PILOTS.copy()
+        else:
+            roster = HandlerService(store).roster(ADMIN)["pilots"]
+            controllers = {owner.user_id: owner for owner in owners}
+            if (
+                len(controllers) != len(owners)
+                or set(controllers) != set(roster)
+                or ADMIN.user_id in controllers
+            ):
+                raise WorkflowError(
+                    "Supply each native Pilot owner exactly once, separate from staff."
+                )
+            # The original two-Pilot fixture uses 4 and 5 for separate test accounts.
+            if {FACILITATOR.user_id, OUTSIDE.user_id} & controllers.keys():
+                unused = (uid for uid in range(4, 100) if uid not in controllers)
+                self.outside = replace(OUTSIDE, user_id=next(unused))
+                self.reviewer = replace(FACILITATOR, user_id=next(unused))
+            self.pilots = {roster[uid]["callsign"]: viewer for uid, viewer in controllers.items()}
+            labels = {name.casefold() for name in self.pilots}
+            if not labels or len(labels) != len(controllers) or labels & {"handler", "gm", "anwen"}:
+                raise WorkflowError("The rehearsal requires distinct Pilot callsigns.")
+        self.lead = next(iter(self.pilots.values()))
+        self.field = None
+        creation, self.game = ready_handler(store, game=game)
+        self.bindings = self.check_roster()
         approval = store.policy.m3_approval
         assert approval is not None
         store.policy = store.policy.model_copy(
@@ -209,16 +242,21 @@ class Rehearsal:
             update={"name": "Anwen", "notes": notes}
         )
         save_handler(creation, draft)
-        agree_handler(creation)
+        agree_handler(creation, pilots=self.pilots.values())
         sheet = creation.view(ADMIN)
         creation.activate(
             ADMIN, "activate-trial-handler", sheet["revision"], sheet["game_revision"], True
         )
         self.missions = MissionService(store)
-        self.worker, self.gateway, self.dice = GameWorker(self.game), Gateway(), self.game.dice
+        self.worker, self.gateway, self.dice = (
+            GameWorker(self.game),
+            Gateway(self.participants),
+            self.game.dice,
+        )
         self.clock = store.clock = Clock()
-        self.game.close_scene(ADMIN, "close-setup", 900)
-        self.canon = with_canon(store)
+        if game is None:
+            self.game.close_scene(ADMIN, "close-setup", 900)
+        self.canon = with_canon(store, self.reviewer, self.outside)
         self.provider, self.persona, self.counts = BriefingFixture(brief), AnwenFixture(), Counter()
         self.scene_channel, self.role = 901, "gm"
         self.connect()
@@ -235,9 +273,49 @@ class Rehearsal:
         self.session = DirectorSessionService(self.context, conversation=conversation)
         self.app = P2Scene(self.session, briefing_gateway=self.provider)
 
-    @staticmethod
-    def viewers():
-        return {"lark": PLAYER, "kite": OTHER, "handler": ADMIN, "gm": ADMIN}
+    @property
+    def participants(self):
+        if self.field is None:
+            return (ADMIN, *self.pilots.values())
+        mission = self.missions.get(ADMIN, self.field)["mission"]
+        if self.scene not in (mission.get("intro_scene"), mission.get("briefing_scene")):
+            raise WorkflowError("STALE_ROSTER: this dispatch belongs to another scene.")
+        crew = set(mission["participants"])
+        return (ADMIN, *(v for v in self.pilots.values() if v.user_id in crew))
+
+    def viewers(self):
+        return {name.casefold(): viewer for name, viewer in self.pilots.items()} | {
+            "handler": ADMIN,
+            "gm": ADMIN,
+        }
+
+    def check_roster(self):
+        """Check the same current owners and characters, independent of Rank changes."""
+        active = state(self.game)
+        native = HandlerService(self.store).roster(ADMIN)["pilots"]
+        if set(native) != {p.user_id for p in self.pilots.values()} or set(native) != set(
+            active.order
+        ):
+            raise WorkflowError("STALE_ROSTER: refresh the rehearsal before continuing.")
+        with self.store.engine.connect() as c:
+            bindings = {
+                name: (v.user_id, self.game.character_binding(c, active, v.user_id))
+                for name, v in self.pilots.items()
+            }
+        if bindings != getattr(self, "bindings", bindings):
+            raise WorkflowError("STALE_ROSTER: the Pilot or character changed.")
+        if self.grant is not None:
+            for name, viewer in self.pilots.items():
+                if not self.grant(viewer, bindings[name][1]):
+                    raise WorkflowError("REHEARSAL_GRANT: controller access changed.")
+        return bindings
+
+    def invitees(self):
+        self.check_roster()
+        expected = {str(p.user_id) for p in self.pilots.values()}
+        if set(dict(self.missions.roster(ADMIN))) != expected:
+            raise WorkflowError("STALE_ROSTER: resolve unavailable seats before offering.")
+        return [str(p.user_id) for p in self.pilots.values()]
 
     def tick(self, count=5):
         tick(self.worker, self.gateway, count)
@@ -255,23 +333,29 @@ class Rehearsal:
             ADMIN, str(uuid4()), self.scene, source, order, known_by=actors, topic=topic
         )
 
-    def join(self, scene, label):
+    def join(self, scene, label, *, mission=None):
+        self.check_roster()
+        self.field = mission
         self.scene = scene
-        for actor in (ADMIN, PLAYER, OTHER):
+        for actor in self.participants:
             self.game.join_scene(actor, f"join:{label}:{actor.user_id}", self.scene_channel)
-        configure(self.app, scene)
+        self.consent_scene(scene, label)
+
+    def consent_scene(self, scene, label):
+        configure(self.app, scene, actors=self.participants)
 
     def setup(self, *, facilitator=None):
+        self.check_roster()
         zero = SessionZeroService(self.store)
-        zero.set_group(ADMIN, "start-group", 0, (1, 2, 3))
+        zero.set_group(ADMIN, "start-group", 0, tuple(p.user_id for p in self.participants))
         zero.propose(
-            PLAYER,
+            self.lead,
             "session-zero-appoint",
             1,
             PROFILE.model_copy(update={"control": "ai", "archetype": self.playbook}),
         )
-        approve(zero, zero.view(PLAYER)["proposal"])
-        for pilot in (PLAYER, OTHER):
+        approve(zero, zero.view(self.lead)["proposal"], self.participants)
+        for pilot in self.pilots.values():
             zero.attach(pilot, f"attach:{pilot.user_id}", zero.view(pilot)["revision"])
         zero.goals(
             ADMIN,
@@ -281,17 +365,19 @@ class Rehearsal:
             "narrative",
             facilitator=facilitator,
         )
-        agree(zero)
+        agree(zero, self.participants)
         complete(zero)
         opening = zero.view(ADMIN)["opening"]
         self.scene = opening["scene"]
         assert opening["handler_control"] == "ai"
         opt(self.app, self.scene)
         self.table.append("Handler · Anwen", "Session Zero opening", opening["introduction"])
-        selected = learn_in_opening(self.canon, self.brief.fact, "opening-fact")
-        learn_in_opening(self.canon, UNSELECTED, "strap")
-        window = self.canon.window(FACILITATOR, 901, facilitator=True)
-        self.canon.establish(FACILITATOR, "private-world", window, PRIVATE)
+        selected = learn_in_opening(
+            self.canon, self.brief.fact, "opening-fact", witness=self.lead, reviewer=self.reviewer
+        )
+        learn_in_opening(self.canon, UNSELECTED, "strap", witness=self.lead, reviewer=self.reviewer)
+        window = self.canon.window(self.reviewer, 901, facilitator=True)
+        self.canon.establish(self.reviewer, "private-world", window, PRIVATE)
         enable(self.store)
         before = state(self.game)
         key, payload = str(uuid4()), {"facts": [selected]}
@@ -304,9 +390,9 @@ class Rehearsal:
             self.app.write(ADMIN, "retry-briefing", self.scene, "mission-briefing-run", request)
             == result
         )
-        assert len(self.provider.calls) == 1 and not self.missions.list(PLAYER)
+        assert len(self.provider.calls) == 1 and not self.missions.list(self.lead)
         approved = self.app.write(
-            FACILITATOR,
+            self.reviewer,
             "approve-briefing",
             self.scene,
             "mission-briefing-review",
@@ -318,16 +404,22 @@ class Rehearsal:
         )
         return zero, approved["briefing_draft"]
 
-    def dispatch(self, zero, approved):
+    def first_offer(self, zero, approved):
+        self.check_roster()
         for day in (1, 2):
             zero.advance_opening(ADMIN, f"day:{day}", zero.view(ADMIN)["opening_anchor"])
         zero.advance_opening(ADMIN, "day:3", zero.view(ADMIN)["opening_anchor"])
-        payload = {"briefing_draft": approved, "pilots": [str(x.user_id) for x in PILOTS.values()]}
+        payload = {"briefing_draft": approved, "pilots": self.invitees()}
         sent = self.app.write(ADMIN, "offer", self.scene, "mission-briefing-offer", payload)
         assert self.app.write(ADMIN, "offer", self.scene, "mission-briefing-offer", payload) == sent
-        assert not self.missions.list(OUTSIDE)
+        assert not self.missions.list(self.outside)
+        return sent
+
+    def dispatch(self, zero, approved):
+        """Scripted all-accept fixture. Independent owners respond to first_offer directly."""
+        sent = self.first_offer(zero, approved)
         accepted = sent
-        for label, pilot in PILOTS.items():
+        for label, pilot in self.pilots.items():
             assert self.missions.get(pilot, sent["id"])["briefing"] == [
                 {"statement": self.brief.fact, "status": "current"}
             ]
@@ -335,12 +427,13 @@ class Rehearsal:
                 pilot, f"accept:{label}", sent["id"], accepted["revision"], "accept"
             )
             self.table.append(label, "native Inbox choice", "Accepted the mission invitation.")
+        self.check_roster()
         mission = self.missions.start(ADMIN, "dispatch", sent["id"], accepted["revision"])
-        self.join(mission["scene"], "mission")
-        terms = self.missions.get(PLAYER, sent["id"])["mission"]["briefing_terms"]
+        self.join(mission["scene"], "mission", mission=mission["id"])
+        terms = self.missions.get(self.lead, sent["id"])["mission"]["briefing_terms"]
         assert terms == {"scope": self.brief.scope, "completion": self.brief.completion}
         with self.store.engine.connect() as c:
-            scoped = self.context._handler_for_request(c, PLAYER, self.scene)
+            scoped = self.context._handler_for_request(c, self.lead, self.scene)
             assert {ref.topic: ref.text for ref in scoped.references} == {
                 "objective": self.brief.objective,
                 "scope": self.brief.scope,
@@ -353,7 +446,7 @@ class Rehearsal:
     def talk(self, number, line):
         who, channel, text = line.split("|", 2)
         self.table.number, self.table.input_text = number, text
-        actor = PILOTS[who]
+        actor = self.pilots[who]
         command = input_command(self.observer, actor, self.scene, f"turn:{number}", text, channel)
         sent = self.app.submit(actor, self.scene, command)
         source = sent["input"]["source_id"]
@@ -367,7 +460,7 @@ class Rehearsal:
     def route_turn(self, number, line, source):
         who, channel, text = line.split("|", 2)
         self.table.number, self.table.input_text = number, text
-        actor = PILOTS[who]
+        actor = self.pilots[who]
         before = state(self.game)
         if text.startswith("GM,"):
             origin = "private GM request"
