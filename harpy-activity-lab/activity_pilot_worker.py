@@ -78,7 +78,7 @@ ORDINARY_STARTS = {
     "CONVERSE": PERSON,
     "ADVISE": OLDGEN_ADVICE,
 }
-HEAT_STARTS = ("KEEP", "ENGAGE", "FLIRT", "BENEATH", "DIVE", "ADVISE")
+HEAT_STARTS = ("SENSORS", "KEEP", "ENGAGE", "FLIRT", "BENEATH", "DIVE", "ADVISE")
 DECLARATIONS = ("KEEP", "ENGAGE", "FLIRT", *ORDINARY_STARTS)
 ACTIONS = STARTS | ORDINARY_STARTS
 Choice = Literal[
@@ -551,10 +551,11 @@ class PilotRunner:
             )
             if not has_pending_point(c, self.q.observer, row):
                 available = {op["id"]: op for op in native if op["destination"] == "scene"}
-                if SENSORS in available:
+                if SENSORS in available or self.binding.basic_plays:
+                    heat = tuple(available_heat(sheet))
+                if SENSORS in available and heat:
                     choices.append("SENSORS")
                 if self.binding.basic_plays:
-                    heat = tuple(available_heat(sheet))
                     # With M3 Plays active, Engage requires an explicit Battlefield opponent.
                     # An ordinary room cue cannot supply one.
                     approval = self.store.policy.m3_approval

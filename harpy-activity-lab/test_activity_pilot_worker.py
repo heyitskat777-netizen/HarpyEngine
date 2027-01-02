@@ -517,8 +517,66 @@ def test_owned_wait_is_a_receipt_not_an_answer(monkeypatch, native):
         cold.store.engine.dispose()
 
 
+def seed_sensor_heat(scene, amount):
+    with scene.store.transaction() as c:
+        current = state(scene.game)
+        current.sheets[scene.actor.entity].heat = amount
+        scene.game.event(
+            c, ADMIN.user_id, f"sensor-heat-{amount}", "synthetic.sensor_heat", current
+        )
+
+
+@pytest.mark.parametrize("decision", ["WAIT", "missing", "zero", "excess", "stale"])
+def test_sensor_only_heat_requires_a_fresh_legal_spend(native, decision):
+    from activity_pilot_worker import PilotRunner, WorkerStop
+    from player_setup import PlayerSetup
+
+    seed_sensor_heat(native, 7)
+    setup = PlayerSetup(native.store, ADMIN, PLAYER, OTHER, bound_roster=True)
+    setup.enable_activity_records()
+    setup.enable_scene_plays(native.dice, extra_channels=(900,))
+    native.post("sensor-cue", "The signal has changed.")
+    native.idle()
+    seen = []
+
+    def choose(menu):
+        seen.append(menu)
+        if decision == "WAIT":
+            return reply(menu, "WAIT")
+        if decision == "stale":
+            seed_sensor_heat(native, 6)
+            return reply(menu, "SENSORS", heat=7)
+        fields = {"missing": {}, "zero": {"heat": 0}, "excess": {"heat": 8}}
+        return reply(menu, "SENSORS", **fields[decision])
+
+    binding = PilotBinding(native.context, native.scene, native.actor, choose)
+    runner = PilotRunner(setup, binding, lambda: True, WorkerStop())
+    if decision == "WAIT":
+        runner.tick()
+        assert len(finished(native, "WAIT")) == 1
+    else:
+        with pytest.raises(
+            WorkflowError, match="PILOT_STALE" if decision == "stale" else "PILOT_CHOICE"
+        ):
+            runner.tick()
+    (menu,) = seen
+    assert menu.choices == ("WAIT", "SAY", "SENSORS") and menu.heat_options == (7,)
+    for choice, extra in (("WAIT", {}), ("SAY", {"text": "No scan."})):
+        invalid = reply(menu, choice, heat=7, **extra)
+        with pytest.raises(WorkflowError, match="PILOT_CHOICE"):
+            select(replace(binding, choose=lambda _, result=invalid: result), menu)
+    assert not finished(native, "SENSORS") and not native.dice.calls
+    assert state(native.game).sheets[native.actor.entity].heat == (6 if decision == "stale" else 7)
+    with native.store.engine.connect() as c:
+        assert not native.game.pending_actions(c)
+
+
 @pytest.fixture
-def owned_questions(monkeypatch, native):
+def owned_questions(monkeypatch, native, request):
+    heat = getattr(request, "param", 0)
+    spend = 2 if heat == 4 else heat
+    if heat:
+        seed_sensor_heat(native, heat)
     native.post("pilot-test-sensor-cue", "There is an unclear signal in the training room.")
     native.idle()
     calls = []
@@ -526,8 +584,10 @@ def owned_questions(monkeypatch, native):
     def choose(menu):
         calls.append(menu.stage)
         if menu.stage == "cue":
-            return reply(menu, "SENSORS")
-        assert menu.stage == "tag"
+            assert menu.choices == ("WAIT", "SAY", "SENSORS")
+            assert menu.heat_options == (tuple(range(5)) if heat == 4 else (heat,))
+            return reply(menu, "SENSORS", **({"heat": spend} if spend else {}))
+        assert menu.stage == "tag" and not menu.heat_options
         return reply(menu, "PASS")
 
     def waiting(*_):
@@ -561,6 +621,7 @@ def owned_questions(monkeypatch, native):
             )
 
         assert calls == ["cue", "tag"] and cold.dice.calls == 1
+        assert state(cold.game).sheets[cold.actor.entity].heat == heat - spend
         yield cold, action, calls
     finally:
         cold.store.engine.dispose()
@@ -620,6 +681,7 @@ def test_owned_sensors_wait_receipt(monkeypatch, owned_questions, result):
         reopened.store.engine.dispose()
 
 
+@pytest.mark.parametrize("owned_questions", [0, 4, 5], indirect=True)
 def test_owned_sensors_handoff_after_reopen(monkeypatch, owned_questions):
     cold, action, calls = owned_questions
 
