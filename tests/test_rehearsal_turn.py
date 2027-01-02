@@ -567,6 +567,7 @@ def test_invitation_preempts_a_previously_available_initiative(planning_scene, r
 
 
 def test_four_native_pilots_keep_their_own_cards_through_downtime(ledger, tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent / "rules"))
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
     from run_m5_model_campaign import Campaign, MissionBrief
     from test_activity_shadow_readiness import configure
