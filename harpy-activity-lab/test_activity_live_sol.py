@@ -15,7 +15,7 @@ from activity_pilot_worker import Menu, PilotRunner, WorkerStop
 from campaign_registry import CampaignBinding
 from player_setup import PlayerSetup
 from scene_plays import GameWorker
-from test_activity_pilot_worker import await_effect, enrolled, finished
+from test_activity_pilot_worker import await_effect, enrolled, finished, seed_sensor_heat
 from test_ledger import ADMIN, OTHER, PLAYER
 from test_ledger import ledger as ledger
 
@@ -27,6 +27,7 @@ from girlframe.engine.m2 import SENSOR_QUESTION_TEXT, ChoiceAnswer
 from girlframe.services.ai_pilot_intake import AIPilotIntake
 from girlframe.services.confirmed_ai_pilots import native_ai_portrayals
 from girlframe.services.director_npc_delivery import NpcDeliveryService
+from girlframe.services.m2_state import load_state
 from girlframe.services.onboarding import WorkflowError
 from girlframe.services.session_zero import SessionZeroService
 
@@ -270,8 +271,8 @@ def test_scoped_pilot_comms_uses_native_worker_and_survives_restart(tmp_path, le
         cold.store.engine.dispose()
 
 
-@pytest.mark.parametrize("choice", ["SAY", "SENSORS"])
-def test_normal_room_http_accepts_explicit_pilot_comms(tmp_path, ledger, monkeypatch, choice):
+@pytest.mark.parametrize(("choice", "heat"), [("SAY", 7), ("SENSORS", 0), ("SENSORS", 7)])
+def test_normal_room_http_accepts_explicit_pilot_comms(tmp_path, ledger, monkeypatch, choice, heat):
     from http import HTTPStatus
     from http.cookiejar import CookieJar
     from queue import Queue
@@ -285,7 +286,9 @@ def test_normal_room_http_accepts_explicit_pilot_comms(tmp_path, ledger, monkeyp
 
     native = enrolled(ledger, observe=False)
     calls = []
-    sensor_questions = ["foundation_destination"]
+    if heat:
+        seed_sensor_heat(native, heat)
+    sensor_questions = list(SENSOR_QUESTION_TEXT)[: 3 if heat else 1]
     answer = "At the dry dock."
     follow_up = "The dock is moving out of range."
     packets = []
@@ -310,14 +313,16 @@ def test_normal_room_http_accepts_explicit_pilot_comms(tmp_path, ledger, monkeyp
                 assert "question_text" not in menu
                 assert "tag_effects" not in menu
                 assert menu["sensors_preview"]["topics"] == list(SENSOR_QUESTION_TEXT.values())
-                assert 'the choice for this step, for example {"choice":"SENSORS"}' in instructions
-                assert "Leave text, questions, values, and heat empty or omitted" in instructions
+                assert menu["heat_options"] == [heat]
+                assert "Omit heat only if zero is listed" in instructions
+                assert "Choose questions only at ASK" in instructions
                 declarations = next(
                     line for line in instructions.split(". ") if "fictional trigger" in line
                 )
                 assert "KEEP" in declarations and "SENSORS" not in declarations
-                return reply(decision={"choice": "SENSORS"})
-            assert menu["stage"] == "questions" and menu["count"] == 1
+                return reply(decision={"choice": "SENSORS"} | ({"heat": heat} if heat else {}))
+            assert menu["stage"] == "questions" and menu["count"] == len(sensor_questions)
+            assert "heat_options" not in menu
             assert "sensors_preview" not in menu
             assert set(sensor_questions) <= set(menu["questions"])
             assert menu["question_text"] == {k: SENSOR_QUESTION_TEXT[k] for k in menu["questions"]}
@@ -432,6 +437,7 @@ def test_normal_room_http_accepts_explicit_pilot_comms(tmp_path, ledger, monkeyp
                     declaration = native.game.action(c, action)["data"]
                 assert declaration["play"] == "check_sensors"
                 assert declaration["prepared"]["trigger_reason"] == cue
+                assert declaration["prepared"]["heat"] == heat
 
                 def active_tags():
                     with native.store.engine.connect() as c:
@@ -470,12 +476,13 @@ def test_normal_room_http_accepts_explicit_pilot_comms(tmp_path, ledger, monkeyp
                 return pending
 
             first = scan(1, payload["text"])
+            answers = {f"a{i + 1}": answer for i in range(len(sensor_questions))}
             native.game.respond(
                 ADMIN,
                 "pilot-http-answer",
                 first["id"],
                 first["revision"],
-                ChoiceAnswer(fields={"a1": answer}),
+                ChoiceAnswer(fields=answers),
             )
 
             def released():
@@ -484,6 +491,21 @@ def test_normal_room_http_accepts_explicit_pilot_comms(tmp_path, ledger, monkeyp
                     return not lock or lock["state"] == "released"
 
             await_effect(released)
+            if heat:
+                cold = native.reopened()
+                try:
+                    with cold.store.engine.connect() as c:
+                        done = cold.game.action(c, first["action_id"])
+                        assert done["data"]["result"]["answers"] == answers
+                        assert not cold.game.pending(c, first["action_id"])
+                        assert (
+                            load_state(c, cold.store.campaign_id).sheets[cold.actor.entity].heat
+                            == 0
+                        )
+                    assert calls == ["cue", "questions"] and native.dice.calls == 1
+                finally:
+                    cold.store.engine.dispose()
+                return
             revision = activity("/api/rooms/relay/transcript")["pilot_comms"]
             activity(
                 "/api/player-setup/room-post",
@@ -514,6 +536,8 @@ def test_normal_room_http_accepts_explicit_pilot_comms(tmp_path, ledger, monkeyp
         assert [entry["body"] for entry in lines].count(second["text"]) == 1
         assert [entry["body"] for entry in lines].count("I will keep watch.") == 2
         assert len(calls) == 2
+        with native.store.engine.connect() as c:
+            assert load_state(c, native.store.campaign_id).sheets[native.actor.entity].heat == heat
     finally:
         if servers and server_thread.is_alive():
             servers[0].shutdown()
