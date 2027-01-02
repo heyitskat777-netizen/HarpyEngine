@@ -19,6 +19,7 @@ from girlframe.ai.contracts import RP_OUTPUT_TOKENS
 from girlframe.ai.conversation import HandlerNeedProposal
 from girlframe.ai.model_adapters import ModelActivityBatch
 from girlframe.ai.model_transport import ModelLimits, OpenAIResponses
+from girlframe.ai.observation import SceneTurn
 from girlframe.ai.worldbuilding import WorldbuildingProposal
 from girlframe.engine.campaign_opening import CampaignSeats, PlannedAIPilot
 from girlframe.engine.m2 import PlayInput
@@ -148,6 +149,104 @@ def relay(ledger, request):
     if variant != "unframed":
         publish_opening(trial.app, trial.scene, FACILITATOR)
     return trial
+
+
+def test_rehearsal_question_uses_confirmed_identity_and_adjacent_listener(relay):
+    app, scene = relay.app, relay.scene
+    handler, lark = roles(relay.session.observer, scene)
+
+    def ask(key, text, channel="comms"):
+        # Map the external runner's Lark to the native synthetic callsign.
+        text = text.replace("LARK", "SYNTH").replace("Lark", "Synth")
+        _, entry = relay.line(key, OTHER, text, channel=channel)
+        return SceneTurn(source_id=entry["source_id"], revision=entry["source_revision"])
+
+    def targets(turn):
+        return app.session.rehearsal_questions(ADMIN, scene, turn)
+
+    alias = ask(
+        "alias", "No signal yet. Anwen, can you get the harbor master to show me the signal?"
+    )
+    assert targets(alias) == (handler.token,)
+    first = ask(
+        "before",
+        "Deckhand, wait. LARK, I'd recommend getting clear before 04:40. "
+        "Is there anything you can see that changes that?",
+    )
+    assert targets(first) == (lark.token,)
+    second = ask(
+        "after",
+        "Anwen, I'll check first.\n\nLark, I remember high ground. Can you see it from your side?",
+    )
+    assert targets(second) == (lark.token,)
+    assert targets(ask("conflict", "Lark and Anwen, wait. Can you see it?")) is None
+    assert targets(ask("quote", 'I heard her ask: "Lark, wait. Can you see it?"')) == ()
+    assert targets(ask("private", "Anwen, wait. Can you see it?", "private")) == ()
+    relay.line("covered", PLAYER, "I'll take a look.", covers_turn=second)
+    assert targets(second) == ()
+    with pytest.raises(WorkflowError):
+        app.session.rehearsal_questions(OTHER, scene, alias)
+    assert not relay.calls
+
+
+def test_failed_review_holds_until_authorized_manual_inspection(relay):
+    def timeout(_):
+        raise TimeoutError(SECRET)
+
+    app, scene = relay.app, relay.scene
+    initial = relay.canon_and_time()
+    relay.output = timeout
+    relay.line("failure", PLAYER, "The battery is on the shelf.")
+    assert relay.run_batch() == {"status": "failed", "reason": "model_timeout"}
+    failed = records(app, scene)[0]
+    target = {"run": failed["run"], "frontier": failed["frontier"]}
+
+    def floor():
+        return app.rehearsal_step(ADMIN, scene, replies=tuple)
+
+    assert floor() == {
+        "disposition": "failed_review",
+        "effects_applied": False,
+        "options": [],
+        **target,
+    }
+    relay.store.engine.dispose()
+    assert floor()["disposition"] == "failed_review"
+    relay.line("later", OTHER, "A light just came on.")
+    assert relay.run_batch() is None and len(relay.calls) == 1
+    acknowledge = app.shadow.acknowledge_failed_review
+    with pytest.raises(WorkflowError):
+        acknowledge(PLAYER, scene, **target, reviewed=True)
+    with pytest.raises(WorkflowError, match="MANUAL_REVIEW_REQUIRED"):
+        acknowledge(ADMIN, scene, **target, reviewed=False)
+    for mismatch in ({"run": "wrong"}, {"frontier": target["frontier"] + 1}):
+        with pytest.raises(WorkflowError, match="STALE_CLAIM"):
+            acknowledge(ADMIN, scene, **(target | mismatch), reviewed=True)
+    assert floor()["disposition"] == "failed_review"
+    receipt = acknowledge(ADMIN, scene, **target, reviewed=True)
+    assert receipt["sequences"] == [target["frontier"]] and not receipt["effects_applied"]
+    assert floor()["disposition"] == "batch"
+    assert app.session.observer.status(ADMIN, scene).reviewed_sequence == target["frontier"]
+    with pytest.raises(WorkflowError, match="STALE_CLAIM"):
+        acknowledge(ADMIN, scene, **target, reviewed=True)
+    assert len(relay.calls) == 1 and relay.canon_and_time() == initial
+    relay.output = WAIT
+    assert relay.run_batch()["status"] == "wait"
+    assert len(relay.calls) == 2
+    assert [row["text"] for row in relay.calls[-1]["reports"]] == ["A light just came on."]
+    relay.store.engine.dispose()
+    old = records(app, scene)[1]
+    assert old["model_outcome"] == failed["model_outcome"]
+    assert old["manual_review"] == receipt
+    assert relay.run_batch() is None and len(relay.calls) == 2
+    relay.output = timeout
+    relay.line("failure-again", PLAYER, "The light went out.")
+    assert relay.run_batch()["status"] == "failed"
+    current = floor()
+    consent(app, scene, PLAYER, value=False)
+    with pytest.raises(WorkflowError, match="OBSERVATION_DISABLED"):
+        acknowledge(ADMIN, scene, run=current["run"], frontier=current["frontier"], reviewed=True)
+    assert len(relay.calls) == 3
 
 
 def test_handler_review_uses_only_the_addressed_pilots_latest_shared_update(relay):
@@ -345,6 +444,11 @@ def test_relay_batch_rehearsal(relay):
         "reason": "model_timeout",
     }
     assert relay.run_batch() is None
+
+    failed = records(relay.app, relay.scene)[0]
+    relay.app.shadow.acknowledge_failed_review(
+        ADMIN, relay.scene, run=failed["run"], frontier=failed["frontier"], reviewed=True
+    )
 
     def race(packet):
         relay.line("race-change", PLAYER, "Hold on. The relay is still dark.")
@@ -693,6 +797,10 @@ def test_reviewed_activity_trial_has_fresh_opt_in_and_owner_scoped_play(relay):
         opening_channel=relay.scene_channel,
         handler_batch=ModelActivityBatch(model),
     )
+    with pytest.raises(WorkflowError, match="SYNTHETIC_ONLY"):
+        app.shadow.acknowledge_failed_review(
+            ADMIN, relay.scene, run="none", frontier=1, reviewed=True
+        )
     assert relay.scene in [item["id"] for item in app.trial_scenes(PLAYER)["scenes"]]
     assert app.trial_scenes(OUTSIDE) == {"scenes": []}
     assert app.read(ADMIN, relay.scene, "activity-policy") == {"enabled": False, "revision": 0}

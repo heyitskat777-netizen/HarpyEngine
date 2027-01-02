@@ -41,8 +41,16 @@ def resolve_address(
 
 # A named request can sit between two unrelated statements. Do not treat a
 # mention anywhere in the post as an address, or an attributed quote as a cue.
-_SENTENCE = re.compile(r"(?<=[.!?])\s+|[;\r\n]+")
+_SENTENCE = re.compile(r"(?<=[.!?])[^\S\r\n]+|[;\r\n]")
+_FOLLOW_UP = re.compile(
+    r"^(?:(?:will|would|can|could|do|did|are|have) you\b|"
+    r"is there (?:anything|something) you\b)",
+    re.I,
+)
 _QUOTE = re.compile(r'“([^”]*)”|"([^"]*)"')
+_ATTRIBUTION = re.compile(
+    r"\s*,?\s*(?:(?:[\w’-]+\s+){1,3}(?:said|asked|asks|says)|(?:said|asked)\s+\w+)\b", re.I
+)
 _LOOK = re.compile(
     r"(?:^|[.!?\n])\s*I (?:[^.!?\n]{1,160}, then )?(?:look at|turn to|face)"
     r"\s+([^,.:;!?\n]{1,60})[.:]\s*$",
@@ -63,8 +71,28 @@ def question_targets(text: str, people: list[tuple[str, str]]) -> tuple[str, ...
     targets: dict[str, None] = {}
 
     def collect(part: str, facing: str | None = None) -> bool:
+        previous: str | None = None
         for clause in _SENTENCE.split(part.strip()):
+            clause = clause.strip()
             if not clause.endswith("?"):
+                facing = None
+                # Carry a vocative over one adjacent sentence only, never a
+                # paragraph, quoted speaker, attribution or passing mention.
+                previous = (
+                    resolve_address(clause, people, explicit=True)
+                    if clause.endswith((".", "!"))
+                    and not re.search(r"\b(?:said|asked|says|asks|wrote|reads?)\b", clause, re.I)
+                    else None
+                )
+                if previous:
+                    # Two names separated by commas do not identify one listener.
+                    start = ADDRESS.match(clause)
+                    if (
+                        start
+                        and resolve_address(clause[start.end() :].strip(), people, explicit=True)
+                        is not None
+                    ):
+                        previous = ""
                 continue
             who = resolve_address(clause, people, explicit=True)
             if who is None and re.match(
@@ -80,12 +108,10 @@ def question_targets(text: str, people: list[tuple[str, str]]) -> tuple[str, ...
                     if who is not None and named != who:
                         return False
                     who = named
-            if (
-                who is None
-                and facing is not None
-                and re.match(r"(?:will|would|can|could|do|did|are|have) you\b", clause, re.I)
-            ):
-                who = facing
+            if who is None and _FOLLOW_UP.match(clause):
+                who = previous if previous is not None else facing
+            previous = None
+            facing = None
             if who == "":
                 return False
             if who:
@@ -100,7 +126,9 @@ def question_targets(text: str, people: list[tuple[str, str]]) -> tuple[str, ...
         line = quote[1] or quote[2] or ""
         facing = _LOOK.search(before)
         # Only standalone speech or the speaker's own turn to a named listener.
-        if not before.strip() or before.rstrip().endswith((".", "!", "?")) or facing:
+        if (
+            not before.strip() or before.rstrip().endswith((".", "!", "?")) or facing
+        ) and not _ATTRIBUTION.match(text, quote.end()):
             listener = (
                 resolve_address(facing[1].strip() + ",", people, explicit=True) if facing else None
             )
