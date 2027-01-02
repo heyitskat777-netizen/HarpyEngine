@@ -6,15 +6,17 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy import Connection
 
+from girlframe.ai.addressee import question_targets
 from girlframe.ai.conversation import RULES_IN_PROSE, HandlerNeedProvider
 from girlframe.ai.director import PilotHandoff
 from girlframe.ai.director_dossiers import HandlerExperienceSelection
 from girlframe.ai.director_planning import TransitionReview
 from girlframe.ai.knowledge import KnowledgeProvider
-from girlframe.ai.observation import AppendSceneInput, Observation
+from girlframe.ai.observation import AppendSceneInput, Observation, SceneTurn
 from girlframe.database import tables as t
 from girlframe.engine.m2 import PlayInput
 from girlframe.engine.m3_battle_state import Context
+from girlframe.services.activity_dialogue import current_turn, floor_claims
 from girlframe.services.director_context import DirectorContextService
 from girlframe.services.director_conversation import DirectorConversationService
 from girlframe.services.director_observation import _digest
@@ -460,6 +462,48 @@ class DirectorSessionService:
                     continue
                 return {"disposition": "resume", "request": record["id"]}
         return {}
+
+    def rehearsal_questions(
+        self, viewer: GuildViewer, scene: str, turn: SceneTurn
+    ) -> tuple[str, ...] | None:
+        """Nominate listeners for the host's existing queue. No scheduling or grant.
+
+        None means hold an ambiguous address. Empty means no named question
+        available from this revision. Never copy dialogue into a routing receipt.
+        """
+        if not self.observer.synthetic or not self.observer.activity_shadow:
+            raise WorkflowError("SYNTHETIC_ONLY: use an isolated Activity rehearsal.")
+        with self.store.engine.connect() as c:
+            c.exec_driver_sql("BEGIN")
+            self.reactions.initiative.scope(c, viewer, scene)
+            row = self.observer._scene(c, scene, viewer)
+            campaign = self.store.campaign_id
+            item = current_turn(c, campaign, scene, turn)
+            if (
+                not item
+                or item.kind != "message"
+                or item.gm_addressed
+                or item.fictional_channel != "comms"
+                or not item.text
+            ):
+                return ()
+            views = self.knowledge._actor_views(c, row)
+            cast = {v.ref.token: v.controller for v in views}
+            if item.cast_controllers != cast or cast.get(item.actor.token) != int(item.author_id):
+                return ()
+            claimed, covered = floor_claims(c, campaign, scene, (item,), cast)
+            if item.source_id in claimed or item.source_id in covered:
+                return ()
+            current = {v.ref.token: v.ref for v in views}
+            targets = question_targets(item.text, [(v.label, v.ref.token) for v in views])
+            if targets is None:
+                return None
+            return tuple(
+                token
+                for token in targets
+                if token != item.actor.token
+                and item.text in self.knowledge.heard(c, scene, item.source_id, current[token])
+            )
 
     def rehearsal_turn(
         self,

@@ -131,7 +131,8 @@ def choose(client: OpenAIResponses, menu: Menu) -> Selection:
     if "ASK" in menu.choices:
         instructions += (
             " Use question_text for meaning. Compare last_scan and witnessed changes with heard. "
-            "Which gap could change your next move? Repeat for changed conditions or useful "
+            "Which gap could change your next move? Prefer an unanswered question when the "
+            "last answer still holds. Repeat for changed conditions or useful "
             "confirmation. Return only the selected question IDs."
         )
     if "SENSORS" in menu.choices:

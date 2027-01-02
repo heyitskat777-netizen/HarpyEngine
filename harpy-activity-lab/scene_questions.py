@@ -15,6 +15,7 @@ from hashlib import sha256
 import sqlalchemy as sa
 
 from girlframe.ai.addressee import resolve_address as resolve_address
+from girlframe.ai.addressee import turn_address
 from girlframe.engine.ai_pilot_intake import is_ai_pilot_id
 from girlframe.engine.m3_actor_state import ActorRef
 from girlframe.services.activity_pilot_queue import BACKGROUND_SOURCE, T
@@ -43,17 +44,22 @@ class Listener:
     direct: bool = True
 
 
-def addressed_person(text, state, *, explicit=False):
+def addressed_person(text, state, *, explicit=False, incoming=True):
     people = [(sheet.callsign, str(uid)) for uid, sheet in state.sheets.items()]
     people.append(("Handler", "handler"))
     if state.handler_persona:
         people.append((state.handler_persona.draft.name, "handler"))
+    if incoming and not explicit:
+        return turn_address(text, people)
     return resolve_address(text, people, explicit=explicit)
 
 
 def reply_matches(text, state, author):
     """A native reply cannot address a different listener, even after an interruption."""
-    return addressed_person(text, state) in (None, str(author))
+    return all(
+        addressed_person(text, state, incoming=mode) in (None, str(author))
+        for mode in (True, False)
+    )
 
 
 def audience(db, state, room):

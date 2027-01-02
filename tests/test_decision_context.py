@@ -7,6 +7,7 @@ import pytest
 from girlframe.ai.activity_batch import (
     ActivityBatchPacket,
     ActivityPilotPacket,
+    HandlerPlayOpportunity,
     HeardReport,
     PilotSpeech,
 )
@@ -146,7 +147,8 @@ def test_speech_rebuilt_from_audience_view_and_routine_stays_short():
 
 
 @pytest.mark.parametrize(("dispute", "limit"), [(False, 3500), (True, 5000)])
-def test_handler_one_budget_across_shared_and_private(dispute, limit):
+@pytest.mark.parametrize("offers", [False, True])
+def test_handler_one_budget_across_shared_and_private(dispute, limit, offers):
     capture = Capture()
     refs = history() if dispute else history()[3:]
     private = reference(51, "Private debrief only.", topic="briefing")
@@ -164,8 +166,29 @@ def test_handler_one_budget_across_shared_and_private(dispute, limit):
         reports=(REPORT,),
         response_need=None,
     )
+    from girlframe.ai.conversation import handler_play_guidance
+
+    options = (("brief", "escalate") if dispute else ("brief",)) if offers else ()
+    packet = packet.model_copy(
+        update={
+            "play_opportunities": tuple(
+                HandlerPlayOpportunity(
+                    play=play,
+                    title=play.title(),
+                    trigger="Change",
+                    report_id=REPORT.source_id,
+                    source_refs=(refs[0].id,),
+                )
+                for play in options
+            )
+        }
+    )
     ModelActivityBatch(capture).decide(packet)
-    assert HANDLER_CONVERSATION in capture.budget.instructions
+    assert handler_play_guidance(options) in capture.budget.instructions
+    assert ("Consider Escalate" in capture.budget.instructions) == (offers and dispute)
+    assert ("Consider Brief" in capture.budget.instructions) == offers
+    assert capture.budget.instructions.count(HANDLER_CONVERSATION) == 1
+    assert {p["play"] for p in capture.packet.get("play_opportunities", ())} == set(options)
     assert PILOT_CONVERSATION not in capture.budget.instructions
     assert limit - 180 < capture.size <= 5000
     assert len(capture.packet["references"]) > 8

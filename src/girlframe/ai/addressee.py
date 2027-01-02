@@ -37,3 +37,84 @@ def resolve_address(
     if len(matches) == 1:
         return next(iter(matches))
     return "" if matches or text.startswith("@") else None
+
+
+# A named request can sit between two unrelated statements. Do not treat a
+# mention anywhere in the post as an address, or an attributed quote as a cue.
+_SENTENCE = re.compile(r"(?<=[.!?])\s+|[;\r\n]+")
+_QUOTE = re.compile(r'“([^”]*)”|"([^"]*)"')
+_LOOK = re.compile(
+    r"(?:^|[.!?\n])\s*I (?:[^.!?\n]{1,160}, then )?(?:look at|turn to|face)"
+    r"\s+([^,.:;!?\n]{1,60})[.:]\s*$",
+    re.I,
+)
+
+
+def question_targets(text: str, people: list[tuple[str, str]]) -> tuple[str, ...] | None:
+    """Distinct named listeners in question order. None requires clarification.
+
+    Pass the current visible cast including the author. This only nominates
+    listeners. The caller still checks hearing, role, consent and eligibility.
+    """
+    if "?" not in text:
+        return ()
+    if resolve_address(text, people, explicit=True) == "":
+        return None
+    targets: dict[str, None] = {}
+
+    def collect(part: str, facing: str | None = None) -> bool:
+        for clause in _SENTENCE.split(part.strip()):
+            if not clause.endswith("?"):
+                continue
+            who = resolve_address(clause, people, explicit=True)
+            if who is None and re.match(
+                r"^.{1,60}\s+(?:will|would|can|could|do|did|are|have) you\b", clause, re.I
+            ):
+                who = resolve_address(clause, people)
+            # A bare name followed by a verb can be third person. Match a
+            # question-tail vocative without accepting a bare opening mention.
+            tail = re.search(r",\s*(@?[^,:?]{1,60})\?$", clause)
+            if tail:
+                named = resolve_address(tail[1].strip() + ",", people, explicit=True)
+                if named is not None:
+                    if who is not None and named != who:
+                        return False
+                    who = named
+            if (
+                who is None
+                and facing is not None
+                and re.match(r"(?:will|would|can|could|do|did|are|have) you\b", clause, re.I)
+            ):
+                who = facing
+            if who == "":
+                return False
+            if who:
+                targets[who] = None
+        return True
+
+    start = 0
+    for quote in _QUOTE.finditer(text):
+        before = text[start : quote.start()]
+        if not collect(before):
+            return None
+        line = quote[1] or quote[2] or ""
+        facing = _LOOK.search(before)
+        # Only standalone speech or the speaker's own turn to a named listener.
+        if not before.strip() or before.rstrip().endswith((".", "!", "?")) or facing:
+            listener = (
+                resolve_address(facing[1].strip() + ",", people, explicit=True) if facing else None
+            )
+            if not collect(line, listener):
+                return None
+        start = quote.end()
+    return tuple(targets) if collect(text[start:]) else None
+
+
+def turn_address(text: str, people: list[tuple[str, str]]) -> str | None:
+    """Incoming single-listener floor. Never silently choose between separate asks."""
+    targets = question_targets(text, people)
+    if targets is None or len(targets) > 1:
+        return ""
+    if targets:
+        return targets[0]
+    return resolve_address(text, people)

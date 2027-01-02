@@ -36,7 +36,7 @@ from girlframe.ai.activity_batch import (
     StaySilent,
     scene_details,
 )
-from girlframe.ai.addressee import resolve_address
+from girlframe.ai.addressee import turn_address
 from girlframe.ai.conversation import (
     RULES_IN_PROSE,
     ConversationReply,
@@ -561,7 +561,7 @@ class ActivityShadowReview:
         labels.extend((pilots[ref][0], ref.token) for ref in actors)
         questions: dict[str, str] = {}
         for report in common_reports:
-            target = resolve_address(report.text, labels)
+            target = turn_address(report.text, labels)
             if target and "?" in report.text and report.speaker.token != target:
                 questions[target] = report.source_id
 
@@ -574,7 +574,7 @@ class ActivityShadowReview:
             # Let the next eligible speaker have a turn after voluntary initiative.
             if candidate.token != last and any(
                 report.speaker != candidate
-                and resolve_address(report.text, labels) is None
+                and turn_address(report.text, labels) is None
                 and pilot_initiative(pilots[candidate][1], report.source_id, report.text)
                 for report in common_reports
             ):
