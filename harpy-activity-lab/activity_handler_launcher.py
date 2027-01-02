@@ -46,6 +46,7 @@ from scene_questions import PUBLIC_CLARIFICATIONS
 
 from girlframe.ai.contracts import RP_OUTPUT_TOKENS, RP_TEXT, Contract
 from girlframe.ai.model_transport import ModelUnavailable, OpenAIResponses, ProjectModelLimits
+from girlframe.ai.scene_recall import DecisionBudget, earlier_replies
 from girlframe.discord_adapter.m3_observation import LABELS as OBSERVATION_LABELS
 from girlframe.engine.identity import Snowflake
 from girlframe.engine.m3_actor_state import ActorRef
@@ -410,6 +411,18 @@ def _choose(client: OpenAIResponses, prompt: HandlerPrompt) -> ActivityDecision 
                 "the promised speech now. Say the exact phrase in say_to_keep, prefixed "
                 "only by the recipient callsign and a comma unless already addressed. "
                 "Do not quote the promise or ask whether to say it."
+            )
+        if prompt.earlier_replies and any(status == "open" for status, _ in prompt.promises):
+            budget = DecisionBudget("handler", instructions, contract.model_json_schema())
+            competing = (
+                prompt.next_break_busy or sum(status == "open" for status, _ in prompt.promises) > 1
+            )
+            # The current words, latest follow-up and every promise stay in place.
+            *older, latest = prompt.earlier_replies
+            packet["earlier_replies"] = (latest,)
+            available = max(0, budget.target(competing) - budget.estimate(packet))
+            packet["earlier_replies"] = earlier_replies(
+                prompt.opening, older, latest=latest, limit=12, max_bytes=available * 7 // 2
             )
         decision = client.generate(instructions, packet, contract)
         return HandlerChoice(

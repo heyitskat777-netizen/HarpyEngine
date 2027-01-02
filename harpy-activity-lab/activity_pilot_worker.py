@@ -35,6 +35,7 @@ from scene_questions import reply_matches
 from snoop_play import SNOOP
 
 from girlframe.ai.contracts import RP_TEXT, Contract
+from girlframe.ai.director import KnowledgeReference
 from girlframe.ai.observation import Observation, SceneTurn
 from girlframe.ai.pilot_initiative import pilot_lenses
 from girlframe.ai.scene_recall import earlier_replies
@@ -107,6 +108,8 @@ class Menu(Contract):
     heard: str
     voice: str = ""
     portrayal: dict[str, str] = Field(default_factory=dict)
+    # Transient cast projection for local selection and freshness checks only.
+    witnessed: tuple[KnowledgeReference, ...] = Field(default=(), exclude=True)
     situation: dict[str, str] = Field(default_factory=dict, exclude_if=lambda value: not value)
     choices: tuple[str, ...]
     room_name: str | None = None
@@ -302,13 +305,40 @@ class PilotRunner:
         dossier = initiative.dossiers._role_packet(c, scene, actor, activity_pilot=True)
         # ASK can only return IDs. A free-text turn must be safe for the cast.
         audience = {actor.token} if asking else set(dict(epoch.cast))
+        if actor.token not in audience:
+            raise WorkflowError("PILOT_STALE: the cast changed.")
         refs = [
             ref for ref in self.binding.context._current(c, scene) if audience <= set(ref.known_by)
         ]
+        # Never pass source metadata, private audience lists or outside links
+        # to the chooser. Only ordinary free-text cues may use these excerpts.
+        visible = {ref.id for ref in refs}
+        witnessed = (
+            ()
+            if asking
+            else tuple(
+                ref.model_copy(
+                    update={
+                        "known_by": (),
+                        "reported_by": None,
+                        "origin_reference": None,
+                        "origin_scene": None,
+                        "source_id": "",
+                        "dependencies": tuple(k for k in ref.dependencies if k in visible),
+                        "relations": tuple(
+                            link for link in ref.relations if link.reference_id in visible
+                        ),
+                    }
+                )
+                for ref in refs
+            )
+        )
         shared = {key for ref in refs for key in (ref.id, ref.origin_reference) if key}
         view = {}
         for ref in reversed(refs):
-            if ref.topic in ("objective", "completion") and ref.source_id.startswith("mission:"):
+            if ref.topic in ("objective", "completion", "scope") and ref.source_id.startswith(
+                "mission:"
+            ):
                 view.setdefault(ref.topic, ref.text)
             elif ref.classification in ("approved_outcome", "established_world"):
                 view.setdefault(ref.classification, ref.text)
@@ -349,6 +379,8 @@ class PilotRunner:
         # Retain complete excerpts. Leave room for the actual owned decision.
         remaining = 1800
         for name, text in list(view.items()):
+            if not asking and name in ("objective", "completion", "scope", "terms"):
+                continue
             if len(text) > remaining:
                 del view[name]
             else:
@@ -375,7 +407,7 @@ class PilotRunner:
                     c, scene, previous
                 )
             except WorkflowError:
-                return view
+                return view, witnessed
             if owner == actor and action["data"]["play"] == SENSORS:
                 result = action["data"]["result"]
                 for i, question in enumerate(result["questions"], 1):
@@ -383,7 +415,7 @@ class PilotRunner:
                     if asking:
                         text += " — " + result["answers"][f"a{i}"]
                     view[f"last_scan_{i}"] = text
-        return view
+        return view, witnessed
 
     def menu(self, c, key: str, cue: Cue, viewer):
         row, _, enrolled = self.q.scope(c)
@@ -429,7 +461,7 @@ class PilotRunner:
         source = current_turn(c, self.store.campaign_id, self.binding.scene, cue.turn)
         if source is None:
             raise WorkflowError("PILOT_STALE: the original cue changed.")
-        situation = self._situation(c, row, cue.epoch, source)
+        situation, witnessed = self._situation(c, row, cue.epoch, source)
         portrayal = {
             "callsign": sheet.callsign,
             "speaker": state.sheets[cue.author.entity].callsign,
@@ -482,6 +514,7 @@ class PilotRunner:
                         choices=tuple(choices),
                         portrayal=portrayal,
                         situation=situation,
+                        witnessed=witnessed,
                         background=True,
                     ),
                     channel,
@@ -570,6 +603,7 @@ class PilotRunner:
                 background=self.binding.background is not None,
                 portrayal=portrayal,
                 situation=situation,
+                witnessed=witnessed,
                 choices=tuple(choices),
                 room_name=name,
                 heat_options=heat if any(choice in HEAT_STARTS for choice in choices) else (),
@@ -936,7 +970,7 @@ class PilotRunner:
                 m = Menu(
                     scope_key=key,
                     stage="questions",
-                    situation=self._situation(c, row, epoch, source, asking=True),
+                    situation=self._situation(c, row, epoch, source, asking=True)[0],
                     heard=source.text or "",
                     choices=("WAIT", "ASK"),
                     questions=tuple(QUESTIONS),

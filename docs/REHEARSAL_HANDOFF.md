@@ -83,6 +83,49 @@ The campaign helper now connects the Activity Pilot and Handler projections.
   score only observed uptake with both receipts and the alternative still
   available. No choice or emotional reaction is prescribed.
 
+## Input for consequential decisions
+
+Use one soft estimate per request. The private Pilot audience decision and
+the subsequent scoped draft each rebuild their own view.
+
+| Decision | One issue | Competing aims or closeout |
+| --- | ---: | ---: |
+| Pilot | 4,000 | 5,000 |
+| Handler | 3,500 | 5,000 |
+| Director arc planning | 5,000 | 7,000 |
+
+`girlframe.ai.scene_recall.DecisionBudget` counts developer guidance, the
+actual response schema and the escaped packet together. The offline proxy
+allows four bytes per prose token, 3.5 JSON characters per token and 48
+tokens for message framing. Use actual provider usage and payer metadata
+for accounting. These estimates establish neither an invoice nor a quota.
+
+A large Pilot or Handler card and contract can consume the lower target.
+Allow about 900 tokens for relevant history after required content, within
+the upper target. Keep authorized terms, cited memory, completed Plays,
+trigger evidence and their linked accounts whole even if the estimate runs high. The transport
+byte limit still applies. Optional material must match the current cue,
+scene or a relevant open pressure. Sparse scenes stay short. Never pad a
+request or add a call. Routine Activity recall retains its compact window.
+Selection leaves the original ledger and native choices intact.
+
+* Use the existing Activity Pilot, Handler batch and Director planning
+  adapters. A room Pilot can see only cast-shared history on a speech cue.
+  A Handler with open promises can recall more verified replies to that
+  speaker with the same consenting cast. Keep current statuses and local
+  confirmation keys separate. Mechanical menus keep their own limits.
+* For a native seat use `Campaign.pilot_turn` in
+  `tools/run_m5_model_campaign.py`. The local MOTHDEN successor must adopt
+  the helper if it builds its own request. Construct `DecisionBudget` with
+  the final instructions and actual schema. Pass its authorized role
+  dossier and complete packet to `rehearsal_dossier`. Validate citations
+  against the projected sources and recheck freshness against the full
+  original. Never widen the timeline to fill spare space.
+* Check `tests/test_decision_context.py` and
+  `harpy-activity-lab/test_scene_recall.py` offline. Compare measured
+  usage, consequential follow-up, justified silence and role separation
+  on the next separately authorized rehearsal.
+
 ## Response length in 0.1.52
 
 The Pilot and Handler roleplay ceiling is 2,000 output tokens for the whole
